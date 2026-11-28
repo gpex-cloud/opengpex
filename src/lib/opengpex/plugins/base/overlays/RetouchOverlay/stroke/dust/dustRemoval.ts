@@ -36,7 +36,7 @@
  *
  * The glue deliberately bypasses RetouchStrokeSession (no gesture exists)
  * but produces the SAME PaintBakeRequest shape a session's end() would, and
- * reuses `finalizePaintBake` byte-for-byte — one bake pipeline, two paths.
+ * reuses the paint-commit service (`layers.paint.commit`) byte-for-byte — one bake pipeline, two paths.
  *
  * Compute placement: everything is CPU on plain typed arrays with
  * `await yieldToUi()` between phases so the button press never freezes the
@@ -46,13 +46,12 @@
  * pure functions are already worker-shaped (plain buffers in/out).
  */
 
-import type { Frame, Layer } from '@opengpex/editor/core/types';
+import type { Frame, Layer, PixelService } from '@opengpex/editor/core/types';
 import type { LayerService } from '@opengpex/editor/core/layer/types';
 import { LayerFactory } from '@opengpex/editor/core/layer';
 import type { RgbaBuffer } from '../heal/healKernel';
 import { MODE_LAYER_NAME, MODE_SOURCE_TOOL } from '../types';
 import type { PaintBakeRequest } from '../types';
-import { finalizePaintBake } from '../bake';
 import { dustAndScratchesMedian, buildReplacementPatch, dustThresholdForSensitivity } from './medianDust';
 
 // ─── Configuration ─────────────────────────────────────────────────────────────
@@ -60,9 +59,7 @@ import { dustAndScratchesMedian, buildReplacementPatch, dustThresholdForSensitiv
 /** Services the glue needs — structurally satisfied by the React editor context. */
 export interface DustRemovalDeps {
   layers: LayerService;
-  pixels: Parameters<typeof finalizePaintBake>[0]['pixels'];
-  assets: Parameters<typeof finalizePaintBake>[0]['assets'];
-  actions: Parameters<typeof finalizePaintBake>[0]['actions'];
+  pixels: PixelService;
   activeFrame: Frame;
 }
 
@@ -145,7 +142,7 @@ export async function runFullFrameDustRemoval(deps: DustRemovalDeps, sensitivity
     canvasSize: { w: canvasW, h: canvasH },
     strokeDirtyRect: dirtyRect,
   };
-  await finalizePaintBake(deps, request);
+  await deps.layers.paint.commit(frame, request);
   return { healed: replaced };
 }
 

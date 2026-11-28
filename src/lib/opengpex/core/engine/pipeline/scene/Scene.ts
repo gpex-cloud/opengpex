@@ -43,7 +43,7 @@
  * @module core/gpu/scene/Scene
  */
 
-import type { Rect, WorkingColorSpace, LayerBlendMode, GamutId } from '@opengpex/editor/core/types';
+import type { Rect, WorkingColorSpace, LayerBlendMode, GamutId, StrokeTipShape } from '@opengpex/editor/core/types';
 import type { TextLayout } from '@opengpex/editor/core/engine/text/textLayout';
 import type { SdfSolverOutline } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/sdfPolygonSolver';
 
@@ -242,7 +242,54 @@ export interface TextParams {
 }
 
 /** The built-in vector rendering strategies (static union — no runtime registry). */
-export type VectorRendererId = 'sdf' | 'stroke' | 'text' | 'face';
+export type VectorRendererId = 'sdf' | 'stroke' | 'text' | 'face' | 'dab';
+
+/**
+ * GPU-side params for the `dab` renderer (texture-stamp brush). The CPU
+ * sampler has already turned the trajectory into discrete stamp instances
+ * ([x, y, cos, sin, halfSize, alpha] per stamp, layer-local logical px); this
+ * renderer is a pure GPU consumer of that stream — it stamps the tip bitmap
+ * with straight source-over blending. The tip asset id keys the renderer's
+ * GPU texture cache (the bitmap itself resolves through the asset registry).
+ */
+export interface DabParams {
+  /** Packed instance stream (see {@link DAB_INSTANCE_FLOATS}). */
+  readonly instances: Float32Array;
+  /** Number of instances (instances.length === instanceCount * 6). */
+  readonly instanceCount: number;
+  /** Brush colour: working-gamut LINEAR straight-alpha RGBA (0..1). */
+  readonly color: readonly [number, number, number, number];
+  /** Tip asset id (`brush.tip.<name>` convention) — keys the GPU texture cache. */
+  readonly tipAssetId: string;
+  /** Tip minor-to-major axis ratio (1 = circle). */
+  readonly tipRoundness: number;
+  /**
+   * Bounding width in LOGICAL pixels — the NDC map channel (the instance
+   * positions divide by this exactly like the stroke trajectory does).
+   */
+  readonly width: number;
+  /** Bounding height in LOGICAL pixels (see {@link DabParams.width}). */
+  readonly height: number;
+  /**
+   * Frozen selection-confinement snapshot (from `DabStrokeData.confinement`):
+   * even-odd rings in the box-local logical px the instance stream already
+   * lives in, plus the edge AA flag and feather radius. When present, the dab
+   * fragment stage multiplies each stamp's coverage by this polygon's
+   * rasterized coverage (baked into a coverage texture sized `width × height`,
+   * sampled 1:1 via normalized uv), clipping the stroke to the selection it
+   * was drawn in. Absent = unconstrained.
+   */
+  readonly confinement?: {
+    readonly rings: readonly (readonly (readonly [number, number])[])[];
+    readonly antiAliased: boolean;
+    /**
+     * Feather radius (px) frozen with the snapshot (undefined/0 = hard).
+     * Same multiply-once contract as the stroke pipeline: coverage falls off
+     * across the selection edge instead of clipping hard at it.
+     */
+    readonly feather?: number;
+  };
+}
 
 /**
  * GPU-side params for the `face` renderer (filled polygon regions — the
@@ -344,6 +391,16 @@ export interface StrokeParams {
    * envelope are frozen for incremental GPU caching during live previews.
    */
   readonly solidifiedCount?: number;
+  /**
+   * Frozen brush tip shape (calligraphic flat/quill), a tip-level global
+   * property carried straight from `StrokeData.tip`. The paint fragment
+   * measures its distance field in the tip frame (rotated by `angleDeg`,
+   * minor axis divided by `roundness`); `followDirection` adds the segment
+   * direction on top. The extruded geometry is unchanged — quads already
+   * span the major radius, so a flat tip is always fully covered.
+   * `undefined` = round tip (legacy strokes, zero migration).
+   */
+  readonly tip?: StrokeTipShape;
 }
 
 /**
@@ -355,7 +412,8 @@ export type VectorParams =
   | { readonly renderer: 'sdf'; readonly sdf: SdfShapeParams }
   | { readonly renderer: 'stroke'; readonly strokes: readonly StrokeParams[] }
   | { readonly renderer: 'text'; readonly text: TextParams }
-  | { readonly renderer: 'face'; readonly face: FaceParams };
+  | { readonly renderer: 'face'; readonly face: FaceParams }
+  | { readonly renderer: 'dab'; readonly dab: DabParams };
 
 export type LayerSource =
   /** A resident GPUTexture, keyed by asset id (bitmap / pre-rasterized text / vector). */

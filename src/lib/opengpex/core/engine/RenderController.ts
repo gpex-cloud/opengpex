@@ -331,7 +331,7 @@ export class RenderController {
       | VectorPreviewPayload
       | undefined;
     const vectorPreviewChanged = vectorPreview !== this.lastVectorPreview;
-
+    
     const inputChanged =
       channelMask !== this.lastChannelMask ||
       input.adaptiveDensity !== this.lastAdaptiveDensity ||
@@ -448,7 +448,14 @@ export class RenderController {
         return !!input.volatile.buffered.layers[`${input.frame.id}:${layerId}`]?.useIncreComp;
       },
       vectorPreview:
-        vectorPreview && vectorPreview.frameId === input.frame.id ? vectorPreview : undefined,
+        vectorPreview &&
+        vectorPreview.frameId === input.frame.id &&
+        // Implicit handover guard: the preview layer pre-allocates its FINAL
+        // id, so its presence in `byId` means the baked layer renders this
+        // exact frame — drop the preview (zero blank/double flash).
+        !(input.frame.layers.byId[vectorPreview.layer.id])
+          ? vectorPreview
+          : undefined,
     });
 
     // Gain-map presentation warm: probe the source cache once for a

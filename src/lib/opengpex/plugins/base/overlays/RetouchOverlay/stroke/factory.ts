@@ -31,6 +31,39 @@ import { RetouchStrokeSession } from './session';
 import { normalizeMosaicMode, RETOUCH_SPACING_RATIO } from './types';
 import { getCloneSourceFor } from './clone/cloneSource';
 import type { StrokeSession } from './types';
+import {
+  buildTipFootprint,
+  ensureBuiltinTipsReady,
+  tipBitmapPeek,
+  type TipAssetService,
+} from '@opengpex/editor/core/brush/tip-assets';
+import type { BrushDefinition } from '@opengpex/editor/core/types/brush';
+import type { RetouchMode } from './types';
+
+/**
+ * Builds the texture-stamp brush footprint for the blur / sharpen / clone
+ * kernels when the ACTIVE retouch-slot brush is a dab-engine definition and
+ * its tip bitmap is already decoded. Kernels fall back to the legacy pure
+ * radial falloff when this returns undefined (vector brush, or the decode is
+ * still in flight — the prewarm below makes that a cold-session edge only).
+ * Mosaic ignores the footprint entirely (block-quantized by design).
+ */
+function buildRetouchFootprint(
+  e: InteractionEvent,
+  def: BrushDefinition | null,
+  brushDiameter: number,
+  mode: RetouchMode,
+  sampleScale: number,
+): { data: Float32Array; side: number } | undefined {
+  if (!def || def.engineMode !== 'dab' || def.tip.kind !== 'bitmap') return undefined;
+  if (mode === 'mosaic') return undefined;
+  void ensureBuiltinTipsReady(e.assets as unknown as TipAssetService);
+  const bitmap = tipBitmapPeek(def.tip.tipAssetId);
+  if (!bitmap) return undefined;
+  // The kernels work in sample space: the patch side is 2*ceil(radius*scale).
+  const side = Math.ceil(brushDiameter / 2 * sampleScale) * 2;
+  return { data: buildTipFootprint(bitmap, side), side };
+}
 
 /**
  * Capture downsample target for the heal variant. The heal kernel does real
@@ -93,7 +126,14 @@ export function createRetouchSession(e: InteractionEvent): StrokeSession | null 
   // the preset; the mosaic block grid follows at the presets' ratio (d/2.5).
   const customDiameter = craftConfig?.mosaicStampDiameter;
   const isCustomDiameter = customDiameter != null && customDiameter > 0;
-  const brushDiameter = isCustomDiameter ? customDiameter : presetData.brushDiameter;
+  // Diameter authority chain (Batch 3b): a typed custom diameter wins; next
+  // comes the ACTIVE brush definition's own size seed when the retouch slot
+  // points at a library brush with one (the brush IS the size memory); the
+  // legacy preset table is the fallback.
+  const activeDef = e.brushes.resolveActiveBrushForTool('retouch');
+  const brushDiameter = isCustomDiameter
+    ? customDiameter
+    : activeDef?.defaults.size ?? presetData.brushDiameter;
   const blockSize = isCustomDiameter
     ? Math.max(2, Math.round(brushDiameter / 2.5))
     : presetData.blockSize;
@@ -157,6 +197,7 @@ export function createRetouchSession(e: InteractionEvent): StrokeSession | null 
         hardness,
         cloneSource,
         cloneFrameId: frame.id,
+        tipFootprint: buildRetouchFootprint(e, activeDef, brushDiameter, mode, sampleScale),
       },
       compositePromise,
       // Gesture-start selection snapshot (factory runs at gesture start).

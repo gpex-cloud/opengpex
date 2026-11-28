@@ -1,0 +1,245 @@
+/**
+ * OpenGPEX - An Open-source, Web-based Graphics and Photo editor.
+ * Copyright (C) 2026 The OpenGPEX Authors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+/**
+ * offscreenDabBake.ts — GPU offscreen bake for the texture-stamp brush.
+ *
+ * SINGLE IMPLEMENTATION PRINCIPLE: the committed dab stroke is produced by the
+ * SAME GPU stamp path the drag preview uses (identical `fs_dab` pipeline, tip
+ * textures, sampler and source-over semantics), just into a tight
+ * `rgba16float` offscreen target instead of the transient. The former Canvas2D
+ * re-implementation (`rasterizeDabStamps`) is gone — a second stamp rasterizer
+ * could drift from the shader (blend parity, sampling, tint math) and doubled
+ * the surface every dab feature has to touch.
+ *
+ * FLOW: allocate a box-sized `rgba16float` texture (`RENDER_ATTACHMENT |
+ * COPY_SRC`) → one instanced render pass with the shared `getDabPipeline` →
+ * `readbackToPixels` (linear working-gamut floats) → linear ProPhoto → sRGB
+ * encode into an 8-bit straight-alpha ImageBitmap → destroy the texture in
+ * `finally`. The readback is straight alpha by the pipeline's RGB-passthrough
+ * blend contract, so no unpremultiply is needed before the encode.
+ *
+ * The bake owns a private `PipelineCache` + buffer rings per device — it runs
+ * off the render frame (pointerup), so it must never write into the live
+ * frame's ring cursors.
+ *
+ * @module core/engine/pipeline/graph/build/vectorRenderers/dabRenderers/offscreenDabBake
+ */
+
+import { GPUBufferUsage, GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
+import { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
+import { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
+import { DAB_UNIFORM_BUFFER_SIZE } from '@opengpex/editor/core/engine/gpu/shaders/dab';
+import { getSharedGpuDevice } from '@opengpex/editor/core/engine/gpu/device/GpuDevice';
+import { readbackToPixels } from '@opengpex/editor/core/engine/gpu/readback';
+import { getConversionMatrix, linearToSrgb } from '@opengpex/editor/core/engine/color';
+import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
+import type { DabParams } from '@opengpex/editor/core/engine/pipeline/scene/Scene';
+import {
+  bakeFrozenConfinementCoverage,
+  sweepFrozenConfinementCache,
+} from '../../prepareConfinedSources';
+import { dabBrushRenderer } from './DabBrushRenderer';
+
+/** GPU resources the bake needs, created lazily per device. */
+interface DabBakeResources {
+  pipelineCache: PipelineCache;
+  /** Uniform ring (the per-pass dab uniforms). */
+  uniformRing: BufferRing;
+  /** Instance upload ring (`VERTEX | COPY_DST`, grown to the stroke on demand). */
+  instanceRing: BufferRing;
+  instanceCapacity: number;
+}
+
+/** Per-device bake resources (a WeakMap so device loss releases them). */
+const bakeResources = new WeakMap<GPUDevice, DabBakeResources>();
+
+function ensureBakeResources(device: GPUDevice): DabBakeResources {
+  const existing = bakeResources.get(device);
+  if (existing) return existing;
+  const created: DabBakeResources = {
+    pipelineCache: new PipelineCache(device),
+    uniformRing: new BufferRing(device, 64 * 1024, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'Dab Bake Uniform Ring'),
+    instanceRing: new BufferRing(device, 256 * 1024, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'Dab Bake Instance Ring'),
+    instanceCapacity: 256 * 1024,
+  };
+  bakeResources.set(device, created);
+  return created;
+}
+
+/**
+ * Encode linear working-gamut straight-alpha floats into an sRGB 8-bit
+ * ImageData buffer. Three chained steps per texel: ProPhoto→sRGB linear
+ * matrix (the document compositing gamut is always `WORKING_GAMUT`), the
+ * sRGB TRC encode, quantization. Alpha is straight — copied verbatim.
+ * Exported for the parity golden test (independent oracle: the same matrix +
+ * TRC definitions, computed from the raw constants).
+ */
+export function workingLinearToSrgbBytes(pixels: Float32Array): Uint8ClampedArray<ArrayBuffer> {
+  const matrix = getConversionMatrix(WORKING_GAMUT, 'srgb');
+  if (!matrix) throw new Error(`No conversion matrix ${WORKING_GAMUT}→srgb for dab bake`);
+  const m0 = matrix[0], m1 = matrix[1], m2 = matrix[2];
+  const m3 = matrix[3], m4 = matrix[4], m5 = matrix[5];
+  const m6 = matrix[6], m7 = matrix[7], m8 = matrix[8];
+  const data = new Uint8ClampedArray(pixels.length);
+  for (let i = 0; i < pixels.length; i += 4) {
+    const r = pixels[i];
+    const g = pixels[i + 1];
+    const b = pixels[i + 2];
+    data[i] = Math.round(linearToSrgb(Math.min(1, Math.max(0, m0 * r + m1 * g + m2 * b))) * 255);
+    data[i + 1] = Math.round(linearToSrgb(Math.min(1, Math.max(0, m3 * r + m4 * g + m5 * b))) * 255);
+    data[i + 2] = Math.round(linearToSrgb(Math.min(1, Math.max(0, m6 * r + m7 * g + m8 * b))) * 255);
+    data[i + 3] = Math.round(Math.min(1, Math.max(0, pixels[i + 3])) * 255);
+  }
+  return data;
+}
+
+/**
+ * Bake a dab stamp stream offscreen and return an sRGB 8-bit straight-alpha
+ * ImageBitmap sized exactly `dab.width × dab.height` (the caller's tight box,
+ * instance positions in box-local px — the same packing the scene translator
+ * produces, just NOT re-based into layer space).
+ *
+ * Throws when the GPU device is unavailable or the tip bitmap is not decoded
+ * (the overlay awaits `ensureBuiltinTipsReady` first; a miss here is a real
+ * error, not a transient preview gap).
+ */
+export async function bakeDabToBitmap(dab: DabParams): Promise<ImageBitmap> {
+  const device = getSharedGpuDevice().getDevice();
+  if (!device) throw new Error('Dab bake: shared GPU device unavailable');
+  const { width, height } = dab;
+  if (width < 1 || height < 1 || dab.instanceCount <= 0) {
+    throw new Error(`Dab bake: degenerate box ${width}x${height} / ${dab.instanceCount} instances`);
+  }
+
+  const res = ensureBakeResources(device);
+  const instanceBytes = dab.instanceCount * 6 * 4;
+  if (instanceBytes > res.instanceCapacity) {
+    // `writeSlot` wraps silently past capacity — grow the ring before use.
+    res.instanceRing.destroy();
+    const capacity = Math.max(instanceBytes * 2, 256 * 1024);
+    res.instanceRing = new BufferRing(device, capacity, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'Dab Bake Instance Ring');
+    res.instanceCapacity = capacity;
+  }
+
+  const tipBindGroup = dabBrushRenderer.resolveTipBindGroup(device, res.pipelineCache, dab.tipAssetId);
+  if (!tipBindGroup) throw new Error(`Dab bake: tip bitmap not decoded for ${dab.tipAssetId}`);
+
+  const target = device.createTexture({
+    size: [width, height, 1],
+    format: 'rgba16float',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    label: 'Dab Bake Target',
+  });
+
+  let pixels: Float32Array;
+  // ONE encoder for the whole bake: the confinement compute (if any) encodes
+  // before the stamp render pass on the same submission, so ordering needs no
+  // cross-submit guarantees.
+  const encoder = device.createCommandEncoder({ label: 'Dab Bake Encoder' });
+  try {
+    // Frozen selection coverage, baked on the SAME encoder BEFORE the render
+    // pass opens (WebGPU forbids compute during a render pass). Rings are
+    // box-local (the caller re-based them by the bake box shift) and the bake
+    // is exactly box-sized, so the fragment samples it 1:1 via normalized uv —
+    // the identical multiply fs_dab applied on the live preview. Absent
+    // coverage binds the shared all-white dummy instead (no-op multiply).
+    let confinementView: GPUTextureView | undefined;
+    if (dab.confinement) {
+      confinementView = bakeFrozenConfinementCoverage(
+        encoder,
+        device,
+        res.pipelineCache,
+        dab.confinement.rings,
+        dab.confinement.antiAliased,
+        dab.confinement.feather ?? 0,
+        width,
+        height,
+      ).createView();
+    }
+    const uniformData = new Float32Array(DAB_UNIFORM_BUFFER_SIZE / 4);
+    uniformData[0] = dab.color[0];
+    uniformData[1] = dab.color[1];
+    uniformData[2] = dab.color[2];
+    uniformData[3] = dab.color[3];
+    uniformData[4] = width;
+    uniformData[5] = height;
+    uniformData[6] = dab.tipRoundness;
+
+    const instanceSlot = res.instanceRing.writeSlot(dab.instances);
+    const uniformSlot = res.uniformRing.writeSlot(uniformData);
+    const uniformBindGroup = device.createBindGroup({
+      layout: res.pipelineCache.getDabRenderBindGroupLayout(),
+      label: 'Dab Bake Uniform BindGroup',
+      entries: [
+        {
+          binding: 0,
+          resource: { buffer: res.uniformRing.getBuffer(), offset: 0, size: DAB_UNIFORM_BUFFER_SIZE },
+        },
+      ],
+    });
+
+    const pass = encoder.beginRenderPass({
+      label: 'Dab Bake Pass',
+      colorAttachments: [
+        {
+          view: target.createView(),
+          clearValue: { r: 0, g: 0, b: 0, a: 0 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
+      ],
+    });
+    pass.setPipeline(res.pipelineCache.getDabPipeline('rgba16float'));
+    pass.setViewport(0, 0, width, height, 0, 1);
+    pass.setVertexBuffer(0, instanceSlot.buffer, instanceSlot.offset, instanceSlot.size);
+    pass.setBindGroup(0, uniformBindGroup, [uniformSlot.offset]);
+    pass.setBindGroup(1, tipBindGroup);
+    // Group 2 — the selection multiply from the live preview, so the committed
+    // bitmap is clipped by the SAME shader the user watched paint.
+    pass.setBindGroup(2, res.pipelineCache.getStrokeConfinementBindGroup(confinementView));
+    pass.draw(6, dab.instanceCount);
+    pass.end();
+    device.queue.submit([encoder.finish()]);
+
+    // `mapAsync` in the readback fences on everything submitted before it, so
+    // the pass result is guaranteed visible here.
+    const raw = await readbackToPixels(device, target, {
+      width,
+      height,
+      workingFormat: 'rgba16float',
+      bitDepth: 32,
+    });
+    pixels = raw as Float32Array;
+    // The readback has fenced on this submission, so the coverage bake's GPU
+    // work is done — its cache entry is single-use dead weight now.
+    sweepFrozenConfinementCache();
+  } finally {
+    target.destroy();
+  }
+
+  // Straight-alpha linear floats → sRGB 8-bit → ImageBitmap (zero-copy via
+  // `transferToImageBitmap`; the offscreen canvas is discarded right after).
+  const imageData = new ImageData(workingLinearToSrgbBytes(pixels), width, height);
+  const canvas = new OffscreenCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Dab bake: OffscreenCanvas 2d context unavailable');
+  ctx.putImageData(imageData, 0, 0);
+  return canvas.transferToImageBitmap();
+}

@@ -63,7 +63,9 @@ export {
   resetVectorSourceContributorsForTest,
   strokeToVectorSource,
   textToVectorSource,
+  dabToVectorSource,
   strokeSourceFingerprint,
+  dabSourceFingerprint,
 } from './vector';
 export type {
   VectorSourceContributor,

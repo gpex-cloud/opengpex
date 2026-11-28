@@ -1,0 +1,249 @@
+/**
+ * OpenGPEX - An Open-source, Web-based Graphics and Photo editor.
+ * Copyright (C) 2026 The OpenGPEX Authors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+/**
+ * dab-sampler.ts — the texture-stamp (dab) brush's pure instance sampler.
+ *
+ * Walks a stroke trajectory by ARC LENGTH and emits one stamp instance every
+ * `spacing × size` px. Pure and deterministic: every jittered quantity derives
+ * from a hash of (seed, stamp index), so the same input list always produces
+ * byte-identical output — the live GPU preview and the CPU bitmap bake can
+ * sample the same stream and land the same stamps (preview/commit parity),
+ * and golden tests can pin the whole stream.
+ *
+ * ANGLE MODEL: each stamp is oriented by the tangent-follow policy. The raw
+ * per-segment chord direction is jittery at hand speeds, so the tangent is
+ * measured over a fixed ARC-LENGTH WINDOW (walking back and forward from the
+ * stamp point until the window arc is consumed, then taking the window-end
+ * chord) — the same smoothing model the vector extrude compute uses for
+ * tangent-follow tips. On straight runs the windowed tangent is constant;
+ * through a corner it rotates continuously, so adjacent stamps never snap.
+ * When follow is off every stamp keeps the fixed base angle.
+ *
+ * @module core/brush/dab-sampler
+ */
+
+/** One input trajectory sample (canvas or layer-local px). */
+export interface DabSamplePoint {
+  readonly x: number;
+  readonly y: number;
+  /** 0..1 pen pressure; drives the per-stamp ink alpha lane. */
+  readonly pressure?: number;
+  /** Pre-composed per-point paint opacity multiplier (defaults to 1). */
+  readonly alpha?: number;
+}
+
+/** One emitted stamp instance. Angle in radians. */
+export interface DabStamp {
+  readonly x: number;
+  readonly y: number;
+  /** Stamp rotation in radians (tangent + base angle when following). */
+  readonly angle: number;
+  /** Diameter multiplier after size jitter (1 = the configured diameter). */
+  readonly scale: number;
+  /** Per-stamp straight-alpha ink multiplier 0..1. */
+  readonly alpha: number;
+  /** Deterministic per-stamp jitter seed (hash of stream seed + index). */
+  readonly seed: number;
+}
+
+export interface DabSamplerOptions {
+  /** Stamp spacing as a fraction of the tip diameter (0.02..2.0, clamped). */
+  readonly spacing: number;
+  /** Tip diameter at pressure 1, px (the spacing unit and jitter radius unit). */
+  readonly size: number;
+  /** Fixed base rotation in degrees (the tip's authored angle). */
+  readonly baseAngleDeg?: number;
+  /** Rotate each stamp along the smoothed local tangent before the base angle. */
+  readonly followDirection?: boolean;
+  /** Deterministic jitter stream seed (any u32-ish integer). */
+  readonly seed: number;
+  /** Diameter jitter amplitude 0..1 (0 = exact diameter every stamp). */
+  readonly sizeJitter?: number;
+  /** Rotation jitter amplitude in degrees (0 = exact policy angle). */
+  readonly angleJitterDeg?: number;
+  /**
+   * Positional scatter amplitude as a fraction of the diameter (0 = on-path).
+   * The offset direction is a full-circle uniform; the magnitude is uniform in
+   * [0, scatter × size].
+   */
+  readonly scatter?: number;
+}
+
+/**
+ * Arc-length window (px) over which the tangent is smoothed. Mirrors the
+ * vector extrude's smoothing window so both engines feel the same through
+ * corners. Large enough to swallow chord jitter, small enough to track
+ * real curvature at typical brush sizes.
+ */
+export const DAB_TANGENT_SMOOTH_ARC_PX = 16;
+
+/** Spacing bounds (fraction of the diameter) — pathological values clamp. */
+export const DAB_SPACING_MIN = 0.02;
+export const DAB_SPACING_MAX = 2.0;
+
+/**
+ * A 32-bit integer hash (mulberry-style avalanche). Deterministic across
+ * platforms (plain u32 arithmetic, no Math.random anywhere in this module).
+ */
+function hash2(a: number, b: number): number {
+  let h = (a ^ 0x9e3779b9) >>> 0;
+  h = (Math.imul(h ^ b, 0x85ebca6b) ^ (h >>> 13)) >>> 0;
+  h = (Math.imul(h, 0xc2b2ae35) ^ (h >>> 16)) >>> 0;
+  return h >>> 0;
+}
+
+/** Map a u32 hash to a uniform float in [0, 1). */
+function unit(h: number): number {
+  return h / 4294967296;
+}
+
+/**
+ * Deterministic jitter stream shared with every consumer that must reproduce
+ * the sampler's randomness off-stream (the Eraser's incremental StampEngine
+ * draws stamps in move order but must stay seed-stable). Returns a uniform
+ * float in [0, 1) for (seed, salt) — the same hash family the sampler uses.
+ */
+export function dabJitterUnit(seed: number, salt: number): number {
+  return unit(hash2(seed, salt));
+}
+
+/**
+ * Smoothed tangent direction at trajectory point `i`, measured over the
+ * arc-length window: walk back and forward from `i` until each side has
+ * consumed up to the window arc (capped by the trajectory ends), then return
+ * the unit chord between the window ends. Degenerate (all points coincident)
+ * falls back to +x. Mirrors the WGSL tangentAt model so the vector and dab
+ * engines agree on what "the local direction" means.
+ */
+function smoothedTangentAt(points: readonly DabSamplePoint[], i: number): { x: number; y: number } {
+  const n = points.length;
+  let back = i;
+  let backAcc = 0;
+  while (back > 0 && backAcc < DAB_TANGENT_SMOOTH_ARC_PX) {
+    backAcc += Math.hypot(points[back].x - points[back - 1].x, points[back].y - points[back - 1].y);
+    back--;
+  }
+  let fwd = i;
+  let fwdAcc = 0;
+  while (fwd < n - 1 && fwdAcc < DAB_TANGENT_SMOOTH_ARC_PX) {
+    fwdAcc += Math.hypot(points[fwd + 1].x - points[fwd].x, points[fwd + 1].y - points[fwd].y);
+    fwd++;
+  }
+  const cx = points[fwd].x - points[back].x;
+  const cy = points[fwd].y - points[back].y;
+  const len = Math.hypot(cx, cy);
+  if (len > 1e-6) return { x: cx / len, y: cy / len };
+  return { x: 1, y: 0 };
+}
+
+/**
+ * Sample the stamp stream along the trajectory.
+ *
+ * The FIRST stamp lands exactly on the first point (a tap must mark, even a
+ * zero-length drag). Each later stamp advances exactly `step` px of arc length
+ * from the previous stamp (carry kept across segment boundaries), so stamps are
+ * equidistant along the path regardless of the input sampling density.
+ */
+export function sampleDabStamps(
+  points: readonly DabSamplePoint[],
+  opts: DabSamplerOptions,
+): DabStamp[] {
+  const out: DabStamp[] = [];
+  if (points.length === 0) return out;
+
+  const spacing = Math.min(Math.max(opts.spacing, DAB_SPACING_MIN), DAB_SPACING_MAX);
+  const step = Math.max(spacing * Math.max(opts.size, 1e-3), 1e-3);
+  const baseAngle = ((opts.baseAngleDeg ?? 0) * Math.PI) / 180;
+  const follow = opts.followDirection === true;
+  const sizeJitter = Math.min(Math.max(opts.sizeJitter ?? 0, 0), 1);
+  const angleJitter = Math.max(opts.angleJitterDeg ?? 0, 0);
+  const scatter = Math.max(opts.scatter ?? 0, 0);
+
+  // Stamp 0: on the first point, tangent of the first window.
+  const emit = (index: number, x: number, y: number, tangentIdx: number, alpha: number): void => {
+    const tangent = smoothedTangentAt(points, tangentIdx);
+    const policyAngle = follow ? Math.atan2(tangent.y, tangent.x) + baseAngle : baseAngle;
+    // Per-stamp jitter stream: three independent lanes off (seed, index).
+    const s0 = hash2(opts.seed, index * 3);
+    const s1 = hash2(opts.seed, index * 3 + 1);
+    const s2 = hash2(opts.seed, index * 3 + 2);
+    const scale = sizeJitter > 0 ? 1 + (unit(s0) * 2 - 1) * sizeJitter : 1;
+    const angle = policyAngle + (angleJitter > 0 ? (unit(s1) * 2 - 1) * ((angleJitter * Math.PI) / 180) : 0);
+    let sx = x;
+    let sy = y;
+    if (scatter > 0) {
+      const theta = unit(s2) * Math.PI * 2;
+      const mag = unit(hash2(opts.seed, index * 3 + 7777)) * scatter * Math.max(opts.size, 1e-3);
+      sx += Math.cos(theta) * mag;
+      sy += Math.sin(theta) * mag;
+    }
+    out.push({ x: sx, y: sy, angle, scale, alpha, seed: hash2(opts.seed, index * 7 + 5) });
+  };
+
+  emit(0, points[0].x, points[0].y, 0, points[0].alpha ?? 1);
+  if (points.length === 1) return out;
+
+  let stampIdx = 1;
+  // Distance still owed before the next stamp fires (carry across segments).
+  let carry = step;
+  for (let i = 1; i < points.length; i++) {
+    const ax = points[i - 1].x;
+    const ay = points[i - 1].y;
+    const bx = points[i].x;
+    const by = points[i].y;
+    const segLen = Math.hypot(bx - ax, by - ay);
+    if (segLen < 1e-9) continue;
+    let traveled = 0;
+    while (carry <= segLen - traveled + 1e-9) {
+      traveled += carry;
+      const t = traveled / segLen;
+      const px = ax + (bx - ax) * t;
+      const py = ay + (by - ay) * t;
+      // Alpha interpolates along the segment like the vector width lane does.
+      const a0 = points[i - 1].alpha ?? 1;
+      const a1 = points[i].alpha ?? 1;
+      emit(stampIdx, px, py, i, a0 + (a1 - a0) * t);
+      stampIdx++;
+      carry = step;
+    }
+    carry -= segLen - traveled;
+  }
+  return out;
+}
+
+/**
+ * Pack a stamp stream into the GPU instance buffer layout the DabBrushRenderer
+ * binds: [x, y, cos(angle), sin(angle), halfSize, alpha] per instance (24-byte
+ * stride). `diameter` is the configured tip diameter (scale applied here).
+ */
+export function packDabInstances(stamps: readonly DabStamp[], diameter: number): Float32Array {
+  const buf = new Float32Array(stamps.length * 6);
+  for (let i = 0; i < stamps.length; i++) {
+    const s = stamps[i];
+    const base = i * 6;
+    buf[base + 0] = s.x;
+    buf[base + 1] = s.y;
+    buf[base + 2] = Math.cos(s.angle);
+    buf[base + 3] = Math.sin(s.angle);
+    buf[base + 4] = (diameter * s.scale) / 2;
+    buf[base + 5] = s.alpha;
+  }
+  return buf;
+}

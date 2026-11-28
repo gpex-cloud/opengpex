@@ -38,7 +38,8 @@
 import { imageBitmapCache } from '../sources/ImageBitmapCache';
 import { WorkerBridge } from './bridge/WorkerBridge';
 import type { ResampledImage } from '../types';
-import type { PixelResultData } from '../protocol/results';
+import type { PixelResultData, PaintBakeResult } from '../protocol/results';
+import type { PaintBakeJob } from '../protocol/jobs';
 import type { AssetService, ColorIdentity, GamutId, Rect } from '@opengpex/editor/core/types';
 
 /** Inferred type of the ImageBitmapCache singleton (class not exported — singleton pattern). */
@@ -335,6 +336,18 @@ export class ImageDispatcher {
       dprScale: data.dprScale,
       highDepthData: data.highDepthSource?.data,
     };
+  }
+
+  /**
+   * Composite a paint-stroke increment into a target layer's pixels in the
+   * Worker (composite → content bounds → crop → WebP encode → hash), returning
+   * the ready-to-register PaintBakeResult. Both bitmaps are TRANSFERRED
+   * (zero-copy, consumed by the job) — callers must not reuse them.
+   */
+  async paintBake(job: PaintBakeJob): Promise<PaintBakeResult> {
+    const transfer: Transferable[] = [job.strokeBitmap];
+    if (job.existingBitmap) transfer.push(job.existingBitmap);
+    return this.bridge.request<PaintBakeResult>(job, transfer);
   }
 
   // ── Private helpers ──

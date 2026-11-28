@@ -36,6 +36,7 @@ import { sdfRenderer } from './SdfRenderer';
 import { strokeRenderer } from './StrokeRenderer';
 import { faceRenderer } from './FaceRenderer';
 import { textRenderer } from './TextRenderer';
+import { dabBrushRenderer } from './dabRenderers/DabBrushRenderer';
 
 export function resolveVectorRenderer(id: VectorRendererId): VectorRenderer {
   switch (id) {
@@ -47,5 +48,7 @@ export function resolveVectorRenderer(id: VectorRendererId): VectorRenderer {
       return textRenderer;
     case 'face':
       return faceRenderer;
+    case 'dab':
+      return dabBrushRenderer;
   }
 }

@@ -164,6 +164,8 @@ export interface InteractionEvent {
   layers: import('../layer/types').LayerService;
   pixels: PixelService;
   assets: AssetService;
+  /** Brush library service (registry facades + global ledgers) — the gesture-layer access point. */
+  brushes: import('../brush/service').BrushService;
   actions: EditorActions;
   state: EditorState;
   activeFrame: Frame;

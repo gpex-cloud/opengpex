@@ -68,6 +68,14 @@ export interface ConvStampParams {
   blurRadius: number;
   /** Effect strength in [0, 1]: blur = mix toward blurred; sharpen = unsharp coefficient. */
   strength: number;
+  /**
+   * Texture-stamp brush footprint (Batch 3b): `side x side` normalized tip
+   * density (0..1) sampled at THIS patch's resolution — the kernel multiplies
+   * its radial falloff by it so a textured brush shapes the retouch. Absent,
+   * or a side mismatch with the patch (stale session state), = legacy pure
+   * radial falloff, bit-identical.
+   */
+  footprint?: { data: Float32Array; side: number };
 }
 
 export interface ConvStampResult {
@@ -156,6 +164,11 @@ function samplePremultiplied(source: RgbaBuffer, cx: number, cy: number, half: n
 /** Shared pipeline: sample expanded patch → blur → per-mode combine → feathered emit. */
 function convStamp(params: ConvStampParams, mode: 'blur' | 'sharpen'): ConvStampResult {
   const { source, cx, cy, radius } = params;
+  // The footprint must match the patch grid exactly; anything else degrades to
+  // the legacy radial falloff (never a misaligned multiply).
+  const footprint = params.footprint && params.footprint.side === Math.ceil(radius) * 2
+    ? params.footprint
+    : undefined;
   const half = Math.ceil(radius);
   const size = half * 2;
   const out = new Uint8ClampedArray(size * size * 4);
@@ -181,7 +194,8 @@ function convStamp(params: ConvStampParams, mode: 'blur' | 'sharpen'): ConvStamp
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const d = Math.hypot(x + 0.5 - c, y + 0.5 - c);
-      const a = d >= radius ? 0 : 255 * (1 - smoothstep(inner, radius, d));
+      const fp = footprint ? footprint.data[y * footprint.side + x] : 1;
+      const a = d >= radius ? 0 : 255 * (1 - smoothstep(inner, radius, d)) * fp;
       const oi = (y * size + x) * 4;
       if (a <= 0) continue; // leave RGB at 0 where alpha is 0
 

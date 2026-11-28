@@ -44,8 +44,12 @@
  * `WorkerProxy.bakeMasks` facade that was never implemented or called.
  *
  * The Worker's surviving remit is decode / resample /
- * pixel-extract / histogram — i.e. codec and CPU-analysis duties that
- * have nothing to do with compositing.
+ * pixel-extract / histogram / paint-bake — i.e. codec, CPU-analysis and
+ * per-stroke composite duties that have nothing to do with the GPU
+ * compositing spine (paint bake stays CPU-side: it runs per stroke on the
+ * gesture hot path, where an 80-220ms main-thread composite+encode stall is
+ * unacceptable, unlike the menu-triggered merge bakes which ride the
+ * main-thread PixelFacade pipeline).
  */
 
 import type { Job } from '../protocol/jobs';
@@ -55,6 +59,7 @@ import { DecoderHandler } from './handlers/decoder';
 import { ResampleHandler } from './handlers/resample';
 import { ExtractPixelsHandler } from './handlers/extract-pixels';
 import { HistogramHandler } from './handlers/histogram';
+import { PaintBakeHandler } from './handlers/paint-bake';
 
 // ─── Handler singletons (instantiated once per Worker lifetime) ───
 
@@ -62,6 +67,7 @@ const decoderHandler = new DecoderHandler();
 const resampleHandler = new ResampleHandler();
 const extractPixelsHandler = new ExtractPixelsHandler();
 const histogramHandler = new HistogramHandler();
+const paintBakeHandler = new PaintBakeHandler();
 
 export interface RouterResult {
   result: unknown;
@@ -91,6 +97,9 @@ export async function router(job: Job): Promise<RouterResult> {
 
     case 'HISTOGRAM':
       return histogramHandler.handle(job);
+
+    case 'PAINT_BAKE':
+      return paintBakeHandler.handle(job);
 
     case 'CACHE_PERF_SNAPSHOT':
       return { result: cachePerfSnapshot() };

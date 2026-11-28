@@ -37,7 +37,8 @@ import type { Frame, InteractionEvent, IMatrix3x3, LocalPolygon } from '@opengpe
 import type { BitmapMaskOverrideMap } from '@opengpex/editor/core/types';
 import { CraftDrawerAPI } from '../../../drawers/CraftDrawer/protocols';
 import { StrokeSmoother, type Point2D } from './smoothing';
-import { StampEngine } from './stamp';
+import { StampEngine } from '@opengpex/editor/core/brush/canvas-stamp';
+import { tipBitmapPeek } from '@opengpex/editor/core/brush/tip-assets';
 import type { StrokeSession, StrokeConfig, MaskBakeRequest, MaskBakeRecord, BakeRequest } from './types';
 
 /** Shared signal key for active craft */
@@ -230,9 +231,27 @@ export class MaskStrokeSession implements StrokeSession {
     // A HARD mask record is GPU-thresholded at 0.5 — the dab must be binary so
     // repeated dest-out stamps are IDEMPOTENT (see createDab on the multiplicative
     // ramp-growth pitfall). Soft/AA strokes keep the antialiased dab.
+    // Texture-stamp brushes (Batch 3b) source the dab from the registered tip
+    // bitmap instead; while the decode is still in flight the bitmap is absent
+    // and the engine degrades to the analytic dab for this stroke (the factory
+    // prewarmed the decode at gesture start, so this is a cold-session edge).
+    const dab = params.config.dab;
+    const dabBitmap = dab ? tipBitmapPeek(dab.tipAssetId) : undefined;
+    const texturedDab = dab && dabBitmap
+      ? {
+          bitmap: dabBitmap,
+          spacing: dab.spacing,
+          sizeJitter: dab.sizeJitter,
+          angleJitterDeg: dab.angleJitterDeg,
+          scatter: dab.scatter,
+          seed: dab.seed,
+        }
+      : undefined;
     this.stamp = new StampEngine(
       params.localBrushSize, params.config.hardness,
       '#FFFFFF', params.config.opacity, params.config.hard,
+      params.config.tip,
+      texturedDab,
     );
 
     this.smoother = new StrokeSmoother();

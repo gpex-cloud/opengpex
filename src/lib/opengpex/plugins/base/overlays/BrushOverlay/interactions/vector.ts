@@ -20,110 +20,32 @@
 'use client';
 
 /**
- * interactions.ts — The vector brush's pointer gesture.
+ * vector.ts — The vector brush's pointer gesture.
  *
- * @module plugins/base/overlays/BrushOverlay/interactions
+ * ROUTING: bails in `test()` when the ACTIVE brush definition's engineMode is
+ * the texture-stamp mode — that gesture belongs to the sibling handler
+ * (`./dab.ts`, same priority rung, mutually exclusive through the engineMode
+ * gate). The rest of this gesture knows nothing about the other engine.
+ *
+ * @module plugins/base/overlays/BrushOverlay/interactions/vector
  */
 
 import { InteractionHandler, InteractionEvent, Layer, StrokeData, StrokePoint, asLocalShape } from '@opengpex/editor/core/types';
 import { LayerFactory } from '@opengpex/editor/core/layer';
-import { fromHex, type ColorValue } from '@opengpex/editor/core/engine/color';
 import { VECTOR_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/vector';
 import { InteractionTransaction } from '@opengpex/editor/stage/interaction/Transaction';
-import { CraftDrawerAPI } from '../../drawers/CraftDrawer/protocols';
-import { ColorOptionsAPI } from '../../options/ColorOptions/protocols';
-import { advanceRope, applyTaper, densifyTaperZones, IncrementalStrokeTrajectory, taperZones, tightenStroke } from './geometry';
-import * as P from './protocols';
-
-let ephemeralPreviewSeq = 0;
+import { applyTaper, densifyTaperZones, IncrementalStrokeTrajectory, taperZones, tightenStroke } from '../geometry';
+import { CraftDrawerAPI } from '../../../drawers/CraftDrawer/protocols';
+import * as P from '../protocols';
+import { makeSamplePressure } from './shared/pressure';
+import { collectPointerSamples } from './shared/input';
+import { createRopeSampler } from './shared/gesture';
+import { readPaintParams, type PaintParams } from './paintParams';
 
 const ACTIVE_CRAFT_KEY = CraftDrawerAPI.signals.activeCraft;
 const DRAWING_STROKE_KEY = P.BrushOverlayAPI.signals.drawingStroke;
 
-/** Only used when CraftDrawer has no persisted size yet. */
-const FALLBACK_BRUSH_SIZE = 12;
-
-/** The paint parameters, frozen at pointerdown so mid-stroke slider edits cannot split a stroke. */
-interface PaintParams {
-  color: ColorValue;
-  /** Tip diameter at pressure 1, logical px. */
-  size: number;
-  /** 0..1 (the CraftDrawer slider is 0..100). */
-  hardness: number;
-  /** 0..1 — lands on `layer.opacity`, applied downstream by `drawLayer`. */
-  opacity: number;
-  /** Edge AA toggle (frozen with the rest of the params at pointerdown). */
-  antiAliased: boolean;
-  /**
-   * Rope-model stabilizer slack in SCREEN px (0 = off). Divided by the camera
-   * zoom at sample time so the felt smoothness is zoom-independent.
-   */
-  stabilizer: number;
-  /** Pen pressure → per-point ink opacity (the width lane always follows pressure). */
-  pressureOpacity: boolean;
-  /** Taper fraction per end (0..1 sliders; 0 = that end keeps its round cap). */
-  taperHead: number;
-  taperTail: number;
-  /** Fast-thin/slow-thick velocity dynamics toggle. */
-  velocity: boolean;
-}
-
-/** Read the paint parameters out of the shared CraftDrawer / ColorOptions config. */
-function readPaintParams(e: InteractionEvent): PaintParams {
-  const craft = e.state.pluginConfig[CraftDrawerAPI.configKey] || {};
-  const colorCfg = e.state.pluginConfig[ColorOptionsAPI.configKey] || {};
-
-  return {
-    // The full structured ColorValue, NOT a hex string: StrokeData carries the
-    // wide-gamut currency all the way to `toWorkingLinearRgba` in the mapper.
-    // Alpha is pinned to 1: the pending colour may carry a sampled/edited
-    // alpha, but stroke coverage is governed by `brushOpacity` alone
-    // (Photoshop semantics — the foreground colour has no alpha channel).
-    color: {
-      ...((colorCfg.pendingColor as ColorValue | undefined) ?? fromHex('#FFFFFF')),
-      alpha: 1,
-    },
-    size: (craft.brushSize as number) ?? FALLBACK_BRUSH_SIZE,
-    hardness: ((craft.brushHardness as number) ?? 80) / 100,
-    opacity: ((craft.brushOpacity as number) ?? 100) / 100,
-    // Normalize the tri-state config field: omitted = AA on.
-    antiAliased: (craft.brushAntiAliased as boolean | undefined ?? true) !== false,
-    // Input dynamics (all default off / neutral).
-    stabilizer: (craft.brushStabilizer as number | undefined) ?? 0,
-    pressureOpacity: craft.brushPressureOpacity === true,
-    // Per-end taper fractions; fall back to the legacy single-slider key so
-    // pre-split configs and old presets keep their behaviour.
-    taperHead: ((craft.brushTaperStart as number | undefined) ?? (craft.brushTaper as number | undefined) ?? 0) / 100,
-    taperTail: ((craft.brushTaperEnd as number | undefined) ?? (craft.brushTaper as number | undefined) ?? 0) / 100,
-    velocity: craft.brushVelocity === true,
-  };
-}
-
-/**
- * Pen pressure for this sample, clamped to (0, 1].
- *
- * A MOUSE reports 0.5 whenever a button is down (PointerEvent spec), which
- * would silently halve the painted tip against both the size slider and the
- * on-screen cursor ring — so mouse input is pinned to 1. Pen and touch keep
- * their reported pressure. A 0 report needs two different answers: at gesture
- * START it is the digitizer's first-contact artifact, so a small fixed
- * fallback seeds the stroke (0 would collapse the first tip segment to zero
- * width); MID-STROKE it is a hover/grip artifact, so the LAST known good
- * pressure is reused instead of snapping back to a constant (which would
- * jump the width every time the hardware dropped the signal).
- */
-const makeSamplePressure = () => {
-  let lastPenPressure = P.PEN_INITIAL_FALLBACK_PRESSURE;
-  return (rawPressure: number, pointerType: string, isStart: boolean): number => {
-    if (pointerType !== 'pen' && pointerType !== 'touch') return 1;
-    if (rawPressure > 0) {
-      const clamped = Math.min(1, rawPressure);
-      lastPenPressure = clamped;
-      return clamped;
-    }
-    return isStart ? P.PEN_INITIAL_FALLBACK_PRESSURE : lastPenPressure;
-  };
-};
+let ephemeralPreviewSeq = 0;
 
 /**
  * Build the stroke payload for the given trajectory. `box` is the trajectory's
@@ -165,6 +87,9 @@ const buildStrokeData = (
     hardness: params.hardness,
     antiAliased: params.antiAliased,
     confinement,
+    // Tip shape only when non-round: keeps legacy payloads byte-identical in
+    // shape (round strokes omit the field) and minimizes persisted volume.
+    tip: params.tip,
   };
 };
 
@@ -186,10 +111,10 @@ export const createBrushStrokeHandler = (): InteractionHandler => {
   // Pen pressure tracker — recreated per gesture so the "last known good
   // pressure" never leaks across strokes.
   let samplePressure = makeSamplePressure();
-  // Rope-model stabilizer state (canvas px). Only advances when the stabilizer
-  // is on; otherwise the raw pointer position samples directly.
-  let ropeX = 0;
-  let ropeY = 0;
+  // Rope-model stabilizer state (canvas px) + sampling anchor, shared with the
+  // sibling engine. Only advances when the stabilizer is on; otherwise the raw
+  // pointer position samples directly.
+  const rope = createRopeSampler();
   // Velocity-dynamics reference: previous sample position/time (canvas px, ms),
   // plus the smoothed time delta and speed — both are EMAs because raw pointer
   // event timing and trackpad speeds are noise-dominated, and an unsmoothed
@@ -209,14 +134,6 @@ export const createBrushStrokeHandler = (): InteractionHandler => {
   // commit the snapshot is re-based by the same (x0, y0) shift as the
   // trajectory (core translatePolygon) and deep-copied. `null` = unconstrained stroke.
   let confinement: StrokeData['confinement'] = undefined;
-  // Coordinates of the last LANDED sample — the fixed reference the sampling
-  // threshold accumulates against. Kept separate from `points[n-1]` because the
-  // transient tail (below) continuously moves that point; comparing against it
-  // would reset the accumulation every event and slow drags would never land a
-  // new sample (the ribbon degenerates to one anchor→cursor segment that
-  // pivots with the pointer).
-  let anchorX = 0;
-  let anchorY = 0;
 
   const reset = (e: InteractionEvent) => {
     tx = null;
@@ -357,7 +274,17 @@ export const createBrushStrokeHandler = (): InteractionHandler => {
           size: params.size,
           hardness: params.hardness,
           antiAliased: params.antiAliased,
-          confinement: confinement ?? undefined,
+          // Preview/commit parity: the drag-time preview MUST carry the same
+          // tip shape the committed stroke will — otherwise a calligraphic
+          // stroke renders round while dragging and snaps flat on pointerup.
+          tip: params.tip,
+          // Preview/commit parity, confinement lane: the preview layer is
+          // canvas-sized with its origin at (0, 0), so the canvas-space
+          // snapshot frozen at gesture start attaches verbatim and `fs_paint`
+          // clips the live drag exactly like the committed stroke will
+          // (without this the ink overflows the selection mid-drag and only
+          // snaps clipped on pointerup).
+          confinement,
         },
       }),
       id: previewLayerId,
@@ -373,7 +300,7 @@ export const createBrushStrokeHandler = (): InteractionHandler => {
     if (params.stabilizer > 0) {
       e.actions.fast.setTransient(P.BRUSH_STABILIZER_GUIDE_KEY, {
         pointerCanvas: e.point.canvas,
-        ropeCanvas: { x: ropeX, y: ropeY },
+        ropeCanvas: rope.rope,
       });
     }
   };
@@ -393,6 +320,10 @@ export const createBrushStrokeHandler = (): InteractionHandler => {
       if (e.state.interaction.interactionMode !== 'craft') return false;
       const craft = e.state.interaction.signals[ACTIVE_CRAFT_KEY];
       if (craft !== 'brush') return false;
+      // Engine routing: an ACTIVE brush whose engineMode is the texture-stamp
+      // mode belongs to the sibling handler (same priority rung — see dab.ts).
+      // The vector path itself is untouched; this is the only gate.
+      if (e.brushes.resolveActiveBrushForTool('brush')?.engineMode === 'dab') return false;
 
       const target = e.nativeEvent.target as HTMLElement;
       if (target.closest('button, a, input, [data-role="ui"], [data-handle], [data-gizmo-handle]')) return false;
@@ -420,10 +351,7 @@ export const createBrushStrokeHandler = (): InteractionHandler => {
 
       const p = e.point.canvas;
       strokeBuf.push(samplePoint(e, p.x, p.y, true, true));
-      ropeX = p.x;
-      ropeY = p.y;
-      anchorX = p.x;
-      anchorY = p.y;
+      rope.reset(p.x, p.y);
       lastRawX = p.x;
       lastRawY = p.y;
       lastRawT = performance.now();
@@ -448,50 +376,26 @@ export const createBrushStrokeHandler = (): InteractionHandler => {
       const stepSample = (canvasX: number, canvasY: number, pressureOverride?: number) => {
         if (!params || !strokeBuf) return;
         if (strokeBuf.length >= P.MAX_STROKE_POINTS) return;
-        const raw = { x: canvasX, y: canvasY };
         const slack = params.stabilizer > 0 ? params.stabilizer / (e.activeFrame.camera.k || 1) : 0;
-        const rp = advanceRope({ x: ropeX, y: ropeY }, raw, slack);
-        ropeX = rp.x;
-        ropeY = rp.y;
+        const s = rope.advance({ x: canvasX, y: canvasY }, slack, P.MIN_SAMPLE_DISTANCE_PX);
 
-        if (Math.hypot(rp.x - anchorX, rp.y - anchorY) < P.MIN_SAMPLE_DISTANCE_PX) {
+        if (!s.landed) {
           if (strokeBuf.length >= 1) {
-            pendingPreviewTail = samplePoint(e, rp.x, rp.y, false, false, pressureOverride);
+            pendingPreviewTail = samplePoint(e, s.x, s.y, false, false, pressureOverride);
           }
           return;
         }
 
-        strokeBuf.push(samplePoint(e, rp.x, rp.y, true, false, pressureOverride));
-        anchorX = rp.x;
-        anchorY = rp.y;
+        strokeBuf.push(samplePoint(e, s.x, s.y, true, false, pressureOverride));
         pendingPreviewTail = undefined;
       };
 
       // High-frequency input: a 240Hz+ digitizer batches several historical
       // events into one pointermove. Feeding them all keeps the rope and the
       // velocity estimator sampling at true input rate instead of the batch
-      // rate. Each sub-event's canvas position is recovered by its SCREEN
-      // offset from the batch's final event (whose canvas position the
-      // interaction layer already computed) divided by camera zoom — valid
-      // because the stage projection is a pure translate+scale.
-      const native = e.nativeEvent;
-      // Duck-typed on purpose: `instanceof PointerEvent` fails in environments
-      // that shadow or omit the global (some WebViews, test harnesses) even
-      // though the event carries the real coalesced feed — the function check
-      // is the only reliable capability test.
-      const coalesced =
-        typeof (native as Partial<PointerEvent>).getCoalescedEvents === 'function'
-          ? (native as PointerEvent).getCoalescedEvents()
-          : null;
-      if (coalesced && coalesced.length > 1) {
-        const k = e.activeFrame.camera.k || 1;
-        for (const ev of coalesced) {
-          const dxScreen = ev.clientX - native.clientX;
-          const dyScreen = ev.clientY - native.clientY;
-          stepSample(e.point.canvas.x + dxScreen / k, e.point.canvas.y + dyScreen / k, ev.pressure);
-        }
-      } else {
-        stepSample(e.point.canvas.x, e.point.canvas.y);
+      // rate (each sub-event's pressure is fed through individually).
+      for (const sample of collectPointerSamples(e)) {
+        stepSample(sample.x, sample.y, sample.pressure);
       }
 
       // One preview stream per batch, carrying at most the last sub-threshold tail.
@@ -513,8 +417,9 @@ export const createBrushStrokeHandler = (): InteractionHandler => {
         // release point is deliberately discarded here; see
         // MIN_SAMPLE_DISTANCE_PX's JSDoc for the contract.
         const last = strokeBuf.lastPoint;
-        if (!last || Math.hypot(ropeX - last.x, ropeY - last.y) > 0.5) {
-          strokeBuf.push(samplePoint(e, ropeX, ropeY, false));
+        const rp = rope.rope;
+        if (!last || Math.hypot(rp.x - last.x, rp.y - last.y) > 0.5) {
+          strokeBuf.push(samplePoint(e, rp.x, rp.y, false));
         }
       } else {
         const last = strokeBuf.lastPoint;

@@ -31,16 +31,50 @@ import { IS_CLOUD_MODE } from '@opengpex/editor/core/helpers/config';
  * Manages the lifecycle of the plugin system, hotkeys, and global services.
  * Completely decoupled from UI.
  */
+
+/**
+ * Development-only skip channel: `?skip` (or `?skip=a.b,c.d`) disables the
+ * listed core plugins at registration time — the `enabled: false` gate then
+ * suppresses their rendering AND their commands/signals mounting. Bare `?skip`
+ * maps to this default list; the first entry is the onboarding modal, whose
+ * localStorage-gated popup would otherwise block every headless run.
+ * Production builds ignore the parameter entirely (the gate exists only so
+ * automated environments get a deterministic, UI-quiet editor).
+ */
+const DEV_SKIP_PLUGINS = ['xtends.onboarding'];
+
+function resolveSkippedPluginIds(): Set<string> {
+    if (process.env.NODE_ENV === 'production') return new Set();
+    if (typeof window === 'undefined') return new Set();
+    const raw = new URLSearchParams(window.location.search).get('skip');
+    if (raw === null) return new Set();
+    const requested = raw.trim() === '' ? DEV_SKIP_PLUGINS.join(',') : raw;
+    return new Set(
+        requested
+            .split(',')
+            .map((id) => id.trim())
+            .filter(Boolean),
+    );
+}
+
 export function usePluginInit(actions: EditorActions) {
     useEffect(() => {
         // Safe Mode check: if ?safe-mode=true is in the URL, only load official core plugins
         const isSafeMode = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('safe-mode') === 'true';
+
+        // Dev-only skip list (see resolveSkippedPluginIds): core plugins whose
+        // uid lands here register with enabled:false — rendered never, no
+        // commands, no signals.
+        const skippedPluginIds = resolveSkippedPluginIds();
 
         // In Safe Mode, we load all official core plugins (base + community) but skip user/dynamic plugins
         const activeCorePlugins = CORE_PLUGINS as EditorPlugin[];
 
         if (isSafeMode) {
             console.warn('⚠️ [OpenGPEX Safe Mode] Safe mode is active. Only official core plugins are loaded.');
+        }
+        if (skippedPluginIds.size > 0) {
+            console.warn(`[OpenGPEX Dev Skip] Plugins skipped via ?skip: ${[...skippedPluginIds].join(', ')}`);
         }
 
         // Load user-enabled plugins map from localStorage
@@ -92,10 +126,12 @@ export function usePluginInit(actions: EditorActions) {
                 return;
             }
 
-            // User plugins default to DISABLED — strictly check standard uid
+            // User plugins default to DISABLED — strictly check standard uid.
+            // Core plugins are always enabled EXCEPT when ?skip named them
+            // (dev-only headless channel).
             const isEnabled = rawPlugin.sourceType === 'user'
                 ? !!enabledUserPlugins[uid]
-                : true;
+                : !skippedPluginIds.has(uid);
 
             const sanitizedPlugin: BuiltPlugin = {
                 ...rawPlugin,

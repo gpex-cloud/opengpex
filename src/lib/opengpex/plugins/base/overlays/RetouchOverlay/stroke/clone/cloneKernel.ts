@@ -68,6 +68,13 @@ export interface CloneStampParams {
    * DEFAULT_FEATHER_INNER when omitted.
    */
   hardness?: number;
+  /**
+   * Texture-stamp brush footprint (Batch 3b): `side x side` normalized tip
+   * density (0..1) sampled at THIS patch's resolution — multiplied into the
+   * stamp alpha so a textured brush shapes the clone. Absent, or a side
+   * mismatch with the patch, = legacy pure radial profile, bit-identical.
+   */
+  footprint?: { data: Float32Array; side: number };
 }
 
 export interface CloneStampResult {
@@ -90,6 +97,11 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
  */
 export function cloneStamp(params: CloneStampParams): CloneStampResult {
   const { source, cx, cy, sx, sy, radius } = params;
+  // The footprint must match the patch grid exactly; anything else degrades to
+  // the legacy radial profile (never a misaligned multiply).
+  const footprint = params.footprint && params.footprint.side === Math.ceil(radius) * 2
+    ? params.footprint
+    : undefined;
   const half = Math.ceil(radius);
   const size = half * 2;
   const out = new Uint8ClampedArray(size * size * 4);
@@ -115,9 +127,10 @@ export function cloneStamp(params: CloneStampParams): CloneStampResult {
       // linear anti-alias tail (a binary cut would leave a jagged staircase;
       // the 1px tail is the same AA insurance the rasterizer provides for
       // vector strokes). Guard the smoothstep's zero-width ramp explicitly.
+      const fp = footprint ? footprint.data[y * footprint.side + x] : 1;
       const a = d >= radius || inner >= radius
-        ? (d < radius ? 255 : 0)
-        : 255 * (1 - smoothstep(inner, radius, d));
+        ? (d < radius ? 255 * fp : 0)
+        : 255 * (1 - smoothstep(inner, radius, d)) * fp;
       if (a <= 0) continue; // leave RGB at 0 where alpha is 0
 
       // Patch pixel (x,y) maps to source stamp position (cx-half+x, cy-half+y)

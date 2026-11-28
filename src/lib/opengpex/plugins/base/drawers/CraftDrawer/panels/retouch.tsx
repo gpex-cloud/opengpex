@@ -137,7 +137,7 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
   const isClone = toolMode === 'clone';
   const isHeal = toolMode === 'heal';
   const { activeFrame } = useEditorState();
-  const { actions, pixels, assets, layers } = useEditorServices();
+  const { actions, pixels, layers } = useEditorServices();
   const [dustRunning, setDustRunning] = React.useState(false);
 
   const runDustRemoval = React.useCallback(async () => {
@@ -145,9 +145,11 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
     setDustRunning(true);
     try {
       const result = await runFullFrameDustRemoval(
-        { layers, pixels, assets, actions, activeFrame },
+        { layers, pixels, activeFrame },
         dustSensitivity,
       );
+      // Application-layer undo policy: close one checkpoint over the bake.
+      actions.history.commitCheckpoint(activeFrame.id);
       if (result.healed > 0) return;
       // Nothing changed — pick the message from the skip reason so a blank
       // layer, a wrong layer kind, and a clean scan read differently.
@@ -162,7 +164,7 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
     } finally {
       setDustRunning(false);
     }
-  }, [activeFrame, dustRunning, dustSensitivity, layers, pixels, assets, actions]);
+  }, [activeFrame, dustRunning, dustSensitivity, layers, pixels, actions]);
 
   return (
     <div className="flex flex-col gap-2 p-1">

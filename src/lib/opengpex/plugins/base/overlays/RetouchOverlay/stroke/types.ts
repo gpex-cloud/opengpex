@@ -24,7 +24,7 @@
  * data types for mosaic interaction.
  */
 
-import type { Layer, Frame, InteractionEvent, LayerSourceTool } from '@opengpex/editor/core/types';
+import type { Frame, InteractionEvent, LayerSourceTool } from '@opengpex/editor/core/types';
 
 export interface Point2D {
   x: number;
@@ -108,44 +108,18 @@ export const RETOUCH_SPACING_RATIO = 0.25;
  */
 export const RETOUCH_HARD_SPACING_RATIO = 0.1;
 
-// ─── Shared Worker Message Types ───────────────────────────────────────────────
-
-export interface BakeWorkerRequest {
-  existingBitmap: ImageBitmap | null;
-  existingLayerRect: { x: number; y: number; w: number; h: number } | null;
-  strokeBitmap: ImageBitmap;
-  canvasSize: { w: number; h: number };
-  isNewLayer: boolean;
-  strokeDirtyRect: { x: number; y: number; w: number; h: number } | null;
-  existingLayerBounding: { w: number; h: number; cx: number; cy: number } | null;
-}
-
-export interface BakeWorkerResult {
-  blob: Blob;
-  bitmap: ImageBitmap;
-  cropX: number;
-  cropY: number;
-  cropW: number;
-  cropH: number;
-  /** SHA-256 content hash of the blob, precomputed in Worker to avoid main-thread blocking. */
-  hash: string;
-}
-
 // ─── Bake Request Types ────────────────────────────────────────────────────────
 
-export interface PaintBakeRequest {
-  type: 'image';
-  /** Stroke pixels as ImageBitmap (obtained via transferToImageBitmap, zero-copy) */
-  strokeBitmap: ImageBitmap;
-  /** Resolved target layer (existing or newly created) */
-  targetLayer: Layer;
-  /** Whether targetLayer is a newly created layer */
-  isNewLayer: boolean;
-  /** Document canvas dimensions */
-  canvasSize: { w: number; h: number };
-  /** Stroke dirty rect — tight bounding box of all processed blocks */
-  strokeDirtyRect: { x: number; y: number; w: number; h: number } | null;
-}
+/**
+ * The paint-bake request type is CORE-OWNED (`core/advanced/commands/layer/
+ * paint.ts`): the composite/crop/encode pipeline and the commit command moved
+ * there so every paint producer shares one byte-identical bake path. The
+ * Worker message types live in the engine protocol. This alias keeps the
+ * stroke-session vocabulary (`BakeRequest`) pointing at the core contract.
+ */
+export type { PaintBakePlacement } from '@opengpex/editor/core/layer/services/painting';
+import type { PaintBakeRequest as CorePaintBakeRequest } from '@opengpex/editor/core/layer/services/painting';
+export type PaintBakeRequest = CorePaintBakeRequest;
 
 export type BakeRequest = PaintBakeRequest;
 

@@ -1,0 +1,447 @@
+/**
+ * OpenGPEX - An Open-source, Web-based Graphics and Photo editor.
+ * Copyright (C) 2026 The OpenGPEX Authors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+'use client';
+
+/**
+ * dab.ts — The texture-stamp (dab) brush's pointer gesture.
+ *
+ * ROUTING: the vector handler (`./vector.ts`) bails when the ACTIVE brush
+ * definition's engineMode is 'dab'; this handler takes over. Same priority
+ * rung, mutually exclusive through the engineMode gate.
+ *
+ * ONE STROKE = ONE LAYER: the committed form of a dab stroke is a plain
+ * BITMAP layer — there is no persistent dab vector layer anywhere. The drag
+ * previews through the same ephemeral vector-transient channel the vector
+ * stroke uses (a vector layer carrying `dabData`, rendered by the engine's
+ * `DabBrushRenderer` from the same deterministic stamp stream); pointerup
+ * rasterizes the SAME stream on the CPU (Canvas2D stamps of the tip bitmap —
+ * same sampler, same seed, same straight source-over semantics) and bakes it
+ * through the paint-commit service, so the committed layer is structurally
+ * identical to a Retouch bake product and downstream (merge/rasterize/export)
+ * needs zero special cases.
+ *
+ * UNDO CHECKPOINT: unlike the vector flow (whose CMD_PLACE at pointerdown is
+ * the gesture's single undoable step), the dab flow takes NO checkpoint at
+ * pointerdown — its single undoable step is the pointerup paint commit (isNew
+ * layer placement), so one undo removes the whole stroke layer.
+ *
+ * @module plugins/base/overlays/BrushOverlay/interactions/dab
+ */
+
+import { InteractionHandler, InteractionEvent, Layer, StrokePoint, asLocalShape } from '@opengpex/editor/core/types';
+import type { DabStrokeData } from '@opengpex/editor/core/types';
+import { LayerFactory } from '@opengpex/editor/core/layer';
+import { VECTOR_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/vector';
+import { toWorkingLinearRgba } from '@opengpex/editor/core/engine/color';
+import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
+import { InteractionTransaction } from '@opengpex/editor/stage/interaction/Transaction';
+import {
+  ensureBuiltinTipsReady,
+  tipBitmapPeek,
+} from '@opengpex/editor/core/brush/tip-assets';
+import { packDabInstances, sampleDabStamps } from '@opengpex/editor/core/brush/dab-sampler';
+import { bakeDabToBitmap } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/dabRenderers/offscreenDabBake';
+import { setTipBitmapSource } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/dabRenderers/DabBrushRenderer';
+import { CraftDrawerAPI, resolveAutoGroupPlacement } from '../../../drawers/CraftDrawer/protocols';
+import * as P from '../protocols';
+import { makeSamplePressure } from './shared/pressure';
+import { collectPointerSamples } from './shared/input';
+import { createRopeSampler } from './shared/gesture';
+import { readDabPaintParams, type DabPaintParams } from './paintParams';
+import {
+  clipBoxToRect,
+  rebaseConfinement,
+  selectionClipRect,
+  type ConfinementCoverage,
+} from './shared/confinement';
+
+const ACTIVE_CRAFT_KEY = CraftDrawerAPI.signals.activeCraft;
+const DRAWING_STROKE_KEY = P.BrushOverlayAPI.signals.drawingStroke;
+
+/**
+ * Built-in tip lifecycle: registration + decode lives in core
+ * (`ensureBuiltinTipsReady`, shared by every tool). This wrapper additionally
+ * publishes the synchronous lookup the GPU renderer consumes. Fired
+ * (best-effort) at the first dab gesture start; until it resolves the GPU
+ * preview simply draws no stamps for a frame or two — the bake awaits this
+ * and is never wrong.
+ */
+function ensureTipBitmapReady(assets: InteractionEvent['assets']): Promise<void> {
+  return ensureBuiltinTipsReady(assets).then(() => {
+    setTipBitmapSource((id) => tipBitmapPeek(id));
+  });
+}
+
+/**
+ * DabStrokeHandler: drag on the canvas to paint a textured stamp stroke.
+ *
+ * Priority 145 — the same rung as the vector handler; the two are mutually
+ * exclusive through the ACTIVE brush's engineMode gate.
+ */
+export const createDabStrokeHandler = (): InteractionHandler => {
+  let tx: InteractionTransaction | null = null;
+  let previewLayerId: string | null = null;
+  let lastPreviewLayer: Layer | null = null;
+  let insertAfterLayerId: string | undefined;
+  let params: DabPaintParams | null = null;
+  let points: StrokePoint[] = [];
+  let drawing = false;
+  let samplePressure = makeSamplePressure();
+  // Rope-model stabilizer state (canvas px) + sampling anchor, shared with the
+  // vector engine (same skeleton, no velocity dynamics on this side).
+  const rope = createRopeSampler();
+  // Selection confinement, captured at GESTURE START (frozen semantics, same
+  // contract as the vector engine): the live selection object is held by
+  // reference — it is never mutated in place (the reducer replaces it), so
+  // this reference IS the gesture-start state and the selection cannot change
+  // mid-drag anyway. The in-drag preview layer is canvas-sized with box origin
+  // (0,0), so the canvas-space snapshot attaches verbatim to the preview
+  // payload; at commit it is re-based by the bake box's (x, y) shift.
+  // `undefined` = unconstrained stroke.
+  let confinement: DabStrokeData['confinement'] = undefined;
+
+  const reset = (e: InteractionEvent) => {
+    tx = null;
+    previewLayerId = null;
+    lastPreviewLayer = null;
+    insertAfterLayerId = undefined;
+    params = null;
+    points = [];
+    drawing = false;
+    confinement = undefined;
+    samplePressure = makeSamplePressure();
+    e.actions.setStateSignal(DRAWING_STROKE_KEY, false);
+  };
+
+  /** One landed sample: pressure + pressure-opacity alpha (velocity dynamics join in Batch 3b). */
+  const sampleAt = (e: InteractionEvent, x: number, y: number, isStart: boolean): StrokePoint => {
+    if (!params) return { x, y, pressure: 1 };
+    const pressure = samplePressure(e.pointer.pressure, e.pointer.pointerType, isStart);
+    return { x, y, pressure, alpha: params.pressureOpacity ? pressure : 1 };
+  };
+
+  /** Stream the ephemeral preview layer (a vector layer carrying `dabData`). */
+  const streamPreview = (e: InteractionEvent) => {
+    if (!params || !previewLayerId) return;
+    const { w, h } = e.activeFrame.canvas;
+    const previewLayer: Layer = {
+      ...LayerFactory.createLayer('vector', {
+        name: 'Brush Preview',
+        cx: 0,
+        cy: 0,
+        bounding: { w, h },
+        visibleShape: asLocalShape({ x: 0, y: 0, w, h }),
+        visible: true,
+        opacity: params.opacity,
+        blendMode: 'source-over',
+        dabData: {
+          points,
+          box: { x: 0, y: 0, w, h },
+          color: params.color,
+          size: params.size,
+          spacing: params.spacing,
+          tipAssetId: params.tipAssetId,
+          roundness: params.roundness,
+          angleDeg: params.angleDeg,
+          followDirection: params.followDirection,
+          seed: params.seed,
+          sizeJitter: params.sizeJitter > 0 ? params.sizeJitter : undefined,
+          angleJitterDeg: params.angleJitterDeg > 0 ? params.angleJitterDeg : undefined,
+          scatter: params.scatter > 0 ? params.scatter : undefined,
+          // Preview/commit parity: the drag-time preview MUST carry the same
+          // frozen selection snapshot the bake will multiply by — otherwise a
+          // confined stroke paints unclipped while dragging and snaps clipped
+          // on pointerup. The preview box origin is (0,0), so the canvas-space
+          // snapshot attaches verbatim.
+          confinement,
+        },
+      }),
+      id: previewLayerId,
+    };
+    lastPreviewLayer = previewLayer;
+    e.actions.fast.setTransient(VECTOR_TRANSIENT_KEY, {
+      frameId: e.activeFrame.id,
+      layer: previewLayer,
+      insertAfterLayerId,
+    });
+  };
+
+  const clearPreview = (e: InteractionEvent) => {
+    e.actions.fast.setTransient(VECTOR_TRANSIENT_KEY, null);
+    tx?.abort();
+  };
+
+  /** Tight canvas-space box around the trajectory, padded by max stamp radius + scatter. */
+  const dabBox = (): { x: number; y: number; w: number; h: number } => {
+    if (!params) return { x: 0, y: 0, w: 1, h: 1 };
+    const pad = (params.size * (1 + params.sizeJitter)) / 2 + params.scatter * params.size + 2;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const p of points) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+    const x = Math.floor(minX - pad);
+    const y = Math.floor(minY - pad);
+    return {
+      x,
+      y,
+      w: Math.ceil(maxX + pad) - x,
+      h: Math.ceil(maxY + pad) - y,
+    };
+  };
+
+  return {
+    id: 'brush-dab-stroke',
+    priority: 145,
+
+    test: (e) => {
+      if (e.state.interaction.interactionMode !== 'craft') return false;
+      const craft = e.state.interaction.signals[ACTIVE_CRAFT_KEY];
+      if (craft !== 'brush') return false;
+      if (e.brushes.resolveActiveBrushForTool('brush')?.engineMode !== 'dab') return false;
+
+      const target = e.nativeEvent.target as HTMLElement;
+      if (target.closest('button, a, input, [data-role="ui"], [data-handle], [data-gizmo-handle]')) return false;
+
+      const frame = e.activeFrame;
+      return e.geometry.space.isPointInRect(e.point.canvas, {
+        x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h,
+      });
+    },
+
+    onStart: (e) => {
+      const def = e.brushes.resolveActiveBrushForTool('brush');
+      if (!def || def.engineMode !== 'dab') return;
+      void ensureTipBitmapReady(e.assets);
+
+      params = readDabPaintParams(e, def);
+      confinement = e.activeFrame.confinement ?? undefined;
+      // The preview layer pre-allocates its FINAL id (implicit handover — the
+      // same id lands on the baked layer at pointer-up, so the RenderController
+      // guard `byId[preview.layer.id]` needs no explicit handover field).
+      previewLayerId = e.layers.factory.newLayerId();
+      insertAfterLayerId = e.activeFrame.activeLayerId ?? undefined;
+      samplePressure = makeSamplePressure();
+      points = [];
+
+      const p = e.point.canvas;
+      points.push(sampleAt(e, p.x, p.y, true));
+      rope.reset(p.x, p.y);
+      drawing = true;
+
+      // Silent transaction: the gesture takes NO undo checkpoint here — the
+      // pointerup paint commit is the single undoable step (see header).
+      tx = new InteractionTransaction(e, { useIncreComp: true });
+      tx.begin(true);
+      streamPreview(e);
+      e.actions.setStateSignal(DRAWING_STROKE_KEY, true);
+    },
+
+    onMove: (e) => {
+      if (!drawing || !params) return;
+      const stepSample = (canvasX: number, canvasY: number, pressureOverride?: number) => {
+        if (!params) return;
+        if (points.length >= P.MAX_STROKE_POINTS) return;
+        const slack = params.stabilizer > 0 ? params.stabilizer / (e.activeFrame.camera.k || 1) : 0;
+        const s = rope.advance({ x: canvasX, y: canvasY }, slack, P.MIN_SAMPLE_DISTANCE_PX);
+        if (!s.landed) return;
+        const pressure = samplePressure(pressureOverride ?? e.pointer.pressure, e.pointer.pointerType, false);
+        points.push({ x: s.x, y: s.y, pressure, alpha: params.pressureOpacity ? pressure : 1 });
+      };
+
+      // High-frequency input: a 240Hz+ digitizer batches several historical
+      // events into one pointermove. Feeding them all keeps the rope sampling
+      // at true input rate instead of the batch rate (each sub-event's
+      // pressure is fed through individually).
+      for (const sample of collectPointerSamples(e)) {
+        stepSample(sample.x, sample.y, sample.pressure);
+      }
+      streamPreview(e);
+    },
+
+    onEnd: (e) => {
+      if (!drawing || !params) {
+        clearPreview(e);
+        reset(e);
+        return;
+      }
+      // Snap the end to the rope (stabilizer semantics match the vector flow:
+      // ending at the last painted point avoids a hard straight-line snap).
+      const last = points[points.length - 1];
+      const rp = rope.rope;
+      if (last && Math.hypot(rp.x - last.x, rp.y - last.y) > 0.5) {
+        const pressure = samplePressure(e.pointer.pressure, e.pointer.pointerType, false);
+        points.push({ x: rp.x, y: rp.y, pressure, alpha: params.pressureOpacity ? pressure : 1 });
+      }
+
+      const frame = e.activeFrame;
+      // Confined stroke: clip the bake box to the selection's feather-expanded
+      // outer rect. The trajectory stays INTACT (never trimmed — the same
+      // frozen stream the preview consumed); stamps outside the clipped box
+      // rasterize outside the bake target, exactly where the coverage multiply
+      // would have zeroed them. An empty intersection means the stroke paints
+      // nothing visible — bail before any GPU work.
+      const box = clipBoxToRect(dabBox(), selectionClipRect(confinement));
+      if (!box) {
+        clearPreview(e);
+        reset(e);
+        return;
+      }
+      const strokePoints = points.slice();
+      const p = params;
+      // The bake target is box-local: re-base the frozen snapshot by the same
+      // (x, y) shift the trajectory re-basing below uses, so the coverage
+      // texture samples in the one coordinate frame the bake pass lives in.
+      const bakeConfinement: ConfinementCoverage | undefined = confinement
+        ? rebaseConfinement(confinement, -box.x, -box.y)
+        : undefined;
+      const localTx = tx;
+      const localPreviewLayer = lastPreviewLayer;
+      const localInsertAfter = insertAfterLayerId;
+      // Release gesture state immediately so a quick follow-up stroke does not
+      // collide with this async bake, while keeping VECTOR_TRANSIENT_KEY alive
+      // until the baked bitmap layer lands.
+      reset(e);
+
+      const finalize = async () => {
+        try {
+          // The tip decode kicked off at pointerdown; await it (a no-op when warm).
+          await ensureTipBitmapReady(e.assets);
+          if (!tipBitmapPeek(p.tipAssetId) || strokePoints.length === 0) return;
+          // Re-base the trajectory into the bake box's local space, then sample —
+          // the SAME sampler call the GPU preview consumed, so the bake lands the
+          // identical stamps (translation-covariant: same seed, same stream). The
+          // stamp RASTERIZATION is the GPU offscreen bake (bakeDabToBitmap): the
+          // committed stroke comes out of the same fs_dab pipeline the drag
+          // preview used, so preview and bake cannot drift.
+          const localPoints = strokePoints.map((pt) => ({ ...pt, x: pt.x - box.x, y: pt.y - box.y }));
+          const stamps = sampleDabStamps(localPoints, {
+            spacing: p.spacing,
+            size: p.size,
+            baseAngleDeg: p.angleDeg,
+            followDirection: p.followDirection,
+            seed: p.seed,
+            sizeJitter: p.sizeJitter,
+            angleJitterDeg: p.angleJitterDeg,
+            scatter: p.scatter,
+          });
+          const instances = packDabInstances(stamps, p.size);
+          const strokeBitmap = await bakeDabToBitmap({
+            instances,
+            instanceCount: stamps.length,
+            // The dab pipeline consumes working-gamut LINEAR straight-alpha; the
+            // frozen ColorValue converts exactly like the scene translator does.
+            color: toWorkingLinearRgba(p.color, WORKING_GAMUT) as [number, number, number, number],
+            tipAssetId: p.tipAssetId,
+            tipRoundness: p.roundness,
+            width: Math.max(1, Math.ceil(box.w)),
+            height: Math.max(1, Math.ceil(box.h)),
+            // The frozen selection travels with the bake (rings box-local, same
+            // shift as the instances): the fs_dab multiply clips the committed
+            // bitmap to the selection it was drawn in — and because the clip
+            // happens in the SAME shader the preview used, the bake product
+            // cannot drift from the on-screen preview.
+            confinement: bakeConfinement,
+          });
+
+          const targetLayer = LayerFactory.createLayer('blank', {
+            // Same id the preview layer carried all gesture long (implicit
+            // handover — the RenderController guard watches this id).
+            id: previewLayerId ?? undefined,
+            name: e.layers.factory.getNewLayerNameFor(frame, 'Brush'),
+            cx: 0,
+            cy: 0,
+            bounding: { w: frame.canvas.w, h: frame.canvas.h },
+            visible: true,
+            opacity: p.opacity,
+            metadata: { sourceTool: 'brush' },
+          });
+
+          // Keep the transient slot armed until the paint commit lands so
+          // RenderController drops the preview in the exact same frame the
+          // baked layer enters `frame.layers.byId` (zero blank frame, zero
+          // double-draw). The handover is IMPLICIT: the preview layer carries
+          // its final id from pointerdown (see `newStrokeLayerId`), and the
+          // guard keys off that id's existence — no explicit field needed.
+          //
+          // Craft auto grouping: the dab path commits through the shared
+          // paint-bake facility instead of the craft place command, so the
+          // placement must be resolved HERE from the frame snapshot (before
+          // any addLayer lands) and carried on the bake request — the bake
+          // command applies the container creation / first-member migration /
+          // insertion inside its single undoable step, keeping the "one Undo
+          // removes the stroke and its group" contract identical to the
+          // vector path. The layer is already stamped `sourceTool: 'brush'`.
+          const autoGroupPlacement = resolveAutoGroupPlacement(frame);
+          if (localPreviewLayer && !previewLayerId) {
+            e.actions.fast.setTransient(VECTOR_TRANSIENT_KEY, {
+              frameId: frame.id,
+              layer: localPreviewLayer,
+              insertAfterLayerId: localInsertAfter,
+            });
+          }
+
+          await e.layers.paint.commit(e.activeFrame, {
+            type: 'image',
+            strokeBitmap,
+            strokeOffset: { x: box.x, y: box.y },
+            targetLayer,
+            isNewLayer: true,
+            canvasSize: { w: frame.canvas.w, h: frame.canvas.h },
+            strokeDirtyRect: box,
+            placement: autoGroupPlacement,
+          });
+          // Undo policy lives at the application layer: one checkpoint closes
+          // the whole commit (stroke + its auto group) as a single Edit step.
+          e.actions.history.commitCheckpoint(e.activeFrame.id);
+        } catch (err) {
+          console.warn('[BrushOverlay] Dab stroke bake failed:', err);
+        } finally {
+          // Defer transient cleanup by one rAF so React/store commits the paint bake
+          // to the engine before the ephemeral preview disappears (anti-flash).
+          requestAnimationFrame(() => {
+            if (!previewLayerId) {
+              e.actions.fast.setTransient(VECTOR_TRANSIENT_KEY, null);
+            }
+            localTx?.abort();
+          });
+        }
+      };
+      // Return the async bake to the dispatcher: `useViewportEvents` skips its
+      // `fast.reset()` for promise-returning commits. Without this, pointerup
+      // wipes the ENTIRE volatile — `transient` included — tearing the
+      // ephemeral preview off the canvas while the bake is still in flight
+      // (the reported charcoal "appear → vanish → reappear" flash). The bake's
+      // own rAF cleanup remains the teardown owner (it runs after the paint bake
+      // landed, when the preview is genuinely no longer needed).
+      return finalize();
+    },
+
+    onCancel: (e) => {
+      clearPreview(e);
+      reset(e);
+    },
+  };
+};

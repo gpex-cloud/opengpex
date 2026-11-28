@@ -106,6 +106,16 @@ export interface RetouchStrokeConfig {
    * Clamped so the finest kernel never loses meaning at the working scale.
    */
   sampleScale: number;
+  /**
+   * Texture-stamp brush footprint (Batch 3b): a `side x side` normalized
+   * density map from the ACTIVE brush's registered tip bitmap, sampled at the
+   * kernel patch resolution (2*ceil(radius) cells). When present, blur /
+   * sharpen / clone kernels multiply their radial falloff by it, so the
+   * retouch stroke inherits the brush's texture. Absent (vector brush, or the
+   * tip bitmap still decoding) = the legacy pure radial falloff, bit-identical.
+   * Mosaic stays block-quantized by design and ignores it.
+   */
+  tipFootprint?: { data: Float32Array; side: number };
 }
 
 // ─── RetouchStrokeSession ───────────────────────────────────────────────────────
@@ -505,6 +515,7 @@ export class RetouchStrokeSession implements StrokeSession {
       radius: kernelRadius,
       blurRadius: Math.max(1, (blurRadius ?? 8) * sampleScale),
       strength: strength ?? 0.6,
+      footprint: this.config.tipFootprint,
     });
     if (patch.size <= 0) return;
 
@@ -571,6 +582,7 @@ export class RetouchStrokeSession implements StrokeSession {
       sy: (cloneSource.y + (cy - start.y)) * sampleScale,
       radius: Math.max(1, radius * sampleScale),
       hardness: (hardness ?? 75) / 100,
+      footprint: this.config.tipFootprint,
     });
     if (patch.size <= 0) return;
 

@@ -62,7 +62,7 @@
  */
 
 import type { Scene, LayerNode, BitmapMaskDesc, VectorMaskDesc, VectorParams } from './Scene';
-import { strokeSourceFingerprint } from './translators';
+import { dabSourceFingerprint, strokeSourceFingerprint } from './translators';
 
 export interface CompositeSignatureOptions {
   /**
@@ -137,6 +137,12 @@ function vectorSourceSig(src: VectorParams): string {
       return `vector:face:${src.face.digest}`;
     case 'text':
       return `vector:text:${JSON.stringify(src.text, charXReplacer)}`;
+    case 'dab':
+      // The instance stream is DERIVED (the sampler recomputes it from the
+      // trajectory every frame), so its fingerprint rides the stream's head
+      // and tail plus the identity fields — same O(1) shape as the stroke
+      // fingerprint, defined beside the dab writer contract in the translator.
+      return dabSourceFingerprint(src.dab);
   }
 }
 

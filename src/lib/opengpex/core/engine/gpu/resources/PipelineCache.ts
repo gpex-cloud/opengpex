@@ -42,6 +42,7 @@ import {
   STROKE_VERTEX_STRIDE,
 } from '../shaders/stroke';
 import { TEXT_PAINT_WGSL, TEXT_UNIFORM_BUFFER_SIZE, TEXT_INSTANCE_STRIDE } from '../shaders/text';
+import { DAB_PAINT_WGSL, DAB_UNIFORM_BUFFER_SIZE, DAB_INSTANCE_STRIDE } from '../shaders/dab';
 import { ADJUST_UNIFORM_BUFFER_SIZE } from '../shaders/adjust';
 import { ADJUST_PRE_WGSL, ADJUST_PRE_UNIFORM_BUFFER_SIZE } from '../shaders/adjustPre';
 import {
@@ -125,7 +126,7 @@ const FACE_VERTEX_BUFFERS: GPUVertexBufferLayout[] = [
   },
 ];
 
-/** Vertex layout for compute-extruded stroke ribbons (stride 40). */
+/** Vertex layout for compute-extruded stroke ribbons (stride 48). */
 const STROKE_VERTEX_BUFFERS: GPUVertexBufferLayout[] = [
   {
     arrayStride: STROKE_VERTEX_STRIDE,
@@ -136,6 +137,8 @@ const STROKE_VERTEX_BUFFERS: GPUVertexBufferLayout[] = [
       { format: 'float32x2', offset: 16, shaderLocation: 2 },
       { format: 'float32x2', offset: 24, shaderLocation: 3 },
       { format: 'float32x2', offset: 32, shaderLocation: 4 },
+      // Arc-smoothed segment direction (tangent-follow tips).
+      { format: 'float32x2', offset: 40, shaderLocation: 5 },
     ],
   },
 ];
@@ -158,6 +161,23 @@ const TEXT_VERTEX_BUFFERS: GPUVertexBufferLayout[] = [
       { format: 'float32x2', offset: 8, shaderLocation: 3 },
       { format: 'float32x2', offset: 16, shaderLocation: 4 },
       { format: 'float32x2', offset: 24, shaderLocation: 5 },
+    ],
+  },
+];
+
+/**
+ * Vertex layout for the dab stamp renderer: no per-vertex buffer at all (the
+ * quad corners derive from vertex_index in the shader), one instanced buffer
+ * of [pos vec2, rot vec2, halfSize+alpha vec2] per stamp.
+ */
+const DAB_VERTEX_BUFFERS: GPUVertexBufferLayout[] = [
+  {
+    arrayStride: DAB_INSTANCE_STRIDE,
+    stepMode: 'instance',
+    attributes: [
+      { format: 'float32x2', offset: 0, shaderLocation: 0 },
+      { format: 'float32x2', offset: 8, shaderLocation: 1 },
+      { format: 'float32x2', offset: 16, shaderLocation: 2 },
     ],
   },
 ];
@@ -1472,6 +1492,85 @@ export class PipelineCache {
       targetFormat,
       blend: MAX_BLEND,
       buffers: STROKE_VERTEX_BUFFERS,
+    });
+  }
+
+  getDabPaintShaderModule(): GPUShaderModule {
+    return this.getOrCreateShaderModule('dab-paint', 'Dab Paint WGSL Module', DAB_PAINT_WGSL);
+  }
+
+  getDabRenderBindGroupLayout(): GPUBindGroupLayout {
+    return this.getOrCreateBindGroupLayout('dab-render', 'Dab Render Bind Group Layout', [
+      {
+        binding: 0,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        buffer: {
+          type: 'uniform',
+          hasDynamicOffset: true,
+          minBindingSize: DAB_UNIFORM_BUFFER_SIZE,
+        },
+      },
+    ]);
+  }
+
+  getDabTipBindGroupLayout(): GPUBindGroupLayout {
+    return this.getOrCreateBindGroupLayout('dab-tip', 'Dab Tip Bind Group Layout', [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+    ]);
+  }
+
+  getDabRenderPipelineLayout(): GPUPipelineLayout {
+    return this.getOrCreatePipelineLayout('dab-render', 'Dab Render Pipeline Layout', [
+      this.getDabRenderBindGroupLayout(),
+      this.getDabTipBindGroupLayout(),
+      // Group 2 — frozen selection-confinement coverage, the SAME layout (and
+      // the SAME bind group + all-white dummy fallback) the stroke pipeline
+      // uses. The dab shader's fs_dab multiplies stamp coverage by it.
+      this.getStrokeConfinementBindGroupLayout(),
+    ]);
+  }
+
+  getDabTipBindGroup(tipView: GPUTextureView, sampler: GPUSampler): GPUBindGroup {
+    return this.device.createBindGroup({
+      layout: this.getDabTipBindGroupLayout(),
+      label: 'Dab Tip BindGroup',
+      entries: [
+        { binding: 0, resource: tipView },
+        { binding: 1, resource: sampler },
+      ],
+    });
+  }
+
+  /**
+   * The dab stamp pipeline: straight source-over blend (overlapping grayscale
+   * stamps accumulate ink — see the dab shader header for why this is NOT the
+   * stroke's MAX-union), instanced stamp buffer, no vertex buffer.
+   */
+  getDabPipeline(targetFormat: GPUTextureFormat = 'rgba16float'): GPURenderPipeline {
+    const key = `dab:${targetFormat}`;
+    return this.getOrCreateRenderPipeline({
+      cacheKey: key,
+      label: `Dab Pipeline (${key})`,
+      layout: this.getDabRenderPipelineLayout(),
+      module: this.getDabPaintShaderModule(),
+      vertexEntry: 'vs_dab',
+      fragmentEntry: 'fs_dab',
+      targetFormat,
+      // NOT STRAIGHT_OVER_BLEND: that blend multiplies RGB by src-alpha while
+      // the transient contract stores STRAIGHT alpha (downstream drawLayer
+      // premultiplies), so accumulated stamps would darken as rgb*a^2. All
+      // stamps of one dab stroke share a single colour, so RGB is written
+      // VERBATIM and only alpha accumulates source-over — the stored result
+      // is the correct straight-alpha form and matches the CPU bake exactly.
+      // CONSTRAINT: per-stamp colour variation would break the RGB passthrough
+      // (blend cannot accumulate straight RGB with order) — a multi-colour dab
+      // stroke must switch to a premultiplied accumulator contract first.
+      blend: {
+        color: { operation: 'add', srcFactor: 'one', dstFactor: 'zero' },
+        alpha: { operation: 'add', srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+      },
+      buffers: DAB_VERTEX_BUFFERS,
     });
   }
 

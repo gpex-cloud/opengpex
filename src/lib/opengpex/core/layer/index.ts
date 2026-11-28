@@ -23,6 +23,7 @@ import { LayerFactory } from './factory';
 import { createFragmentOperations } from './services/clipping/strategies';
 import { createResampleOperations } from './services/resizing';
 import { createBakeOperations } from './services/baking';
+import { createPaintOperations } from './services/painting';
 import { createClipRoutingOperations } from './services/clipping/route';
 import { createMergeOperations } from './services/merging';
 
@@ -37,6 +38,13 @@ export function createLayerService(
   const fragmentOps = createFragmentOperations(geometry, pixels, assets);
   const resampleOps = createResampleOperations(geometry, pixels, assets);
   const bakeOps = createBakeOperations(geometry, pixels, assets);
+  // Paint ops need the factory namespace — created after `factory` below,
+  // wired with a late-bound reference like mergeOps.
+  const paintOps: { impl: LayerService['paint']['commit'] } = {
+    impl: (_frame, _request) => {
+      throw new Error('[LayerService] paint.commit is wired after service construction');
+    },
+  };
   const clipRoutingOps = createClipRoutingOperations(geometry, fragmentOps, bakeOps);
 
   // The merge entry consumes the service itself (bakeToAsset, updateLayer,
@@ -395,12 +403,20 @@ export function createLayerService(
     },
   };
 
+  // ── paint namespace ──────────────────────────────────────────────────────
+  // Per-stroke paint incremental-commit pipeline; impl is late-bound below
+  // (needs the assembled factory namespace, same pattern as mergeOps).
+  const paint: LayerService['paint'] = {
+    commit: (frame, request) => paintOps.impl(frame, request),
+  };
+
   // ── Public facade ────────────────────────────────────────────────────────
-  // The service is exactly the four namespaces. Pure record helpers live on
+  // The service is exactly the five namespaces. Pure record helpers live on
   // LayerFactory (this module's export) — call them there, not on the facade.
-  const service: LayerService = { factory, clip, bake, snap };
+  const service: LayerService = { factory, clip, bake, paint, snap };
 
   mergeOps.impl = createMergeOperations(geometry, service, actions).mergeLayers;
+  paintOps.impl = createPaintOperations(pixels, assets, actions, factory).commit;
 
   return service;
 }

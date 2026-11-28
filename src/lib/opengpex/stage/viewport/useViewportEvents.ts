@@ -118,11 +118,12 @@ export function useViewportEvents(
       layers: services.layers,
       pixels: services.pixels,
       assets: services.assets,
+      brushes: services.brushes,
       actions,
       state,
       activeFrame: frame,
     };
-  }, [containerRef, frame, geometry, services.layers, services.pixels, services.assets, actions, state]);
+  }, [containerRef, frame, geometry, services.layers, services.pixels, services.assets, services.brushes, actions, state]);
 
   const lastEventRef = useRef<React.PointerEvent | React.MouseEvent | PointerEvent | MouseEvent | null>(null);
 

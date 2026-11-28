@@ -37,7 +37,12 @@ export const VECTOR_TRANSIENT_KEY = 'vector';
 /** Payload for the ephemeral vector preview transient slot. */
 export interface VectorPreviewPayload {
   readonly frameId: string;
-  /** Temporary layer carrying a per-session unique id to avoid transient collisions. */
+  /**
+   * Ephemeral preview layer. Its id IS the handover guard: gestures that bake
+   * a committed layer on pointer-up pre-allocate the FINAL id here, so once
+   * `frame.layers.byId[layer.id]` exists `RenderController` drops the preview
+   * in the exact same frame the real layer renders (zero blank/double flash).
+   */
   readonly layer: Layer;
   /** Optional z-order anchor: insert right after this layer id (defaults to stack top). */
   readonly insertAfterLayerId?: string;

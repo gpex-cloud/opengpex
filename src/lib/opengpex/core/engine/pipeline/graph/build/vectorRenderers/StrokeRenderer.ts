@@ -118,7 +118,12 @@ function strokeParamSig(p: StrokeParams): string {
   const conf = p.confinement
     ? `${p.confinement.antiAliased ? 1 : 0}:${p.confinement.feather ?? 0}:${p.confinement.rings.length}`
     : 'none';
-  return `${c[0]},${c[1]},${c[2]},${c[3]}|${p.size}|${p.hardness}|${p.antiAliased ? 1 : 0}|${p.width}x${p.height}|${conf}`;
+  // The tip shape MUST be enumerated: two strokes differing only in tip would
+  // otherwise share one live-cache entry and render with the wrong ellipse.
+  const tip = p.tip
+    ? `${p.tip.roundness}:${p.tip.angleDeg}:${p.tip.followDirection ? 1 : 0}`
+    : 'round';
+  return `${c[0]},${c[1]},${c[2]},${c[3]}|${p.size}|${p.hardness}|${p.antiAliased ? 1 : 0}|${p.width}x${p.height}|${conf}|${tip}`;
 }
 
 export class StrokeRenderer implements VectorRenderer {
@@ -485,6 +490,17 @@ export class StrokeRenderer implements VectorRenderer {
     uniformData[6] = p.size;
     uniformData[7] = p.hardness;
     uniformUintView[8] = p.antiAliased ? 0 : 1;
+
+    // Tip shape (offsets 36/40/44/48): roundness, pre-baked sin/cos of the
+    // base tip rotation, and the tangent-follow flag. A round/legacy stroke
+    // packs the identity shape (roundness 1, angle 0, follow off), which the
+    // fragment reduces to the plain radial distance.
+    const roundness = p.tip ? Math.max(p.tip.roundness, 0.05) : 1;
+    const angleRad = ((p.tip ? p.tip.angleDeg : 0) * Math.PI) / 180;
+    uniformData[9] = roundness;
+    uniformData[10] = Math.sin(angleRad);
+    uniformData[11] = Math.cos(angleRad);
+    uniformUintView[12] = p.tip && p.tip.followDirection ? 1 : 0;
 
     const slot = bufferRing.writeSlot(uniformData);
     const bindGroup = device.createBindGroup({

@@ -679,6 +679,76 @@ export interface StrokeData {
    * envelope are frozen for incremental CPU/GPU caching during live previews.
    */
   readonly solidifiedCount?: number;
+  /**
+   * Frozen brush tip SHAPE (calligraphic flat/quill tips), a TIP-LEVEL global
+   * property: constant for the whole stroke, never per-point (the point
+   * stream's packed lanes stay untouched and storage stays compact).
+   * `roundness` is the minor-to-major axis ratio (1 = circle), `angleDeg` the
+   * base tip rotation in degrees, `followDirection` rotates the tip along the
+   * stroke tangent instead of keeping it fixed. `undefined` = a round tip —
+   * legacy strokes carry no field and render identically to before (zero
+   * migration). Written only when the shape differs from a round tip so old
+   * and new payloads stay minimal.
+   */
+  readonly tip?: StrokeTipShape;
+}
+
+/** Tip-level shape attributes shared by `StrokeData.tip` and `StrokeParams.tip`. */
+export interface StrokeTipShape {
+  /** Minor-to-major axis ratio, 0.05..1 (1 = circle). */
+  readonly roundness: number;
+  /** Base tip rotation in degrees (0..180). */
+  readonly angleDeg: number;
+  /** Rotate the tip along the stroke tangent direction instead of staying fixed. */
+  readonly followDirection: boolean;
+}
+
+/**
+ * Texture-stamp (dab) brush stroke payload — EPHEMERAL, preview-only. It rides
+ * the in-flight gesture's transient preview layer; the committed form is a
+ * plain bitmap layer (the pointerup bake rasterizes the stamps through the
+ * same sampler the GPU preview consumes), so this payload NEVER persists.
+ * Everything the deterministic sampler needs travels with the stroke so the
+ * live preview and the bake land the identical stamps.
+ */
+export interface DabStrokeData {
+  /** Trajectory samples (canvas or layer-local px, matching `box`). */
+  readonly points: readonly StrokePoint[];
+  /** The trajectory's own bounding box; `points` are local to its origin. */
+  readonly box: { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+  /** Author-space colour (mapper converts to working-gamut linear). */
+  readonly color: ColorValue;
+  /** Tip diameter at pressure 1, px. */
+  readonly size: number;
+  /** Stamp spacing as a fraction of the tip diameter (0.02..2.0). */
+  readonly spacing: number;
+  /** Registered grayscale tip asset (`brush.tip.<name>`). */
+  readonly tipAssetId: string;
+  /** Tip minor-to-major axis ratio (1 = circle). */
+  readonly roundness: number;
+  /** Fixed base tip rotation in degrees (0..180). */
+  readonly angleDeg: number;
+  /** Rotate each stamp along the smoothed local tangent. */
+  readonly followDirection: boolean;
+  /** Deterministic jitter stream seed (frozen at pointerdown). */
+  readonly seed: number;
+  /** Diameter jitter amplitude 0..1 (absent = off). */
+  readonly sizeJitter?: number;
+  /** Rotation jitter amplitude in degrees (absent = off). */
+  readonly angleJitterDeg?: number;
+  /** Positional scatter as a fraction of the diameter (absent = off). */
+  readonly scatter?: number;
+  /**
+   * Selection-confinement snapshot, FROZEN at gesture start — same contract as
+   * `StrokeData.confinement`: a deep-copied `LocalPolygon` in the coordinate
+   * frame `box` describes (canvas coordinates on the in-drag preview layer,
+   * whose box origin is (0,0)), re-based by the box shift at commit/bake time.
+   * The dab fragment stage multiplies the stamp coverage by this polygon's
+   * rasterized coverage on BOTH the live preview and the offscreen bake, so
+   * the committed bitmap only ever contains paint inside the selection.
+   * `undefined` = unconstrained stroke (no selection existed at start).
+   */
+  readonly confinement?: LocalPolygon;
 }
 
 /**
@@ -790,6 +860,14 @@ export interface Layer {
    * the active layer is not a brush collection.
    */
   strokes?: StrokeData[];
+  /**
+   * Texture-stamp (dab) brush preview payload — EPHEMERAL ONLY: it exists
+   * solely on the in-flight gesture's transient preview layer while a dab
+   * brush stroke is being drawn. The committed form is a plain bitmap layer
+   * (the pointerup bake rasterizes through the same sampler), so this field
+   * never persists and never needs persistence-whitelist registration.
+   */
+  dabData?: DabStrokeData;
   /**
    * Legacy single-stroke payload, superseded by `strokes`. Only ever present
    * on documents saved before the stroke-collection refactor; the hydration

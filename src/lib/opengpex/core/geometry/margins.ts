@@ -24,7 +24,7 @@
  * coverage beyond its analytic geometry, and several unrelated modules
  * quantify that leak into integer pixel pads. Before this module the same
  * "1px AA margin" lived as independent literals (LayerFactory.AA_MARGIN,
- * ClipOverlay's inline `1 + featherPad`, the mosaic bake worker's bare ±1),
+ * ClipOverlay's inline `1 + featherPad`, the paint-bake worker's bare ±1),
  * so any change to an AA strategy would silently desynchronize them. Every
  * pad that exists to contain AA bleed must be derived here.
  *

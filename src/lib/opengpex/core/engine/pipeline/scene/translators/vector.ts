@@ -53,8 +53,9 @@
  * @module core/engine/pipeline/scene/translators/vector
  */
 
-import type { Layer, StrokeData, WorkingColorSpace } from '@opengpex/editor/core/types';
+import type { Layer, StrokeData, WorkingColorSpace, DabStrokeData } from '@opengpex/editor/core/types';
 import { toWorkingLinearRgba } from '@opengpex/editor/core/engine/color';
+import { sampleDabStamps, packDabInstances } from '@opengpex/editor/core/brush/dab-sampler';
 import {
   computeTextLayout,
   type TextMeasureContext,
@@ -229,6 +230,15 @@ export function strokeToVectorSource(
           }
         : undefined,
       solidifiedCount: data.solidifiedCount,
+      // Frozen tip shape (calligraphic flat), tip-level and constant for the
+      // whole stroke. Undefined = round tip (legacy strokes).
+      tip: data.tip
+        ? {
+            roundness: data.tip.roundness,
+            angleDeg: data.tip.angleDeg,
+            followDirection: data.tip.followDirection,
+          }
+        : undefined,
     } satisfies StrokeParams;
   });
 
@@ -368,6 +378,106 @@ export function textToVectorSource(
   };
 }
 
+// ─── dab (texture-stamp brush) → instance stream ────────────────────────────
+
+/**
+ * Map an in-flight dab stroke layer to a `vector` {@link LayerSource}
+ * (`renderer: 'dab'`), or `undefined` for layers without a dab payload.
+ *
+ * The trajectory points are box-local; the instance stream is re-based into
+ * layer-local coordinates by the same box shift the stroke translator uses.
+ * `sampleDabStamps` is deterministic, so the GPU preview and the CPU bitmap
+ * bake (which calls the same function with the same seed) land the identical
+ * stamps — preview/commit parity is a sampler property, not a coordination
+ * effort.
+ */
+export function dabToVectorSource(layer: Layer, workingSpace: WorkingColorSpace): LayerSource | undefined {
+  const data: DabStrokeData | undefined = layer.dabData;
+  if (!data) return undefined;
+
+  const color = toWorkingLinearRgba(data.color, workingSpace);
+  const dx = data.box.x;
+  const dy = data.box.y;
+  const stamps = sampleDabStamps(data.points, {
+    spacing: data.spacing,
+    size: data.size,
+    baseAngleDeg: data.angleDeg,
+    followDirection: data.followDirection,
+    seed: data.seed,
+    sizeJitter: data.sizeJitter,
+    angleJitterDeg: data.angleJitterDeg,
+    scatter: data.scatter,
+  });
+  // Re-base into layer-local px (box origin shift) while packing.
+  const instances = packDabInstances(stamps, data.size);
+  for (let i = 0; i < stamps.length; i++) {
+    instances[i * 6 + 0] += dx;
+    instances[i * 6 + 1] += dy;
+  }
+
+  return {
+    kind: 'vector',
+    renderer: 'dab',
+    dab: {
+      instances,
+      instanceCount: stamps.length,
+      color: [color[0], color[1], color[2], color[3]] as [number, number, number, number],
+      tipAssetId: data.tipAssetId,
+      tipRoundness: data.roundness,
+      width: Math.max(1, layer.bounding?.w ?? 0),
+      height: Math.max(1, layer.bounding?.h ?? 0),
+      // Frozen selection snapshot (box-local, travels with the stroke, re-based
+      // into layer space by the same box shift as the instances). The vector
+      // spine bakes it into a coverage texture and the dab fragment multiplies
+      // by it — the stroke only paints inside its selection. Same re-basing
+      // pattern as the stroke translator's confinement.
+      confinement: data.confinement
+        ? {
+            rings: data.confinement.rings.map((ring) =>
+              ring.map((pt) => [pt.x + dx, pt.y + dy] as [number, number]),
+            ),
+            antiAliased: data.confinement.antiAliased !== false,
+            feather: data.confinement.feather,
+          }
+        : undefined,
+    },
+  };
+}
+
+/**
+ * O(1) change fingerprint for the dab source — the composite-once cache key.
+ * Writers: the live drag APPENDS trajectory samples (the sampler then appends
+ * stamps) and rewrites the last preview sample; the tip identity, roundness,
+ * colour and bounding extent ride along. Same head/tail shortcut shape as the
+ * stroke fingerprint (a mid-stream instance cannot move without its count or
+ * an endpoint moving, because the stream is a pure function of the ordered
+ * trajectory).
+ */
+export function dabSourceFingerprint(dab: {
+  readonly instances: Float32Array;
+  readonly instanceCount: number;
+  readonly color: readonly [number, number, number, number];
+  readonly tipAssetId: string;
+  readonly tipRoundness: number;
+  readonly width: number;
+  readonly height: number;
+}): string {
+  const lanes: string[] = ['vector:dab', String(dab.instanceCount)];
+  if (dab.instanceCount > 0) {
+    const first = dab.instances.subarray(0, 6);
+    const lastBase = (dab.instanceCount - 1) * 6;
+    const last = dab.instances.subarray(lastBase, lastBase + 6);
+    lanes.push(`${Array.from(first).join(',')}`, `${Array.from(last).join(',')}`);
+  }
+  lanes.push(
+    dab.tipAssetId,
+    String(dab.tipRoundness),
+    dab.color.join(','),
+    `${dab.width}x${dab.height}`,
+  );
+  return lanes.join(':');
+}
+
 // ─── contributor registry (the one routing point) ───────────────────────────
 
 /** Per-strategy extras forwarded to translators; each picks what it needs. */
@@ -452,4 +562,8 @@ registerVectorSourceContributor({
 registerVectorSourceContributor({
   toolId: 'text',
   translate: (layer, ctx) => textToVectorSource(layer, ctx.workingSpace, ctx.measureContext),
+});
+registerVectorSourceContributor({
+  toolId: 'dabBrush',
+  translate: (layer, ctx) => dabToVectorSource(layer, ctx.workingSpace),
 });

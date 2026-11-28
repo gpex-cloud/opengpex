@@ -54,6 +54,13 @@ export const FontDriver = localforage.createInstance({
   storeName: 'Fonts_V1'
 });
 
+// Brush library driver (global custom-brush ledger — small JSON, NOT per-document
+// state; owned by core/brush/service.ts, fonts-pattern)
+export const BrushDriver = localforage.createInstance({
+  name: 'OpenGPEXBrushes',
+  storeName: 'Brush_Library_V1'
+});
+
 /**
  * Sharded state driver: Wraps StateDriver, providing pseudo-transactional batch write and delete capabilities
  */

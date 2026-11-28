@@ -19,7 +19,7 @@
 
 import { EditorPlugin } from '@opengpex/editor/core/types';
 import { BrushOverlayMain } from './components';
-import { createBrushStrokeHandler } from './interactions';
+import { createBrushStrokeHandler, createDabStrokeHandler } from './interactions';
 import { BRUSH_OVERLAY_COMMANDS } from './commands';
 import * as P from './protocols';
 
@@ -53,7 +53,8 @@ export const plugin: EditorPlugin = {
   component: BrushOverlayMain,
 
   interactions: [
-    createBrushStrokeHandler(), // Priority 145 — paint a stroke
+    createBrushStrokeHandler(), // Priority 145 — paint a vector stroke
+    createDabStrokeHandler(), // Priority 145 — paint a texture-stamp (dab) stroke; engineMode-gated
   ],
 
   commands: BRUSH_OVERLAY_COMMANDS,

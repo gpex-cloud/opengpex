@@ -23,6 +23,7 @@ import type { WorldPoint, NormalizedState } from '@opengpex/editor/core/types';
 import type { BakeToAssetOptions, BakeToAssetResult, BuildPhysicalPatchOptions } from './services/baking';
 import type { ClipMode, ClipFragmentResult } from './services/clipping/route';
 import type { MergeStrategyOp, MergeOptions } from './services/merging';
+import type { PaintBakeRequest } from './services/painting';
 import type { CompositedImage } from '../engine/types';
 
 /**
@@ -53,6 +54,8 @@ export interface LayerFactoryNamespace {
   getHostLayers: (layers: Layer[]) => Layer[];
   /** Authored-layer creation entry; see the factory implementation for the full completion pipeline. */
   createLayer: (type: Layer['type'] | 'blank', patch?: Partial<Omit<Layer, 'type'>>) => Layer;
+  /** Fresh layer id minted before createLayer runs (pre-allocated gesture preview ids); same discipline as createLayer's inline mint. */
+  newLayerId: () => string;
   getNewFrame: (patch: Partial<Frame>) => Frame;
   getNewLayerName: (layers: Array<{ name: string }>, baseName?: string) => string;
   /** Smart name resolved against ALL layers of the frame (the all-layers boilerplate collapsed); filtered-array callers use getNewLayerName directly. */
@@ -103,7 +106,7 @@ export interface LayerBakeNamespace {
 /**
  * LayerService: Layer domain model service (Domain: Layer).
  *
- * The service is exactly three namespaces (`factory` / `clip` / `bake`, see
+ * The service is exactly five namespaces (`factory` / `clip` / `bake` / `paint` / `snap`, see
  * their interfaces for the grouping rule): factory owns synchronous
  * layer/frame record operations (creation, state changes, reads — all driven
  * through the LayerKind table); clip / bake own the heavy async pixel
@@ -147,6 +150,10 @@ export interface LayerService {
   clip: LayerClipNamespace;
   /** Heavy async bake operations (asset pipeline). */
   bake: LayerBakeNamespace;
+  /** Per-stroke paint incremental-commit pipeline (Worker bake + undoable commit). */
+  paint: {
+    commit: (frame: Frame, request: PaintBakeRequest) => Promise<void>;
+  };
   /** Layer placement alignment on the document pixel lattice (business posture). */
   snap: LayerSnapNamespace;
 }

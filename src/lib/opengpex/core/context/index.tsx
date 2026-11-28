@@ -22,6 +22,7 @@
 /* eslint-disable react-hooks/refs */
 /* eslint-disable react-hooks/immutability */
 
+import { brushService } from '../brush/service';
 import React, {
   createContext,
   useContext,
@@ -137,6 +138,7 @@ export function EditorProvider({ children }: { children: ReactNode }) {
   const clipboard = useMemo(() => createClipboardService(), []);
 
   const fonts = useMemo(() => createFontService(), []);
+  const brushes = brushService;
 
   // 3. Construct split static/dynamic context values
   const stateContextValue = useMemo(
@@ -160,6 +162,7 @@ export function EditorProvider({ children }: { children: ReactNode }) {
       clipboard,
       plugins,
       fonts,
+      brushes,
       volatileRef,
       coreVersion: CORE_VERSION,
     }),
@@ -174,6 +177,7 @@ export function EditorProvider({ children }: { children: ReactNode }) {
       clipboard,
       plugins,
       fonts,
+      brushes,
       volatileRef,
     ],
   );
@@ -263,6 +267,13 @@ export function EditorProvider({ children }: { children: ReactNode }) {
 
       isHydrated.current = true;
 
+      // Brush library hydration: the service owns its OWN IndexedDB store
+      // (global user asset — deliberately NOT pluginConfig, which is
+      // document-level state). Fire-and-forget, fonts-pattern.
+      brushes.hydrate().catch((e) => {
+        console.warn("[EditorProvider] Brush library hydration failed (non-fatal):", e);
+      });
+
       // Font hydration: restore cached fonts from IndexedDB (non-blocking, fire-and-forget)
       fonts.hydrate().catch((e) => {
         console.warn("[EditorProvider] Font hydration failed (non-fatal):", e);
@@ -280,7 +291,7 @@ export function EditorProvider({ children }: { children: ReactNode }) {
       }
     }
     init();
-  }, [dispatch, actions, isHydrated, contextValueRef, storage, fonts]);
+  }, [dispatch, actions, isHydrated, contextValueRef, storage, fonts, brushes]);
 
   // 4.2 Auto-save debouncing (Auto-Save)
   // SAFETY: If restoreTimedOut signal is set, do NOT auto-save the empty state —

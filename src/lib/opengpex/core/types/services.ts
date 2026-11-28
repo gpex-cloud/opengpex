@@ -18,6 +18,8 @@
  */
 
 import type { CompositeRequest, CompositedImage, ResampledImage, SampledPixels, GpuInfo } from '../engine/types';
+import type { PaintBakeJob } from '../engine/protocol/jobs';
+import type { PaintBakeResult } from '../engine/protocol/results';
 import type { LayerHistogramData } from '../engine/color/histograms';
 import type { AssetStoreAuditEntry } from '../storage/asset/AssetService';
 
@@ -450,6 +452,19 @@ export interface PixelService {
      * Skips the blob→decode round-trip that cacheBitmap() performs.
      */
     writeBitmap: (src: string, bitmap: ImageBitmap) => void;
+
+    /**
+     * Composite a paint-stroke increment into a target layer's pixels entirely
+     * in the Worker: existing layer + stroke composite, content-bounds crop,
+     * WebP encode, content hash. Returns a ready-to-register PaintBakeResult.
+     *
+     * Both bitmaps are TRANSFERRED (zero-copy, consumed by the job) — callers
+     * must not reuse them afterwards. This is the per-stroke gesture commit
+     * path (retouch stamps, dab brush, programmatic paint) where main-thread
+     * blocking is unacceptable; it is NOT the merge/rasterize pipeline, which
+     * composites whole layers through the main-thread 16-bit render spine.
+     */
+    paintBake: (job: PaintBakeJob) => Promise<PaintBakeResult>;
   };
 
   render: {

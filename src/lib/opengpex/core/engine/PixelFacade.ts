@@ -48,6 +48,8 @@ import { download } from './utils/pixel-utils';
 import { unpackLayerHistogramBuffer } from '@opengpex/editor/core/engine/color/histograms';
 import type { LayerHistogramData } from '@opengpex/editor/core/engine/color/histograms';
 import type { CompositedImage, SampledPixels } from './types';
+import type { PaintBakeJob } from './protocol/jobs';
+import type { PaintBakeResult } from './protocol/results';
 import type {
   PixelService,
   GeometryService,
@@ -209,6 +211,10 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
       /** Write a pre-decoded ImageBitmap directly into the cache (skip blob→decode). */
       writeBitmap(src: string, bitmap: ImageBitmap): void {
         imageBitmapCache.set(src, bitmap);
+      },
+      /** Composite a paint-stroke increment into a layer in the Worker (per-stroke commit path). */
+      async paintBake(job: PaintBakeJob): Promise<PaintBakeResult> {
+        return imageDispatcher.paintBake(job);
       },
     },
 

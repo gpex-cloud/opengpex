@@ -38,12 +38,3 @@ export const SIGNAL_IS_STROKING = SIGNAL_DRAWING_MOSAIC;
 /** Cross-plugin signal storage key: whether drawing is in progress */
 export const MOSAIC_OVERLAY_SIGNAL_IS_STROKING = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${SIGNAL_IS_STROKING}`;
 
-// ─── Command IDs ───────────────────────────────────────────────────────────────
-
-/** Bake mosaic stroke to target layer (generate independent undo history record) */
-export const CMD_BAKE = 'cmd.bake';
-
-// ─── Internal UID Constants (used by plugin internal interactions) ─────────────
-
-/** Internal command UID: Bake stroke */
-export const _CMD_BAKE_UID = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_BAKE}`;

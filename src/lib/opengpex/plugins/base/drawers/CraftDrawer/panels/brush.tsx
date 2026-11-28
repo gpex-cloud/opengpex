@@ -24,6 +24,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import ColorSwatchRow from "@opengpex/editor/widgets/ColorSwatchRow";
 import Switch from "@opengpex/editor/widgets/Switch";
 import { useBrushPanel } from "../hooks";
+import { BrushPicker } from "../components/BrushPicker";
 // ─── Logarithmic Slider Helpers ────────────────────────────────────────────────
 
 /**
@@ -60,19 +61,27 @@ export const BrushPanel = React.memo(function BrushPanel() {
     eraserAntiAliased, brushAntiAliased, updateBrushParam, updateBrushColor,
     updateEraserAntiAliased, updateBrushAntiAliased,
     brushStabilizer, brushPressureOpacity, brushTaperStart, brushTaperEnd,
-    brushVelocity, brushPresets,
-    updateBrushFlag, saveBrushPreset, applyBrushPreset, deleteBrushPreset,
+    brushVelocity, activeCraft,
+    brushTipRoundness, brushTipAngleDeg, brushTipFollow,
+    activeBrushIsBitmapTip,
+    updateBrushFlag,
   } = useBrushPanel();
 
-  // Inline preset naming state: replaces the blocking native window.prompt,
-  // which is focus-hostile and can be suppressed entirely inside embedded or
-  // sandboxed environments. When non-null the value is the draft name; the
-  // input row mounts in place of the Save button and commits on Enter or blur.
-  const [presetNaming, setPresetNaming] = React.useState<string | null>(null);
-  const commitPresetName = () => {
-    if (presetNaming && presetNaming.trim()) saveBrushPreset(presetNaming.trim());
-    setPresetNaming(null);
-  };
+  // A bitmap (texture-stamp) tip carries its own registered grain — the
+  // geometric shape sliders have no vector surface to distort, so they grey
+  // out IN PLACE (stable layout, same policy as the roundness collapse).
+  // Spacing/jitter live on the brush definition, not on sliders.
+  // Tangent-follow is the one inverted capability: it belongs ONLY to texture
+  // stamps (discrete stamps turn cleanly), while vector flat tips are pinned
+  // to the fixed-angle calligraphy semantics (the extruded outline gears at
+  // sharp turns) — so the Follow switch stays interactive exactly when the
+  // active tip is a bitmap, and greys out for analytic tips. The eraser's
+  // stamp path never consumes the angle policy at all, so the eraser posture
+  // hides the row entirely instead of showing a dead control.
+  const tipShapeDisabled = activeBrushIsBitmapTip;
+  const followEnabled = activeBrushIsBitmapTip && !isEraser;
+  const tipGroupTone = tipShapeDisabled || brushTipRoundness >= 100 ? ' opacity-40' : '';
+  const followRowTone = followEnabled ? '' : ' opacity-40';
 
   // Collapse states for the two pro-oriented groups — pure view state
   // (session-scoped, no persistence): every group starts expanded so nothing
@@ -105,6 +114,11 @@ export const BrushPanel = React.memo(function BrushPanel() {
 
   return (
     <div className="flex flex-col gap-2">
+      {/* Shared brush library card — the single entry to the brush library
+          (pick / search / custom management). Both brush and eraser postures
+          consume it with independent per-tool memory. */}
+      <BrushPicker activeCraft={activeCraft} />
+
       {/* Group 1 · Basic — always visible, no collapse (brush & eraser) */}
       <div className="flex flex-col gap-2 p-1">
         {/* Color — mini swatch (marker-panel style): swatch + hex, full picker on demand */}
@@ -228,7 +242,79 @@ export const BrushPanel = React.memo(function BrushPanel() {
 
       </div>
 
-      {/* Group 2 · Stroke & Taper (brush only, collapsible) — the calligraphic
+      {/* Group 2 · Tip Shape — the dialed tip geometry (roundness %, fixed
+          angle, tangent-follow). Both postures share the sliders; at 100%
+          roundness the angle control is greyed IN PLACE (stable layout, and
+          the capability stays discoverable). Follow is the texture-stamp-only
+          capability: interactive for bitmap tips, greyed for analytic ones. */}
+      <div className="mx-1 border-t border-[var(--border-subtle)] dark:border-white/10" />
+      <div className="flex flex-col gap-2 p-1">
+        <div className="flex items-center justify-between px-1">
+          <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight">
+            Tip Shape
+          </span>
+        </div>
+        <div className="flex items-center gap-2 px-1">
+          <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight w-16 shrink-0">
+            Roundness
+          </span>
+          <input
+            type="range"
+            min="5"
+            max="100"
+            step="1"
+            value={brushTipRoundness}
+            onChange={(e) => updateBrushParam('brushTipRoundness', Number(e.target.value))}
+            onMouseUp={(e) => e.currentTarget.blur()}
+            onTouchEnd={(e) => e.currentTarget.blur()}
+            disabled={tipShapeDisabled}
+            className="flex-1 h-1.5 bg-[var(--bg-stage)] rounded-full appearance-none disabled:cursor-not-allowed cursor-ew-resize hover:bg-[var(--border-subtle)] transition-all border-t border-[var(--border-subtle)] border-b border-[var(--border-subtle)]"
+          />
+          <div className="w-12 justify-end text-right text-indigo-600 dark:text-indigo-400 font-black text-[10px] tabular-nums shrink-0">
+            {brushTipRoundness}%
+          </div>
+        </div>
+        <div className={`flex items-center gap-2 px-1${tipGroupTone}`}>
+          <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight w-16 shrink-0">
+            Angle
+          </span>
+          <input
+            type="range"
+            min="0"
+            max="180"
+            step="1"
+            disabled={tipShapeDisabled || brushTipRoundness >= 100}
+            value={brushTipAngleDeg}
+            onChange={(e) => updateBrushParam('brushTipAngleDeg', Number(e.target.value))}
+            onMouseUp={(e) => e.currentTarget.blur()}
+            onTouchEnd={(e) => e.currentTarget.blur()}
+            className="flex-1 h-1.5 bg-[var(--bg-stage)] rounded-full appearance-none disabled:cursor-not-allowed cursor-ew-resize hover:bg-[var(--border-subtle)] transition-all border-t border-[var(--border-subtle)] border-b border-[var(--border-subtle)]"
+          />
+          <div className="w-12 justify-end text-right text-indigo-600 dark:text-indigo-400 font-black text-[10px] tabular-nums shrink-0">
+            {brushTipAngleDeg}°
+          </div>
+        </div>
+        {isEraser ? null : (
+          <div className={`flex items-center justify-between px-1${followRowTone}`}>
+            <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight w-16">
+              Follow
+            </span>
+            <Switch
+              checked={brushTipFollow}
+              disabled={!followEnabled}
+              onChange={(v: boolean) => updateBrushFlag('brushTipFollow', v)}
+              activeColor="bg-indigo-500"
+            />
+          </div>
+        )}
+        {tipShapeDisabled && (
+          <div className="px-1 text-[8px] font-bold text-[var(--text-muted)] uppercase tracking-tight opacity-70">
+            Texture tip — shape fixed by brush
+          </div>
+        )}
+      </div>
+
+      {/* Group 3 · Stroke & Taper (brush only, collapsible) — the calligraphic
           gesture controls: rope-model smoothing + per-end taper. The link
           toggle mirrors a taper slider edit onto the other end; unlink for
           asymmetric tips (sharp exit / round entry). */}
@@ -323,7 +409,7 @@ export const BrushPanel = React.memo(function BrushPanel() {
             </div>
           )}
 
-          {/* Group 3 · Dynamics (brush only, collapsible) — input-dynamics
+          {/* Group 4 · Dynamics (brush only, collapsible) — input-dynamics
               toggles: pressure → opacity, velocity → width. */}
           <div className="mx-1 border-t border-[var(--border-subtle)] dark:border-white/10" />
           <button
@@ -367,61 +453,6 @@ export const BrushPanel = React.memo(function BrushPanel() {
               </div>
             </div>
           )}
-        </>
-      )}
-
-      {/* Group 4 · Presets (brush only) — kept in place; restructuring moves
-          to P2 (preset system overhaul) */}
-      {!isEraser && (
-        <>
-          <div className="mx-1 border-t border-[var(--border-subtle)] dark:border-white/10" />
-          <div className="flex flex-col gap-1.5 p-1">
-            <div className="flex items-center justify-between px-1">
-              <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight">
-                Presets
-              </span>
-            {presetNaming === null ? (
-              <button
-                onClick={() => setPresetNaming(`Preset ${brushPresets.length + 1}`)}
-                className="text-[9px] font-black uppercase tracking-tight text-indigo-600 dark:text-indigo-400 outline-none"
-              >
-                Save
-              </button>
-            ) : (
-              <div className="flex items-center gap-1">
-                <input
-                  autoFocus
-                  value={presetNaming}
-                  onChange={(e) => setPresetNaming(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') commitPresetName();
-                    if (e.key === 'Escape') setPresetNaming(null);
-                  }}
-                  onBlur={commitPresetName}
-                  placeholder="Preset name"
-                  className="w-24 h-5 px-1.5 text-[10px] font-bold bg-[var(--bg-stage)] border border-[var(--border-subtle)] rounded outline-none focus:border-indigo-500/50 text-[var(--text-primary)]"
-                />
-              </div>
-            )}
-          </div>
-          {brushPresets.map((p) => (
-            <div key={p.id} className="flex items-center gap-1 px-1">
-              <button
-                onClick={() => applyBrushPreset(p.id)}
-                className="flex-1 text-left text-[10px] font-bold text-[var(--text-primary)] truncate px-2 py-1 rounded bg-[var(--bg-stage)] hover:bg-[var(--border-subtle)] transition-colors outline-none"
-              >
-                {p.name}
-              </button>
-              <button
-                onClick={() => deleteBrushPreset(p.id)}
-                className="text-[10px] font-black text-[var(--text-muted)] hover:text-red-500 px-1 outline-none"
-                aria-label={`Delete preset ${p.name}`}
-              >
-                ×
-              </button>
-            </div>
-          ))}
-          </div>
         </>
       )}
 

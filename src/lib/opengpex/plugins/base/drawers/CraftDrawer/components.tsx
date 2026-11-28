@@ -48,6 +48,9 @@ import { MarkerPanel } from "./panels/marker";
 import { PenPanel } from "./panels/pen";
 import { useCraftDrawer, useCraftTrigger, useCraftButtonGroup } from "./hooks";
 import { CraftDrawerIcon } from "./icon";
+import SplitButton from "@opengpex/editor/widgets/SplitButton";
+import { RotateCcw as ResetIcon } from "lucide-react";
+import { useBrush } from "./hooks/panels/brush";
 import type { CraftType } from "./protocols";
 import { usePluginConfig } from "@opengpex/editor/core/context";
 import { normalizeMosaicMode } from "@opengpex/editor/plugins/base/overlays/RetouchOverlay/stroke/types";
@@ -278,6 +281,15 @@ export const CraftDrawerComponent = React.memo(function CraftDrawerComponent() {
     actions.setStateSignal(SettingsPanelAPI.signals.open, true);
   }, [actions]);
 
+  // Reset lives in the header SplitButton's menu (AdjustmentDrawer/Effects
+  // precedent) and only means something for the brush family posture — the
+  // picker card's brush is per-posture, so the reset targets THAT posture's
+  // active brush (clears its tuned entry and backfills factory defaults).
+  const craftForReset = activeCraft ?? inferredCraft;
+  const isBrushFamily =
+    craftForReset === 'brush' || craftForReset === 'eraser' || craftForReset === 'restore';
+  const brushLibrary = useBrush(craftForReset);
+
   // Effective panel owner: an explicitly active tool wins; with no tool
   // active, the selected layer's LayerKind `ui` inference fills in (null on
   // both → placeholder). eraser/restore share the brush panel — encoded as
@@ -315,13 +327,23 @@ export const CraftDrawerComponent = React.memo(function CraftDrawerComponent() {
         actions={
           <>
             <CraftPanelButtonGroup />
-            <button
+            <SplitButton
+              icon={<Settings size={12} />}
+              tooltipPosition="left"
+              tooltip="Font Settings"
               onClick={handleOpenSettings}
-              className="p-1 rounded cursor-pointer hover:bg-white/5 text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors"
-              title="Font Settings"
-            >
-              <Settings size={12} />
-            </button>
+              // The reset menu item only exists for the brush family posture;
+              // for other panels the chevron is inert (settings is primary-only).
+              secondaryDisabled={!isBrushFamily}
+              dropdownOptions={
+                isBrushFamily
+                  ? [{ label: 'Reset to defaults', value: 'reset-brush', icon: <ResetIcon size={10} /> }]
+                  : []
+              }
+              onDropdownSelect={(value) => {
+                if (value === 'reset-brush') brushLibrary.resetActive();
+              }}
+            />
           </>
         }
         actionsClassName="gap-1.5"

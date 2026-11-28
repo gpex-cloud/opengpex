@@ -71,3 +71,22 @@ export interface PixelResultData {
    */
   colorIdentity?: ColorIdentity;
 }
+
+// ─── PaintBakeResult ───
+
+/**
+ * Product of a PAINT_BAKE job: the cropped composite as a ready-to-register
+ * storage blob, the same pixels as a transferable bitmap (main thread warms
+ * the bitmap cache with it, skipping a blob decode), the crop origin in
+ * canvas space, and the content hash computed from the FINAL blob.
+ * The bitmap is TRANSFERRED back (zero-copy, consumed by the receiver).
+ */
+export interface PaintBakeResult {
+  blob: Blob;
+  bitmap: ImageBitmap;
+  cropX: number;
+  cropY: number;
+  cropW: number;
+  cropH: number;
+  hash: string;
+}

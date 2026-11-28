@@ -47,6 +47,7 @@ import type { BuildContext } from './types';
 import { vectorTransientSize } from '../support/vectorTransient';
 import { VmaskCache, vmaskBakeTransform } from './prepareVmaskSources';
 import type { VectorSubMask } from '../../scene/Scene';
+import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 
 /**
  * SHARED cache for FROZEN-SELECTION coverage — the frozen selection snapshots
@@ -141,6 +142,72 @@ export function prepareFrozenSelectionBake(
  */
 export function sweepFrozenSelectionNamespace(seen: Set<string>, prefix: string): void {
   confinementCache.sweep(seen, prefix);
+}
+
+/**
+ * Private cache for OFF-FRAME frozen-selection bakes — currently the dab offscreen
+ * bake's confinement coverage (`offscreenDabBake`). Deliberately NOT the shared
+ * `confinementCache`: the shared cache's entries are swept by the render frame
+ * that created them, and a bake's texture is consumed by a private command
+ * encoder after the sweep could already have destroyed it. Isolating the two
+ * lifecycles keeps the frame cache's sweep contract intact.
+ */
+const frozenConfBakeCache = new VmaskCache();
+const FROZEN_CONF_BAKE_PREFIX = 'frozen-conf:';
+let frozenConfBakeSeq = 0;
+
+/**
+ * Bake one off-frame FROZEN-SELECTION coverage texture and return its texture.
+ * Same fill compute and same coverage semantics as
+ * {@link prepareConfinementCoverage}, but driven through a private cache with
+ * a monotonic key (the caller destroys/sweeps the entry after consuming the
+ * texture — see {@link sweepFrozenConfinementCache}) and an exact
+ * `width × height` bake with pxScale 1 / origin (0,0): the consumer's target
+ * is exactly this size and samples the bake 1:1 via normalized uv.
+ *
+ * The `device`/`pipelineCache` pair comes from the caller because an off-frame
+ * bake has no composite context (it runs outside any composite, on its own
+ * encoder) — `VmaskCache.prepare` takes the narrow `VmaskFillDeps` these two
+ * fields make up, so no BuildContext fabrication is involved.
+ *
+ * @param rings       EVEN-ODD rings in the consumer's box-local px.
+ * @param antiAliased the snapshot's own edge flag.
+ * @param featherPx   feather radius frozen with the snapshot (0 = hard).
+ * @param width       bake width in texels (== the consumer's logical extent).
+ * @param height      bake height in texels.
+ */
+export function bakeFrozenConfinementCoverage(
+  encoder: GPUCommandEncoder,
+  device: GPUDevice,
+  pipelineCache: PipelineCache,
+  rings: readonly (readonly (readonly [number, number])[])[],
+  antiAliased: boolean,
+  featherPx: number,
+  width: number,
+  height: number,
+): GPUTexture {
+  const maskW = Math.max(1, width);
+  const maskH = Math.max(1, height);
+  const key = `${FROZEN_CONF_BAKE_PREFIX}${++frozenConfBakeSeq}`;
+  const subMasks: VectorSubMask[] = [
+    { rings, featherPx, inverted: false, antiAliased, distBiasPx: 0 },
+  ];
+  // Exact-size bake: pxScale 1, origin (0,0) — the consumer's target is exactly
+  // this size and samples 1:1 via normalized uv.
+  const t = vmaskBakeTransform(undefined, maskW, maskH, maskW, maskH);
+  frozenConfBakeCache.setPxScale(t.pxScaleX, t.pxScaleY);
+  frozenConfBakeCache.setOrigin(t.originX, t.originY);
+  return frozenConfBakeCache.prepare(encoder, { device, pipelineCache }, key, subMasks, maskW, maskH).texture;
+}
+
+/**
+ * Destroy every frozen-bake cache entry. The caller invokes this AFTER the bake's
+ * GPU work has been submitted AND read back — destroying a texture whose
+ * commands are still pending would invalidate them. Sweeping everything is
+ * safe: entries are single-use (monotonic keys), never reused.
+ */
+export function sweepFrozenConfinementCache(): void {
+  frozenConfBakeCache.sweep(new Set<string>());
 }
 
 /**

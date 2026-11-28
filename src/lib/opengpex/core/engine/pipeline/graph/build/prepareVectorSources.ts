@@ -69,6 +69,7 @@ import { hasEffectiveFilters } from '../composite/FilterPass';
 import type { VectorRenderContext } from './vectorRenderers/VectorRenderer';
 import { resolveVectorRenderer } from './vectorRenderers';
 import { strokeRenderer } from './vectorRenderers/StrokeRenderer';
+import { dabBrushRenderer } from './vectorRenderers/dabRenderers/DabBrushRenderer';
 import { vectorTransientSize } from '../support/vectorTransient';
 import { runFilterChain } from './runFilterChain';
 import {
@@ -241,6 +242,21 @@ export function prepareVectorSources(
           layer.width ?? 1, layer.height ?? 1, scale,
         ).createView();
       });
+    } else if (source.renderer === 'dab' && source.dab.confinement) {
+      // The dab engine carries ONE snapshot per stroke payload (vs. the stroke
+      // collection's per-stroke array) — same bake, same cache, a single entry
+      // at stroke index 0. The ephemeral preview layer id is unique per gesture
+      // and rides the token, so undo/redo replay can never alias a stale bake.
+      const conf = source.dab.confinement;
+      const token = `${confinementContentToken(conf.rings)}:f${conf.feather ?? 0}`;
+      const key = `${CONFINEMENT_SOURCE_STROKE}${layer.id}:0:${token}`;
+      seenConfinementKeys.add(key);
+      confinementCoverages = [
+        prepareConfinementCoverage(
+          encoder, ctx, key, conf.rings, conf.antiAliased, conf.feather ?? 0,
+          layer.width ?? 1, layer.height ?? 1, scale,
+        ).createView(),
+      ];
     }
 
     const prepopulated =
@@ -324,5 +340,6 @@ export function prepareVectorSources(
   sweepFrozenSelectionNamespace(seenConfinementKeys, 'stroke:');
   if (!ctx.exportViewport) {
     strokeRenderer.sweepLiveCache();
+    dabBrushRenderer.sweepLiveCache();
   }
 }

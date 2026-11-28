@@ -21,7 +21,7 @@ import { shapeToPathData } from '@opengpex/editor/core/geometry/operators/shape'
 import { computeFragmentCenter, getOrientationMatrix } from '@opengpex/editor/core/geometry/operators/transform';
 import { layerHitLocal } from '@opengpex/editor/core/geometry/operators/space';
 import { hitVoidOfLayerAtPoint } from '@opengpex/editor/core/engine/utils/sample-utils';
-import { assertPayload, getLayerKind, TRANSPARENT_PIXEL } from './kinds';
+import { assertPayload, getLayerKind, newLayerRecordId, TRANSPARENT_PIXEL } from './kinds';
 import { LAYER_ROLE_CONFIGS, HOST_LAYER_ORDER } from '@opengpex/editor/core/helpers/config';
 import {
   Layer, Frame, VectorMask, BitmapMask, LayerRole,
@@ -149,6 +149,17 @@ export const LayerFactory = {
       type: kind.type,
     };
     return completed as Layer;
+  },
+
+  /**
+   * Fresh layer id for callers that must allocate the id BEFORE createLayer
+   * runs (e.g. an ephemeral gesture preview layer that pre-allocates its final
+   * committed id). Delegates to the canonical record mint in `kinds.ts` — the
+   * same `l-` shape createLayer's normalize fallback stamps, so a
+   * factory-pre-allocated id is indistinguishable from a factory-minted one.
+   */
+  newLayerId(): string {
+    return newLayerRecordId();
   },
 
   /**

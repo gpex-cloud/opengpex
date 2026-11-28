@@ -2,6 +2,14 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.2.3
+
+- Brush: the brush and eraser panels now share a global brush library — factory brushes (hard round, soft airbrush, ink taper, calligraphy flat, pixel pencil, charcoal pencil) plus your own saved ones follow you across documents, each tool remembers its last pick, and every brush remembers how you dialed it, with reset, update and save-as-new on the picker.
+- Brush: the Charcoal pencil is now a true texture brush — it paints with real charcoal grain; texture strokes respect the active selection and fold into the Drawing Group like other marks, and the eraser works the same way when a texture brush is picked for it.
+- Brush: brush thumbnails show the real stroke character, and old saved presets move into the library automatically.
+- Brush: the tip Follow toggle now applies to texture brushes only — flat vector tips keep a fixed calligraphy angle while you turn, and long texture strokes preview faster.
+- Workspace: the text panel's font dropdown no longer gets cut off by short panels, and the drawing panel's settings button gains a "reset to defaults" action for the current brush.
+
 ## 2.2.2
 
 - Layers: consecutive brush strokes, text boxes, markers and pen shapes now fold into one collapsed "Drawing Group" — a long drawing session takes a single panel row. Expand it to edit any mark on its own; one Undo removes the newest mark together with the group it created.

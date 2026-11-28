@@ -178,6 +178,19 @@ export interface LayerKind {
 /** A rect with zero extent (the blank template's visibleShape seed). */
 const isZeroRect = (r: { w: number; h: number }): boolean => r.w === 0 && r.h === 0;
 
+/**
+ * The canonical layer-record id mint: `l-<base36 ts>-<rand>`. Single source
+ * for BOTH the normalize fallback (createLayer without a caller-supplied id)
+ * and `LayerFactory.newLayerId` (callers that must allocate the id BEFORE
+ * createLayer runs — e.g. an ephemeral gesture preview layer that
+ * pre-allocates its final committed id). Random suffix mandatory: batched
+ * creations land in one millisecond, and duplicate ids corrupt id-keyed
+ * state.
+ */
+export function newLayerRecordId(): string {
+  return `l-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
 function normalizePatch(patch: Partial<Omit<Layer, 'type'>>): Partial<Layer> {
   // The generic layer names and ids itself, and reconciles its content
   // frame: a caller who passed no real visibleShape gets one matching the
@@ -191,7 +204,7 @@ function normalizePatch(patch: Partial<Omit<Layer, 'type'>>): Partial<Layer> {
   return {
     ...patch,
     name: patch.name ?? 'New Layer',
-    id: patch.id ?? `l-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+    id: patch.id ?? newLayerRecordId(),
     visibleShape,
   };
 }
@@ -272,8 +285,11 @@ export const LAYER_KINDS: Readonly<Record<Layer['type'], LayerKind>> = {
   vector: {
     type: 'vector',
     // Brush collection OR pen shape OR marker — the anyOf gate passes when
-    // any one carries content.
-    payload: { anyOf: ['strokes', 'strokeData', 'penData', 'markerData'] },
+    // any one carries content. `dabData` covers the EPHEMERAL dab preview
+    // layer (texture-stamp brush gesture): it rides the vector pipeline (the
+    // dab contributor is registered in the vector translators) but is never
+    // persisted — the committed stroke is a baked bitmap layer.
+    payload: { anyOf: ['strokes', 'strokeData', 'penData', 'markerData', 'dabData'] },
     pipeline: 'vector',
     clippable: 'bake',
     // The panel follows which payload variant the layer carries.

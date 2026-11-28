@@ -113,6 +113,40 @@ export interface CachePerfSnapshotJob {
   type: 'CACHE_PERF_SNAPSHOT';
 }
 
+// ─── PaintBakeJob ───
+
+/**
+ * Composite a freshly painted stroke increment into a target layer's pixels,
+ * entirely in the Worker: draw existing layer + stroke onto a full-canvas
+ * OffscreenCanvas, detect the content bounds around the stroke's dirty rect,
+ * crop, and encode the product to its storage blob — all off the main thread
+ * (the composite + WebP encode measured 80-220ms on the main thread, which is
+ * per-stroke latency on the gesture hot path).
+ *
+ * Consumers: every retouch-family stroke (heal/mosaic/clone/blur/sharpen),
+ * the dab brush stroke, and programmatic paint commits (Remove Dust). The
+ * stroke/existing bitmaps are TRANSFERRED (zero-copy, consumed by the job).
+ */
+export interface PaintBakeJob {
+  type: 'PAINT_BAKE';
+  /** Existing target layer bitmap (null for a brand-new layer). Transferred. */
+  existingBitmap: ImageBitmap | null;
+  /** Canvas-space origin where `existingBitmap` draws (null with it). */
+  existingLayerRect: { x: number; y: number; w: number; h: number } | null;
+  /** The stroke's own pixels. Transferred. */
+  strokeBitmap: ImageBitmap;
+  /** Canvas-space origin where `strokeBitmap` draws. */
+  strokeOffset: { x: number; y: number };
+  /** Document canvas dimensions (composite workspace). */
+  canvasSize: { w: number; h: number };
+  /** New layer → the crop window is the padded stroke dirty rect (fast path). */
+  isNewLayer: boolean;
+  /** Tight bounding box of all processed stroke blocks (null = full scan). */
+  strokeDirtyRect: { x: number; y: number; w: number; h: number } | null;
+  /** Existing layer's pose box, used to bound the union scan region. */
+  existingLayerBounding: { w: number; h: number; cx: number; cy: number } | null;
+}
+
 // ─── Job union ───
 
 export type Job =
@@ -122,4 +156,5 @@ export type Job =
   | ForgetJob
   | ExtractPixelsJob
   | HistogramJob
-  | CachePerfSnapshotJob;
+  | CachePerfSnapshotJob
+  | PaintBakeJob;

@@ -54,8 +54,10 @@
  */
 
 import type { CompiledScene } from '../SceneCompiler';
+import type { GpuTimer } from '@opengpex/editor/core/engine/gpu/resources/GpuTimer';
 import { GPUBufferUsage, GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
+import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 import { engineContentCache } from '@opengpex/editor/core/engine/gpu/resources/EngineContentCache';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import {
@@ -108,6 +110,19 @@ interface VmaskCacheEntry {
  * per layer id, holding the last baked coverage texture. Single-threaded synchronous
  * render path, so no locking is needed.
  */
+/**
+ * Narrow dependency set the vmask fill actually consumes — deliberately NOT
+ * the whole `BuildContext`: off-frame callers (the dab frozen-selection bake
+ * in prepareConfinedSources.ts) have no composite context and supply these
+ * directly. A full `BuildContext` structurally satisfies this, so frame
+ * callers pass it unchanged.
+ */
+export interface VmaskFillDeps {
+  readonly device: GPUDevice;
+  readonly pipelineCache: PipelineCache;
+  readonly gpuTimer?: GpuTimer;
+}
+
 export class VmaskCache {
   private device: GPUDevice | null = null;
   private readonly entries = new Map<string, VmaskCacheEntry>();
@@ -163,13 +178,13 @@ export class VmaskCache {
    */
   prepare(
     encoder: GPUCommandEncoder,
-    ctx: BuildContext,
+    deps: VmaskFillDeps,
     layerId: string,
     subMasks: readonly VectorSubMask[],
     maskW: number,
     maskH: number,
   ): LayerTexture {
-    const { device } = ctx;
+    const { device } = deps;
     this.ensureRings(device);
 
     const key = getVmaskKey(subMasks, maskW, maskH);
@@ -193,21 +208,21 @@ export class VmaskCache {
     const entry: VmaskCacheEntry = { key, texture, width: maskW, height: maskH };
     this.entries.set(layerId, entry);
 
-    this.encodeFill(encoder, ctx, layerId, subMasks, maskW, maskH, texture);
+    this.encodeFill(encoder, deps, layerId, subMasks, maskW, maskH, texture);
     return this.wrap(entry);
   }
 
   /** Encode the compute fill-pass for a fresh texture. */
   private encodeFill(
     encoder: GPUCommandEncoder,
-    ctx: BuildContext,
+    deps: VmaskFillDeps,
     layerId: string,
     subMasks: readonly VectorSubMask[],
     maskW: number,
     maskH: number,
     texture: GPUTexture,
   ): void {
-    const { device, pipelineCache } = ctx;
+    const { device, pipelineCache } = deps;
     const edgesRing = this.edgesRing!;
     const tableRing = this.tableRing!;
     const uniformRing = this.uniformRing!;
@@ -281,7 +296,7 @@ export class VmaskCache {
 
     const pass = encoder.beginComputePass({
       label: `Vmask Pass (${layerId})`,
-      timestampWrites: ctx.gpuTimer?.pass('vmask'),
+      timestampWrites: deps.gpuTimer?.pass('vmask'),
     });
     pass.setPipeline(pipelineCache.getVmaskPipeline());
     // Static uniform binding (offset baked into the bind group's resource.offset above),

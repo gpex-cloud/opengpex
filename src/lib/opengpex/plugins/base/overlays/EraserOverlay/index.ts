@@ -32,7 +32,7 @@ import * as P from './protocols';
  *
  * Activated when activeCraft is 'eraser' or 'restore'. Edits go to layer
  * bitmap masks through the core `adv.layer.bitmapMask` actions, so this plugin
- * registers NO custom command (unlike the raster brush's CMD_BAKE).
+ * registers NO custom command (the raster brush's bake commit is core-owned now).
  *
  * Interaction priority:
  * - eraser-stroke (150): mask stroke interaction

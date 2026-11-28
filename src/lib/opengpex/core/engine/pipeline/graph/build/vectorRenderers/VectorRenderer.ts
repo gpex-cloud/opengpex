@@ -82,8 +82,9 @@ export interface VectorRenderArgs {
    */
   readonly frameToken?: object;
   /**
-   * Frozen selection-confinement coverage per stroke (stroke layers only): one
-   * rgba8unorm texture per stroke in the collection, covering the transient's
+   * Frozen selection-confinement coverage per stroke: one rgba8unorm texture
+   * per stroke in a stroke-layer collection (the dab engine carries a single
+   * snapshot, so its array holds exactly one entry), covering the transient's
    * full logical extent, sampled 1:1 via normalized uv. An entry is undefined
    * for an unconstrained stroke (the renderer binds a 1×1 alpha=1 dummy there).
    */

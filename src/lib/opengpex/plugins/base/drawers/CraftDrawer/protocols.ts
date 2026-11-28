@@ -98,6 +98,8 @@ export const CraftDrawerAPI = {
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
 import type { MarkerDataBase, MarkerKind } from '../../overlays/MarkerOverlay/marker/types';
+import type {
+} from '@opengpex/editor/core/types/brush';
 
 export type CraftType = 'text' | 'brush' | 'eraser' | 'restore' | 'mosaic' | 'marker' | 'pen';
 export type ActiveCraft = CraftType | null;
@@ -196,8 +198,28 @@ export interface CraftDrawerConfig {
    * Saved brush presets (F7): a named snapshot of the full brush parameter
    * set (size/opacity/hardness/AA + the four dynamics knobs). Persisted like
    * the other brush parameters.
+   *
+   * LEGACY FORMAT: kept only for the one-time migration into the shared
+   * brush library (see `useBrushMigration`). Once
+   * `brushLibraryMigrated` is set this key stays empty and is never written.
    */
   brushPresets?: BrushPreset[];
+  /**
+   * Tip shape sliders (Batch 2.5): roundness 5..100 (%, 100 = round), fixed
+   * angle 0..180 degrees, tangent-follow toggle. Roundness 100 disables the
+   * other two (the panel keeps them visible but greyed — stable layout, and
+   * the capability stays discoverable). Picking a brush seeds them from its
+   * definition. Omitted = round tip.
+   */
+  brushTipRoundness?: number;
+  brushTipAngleDeg?: number;
+  brushTipFollow?: boolean;
+  /**
+   * One-shot flag: the legacy `brushPresets` list has been migrated into the
+   * brush library. Migration failure leaves this unset (and the legacy list
+   * untouched) so the next mount retries.
+   */
+  brushLibraryMigrated?: boolean;
   /** User-configured text style preset for next text layer creation */
   pendingTextData?: PendingTextData;
   /** Mosaic brush size preset */
@@ -406,4 +428,4 @@ export {
   isAutoGroupMember,
   type AutoGroupPlacement,
   type AutoGroupKind,
-} from './autoGroup';
+} from './utils/autoGroup';

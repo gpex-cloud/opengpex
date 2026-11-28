@@ -52,6 +52,33 @@ export interface StrokeConfig {
    * `BitmapMask.hard`.
    */
   hard: boolean;
+  /**
+   * Frozen tip shape from the ACTIVE eraser-slot brush definition (the eraser
+   * shares the brush library's `eraser` memory slot). `undefined` = round tip:
+   * the stamp engine draws the plain circular dab and behaves exactly as
+   * before. Shape fields mirror `StrokeData.tip` so a flat eraser tip is
+   * visually consistent with the brush renderer's ellipse.
+   */
+  tip?: { roundness: number; angleDeg: number; followDirection: boolean };
+  /**
+   * Texture-stamp tip source (Batch 3b): present when the ACTIVE eraser-slot
+   * brush definition's engineMode is 'dab' — the stamp engine then renders its
+   * dab from the registered grayscale tip bitmap (`tipBitmapCpu`) instead of
+   * the analytic radial gradient, at the definition's spacing and jitter. The
+   * shape sliders (`tip`) still apply on top (squash + rotation), and the
+   * hard-mask binarization keeps thresholding whatever alpha the textured dab
+   * produced. Absent = vector-engine brush: the legacy analytic dab.
+   */
+  dab?: {
+    tipAssetId: string;
+    /** Stamp spacing as a fraction of the diameter (0.02..2.0). */
+    spacing: number;
+    sizeJitter?: number;
+    angleJitterDeg?: number;
+    scatter?: number;
+    /** Deterministic jitter seed, frozen at gesture start. */
+    seed: number;
+  };
   canvasSize: { w: number; h: number };
 }
 

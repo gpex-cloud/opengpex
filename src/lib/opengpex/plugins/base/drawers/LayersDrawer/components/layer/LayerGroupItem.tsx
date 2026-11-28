@@ -88,7 +88,15 @@ function useGroupControls({ group, childCount, activeFrameId, onCollapseAnimatio
           { label: "Rasterize", value: "rasterize", icon: <ImageIcon size={12} /> },
         ]
       : []),
-    { label: "Delete Group", value: "delete", icon: <Trash2 size={12} />, variant: "danger" },
+    {
+      label: "Delete Group",
+      value: "delete",
+      icon: <Trash2 size={12} />,
+      variant: "danger",
+      // Double-click confirmation: first click arms a rose progress bar,
+      // second click within the window deletes (DelayedConfirm).
+      confirm: 1600,
+    },
   ];
   const handleMenuSelect = (val: string) => {
     if (val === "ungroup") ungroupLayersCmd?.execute({ groupId: group.id });

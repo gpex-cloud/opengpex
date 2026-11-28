@@ -23,6 +23,7 @@ import { PixelService, AssetService, ClipboardService, StateStorage, LayerServic
 import { EditorState, VolatileState, InteractionSignalValue } from './state';
 import { Frame, Layer } from './models';
 import { FontService } from '@opengpex/editor/core/fonts';
+import { BrushService } from '@opengpex/editor/core/brush/service';
 import type { FileService } from '@opengpex/editor/core/files';
 
 import { PluginService } from './plugins';
@@ -42,6 +43,8 @@ export interface EditorServiceContextValue {
   clipboard: ClipboardService;
   plugins: PluginService;
   fonts: FontService;
+  /** Brush library lifecycle + persistence facade (fonts-pattern sibling). */
+  brushes: BrushService;
   volatileRef: React.RefObject<VolatileState>;
   /** Current core version (from package.json, injected at build time) */
   coreVersion: string;

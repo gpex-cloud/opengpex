@@ -73,6 +73,14 @@ export interface FontService {
 /**
  * createFontService: Factory function that creates a FontService instance.
  *
+ * Relationship to the brush library (`core/brush/service.ts`): deliberate
+ * fonts-pattern siblings with ONE structural divergence — this service owns
+ * a browser FontFace lifecycle (load/retry/IndexedDB binaries), so it is an
+ * instance created per Provider mount; the brush service wraps a module
+ * singleton so gesture handlers outside the React tree can import it
+ * directly. Persistence channels differ accordingly (IDB binaries here,
+ * pluginConfig JSON mirror there).
+ *
  * Loading strategy:
  * 1. If font is already loaded (in-memory Set or document.fonts.check), return immediately
  * 2. Check IndexedDB (FontStore) for cached WOFF2 binary → register FontFace

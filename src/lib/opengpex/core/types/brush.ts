@@ -1,0 +1,169 @@
+/**
+ * OpenGPEX - An Open-source, Web-based Graphics and Photo editor.
+ * Copyright (C) 2026 The OpenGPEX Authors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+/**
+ * Brush library types: the tool-independent brush tip / dynamics / definition
+ * model shared by every stroke-semantics tool (brush, eraser, retouch).
+ *
+ * Layering note: this module must stay free of imports from the plugin layer
+ * — plugins depend on core, never the reverse. Legacy preset migration is
+ * therefore expressed against the structural mirror `LegacyBrushPresetShape`
+ * below, which the CraftDrawer `BrushPreset` satisfies structurally.
+ */
+
+/** Tools that consume the shared brush library and keep per-tool memories. */
+export type BrushConsumerTool = 'brush' | 'eraser' | 'retouch';
+
+/** Library browsing categories, in display order. */
+export type BrushCategory = 'basic' | 'ink' | 'calligraphy' | 'sketch' | 'texture' | 'custom';
+
+/**
+ * The brush tip shape.
+ *
+ * `analytic` tips are rendered by the vector capsule renderer: the capsule
+ * distance field is evaluated in a tip frame that is rotated by `angleDeg`
+ * and has its minor axis scaled by `roundness` (1 = circle). `bitmap` tips
+ * are rendered by the dab engine stamping a grayscale tip asset along the
+ * stroke.
+ */
+export type BrushTip =
+  | {
+      readonly kind: 'analytic';
+      /** Minor-to-major axis ratio, 0.05..1 (1 = circle, < 1 = flat/calligraphic). */
+      readonly roundness: number;
+      /** Base tip rotation in degrees (0..180). */
+      readonly angleDeg: number;
+      /** Rotate the tip along the stroke tangent direction instead of staying fixed. */
+      readonly followDirection: boolean;
+      /** Soft-edge fraction, 0..1 (1 = hard edge). */
+      readonly hardness: number;
+      /** Smoothstep AA on the coverage edge; false = binary hard edge. */
+      readonly antiAliased: boolean;
+    }
+  | {
+      readonly kind: 'bitmap';
+      /** Built-in or user-imported grayscale alpha tip asset id. */
+      readonly tipAssetId: string;
+      /** Minor-to-major axis ratio applied to the stamped tip, 0.05..1. */
+      readonly roundness: number;
+      /** Base tip rotation in degrees (0..180). */
+      readonly angleDeg: number;
+      /** Rotate the tip along the stroke tangent direction instead of staying fixed. */
+      readonly followDirection: boolean;
+      /** Stamp spacing relative to the tip diameter (0.02..2.0). */
+      readonly spacing: number;
+    };
+
+/**
+ * Input-response dynamics shared by both engine modes. Units are normalized
+ * fractions (0..1) unless noted. There is intentionally no `pressureSize`
+ * toggle: the width lane always follows pressure today, and a turn-off
+ * switch is a separate UX decision outside the brush library scope.
+ */
+export interface BrushDynamics {
+  /** Rope-model stabilizer slack in screen px (0 = off). */
+  readonly stabilizer: number;
+  /** Taper fraction at stroke start (0 = round cap). */
+  readonly taperStart: number;
+  /** Taper fraction at stroke end (0 = round cap). */
+  readonly taperEnd: number;
+  /** Pen pressure modulates per-point ink opacity. */
+  readonly pressureOpacity: boolean;
+  /** Fast-thin / slow-thick velocity dynamics. */
+  readonly velocity: boolean;
+  /**
+   * Dab-engine jitter amplitudes (texture-stamp brushes only; absent/0 = off).
+   * `sizeJitter` scales the stamp diameter (0..1 fraction, bipolar around 1);
+   * `angleJitterDeg` adds a bipolar rotation in degrees; `scatter` offsets the
+   * stamp position by up to this fraction of the diameter. All three derive
+   * from the stroke seed in the deterministic sampler, so preview and bake
+   * land the identical stamps.
+   */
+  readonly sizeJitter?: number;
+  readonly angleJitterDeg?: number;
+  readonly scatter?: number;
+}
+
+/** Rendering route: lossless vector capsules vs textured dab stamping. */
+export type BrushEngineMode = 'vector' | 'dab';
+
+/** One brush library entry (factory-built-in or user custom). */
+export interface BrushDefinition {
+  /** Stable id. Built-ins use the `brush.builtin.` prefix (same namespace convention as cmd/signal ids); customs keep their creation id. */
+  readonly id: string;
+  readonly name: string;
+  readonly category: BrushCategory;
+  /** True for factory entries that are never persisted and never editable in place. */
+  readonly builtin: boolean;
+  /** 'vector' = StrokeRenderer path; 'dab' = textured stamp path. */
+  readonly engineMode: BrushEngineMode;
+  readonly tip: BrushTip;
+  /** Parameter seeds applied when the brush is picked. */
+  readonly defaults: {
+    readonly size?: number;
+    readonly opacity?: number;
+    readonly dynamics: BrushDynamics;
+  };
+}
+
+/**
+ * Per-brush tuned values — the user-dialed snapshot remembered for a brush
+ * across picks (the LayerEffectsDrawer "params live on the instance" pattern:
+ * sliders are a live projection of the ACTIVE brush's tuned entry, and
+ * picking a brush restores its own values instead of library defaults).
+ * Stored in library units (fractions 0..1), unlike the 0..100 slider keys.
+ */
+export interface BrushTunedParams {
+  /** Tip diameter, logical px (already in px units, not a fraction). */
+  size: number;
+  readonly opacity: number;
+  readonly hardness: number;
+  readonly antiAliased: boolean;
+  /** Tip minor-to-major axis ratio 0.05..1 (1 = round). */
+  readonly roundness: number;
+  /** Fixed tip rotation in degrees 0..180. */
+  readonly angleDeg: number;
+  /** Rotate the tip along the stroke tangent. */
+  readonly followDirection: boolean;
+  readonly stabilizer: number;
+  readonly taperStart: number;
+  readonly taperEnd: number;
+  readonly pressureOpacity: boolean;
+  readonly velocity: boolean;
+}
+
+/**
+ * Structural mirror of the legacy CraftDrawer `BrushPreset` snapshot
+ * (pre-library format). Hardness / opacity / taper arrive as 0..100 slider
+ * values; `taperStart`/`taperEnd` fall back to the single legacy `taper`.
+ */
+export interface LegacyBrushPresetShape {
+  readonly id: string;
+  readonly name: string;
+  readonly size: number;
+  readonly opacity: number;
+  readonly hardness: number;
+  readonly antiAliased: boolean;
+  readonly stabilizer: number;
+  readonly pressureOpacity: boolean;
+  readonly taper: number;
+  readonly taperStart?: number;
+  readonly taperEnd?: number;
+  readonly velocity: boolean;
+}

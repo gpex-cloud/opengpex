@@ -34,7 +34,6 @@ import { CraftDrawerAPI } from '../../drawers/CraftDrawer/protocols';
 import type { CraftDrawerConfig } from '../../drawers/CraftDrawer/protocols';
 import { MOSAIC_OVERLAY_SIGNAL_IS_STROKING } from './protocols';
 import { createRetouchSession } from './stroke/factory';
-import { executeBake } from './stroke/bake';
 import { normalizeMosaicMode } from './stroke/types';
 import { pickCloneSource } from './stroke/clone/cloneSource';
 import type { StrokeSession } from './stroke/types';
@@ -146,7 +145,9 @@ export const createRetouchStrokeHandler = (): InteractionHandler => ({
       try {
         const request = await current.end(e.activeFrame);
         if (request) {
-          await executeBake(request, e);
+          await e.layers.paint.commit(e.activeFrame, request);
+          // Application-layer undo policy: close one checkpoint over the bake.
+          e.actions.history.commitCheckpoint(e.activeFrame.id);
         }
       } catch (err) {
         console.error('[RetouchOverlay] Bake failed:', err);

@@ -28,6 +28,7 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import { ChevronDown, Loader2, Search, Check, Download, Globe } from "lucide-react";
+import DropdownPanel from "@opengpex/editor/widgets/DropdownPanel";
 import { useEditorServices } from "@opengpex/editor/core/context";
 import {
   splitFontsByLocale,
@@ -110,29 +111,20 @@ export const FontPicker = React.memo(function FontPicker({
   const [loadingFont, setLoadingFont] = useState<string | null>(null);
   const [remoteResults, setRemoteResults] = useState<WebFont[]>([]);
   const [isSearching, setIsSearching] = useState(false);
-  const dropdownRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Get full registry (built-in + user-discovered)
   const fullRegistry = useMemo(() => fonts.getRegistry(), [fonts]);
 
-  // Close dropdown on outside click
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      if (
-        dropdownRef.current &&
-        !dropdownRef.current.contains(e.target as Node)
-      ) {
-        setIsOpen(false);
-        setSearch("");
-        setRemoteResults([]);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [isOpen]);
+  // Shared-panel close: the DropdownPanel owns outside-click/Escape; resets
+  // that belong to the search session ride along here.
+  const closeDropdown = useCallback(() => {
+    setIsOpen(false);
+    setSearch("");
+    setRemoteResults([]);
+  }, []);
 
   // Focus search input when dropdown opens
   useEffect(() => {
@@ -305,10 +297,11 @@ export const FontPicker = React.memo(function FontPicker({
   const currentDisplayName = getFontDisplayName(value, fullRegistry);
 
   return (
-    <div className="relative" ref={dropdownRef}>
+    <div className="relative">
       {/* Trigger Button */}
       <button
         type="button"
+        ref={triggerRef}
         onClick={() => setIsOpen(!isOpen)}
         className={`
           w-full flex items-center bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg transition-all hover:bg-zinc-50 dark:hover:bg-zinc-900/50 cursor-pointer
@@ -343,16 +336,10 @@ export const FontPicker = React.memo(function FontPicker({
         </div>
       </button>
 
-      {/* Dropdown Panel */}
-      {isOpen && (
-        <div
-          className="absolute z-[999] top-full left-0 mt-1 w-72 max-h-80 overflow-hidden
-            rounded-xl border border-[var(--border-subtle)]
-            bg-[var(--bg-panel)] backdrop-blur-xl
-            shadow-2xl shadow-black/50 flex flex-col animate-in fade-in slide-in-from-top-1 duration-150"
-        >
+      {/* Dropdown Panel — portal-hosted shared shell (escapes drawer clipping) */}
+      <DropdownPanel open={isOpen} onClose={closeDropdown} anchorRef={triggerRef} className="w-72 max-h-80">
           {/* Search */}
-          <div className="flex items-center gap-1.5 px-2.5 py-2 border-b border-[var(--border-subtle)]">
+          <div className="flex items-center gap-1.5 px-2.5 py-2 border-b border-zinc-200/70 dark:border-white/[0.06]">
             <Search size={12} className="text-[var(--text-muted)] shrink-0" />
             <input
               ref={searchInputRef}
@@ -362,12 +349,10 @@ export const FontPicker = React.memo(function FontPicker({
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
-                  setIsOpen(false);
-                  setSearch("");
-                  setRemoteResults([]);
+                  closeDropdown();
                 }
               }}
-              className="flex-1 bg-transparent text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+              className="flex-1 bg-transparent text-[11px] text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:outline-none"
             />
             {isSearching && (
               <Loader2 size={10} className="animate-spin text-[var(--text-muted)] shrink-0" />
@@ -375,7 +360,7 @@ export const FontPicker = React.memo(function FontPicker({
           </div>
 
           {/* Font List */}
-          <div className="overflow-y-auto flex-1 p-1.5 space-y-0.5">
+          <div className="overflow-y-auto flex-1 overscroll-contain p-1.5 space-y-0.5">
             {filteredFonts ? (
               // Search mode
               <>
@@ -396,13 +381,9 @@ export const FontPicker = React.memo(function FontPicker({
                 {/* Remote results from Google Fonts */}
                 {remoteResults.length > 0 && (
                   <>
-                    <div className="flex items-center gap-2 px-1.5 py-1.5 mt-1">
-                      <div className="flex-1 h-px bg-[var(--border-subtle)]" />
-                      <span className="text-[8px] font-bold text-blue-400 uppercase tracking-wider shrink-0 flex items-center gap-1">
-                        <Globe size={8} />
-                        Google Fonts
-                      </span>
-                      <div className="flex-1 h-px bg-[var(--border-subtle)]" />
+                    <div className="px-2 pt-2 pb-1 text-[9px] font-semibold text-blue-400 uppercase tracking-wider flex items-center gap-1">
+                      <Globe size={9} />
+                      Google Fonts
                     </div>
                     {remoteResults.map((f: WebFont) =>
                       renderFontItem(
@@ -428,12 +409,8 @@ export const FontPicker = React.memo(function FontPicker({
                 {/* Recent Section */}
                 {recent.length > 0 && (
                   <>
-                    <div className="flex items-center gap-2 px-1.5 py-1.5">
-                      <div className="flex-1 h-px bg-[var(--border-subtle)]" />
-                      <span className="text-[8px] font-bold text-[var(--text-muted)] uppercase tracking-wider shrink-0">
-                        Recent
-                      </span>
-                      <div className="flex-1 h-px bg-[var(--border-subtle)]" />
+                    <div className="px-2 pt-1.5 pb-1 text-[9px] font-semibold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">
+                      Recent
                     </div>
                     {recent.map((f: WebFont) =>
                       renderFontItem(
@@ -447,12 +424,8 @@ export const FontPicker = React.memo(function FontPicker({
                 {/* Primary Section */}
                 {primary.length > 0 && (
                   <>
-                    <div className="flex items-center gap-2 px-1.5 py-1.5 mt-1">
-                      <div className="flex-1 h-px bg-[var(--border-subtle)]" />
-                      <span className="text-[8px] font-bold text-[var(--text-muted)] uppercase tracking-wider shrink-0">
-                        All Fonts
-                      </span>
-                      <div className="flex-1 h-px bg-[var(--border-subtle)]" />
+                    <div className="px-2 pt-2 pb-1 text-[9px] font-semibold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">
+                      All Fonts
                     </div>
                     {primary.map((f: WebFont) =>
                       renderFontItem(
@@ -466,12 +439,8 @@ export const FontPicker = React.memo(function FontPicker({
                 {/* Secondary (CJK) Section */}
                 {secondary.length > 0 && (
                   <>
-                    <div className="flex items-center gap-2 px-1.5 py-1.5 mt-1">
-                      <div className="flex-1 h-px bg-[var(--border-subtle)]" />
-                      <span className="text-[8px] font-bold text-[var(--text-muted)] uppercase tracking-wider shrink-0">
-                        More Languages
-                      </span>
-                      <div className="flex-1 h-px bg-[var(--border-subtle)]" />
+                    <div className="px-2 pt-2 pb-1 text-[9px] font-semibold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">
+                      More Languages
                     </div>
                     {secondary.map((f: WebFont) =>
                       renderFontItem(
@@ -486,15 +455,14 @@ export const FontPicker = React.memo(function FontPicker({
           </div>
 
           {/* Footer hint */}
-          <div className="px-2.5 py-1.5 border-t border-[var(--border-subtle)] text-[8px] text-[var(--text-muted)] flex items-center gap-1.5">
+          <div className="px-2.5 py-1.5 border-t border-zinc-200/70 dark:border-white/[0.06] text-[8px] text-[var(--text-muted)] flex items-center gap-1.5">
             <Download size={8} className="opacity-50" />
             <span>Fonts download on first use</span>
             <span className="mx-1">·</span>
             <Check size={8} className="text-emerald-400 opacity-60" />
             <span>Ready</span>
           </div>
-        </div>
-      )}
+      </DropdownPanel>
     </div>
   );
 });
