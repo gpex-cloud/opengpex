@@ -2,6 +2,13 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.2.5
+
+- Workspace: Merge Down now works naturally around groups — merging onto a group adds the layer into it as its topmost member, and the bottom layer of a group merges straight into the layer below the group, cleaning up groups left empty.
+- Workspace: group rows gain a "Merge Down" action that flattens the whole group together with the layer beneath it (alongside the existing in-place Rasterize).
+- Workspace: merged and rasterized results no longer get pulled back into automatic drawing groups when you keep drawing.
+- Workspace: Merge Visible no longer leaves an empty group behind when all of a group's visible layers merge away; groups with hidden members are kept.
+
 ## 2.2.4
 
 - Brush: texture brushes gain a collapsible Texture Jitter section — dial the grain's size randomness, angle variation and scatter per brush, and save your settings into custom brushes.

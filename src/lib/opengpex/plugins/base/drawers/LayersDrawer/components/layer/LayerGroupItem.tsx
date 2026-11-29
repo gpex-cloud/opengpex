@@ -25,7 +25,7 @@ import React from "react";
 import {
   Eye, EyeOff,
   Lock, Unlock, Folder,
-  Trash2, Ungroup, MoreVertical,
+  Trash2, Ungroup, MoreVertical, Loader2,
   ImageIcon,
 } from "lucide-react";
 import { useEditorServices } from "@opengpex/editor/core/context";
@@ -35,6 +35,7 @@ import ActionButton from "@opengpex/editor/widgets/ActionButton";
 import EditableLabel from "@opengpex/editor/widgets/EditableLabel";
 import ActionDropdown, { ActionOption } from "@opengpex/editor/widgets/ActionDropdown";
 import { Layer } from "@opengpex/editor/core/types";
+import { MergeDownIcon } from "@opengpex/editor/icons";
 import type { LayersDrawerCommandsMap } from "../../commands.d";
 
 interface GroupControlsProps {
@@ -80,11 +81,13 @@ function useGroupControls({ group, childCount, activeFrameId, onCollapseAnimatio
 
   // Ungroup only makes sense with members — an empty group is removed via
   // Delete Group. Rasterize flattens every visible member into one bitmap
-  // layer named after the group (hidden members are discarded).
+  // layer named after the group (hidden members are discarded); Merge Down
+  // flattens them together with the layer below the group block instead.
   const menuOptions: ActionOption[] = [
     ...(childCount > 0
       ? [
           { label: "Ungroup", value: "ungroup", icon: <Ungroup size={12} /> },
+          { label: "Merge Down", value: "mergeDown", icon: <MergeDownIcon size={12} /> },
           { label: "Rasterize", value: "rasterize", icon: <ImageIcon size={12} /> },
         ]
       : []),
@@ -98,14 +101,24 @@ function useGroupControls({ group, childCount, activeFrameId, onCollapseAnimatio
       confirm: 1600,
     },
   ];
+  // Group flattening is an async WebGPU bake: while it runs, the row's
+  // menu trigger shows a spinner so the user sees the command is working
+  // (large groups can take a beat) and cannot re-trigger it.
+  const [mergeDownBusy, setMergeDownBusy] = React.useState(false);
   const handleMenuSelect = (val: string) => {
     if (val === "ungroup") ungroupLayersCmd?.execute({ groupId: group.id });
+    else if (val === "mergeDown") {
+      if (mergeDownBusy) return;
+      setMergeDownBusy(true);
+      void Promise.resolve(actions.adv.layer.merge.mergeGroupDown.execute({ groupId: group.id }))
+        .finally(() => setMergeDownBusy(false));
+    }
     else if (val === "rasterize") actions.adv.layer.merge.rasterizeGroup.execute({ groupId: group.id });
     else if (val === "delete") removeCmd?.execute({ frameId: activeFrameId, layerId: group.id });
   };
   return {
     toggleCollapse, toggleVisibility, toggleLock, rename,
-    menuOptions, handleMenuSelect,
+    menuOptions, handleMenuSelect, mergeDownBusy,
   };
 }
 
@@ -127,17 +140,25 @@ function StackedFolderBadge({ dimmed }: { dimmed: boolean }) {
 }
 
 function GroupMenu({
-  menuOptions, onMenuSelect,
+  menuOptions, onMenuSelect, busy,
 }: {
   menuOptions: ActionOption[];
   onMenuSelect: (val: string) => void;
+  /** An async flatten (Merge Down) is running: the trigger swaps to a
+   * spinner and stops opening the menu. */
+  busy?: boolean;
 }) {
   return (
     <div className="relative">
       <ActionDropdown
         trigger={(isOpen) => (
-          <button className={`w-5 h-6 flex items-center justify-center rounded-md transition-colors outline-none cursor-pointer focus:outline-none border border-transparent ${isOpen ? "bg-[var(--bg-stage)] border-[var(--border-subtle)]" : "hover:bg-[var(--bg-stage)] hover:border-[var(--border-subtle)]"}`}>
-            <MoreVertical size={12} className={`transition-colors ${isOpen ? "text-[var(--text-main)]" : "text-[var(--text-muted)] hover:text-[var(--text-main)]"}`} />
+          <button
+            disabled={busy}
+            className={`w-5 h-6 flex items-center justify-center rounded-md transition-colors outline-none focus:outline-none border border-transparent ${busy ? "cursor-wait opacity-80" : "cursor-pointer"} ${isOpen ? "bg-[var(--bg-stage)] border-[var(--border-subtle)]" : "hover:bg-[var(--bg-stage)] hover:border-[var(--border-subtle)]"}`}
+          >
+            {busy
+              ? <Loader2 size={12} className="animate-spin text-[var(--text-main)]" />
+              : <MoreVertical size={12} className={`transition-colors ${isOpen ? "text-[var(--text-main)]" : "text-[var(--text-muted)] hover:text-[var(--text-main)]"}`} />}
           </button>
         )}
         align="right"
@@ -166,7 +187,7 @@ export const GroupCollapsedRow = React.memo(
     const { group, childCount, isActive, hasActiveChild } = props;
     const {
       toggleCollapse, toggleVisibility, toggleLock, rename,
-      menuOptions, handleMenuSelect,
+      menuOptions, handleMenuSelect, mergeDownBusy,
     } = useGroupControls(props);
 
     // Resting state matches a regular layer row (neutral, no tint); the
@@ -210,7 +231,7 @@ export const GroupCollapsedRow = React.memo(
         <div className="flex items-center gap-0 opacity-60 group-hover:opacity-100 transition-opacity shrink-0">
           <ActionButton plain onClick={toggleVisibility} icon={group.visible ? <Eye size={12} /> : <EyeOff size={12} className="text-rose-500" />} size="sm" className={`w-5 h-6 ${group.visible ? "" : "text-[var(--text-muted)]"}`} />
           <ActionButton plain onClick={toggleLock} icon={group.locked ? <Lock size={12} className="text-amber-500" /> : <Unlock size={12} />} size="sm" className={`w-5 h-6 ${group.locked ? "" : "text-[var(--text-muted)]"}`} />
-          <GroupMenu menuOptions={menuOptions} onMenuSelect={handleMenuSelect} />
+          <GroupMenu menuOptions={menuOptions} onMenuSelect={handleMenuSelect} busy={mergeDownBusy} />
         </div>
       </div>
     );
@@ -231,7 +252,7 @@ export const GroupCapLine = React.memo(
     const { group, childCount, isActive, hasActiveChild } = props;
     const {
       toggleCollapse, toggleVisibility, toggleLock, rename,
-      menuOptions, handleMenuSelect,
+      menuOptions, handleMenuSelect, mergeDownBusy,
     } = useGroupControls(props);
 
     const chipClass = hasActiveChild
@@ -293,12 +314,14 @@ export const GroupCapLine = React.memo(
           // black/white) so the strip erases the hairline under the buttons
           // while blending seamlessly with the surrounding surface. A
           // translucent overlay here would stack with the surface tint and
-          // read darker.
-          className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0 px-0.5 rounded bg-[color-mix(in_srgb,var(--bg-panel)_95%,black)] dark:bg-[color-mix(in_srgb,var(--bg-panel)_95%,white)] opacity-0 group-hover/cap:opacity-100 transition-opacity"
+          // read darker. While a group flatten runs, the strip stays visible
+          // regardless of hover: the spinner on the menu trigger is the only
+          // busy indicator and must not vanish with the pointer.
+          className={`absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0 px-0.5 rounded bg-[color-mix(in_srgb,var(--bg-panel)_95%,black)] dark:bg-[color-mix(in_srgb,var(--bg-panel)_95%,white)] transition-opacity ${mergeDownBusy ? "opacity-100" : "opacity-0 group-hover/cap:opacity-100"}`}
         >
           <ActionButton plain onClick={toggleVisibility} icon={group.visible ? <Eye size={12} /> : <EyeOff size={12} className="text-rose-500" />} size="sm" className={`w-5 h-6 ${group.visible ? "" : "text-[var(--text-muted)]"}`} />
           <ActionButton plain onClick={toggleLock} icon={group.locked ? <Lock size={12} className="text-amber-500" /> : <Unlock size={12} />} size="sm" className={`w-5 h-6 ${group.locked ? "" : "text-[var(--text-muted)]"}`} />
-          <GroupMenu menuOptions={menuOptions} onMenuSelect={handleMenuSelect} />
+          <GroupMenu menuOptions={menuOptions} onMenuSelect={handleMenuSelect} busy={mergeDownBusy} />
         </div>
       </div>
     );

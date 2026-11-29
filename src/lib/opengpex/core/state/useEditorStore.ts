@@ -637,6 +637,7 @@ export function useEditorStore() {
             visible: advRef(P.ADV_LAYER_MERGE_VISIBLE, () => executeCommand(P.ADV_LAYER_MERGE_VISIBLE)),
             rasterize: advRef(P.ADV_LAYER_MERGE_RASTERIZE, (payload: { layerId?: string }) => executeCommand(P.ADV_LAYER_MERGE_RASTERIZE, payload)),
             rasterizeGroup: advRef(P.ADV_LAYER_MERGE_RASTERIZE_GROUP, (payload: { groupId?: string }) => executeCommand(P.ADV_LAYER_MERGE_RASTERIZE_GROUP, payload)),
+            mergeGroupDown: advRef(P.ADV_LAYER_MERGE_GROUP_DOWN, (payload: { groupId?: string }) => executeCommand(P.ADV_LAYER_MERGE_GROUP_DOWN, payload)),
             back: advRef(P.ADV_LAYER_MERGE_BACK, (payload: { layerId?: string }) => executeCommand(P.ADV_LAYER_MERGE_BACK, payload)),
             selected: advRef(P.ADV_LAYER_MERGE_SELECTED, (payload: { layerIds: string[] }) => executeCommand(P.ADV_LAYER_MERGE_SELECTED, payload)),
           },

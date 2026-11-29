@@ -284,8 +284,11 @@ export async function physicalMerge(
         .resetWithBounds(bake.bounds.w, bake.bounds.h, bake.bounds.x + bake.bounds.w / 2, bake.bounds.y + bake.bounds.h / 2)
         // nature must ride along, and the stale lineage keys must go with
         // it: the patch replaces the metadata the resetWithBounds above just
-        // declared (stripLineage reads the stale pre-bake snapshot).
-        .patch({ metadata: { ...stripLineage(target.metadata) }, nature: 'physical' });
+        // declared (stripLineage reads the stale pre-bake snapshot). The
+        // craft session stamp goes too — the product is a composite of
+        // several acts, not one act's mark, and keeping it would let craft
+        // auto grouping re-adopt the flattened bitmap as a session member.
+        .patch({ metadata: { ...stripLineage(target.metadata), sourceTool: undefined }, nature: 'physical' });
     });
 
     // The composite burnt every participant's grade chain and payload into

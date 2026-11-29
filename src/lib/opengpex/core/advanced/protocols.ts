@@ -62,6 +62,7 @@ export const ADV_LAYER_MERGE_DOWN = 'adv.layer.merge.down';
 export const ADV_LAYER_MERGE_VISIBLE = 'adv.layer.merge.visible';
 export const ADV_LAYER_MERGE_RASTERIZE = 'adv.layer.merge.rasterize';
 export const ADV_LAYER_MERGE_RASTERIZE_GROUP = 'adv.layer.merge.rasterize_group';
+export const ADV_LAYER_MERGE_GROUP_DOWN = 'adv.layer.merge.group_down';
 export const ADV_LAYER_MERGE_BACK = 'adv.layer.merge.back';
 export const ADV_LAYER_MERGE_SELECTED = 'adv.layer.merge.selected';
 

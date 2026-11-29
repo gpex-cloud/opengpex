@@ -279,6 +279,7 @@ export interface EditorActions {
         visible: AdvCommandRef;
         rasterize: AdvCommandRef<{ layerId?: string }>;
         rasterizeGroup: AdvCommandRef<{ groupId?: string }, Promise<void>>;
+        mergeGroupDown: AdvCommandRef<{ groupId?: string }, Promise<void>>;
         back: AdvCommandRef<{ layerId?: string }>;
         selected: AdvCommandRef<{ layerIds: string[] }, Promise<void>>;
       };

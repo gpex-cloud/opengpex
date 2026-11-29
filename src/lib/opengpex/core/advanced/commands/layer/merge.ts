@@ -23,6 +23,7 @@ import { EditorContextValue, EditorCommand, Frame, Layer } from '@opengpex/edito
 import * as P from '@opengpex/editor/core/advanced/protocols';
 import { EditorActions } from '@opengpex/editor/core/types';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
+import { LayerFactory } from '@opengpex/editor/core/layer';
 import { craftPayloadStrip, collectGroupRasterizeMembers } from '@opengpex/editor/core/layer/services/merging';
 
 /**
@@ -108,6 +109,9 @@ async function rasterizeSingleLayer(
   actions.updateLayer(frameId, layer.id, {
     type: 'image',
     ...craftPayloadStrip(),
+    // The composite is no longer "one act's mark": drop the craft session
+    // stamp so the flattened bitmap is not re-adopted by craft auto grouping.
+    metadata: { ...layer.metadata, sourceTool: undefined },
     ...targetPatch,
     contour: undefined,
     textData: undefined,
@@ -148,21 +152,87 @@ export const LayerMergeCommands = {
       const hostLayers = layers.factory.getHostLayers(activeFrame.layers.order.map(id => activeFrame.layers.byId[id]));
       const activeIndex = hostLayers.findIndex(l => l.id === activeLayer.id);
 
-      if (activeIndex === 0) {
+      if (activeIndex <= 0) {
         actions.setInteraction({ hud: { message: 'Cannot merge down. This is the bottom-most layer.', type: 'error' } });
+        return;
+      }
+
+      // Resolve the target below the active layer. Group headers are NOT
+      // mergeable layers: the active layer's own header sits at its member
+      // block bottom (directly below the block's last member), so it is
+      // skipped to reach the first real layer under the group.
+      let belowIndex = activeIndex - 1;
+      const belowDirect = hostLayers[belowIndex];
+      if (belowDirect?.type === 'group' && belowDirect.id === activeLayer.groupId) {
+        belowIndex--;
+      }
+      const targetLayer = hostLayers[belowIndex];
+
+      if (!targetLayer) {
+        actions.setInteraction({ hud: { message: 'Cannot merge down. This is the bottom-most layer.', type: 'error' } });
+        return;
+      }
+
+      // Absorb path: the layer below belongs to a DIFFERENT group than the
+      // active layer (or is a group header itself) — from the panel the user
+      // is merging down onto a group row, so the active layer is absorbed
+      // into that group as its topmost member instead of baking pixels into
+      // a member it does not share a container with. Same-group pairs keep
+      // the bake (the ordinary within-group merge down). The group header
+      // anchors the block bottom, so the insert slot above the topmost
+      // member is `getInsertIndexAbove(group)`; in the common case the
+      // active layer already sits directly above the block and only the
+      // membership stamp is needed.
+      const belowGroupId = targetLayer.type === 'group' ? targetLayer.id : targetLayer.groupId;
+      if (belowGroupId && belowGroupId !== activeLayer.groupId) {
+        const insertAt = LayerFactory.getInsertIndexAbove(activeFrame, belowGroupId);
+        const oldIndex = activeFrame.layers.order.indexOf(activeLayer.id);
+        actions.updateLayer(activeFrame.id, activeLayer.id, { groupId: belowGroupId });
+        // Show the result: a collapsed target group would swallow the newly
+        // absorbed member silently, so expand it in the same undoable step.
+        const targetGroup = activeFrame.layers.byId[belowGroupId];
+        if (targetGroup?.collapsed) {
+          actions.updateLayer(activeFrame.id, belowGroupId, { collapsed: false });
+        }
+        if (insertAt !== undefined && oldIndex >= 0 && oldIndex !== insertAt) {
+          actions.reorderLayers(activeFrame.id, oldIndex, insertAt);
+        }
         return;
       }
 
       // Restricted union merge: the participant set is fixed to the adjacent
       // pair (target below, active layer), ordered bottom to top.
-      const targetLayer = hostLayers[activeIndex - 1];
       const participants = [targetLayer, activeLayer];
+
+      // When the active layer is its group's ONLY host member, the bake
+      // removes it and would leave an empty group header behind — collect
+      // the header id now (the bake never touches headers) and drop it after
+      // the merge in the same undoable step.
+      const ownGroupId = activeLayer.groupId;
+      const ownGroupIsEmptyAfter =
+        ownGroupId && activeFrame.layers.order.filter(id => {
+          const l = activeFrame.layers.byId[id];
+          return l && l.groupId === ownGroupId && !l.hostId;
+        }).length === 1;
+
+      // Show the result: merging inside a collapsed group would leave the
+      // changed pixels behind a folded row, so expand the own group in the
+      // same undoable step before the bake.
+      if (ownGroupId && !ownGroupIsEmptyAfter) {
+        const ownGroup = activeFrame.layers.byId[ownGroupId];
+        if (ownGroup?.collapsed) {
+          actions.updateLayer(activeFrame.id, ownGroupId, { collapsed: false });
+        }
+      }
 
       // One merge at a time document-wide (see the family lock above).
       if (!acquireMergeLock()) return;
       try {
         // The shared merge entry: the pair bakes into the bottom layer.
         await layers.bake.mergeLayers(activeFrame, participants, { errorHud: 'Merge down failed.' });
+        if (ownGroupIsEmptyAfter && activeFrame.layers.byId[ownGroupId]) {
+          layers.factory.removeLayers(activeFrame.id, [ownGroupId]);
+        }
       } finally {
         releaseMergeLock();
       }
@@ -194,11 +264,32 @@ export const LayerMergeCommands = {
         actions.setInteraction({ hud: { message: 'Need at least 2 visible layers to merge.', type: 'error' } });
         return;
       }
+
+      // A group whose EVERY visible host member participates and that does
+      // NOT own the survivor (the bottom participant keeps its own group)
+      // ends up an empty shell after the bake — collect the headers now and
+      // drop them in the same undoable step. Groups with hidden members keep
+      // those members and stay.
+      const participantIds = new Set(mergeable.map(l => l.id));
+      const survivorGroupId = mergeable[0]?.groupId;
+      const emptyGroupsAfter = activeFrame.layers.order.filter(id => {
+        const g = activeFrame.layers.byId[id];
+        if (!g || g.type !== 'group' || g.id === survivorGroupId) return false;
+        const members = activeFrame.layers.order.filter(mid => {
+          const m = activeFrame.layers.byId[mid];
+          return m && m.groupId === id && !m.hostId;
+        });
+        return members.length > 0 && members.every(mid => participantIds.has(mid));
+      });
+
       if (!acquireMergeLock()) return;
       try {
         await layers.bake.mergeLayers(activeFrame, mergeable, {
           errorHud: 'Merge visible failed.',
         });
+        if (emptyGroupsAfter.length > 0) {
+          layers.factory.removeLayers(activeFrame.id, emptyGroupsAfter, { cutLinks: 'ignore-link' });
+        }
       } catch (err) {
         console.error('[LayerPanel] Merge visible failed:', err);
         actions.setInteraction({ hud: { message: 'Merge visible failed.', type: 'error' } });
@@ -332,6 +423,87 @@ export const LayerMergeCommands = {
       } catch (err) {
         console.error('[LayerPanel] Rasterize group failed:', err);
         actions.setInteraction({ hud: { message: 'Rasterize group failed.', type: 'error' } });
+      } finally {
+        releaseMergeLock();
+      }
+    }
+  } as EditorCommand<{ groupId?: string }, Promise<void>>,
+
+  /**
+   * mergeGroupDown: flattens a whole group INTO the layer below the group
+   * block (the counterpart of rasterizeGroup, which flattens in place).
+   *
+   * Semantics: every VISIBLE host member composites as seen (per-member
+   * opacity/blend/masks/effects) together with the first real layer below
+   * the block into ONE bitmap anchored to that below layer's slot; hidden
+   * members are discarded (Photoshop Merge Group discard rule) and the
+   * group header is removed. The below layer wins the survivor slot, so the
+   * product stays at the group block's underneath position and inherits the
+   * below layer's group membership.
+   *
+   * The below target is resolved by scanning past group headers: a plain
+   * layer bakes, running into the stack bottom refuses with a HUD. This is
+   * a group-row entry (groups are not selectable), unlike mergeDown which
+   * works on the active layer.
+   *
+   * undoable: true → one undo step restores the members and the group.
+   */
+  mergeGroupDown: {
+    id: P.ADV_LAYER_MERGE_GROUP_DOWN,
+    name: 'Merge Group Down',
+    undoable: true,
+    execute: async (ctx: EditorContextValue, payload?: { groupId?: string }): Promise<void> => {
+      const { activeFrame, layers, actions } = ctx;
+      if (!activeFrame) return;
+
+      const groupId = payload?.groupId;
+      if (!groupId) return;
+
+      const group = activeFrame.layers.byId[groupId];
+      if (!group || group.type !== 'group') return;
+
+      // Host members bottom-to-top (order order). Hosted triplet sub-layers
+      // stay out — the compositor pulls them in with their hosts.
+      const { visible: visibleMembers, hidden: hiddenMembers } = collectGroupRasterizeMembers(activeFrame, groupId);
+      if (visibleMembers.length + hiddenMembers.length === 0) return;
+      const hiddenIds = hiddenMembers.map(l => l.id);
+      if (visibleMembers.length === 0) {
+        actions.setInteraction({ hud: { message: 'No visible layers in this group.', type: 'error' } });
+        return;
+      }
+
+      // First real layer below the group block, scanning past group headers
+      // (headers are containers, not mergeable pixels). The scan runs on the
+      // host list so hosted triplet sub-layers never become the target.
+      const hostLayers = layers.factory.getHostLayers(activeFrame.layers.order.map(id => activeFrame.layers.byId[id]));
+      const groupIndex = hostLayers.findIndex(l => l.id === groupId);
+      let targetLayer: Layer | undefined;
+      for (let i = groupIndex - 1; i >= 0; i--) {
+        const candidate = hostLayers[i];
+        if (candidate && candidate.type !== 'group') {
+          targetLayer = candidate;
+          break;
+        }
+      }
+      if (!targetLayer) {
+        actions.setInteraction({ hud: { message: 'Cannot merge down. This is the bottom-most group.', type: 'error' } });
+        return;
+      }
+
+      if (!acquireMergeLock()) return;
+      try {
+        // The pair-set bake: below layer (survivor slot) + the group's
+        // visible members, ordered bottom to top.
+        const participants = [targetLayer, ...visibleMembers];
+        await layers.bake.mergeLayers(activeFrame, participants, { physicalSuccessHud: 'Group merged down.', errorHud: 'Merge group down failed.' });
+
+        // Discard hidden members and the group header ('ignore-link': same
+        // stale-snapshot mask rule as rasterizeGroup — the bake just rewrote
+        // the surviving masks from live data).
+        layers.factory.removeLayers(activeFrame.id, [groupId, ...hiddenIds], { cutLinks: 'ignore-link' });
+      } catch (err) {
+        console.error('[LayerPanel] Merge group down failed:', err);
+        actions.setInteraction({ hud: { message: 'Merge group down failed.', type: 'error' } });
       } finally {
         releaseMergeLock();
       }
