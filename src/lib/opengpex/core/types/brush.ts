@@ -23,8 +23,7 @@
  *
  * Layering note: this module must stay free of imports from the plugin layer
  * — plugins depend on core, never the reverse. Legacy preset migration is
- * therefore expressed against the structural mirror `LegacyBrushPresetShape`
- * below, which the CraftDrawer `BrushPreset` satisfies structurally.
+ * therefore expressed against the `BrushDynamics` structure below.
  */
 
 /** Tools that consume the shared brush library and keep per-tool memories. */
@@ -146,24 +145,14 @@ export interface BrushTunedParams {
   readonly taperEnd: number;
   readonly pressureOpacity: boolean;
   readonly velocity: boolean;
+  /**
+   * Dab-engine texture jitter dial snapshot (texture-stamp brushes only;
+   * absent = the definition's own dynamics rule). Slider-scale values:
+   * sizeJitter/scatter are 0..100 percent, angleJitterDeg is 0..90 degrees —
+   * the panel converts to the dynamics fractions on write.
+   */
+  readonly sizeJitter?: number;
+  readonly angleJitterDeg?: number;
+  readonly scatter?: number;
 }
 
-/**
- * Structural mirror of the legacy CraftDrawer `BrushPreset` snapshot
- * (pre-library format). Hardness / opacity / taper arrive as 0..100 slider
- * values; `taperStart`/`taperEnd` fall back to the single legacy `taper`.
- */
-export interface LegacyBrushPresetShape {
-  readonly id: string;
-  readonly name: string;
-  readonly size: number;
-  readonly opacity: number;
-  readonly hardness: number;
-  readonly antiAliased: boolean;
-  readonly stabilizer: number;
-  readonly pressureOpacity: boolean;
-  readonly taper: number;
-  readonly taperStart?: number;
-  readonly taperEnd?: number;
-  readonly velocity: boolean;
-}

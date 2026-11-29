@@ -104,26 +104,6 @@ import type {
 export type CraftType = 'text' | 'brush' | 'eraser' | 'restore' | 'mosaic' | 'marker' | 'pen';
 export type ActiveCraft = CraftType | null;
 
-/**
- * One saved brush preset: a named snapshot of the brush parameter set the
- * brush panel exposes. Applied wholesale by the presets UI.
- */
-export interface BrushPreset {
-  id: string;
-  name: string;
-  size: number;
-  opacity: number;
-  hardness: number;
-  antiAliased: boolean;
-  stabilizer: number;
-  pressureOpacity: boolean;
-  taper: number;
-  /** Per-end taper snapshots; falling back to taper for pre-split presets. */
-  taperStart?: number;
-  taperEnd?: number;
-  velocity: boolean;
-}
-
 /** Pending text style preset (persisted across tool activations) */
 export interface PendingTextData {
   fontFamily?: string;
@@ -195,16 +175,6 @@ export interface CraftDrawerConfig {
    */
   brushVelocity?: boolean;
   /**
-   * Saved brush presets (F7): a named snapshot of the full brush parameter
-   * set (size/opacity/hardness/AA + the four dynamics knobs). Persisted like
-   * the other brush parameters.
-   *
-   * LEGACY FORMAT: kept only for the one-time migration into the shared
-   * brush library (see `useBrushMigration`). Once
-   * `brushLibraryMigrated` is set this key stays empty and is never written.
-   */
-  brushPresets?: BrushPreset[];
-  /**
    * Tip shape sliders (Batch 2.5): roundness 5..100 (%, 100 = round), fixed
    * angle 0..180 degrees, tangent-follow toggle. Roundness 100 disables the
    * other two (the panel keeps them visible but greyed — stable layout, and
@@ -215,11 +185,15 @@ export interface CraftDrawerConfig {
   brushTipAngleDeg?: number;
   brushTipFollow?: boolean;
   /**
-   * One-shot flag: the legacy `brushPresets` list has been migrated into the
-   * brush library. Migration failure leaves this unset (and the legacy list
-   * untouched) so the next mount retries.
+   * Dab texture-jitter dials (slider scale): size/position amplitudes in
+   * percent 0..100 and angle amplitude in degrees 0..90. Texture-stamp
+   * brushes only; picking a brush seeds them from its definition dynamics
+   * and the gesture freezes the dialed values at pointerdown. Omitted =
+   * the definition's own dynamics rule.
    */
-  brushLibraryMigrated?: boolean;
+  brushSizeJitter?: number;
+  brushAngleJitter?: number;
+  brushScatter?: number;
   /** User-configured text style preset for next text layer creation */
   pendingTextData?: PendingTextData;
   /** Mosaic brush size preset */

@@ -320,6 +320,13 @@ export const createDabStrokeHandler = (): InteractionHandler => {
       const localTx = tx;
       const localPreviewLayer = lastPreviewLayer;
       const localInsertAfter = insertAfterLayerId;
+      // reset() nulls previewLayerId — capture it FIRST so the implicit
+      // handover id survives into finalize: the baked layer MUST land with
+      // the preview's own id or RenderController's byId guard never fires,
+      // and the baked layer double-draws over the live preview (the
+      // brighten-then-restore flicker on release) until the deferred rAF
+      // cleanup clears the transient.
+      const localPreviewId = previewLayerId;
       // Release gesture state immediately so a quick follow-up stroke does not
       // collide with this async bake, while keeping VECTOR_TRANSIENT_KEY alive
       // until the baked bitmap layer lands.
@@ -369,7 +376,7 @@ export const createDabStrokeHandler = (): InteractionHandler => {
           const targetLayer = LayerFactory.createLayer('blank', {
             // Same id the preview layer carried all gesture long (implicit
             // handover — the RenderController guard watches this id).
-            id: previewLayerId ?? undefined,
+            id: localPreviewId ?? undefined,
             name: e.layers.factory.getNewLayerNameFor(frame, 'Brush'),
             cx: 0,
             cy: 0,

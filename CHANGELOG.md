@@ -2,6 +2,12 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.2.4
+
+- Brush: texture brushes gain a collapsible Texture Jitter section — dial the grain's size randomness, angle variation and scatter per brush, and save your settings into custom brushes.
+- Brush: picking a brush now switches it for every tool at once — brush, eraser and retouch all follow the same pick instead of each tool remembering its own.
+- Brush: fixed a brief brightening flash when lifting the pen after a texture stroke.
+
 ## 2.2.3
 
 - Brush: the brush and eraser panels now share a global brush library — factory brushes (hard round, soft airbrush, ink taper, calligraphy flat, pixel pencil, charcoal pencil) plus your own saved ones follow you across documents, each tool remembers its last pick, and every brush remembers how you dialed it, with reset, update and save-as-new on the picker.

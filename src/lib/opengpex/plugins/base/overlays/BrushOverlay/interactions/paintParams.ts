@@ -175,9 +175,19 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
       ? Math.min(Math.max(craft.brushTipAngleDeg as number, 0), 180)
       : tip.angleDeg,
     followDirection: (craft.brushTipFollow as boolean | undefined) ?? tip.followDirection,
-    sizeJitter: def.defaults.dynamics.sizeJitter ?? 0,
-    angleJitterDeg: def.defaults.dynamics.angleJitterDeg ?? 0,
-    scatter: def.defaults.dynamics.scatter ?? 0,
+    // Texture-jitter dials (slider authority — Batch 2.5 semantics): the
+    // dialed craft keys rule once present; the definition's own dynamics is
+    // the fallback seed. Finite-checked like every numeric read here — a NaN
+    // that slipped into the persisted config must not enter the sampler.
+    sizeJitter: Number.isFinite(craft.brushSizeJitter as number)
+      ? Math.min(Math.max((craft.brushSizeJitter as number) / 100, 0), 1)
+      : (def.defaults.dynamics.sizeJitter ?? 0),
+    angleJitterDeg: Number.isFinite(craft.brushAngleJitter as number)
+      ? Math.min(Math.max(craft.brushAngleJitter as number, 0), 90)
+      : (def.defaults.dynamics.angleJitterDeg ?? 0),
+    scatter: Number.isFinite(craft.brushScatter as number)
+      ? Math.min(Math.max((craft.brushScatter as number) / 100, 0), 1)
+      : (def.defaults.dynamics.scatter ?? 0),
     seed: ++dabStrokeSeq,
   };
 }

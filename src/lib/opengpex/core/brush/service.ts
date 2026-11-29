@@ -64,7 +64,10 @@ import type {
 /** Shape persisted under the BrushDriver `brush_library` key. */
 export interface BrushLibraryConfig {
   custom?: BrushDefinition[];
-  /** Per-tool last-picked brush id (the global selection memory). */
+  /** The ONE active brush id, locked across tools. `activeBrushIdByTool`
+   *  (the pre-lock per-tool map) is only read at hydration for migration. */
+  activeBrushId?: string;
+  /** Pre-lock persisted shape, read at hydration for the id migration. */
   activeBrushIdByTool?: Partial<Record<BrushConsumerTool, string>>;
   /** Per-definition dialed snapshots ("params live on the instance"). */
   tunedParams?: Record<string, BrushTunedParams>;
@@ -119,12 +122,18 @@ export interface BrushService {
    */
   mintCustomId(): string;
 
-  // ── memory ledger (global per-tool selection) ──
-  /** The current per-tool memory map (stable ref between writes). */
-  readonly activeBrushIdByTool: Partial<Record<BrushConsumerTool, string>>;
-  /** Read one tool's last-picked brush id. */
+  // ── memory ledger (ONE active brush, locked across tools) ──
+  /**
+   * The current active brush id — SHARED by every consuming tool. The
+   * per-tool memory maps were removed (20261130): the craft slider keys the
+   * pick backfills were already global, so a per-tool id only meant the
+   * panel and the engine disagreed about which brush was active. The `tool`
+   * parameter survives in the API for call-site stability and is ignored.
+   */
+  readonly activeBrushId: string | undefined;
+  /** The active brush id (shared across tools). */
   getActiveBrushId(tool: BrushConsumerTool): string | undefined;
-  /** Write one tool's last-picked brush id (`undefined` = forget the slot). */
+  /** Set the active brush id for ALL tools (`undefined` = forget). */
   setActiveBrushId(tool: BrushConsumerTool, brushId: string | undefined): void;
 
   // ── tuned ledger (per-definition dialed snapshots) ──
@@ -144,12 +153,16 @@ export function createBrushService(): BrushService {
   // Memory + tuned ledgers live HERE (no gesture-level consumer). Replace
   // on write so the object references stay stable between changes
   // (useSyncExternalStore snapshot contract).
-  let memoryByTool: Partial<Record<BrushConsumerTool, string>> = {};
+  let activeBrushId: string | undefined;
   let tunedByBrush: Record<string, BrushTunedParams> = {};
 
   const listeners = new Set<() => void>();
-  function changed(): void {
+  function notifyListeners(): void {
     for (const listener of listeners) listener();
+  }
+
+  function changed(): void {
+    notifyListeners();
     persist();
   }
 
@@ -157,7 +170,7 @@ export function createBrushService(): BrushService {
     if (!hydrated) return;
     BrushDriver.setItem(BRUSH_LIBRARY_KEY, {
       custom: [...brushRegistry.customs],
-      activeBrushIdByTool: { ...memoryByTool },
+      activeBrushId,
       tunedParams: { ...tunedByBrush },
     } satisfies BrushLibraryConfig).catch((err) => {
       console.error('[BrushService] Failed to persist brush library:', err);
@@ -174,12 +187,17 @@ export function createBrushService(): BrushService {
       try {
         const saved = await BrushDriver.getItem<BrushLibraryConfig>(BRUSH_LIBRARY_KEY);
         brushRegistry.replaceAll(saved?.custom ?? []);
-        memoryByTool = saved?.activeBrushIdByTool ?? {};
+        // One shared id since the cross-tool lock; a pre-lock ledger migrates
+        // its brush slot (the posture the library UI defaulted to).
+        activeBrushId = saved?.activeBrushId ?? saved?.activeBrushIdByTool?.brush;
         tunedByBrush = saved?.tunedParams ?? {};
       } catch (err) {
         console.warn('[BrushService] Brush library hydration failed (non-fatal):', err);
       } finally {
         hydrated = true;
+        // Notify mounted UI subscribers (e.g. BrushPicker / BrushPanel) that
+        // boot hydration has landed, WITHOUT triggering an echo persist write.
+        notifyListeners();
       }
     },
     subscribe: (listener) => {
@@ -190,7 +208,9 @@ export function createBrushService(): BrushService {
     // ── library ledger ──
     resolve: (brushId) => brushRegistry.resolve(brushId),
     resolveActiveBrush: (brushId) => brushRegistry.resolveActiveBrush(brushId),
-    resolveActiveBrushForTool: (tool) => brushRegistry.resolveActiveBrush(memoryByTool[tool]),
+    // The tool parameter is vestigial since the cross-tool lock: every
+    // tool resolves the SAME active brush.
+    resolveActiveBrushForTool: () => brushRegistry.resolveActiveBrush(activeBrushId),
     get builtins() {
       return brushRegistry.builtins;
     },
@@ -208,16 +228,14 @@ export function createBrushService(): BrushService {
       return `brush.user_${Date.now().toString(36)}_${rand}`;
     },
 
-    // ── memory ledger ──
-    get activeBrushIdByTool() {
-      return memoryByTool;
+    // ── memory ledger (one id, locked across tools) ──
+    get activeBrushId() {
+      return activeBrushId;
     },
-    getActiveBrushId: (tool) => memoryByTool[tool],
-    setActiveBrushId: (tool, brushId) => {
-      const next = { ...memoryByTool };
-      if (brushId === undefined) delete next[tool];
-      else next[tool] = brushId;
-      memoryByTool = next;
+    getActiveBrushId: () => activeBrushId,
+    setActiveBrushId: (_tool, brushId) => {
+      void _tool;
+      activeBrushId = brushId;
       changed();
     },
 

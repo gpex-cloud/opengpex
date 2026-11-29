@@ -23,7 +23,6 @@ import { ColorOptionsAPI } from '@opengpex/editor/plugins/base/options/ColorOpti
 import { ActiveCraft, CraftDrawerConfig } from '../../protocols';
 import { fromHex, convertColorGamut, WORKING_GAMUT, type ColorValue } from '@opengpex/editor/core/engine/color';
 import { CraftDrawerSignalsMap } from '../../commands.d';
-import { migrateLegacyPresets } from '@opengpex/editor/core/brush/library';
 import { BUILTIN_BRUSHES } from '@opengpex/editor/core/brush/builtins';
 import {
   effectiveTip,
@@ -34,8 +33,6 @@ import {
   buildDefinitionFromCraftKeys,
   isDefinitionModified,
 } from '../../utils/brushKeyMap';
-
-type SetSelfConfig = (patch: Partial<CraftDrawerConfig>) => void;
 
 // ─── useBrushPanel ─────────────────────────────────────────────────────────────
 
@@ -51,7 +48,6 @@ export function useBrushPanel() {
   const [selfConfig, setSelfConfig] = usePluginSelfConfig<CraftDrawerConfig>();
 
   // One-time legacy preset → brush library migration (idempotent, flag-guarded).
-  useBrushMigration(selfConfig, setSelfConfig);
 
   const activeCraft = (activeCraftSignal?.value ?? null) as ActiveCraft;
   const isEraser = activeCraft === 'eraser' || activeCraft === 'restore';
@@ -73,10 +69,18 @@ export function useBrushPanel() {
 
   // Engine mode of the ACTIVE brush in THIS posture's memory slot: a bitmap
   // tip (dab engine) fixes the tip shape to the registered texture, so the
-  // Tip Shape sliders grey out (Batch 3b).
-  const activeBrushIsBitmapTip = brushes.resolveActiveBrushForTool(
-    isEraser ? 'eraser' : 'brush',
-  )?.tip.kind === 'bitmap';
+  // Tip Shape sliders grey out (Batch 3b). Subscribed so boot hydration and
+  // brush picks re-evaluate the tip kind immediately.
+  const subscribeBrushes = useCallback(
+    (listener: () => void) => brushes.subscribe(listener),
+    [brushes],
+  );
+  const activeTool: 'brush' | 'eraser' = isEraser ? 'eraser' : 'brush';
+  const activeBrushId = useSyncExternalStore(
+    subscribeBrushes,
+    () => brushes.getActiveBrushId(activeTool),
+  );
+  const activeBrushIsBitmapTip = brushes.resolveActiveBrush(activeBrushId)?.tip.kind === 'bitmap';
 
   // Every slider/flag write flows through this single channel: it applies the
   // patch AND upserts the tuned entry for the active brush in the SAME
@@ -171,6 +175,17 @@ export function useBrushPanel() {
       ? selfConfig.brushTipAngleDeg
       : 0,
     brushTipFollow: selfConfig.brushTipFollow === true,
+    // Texture-jitter dials, finite-checked like every numeric read (a NaN in
+    // the persisted config must never reach the range inputs).
+    brushSizeJitter: typeof selfConfig.brushSizeJitter === 'number' && Number.isFinite(selfConfig.brushSizeJitter)
+      ? selfConfig.brushSizeJitter
+      : 0,
+    brushAngleJitter: typeof selfConfig.brushAngleJitter === 'number' && Number.isFinite(selfConfig.brushAngleJitter)
+      ? selfConfig.brushAngleJitter
+      : 0,
+    brushScatter: typeof selfConfig.brushScatter === 'number' && Number.isFinite(selfConfig.brushScatter)
+      ? selfConfig.brushScatter
+      : 0,
     activeCraft,
     updateBrushFlag,
   }), [activeBrushIsBitmapTip, brushSize, brushOpacity, brushHardness, brushColor, isEraser, eraserAntiAliased, brushAntiAliased, updateBrushParam, updateBrushColor, updateEraserAntiAliased, updateBrushAntiAliased, selfConfig, updateBrushFlag, activeCraft]);
@@ -195,9 +210,15 @@ export function useBrush(activeCraft: ActiveCraft) {
 
   const tool = libraryToolForCraft(activeCraft);
   // ALL THREE ledgers (library / per-tool memory / tuned snapshots) are
-  // the per-tool selection memory and the tuned-params snapshots.
-  const customs = useSyncExternalStore(brushes.subscribe.bind(brushes), () => brushes.customs);
-  const memoryId = brushes.getActiveBrushId(tool);
+  // subscribed via useSyncExternalStore so boot hydration and external
+  // mutations update both the card title and live tip thumbnail immediately.
+  const subscribeBrushes = useCallback(
+    (listener: () => void) => brushes.subscribe(listener),
+    [brushes],
+  );
+  const customs = useSyncExternalStore(subscribeBrushes, () => brushes.customs);
+  const memoryId = useSyncExternalStore(subscribeBrushes, () => brushes.getActiveBrushId(tool));
+  const tunedParams = useSyncExternalStore(subscribeBrushes, () => brushes.tunedParams);
   // Resolve with a hard fallback so a stale/deleted id can never blank the card.
   const activeDef = useMemo(
     () => brushes.resolveActiveBrush(memoryId) ?? BUILTIN_BRUSHES[0],
@@ -208,10 +229,10 @@ export function useBrush(activeCraft: ActiveCraft) {
   // definition's defaults) so it shows what the brush will actually draw
   // right now; the dropdown rows keep their definition defaults.
   const activeDisplayDef = useMemo(() => {
-    const tip = effectiveTip(activeDef, brushes.getTunedParams(activeDef.id));
+    const tip = effectiveTip(activeDef, tunedParams[activeDef.id]);
     if (activeDef.tip.kind !== 'analytic') return activeDef;
     return { ...activeDef, tip: { ...activeDef.tip, ...tip } };
-  }, [activeDef, brushes]);
+  }, [activeDef, tunedParams]);
 
   const pick = useCallback(
     (brushId: string) => {
@@ -281,51 +302,3 @@ export function useBrush(activeCraft: ActiveCraft) {
   return { tool, customs, activeDef, activeDisplayDef, isModified, pick, updateActive, saveAsNew, removeCustom, resetActive };
 }
 
-/**
- * One-time lazy migration of the legacy `brushPresets` list into the shared
- * brush library. Internal: wired by `useBrushPanel` on BrushPanel mount.
- *
- * 1. Skips entirely when the one-shot `brushLibraryMigrated` flag is set.
- * 2. Computes the migrated definitions FIRST (pure function); if it throws,
- *    nothing is written and the legacy list stays intact, so the next mount
- *    retries.
- * 3. Loads the migrated entries into the CORE brush registry (replaceAll —
- *    no notify: persistence mirrors registry state) and writes the flag plus
- *    the emptied legacy list in a single `setSelfConfig` patch. The legacy
- *    key is emptied (not deleted) so any stale reader sees an empty list
- *    rather than `undefined`.
- */
-export function useBrushMigration(
-  config: CraftDrawerConfig,
-  setSelfConfig: SetSelfConfig,
-): void {
-  const { brushes } = useEditorServices();
-  useEffect(() => {
-    if (config.brushLibraryMigrated === true) return;
-    // Nothing to migrate: mark done immediately so we stop re-evaluating on
-    // every config change (and so a fresh install never carries a pending flag).
-    const legacy = config.brushPresets ?? [];
-    if (legacy.length === 0) {
-      if (config.brushLibraryMigrated !== false) {
-        setSelfConfig({ brushLibraryMigrated: true });
-      }
-      return;
-    }
-    try {
-      const migrated = migrateLegacyPresets(legacy);
-      const existing = brushes.customs;
-      // Never duplicate: keep customs whose id was not produced by the legacy list.
-      const legacyIds = new Set(migrated.map((b) => b.id));
-      const merged = [...migrated, ...existing.filter((b) => !legacyIds.has(b.id))];
-      brushes.replaceAll(merged);
-      setSelfConfig({
-        brushLibraryMigrated: true,
-        brushPresets: [],
-      });
-    } catch (error) {
-      // Migration failure must never break the panel: leave the legacy list
-      // and the flag untouched so the next mount retries from scratch.
-      console.error('[CraftDrawer] brush preset migration failed; will retry on next mount', error);
-    }
-  }, [config, setSelfConfig, brushes]);
-}

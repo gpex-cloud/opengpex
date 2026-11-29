@@ -112,6 +112,13 @@ export function craftKeysFromDefinition(def: BrushDefinition): Partial<CraftDraw
     brushTaper: toSlider(dynamics.taperStart),
     brushTaperStart: toSlider(dynamics.taperStart),
     brushTaperEnd: toSlider(dynamics.taperEnd),
+    // Texture-jitter dials seed from the definition's dab dynamics (slider
+    // scale: fractions x100, angles verbatim). Vector brushes carry no
+    // jitter fields — the keys default to 0 and the panel hides the group
+    // for them anyway.
+    brushSizeJitter: toSlider(dynamics.sizeJitter ?? 0),
+    brushAngleJitter: Math.round(dynamics.angleJitterDeg ?? 0),
+    brushScatter: toSlider(dynamics.scatter ?? 0),
     ...tipKeys(tip.roundness, tip.angleDeg, tip.followDirection),
   };
 }
@@ -187,6 +194,9 @@ export function isDefinitionModified(config: CraftDrawerConfig, def: BrushDefini
     brushTipRoundness: config.brushTipRoundness ?? 100,
     brushTipAngleDeg: config.brushTipAngleDeg ?? 0,
     brushTipFollow: config.brushTipFollow === true,
+    brushSizeJitter: config.brushSizeJitter ?? 0,
+    brushAngleJitter: config.brushAngleJitter ?? 0,
+    brushScatter: config.brushScatter ?? 0,
   };
   for (const [key, value] of Object.entries(actual)) {
     if (expected[key as keyof CraftDrawerConfig] !== value) return true;
@@ -209,6 +219,12 @@ export function tunedFromCraftKeys(config: CraftDrawerConfig): BrushTunedParams 
     taperEnd: (config.brushTaperEnd ?? config.brushTaper ?? 0) / 100,
     pressureOpacity: config.brushPressureOpacity === true,
     velocity: config.brushVelocity === true,
+    // Texture-jitter dial snapshot (slider scale, finite-checked like every
+    // other numeric read — a NaN that slipped into the persisted config must
+    // not poison the tuned ledger).
+    sizeJitter: finiteOr(config.brushSizeJitter, 0),
+    angleJitterDeg: finiteOr(config.brushAngleJitter, 0),
+    scatter: finiteOr(config.brushScatter, 0),
   };
 }
 
@@ -244,6 +260,11 @@ export function craftKeysFromTuned(tuned: BrushTunedParams): Partial<CraftDrawer
     brushTaper: toSlider(taperStart),
     brushTaperStart: toSlider(taperStart),
     brushTaperEnd: toSlider(taperEnd),
+    // Texture-jitter snapshot backfill (finite-checked: pre-jitter tuned
+    // entries predate these fields and normalize to 0 = off).
+    brushSizeJitter: Math.round(typeof tuned.sizeJitter === 'number' && Number.isFinite(tuned.sizeJitter) ? tuned.sizeJitter : 0),
+    brushAngleJitter: Math.round(typeof tuned.angleJitterDeg === 'number' && Number.isFinite(tuned.angleJitterDeg) ? tuned.angleJitterDeg : 0),
+    brushScatter: Math.round(typeof tuned.scatter === 'number' && Number.isFinite(tuned.scatter) ? tuned.scatter : 0),
     ...tipKeys(roundness, angleDeg, tuned.followDirection === true),
   };
 }

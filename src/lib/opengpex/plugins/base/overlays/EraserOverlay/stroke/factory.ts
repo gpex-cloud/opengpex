@@ -260,12 +260,25 @@ function readBrushConfig(e: InteractionEvent, frame: Frame): StrokeConfig {
   if (def && def.engineMode === 'dab' && def.tip.kind === 'bitmap') {
     void ensureBuiltinTipsReady(e.assets);
     const dyn = def.defaults.dynamics;
+    // Texture-jitter dials (slider authority, same as the brush posture's
+    // frozen read): the dialed craft keys rule, the definition dynamics seeds
+    // the fallback. Finite-checked — a NaN in the persisted config must not
+    // enter the sampler.
+    const dialedSizeJitter = craftConfig.brushSizeJitter as number | undefined;
+    const dialedAngleJitter = craftConfig.brushAngleJitter as number | undefined;
+    const dialedScatter = craftConfig.brushScatter as number | undefined;
     dab = {
       tipAssetId: def.tip.tipAssetId,
       spacing: def.tip.spacing,
-      sizeJitter: dyn.sizeJitter,
-      angleJitterDeg: dyn.angleJitterDeg,
-      scatter: dyn.scatter,
+      sizeJitter: typeof dialedSizeJitter === 'number' && Number.isFinite(dialedSizeJitter)
+        ? Math.min(Math.max(dialedSizeJitter / 100, 0), 1)
+        : dyn.sizeJitter,
+      angleJitterDeg: typeof dialedAngleJitter === 'number' && Number.isFinite(dialedAngleJitter)
+        ? Math.min(Math.max(dialedAngleJitter, 0), 90)
+        : dyn.angleJitterDeg,
+      scatter: typeof dialedScatter === 'number' && Number.isFinite(dialedScatter)
+        ? Math.min(Math.max(dialedScatter / 100, 0), 1)
+        : dyn.scatter,
       seed: ++eraserDabSeedSeq,
     };
   }
