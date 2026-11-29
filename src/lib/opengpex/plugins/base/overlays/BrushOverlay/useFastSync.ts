@@ -85,6 +85,17 @@ export function useBrushCursorFastSync(
       crossH.style.left = `${halfSize - 3}px`;
       crossH.style.top = `${halfSize - 0.5}px`;
     }
+
+    // Tool identity badge: keep it pinned to the ring's bottom-right edge
+    // while the ring resizes under zoom, matching the eraser cursor's
+    // fast-sync (without this the badge drifts off the ring edge and only
+    // snaps back on the next React re-render).
+    const toolBadge = el.querySelector('[data-badge="tool-id"]') as HTMLElement | null;
+    if (toolBadge) {
+      const badgeOffset = Math.max(screenDiameter - 1, halfSize + 2);
+      toolBadge.style.left = `${badgeOffset}px`;
+      toolBadge.style.top = `${badgeOffset}px`;
+    }
   }, { throttleHz: 60 });
 }
 
