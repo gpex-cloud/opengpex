@@ -2,6 +2,12 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.2.6
+
+- Color: fine-tuning a picked color through the RGB or HSL number fields no longer silently flattens wide-gamut colors to ordinary sRGB — the other channels and the color space are preserved at full precision.
+- Color: recent colors and harmony suggestions now remember the full color, so wide-gamut picks re-enter the panel just as wide as they left it; older saved recents keep working.
+- Color: Reset restores the exact originally picked color instead of its 8-bit approximation.
+
 ## 2.2.5
 
 - Workspace: Merge Down now works naturally around groups — merging onto a group adds the layer into it as its topmost member, and the bottom layer of a group merges straight into the layer below the group, cleaning up groups left empty.

@@ -1,19 +1,19 @@
 import React from "react";
 import { RotateCcw } from "lucide-react";
-import { PRESET_PALETTES } from "../constants";
+import { PRESET_PALETTES, type ColorSwatch } from "../constants";
 
 interface PalettesSectionProps {
   colorHex: string;
   activePalette: keyof typeof PRESET_PALETTES;
   setActivePalette: (name: keyof typeof PRESET_PALETTES) => void;
   showRecents: boolean;
-  recentColors: string[];
+  recentColors: ColorSwatch[];
   onClearRecents: () => void;
   showHarmony: boolean;
   showHarmonyPanel: boolean;
   setShowHarmonyPanel: React.Dispatch<React.SetStateAction<boolean>>;
-  harmonyColors: { label: string; colors: string[] }[];
-  onSelectColor: (c: string) => void;
+  harmonyColors: { label: string; colors: ColorSwatch[] }[];
+  onSelectColor: (swatch: ColorSwatch) => void;
 }
 
 export function PalettesSection({
@@ -63,7 +63,7 @@ export function PalettesSection({
             return (
               <button
                 key={c}
-                onClick={() => onSelectColor(c)}
+                onClick={() => onSelectColor({ hex: c })}
                 className="group relative flex-1 aspect-square flex items-center justify-center"
                 title={c}
               >
@@ -100,16 +100,16 @@ export function PalettesSection({
               </button>
             </div>
             <div className="flex gap-1 px-0.5 flex-wrap">
-              {recentColors.map((c, i) => (
+              {recentColors.map((swatch, i) => (
                 <button
-                  key={`${c}-${i}`}
-                  onClick={() => onSelectColor(c)}
+                  key={`${swatch.hex}-${i}`}
+                  onClick={() => onSelectColor(swatch)}
                   className="group"
-                  title={c}
+                  title={swatch.hex}
                 >
                   <div
                     className="w-5 h-5 rounded-md ring-1 ring-inset ring-black/8 dark:ring-white/10 transition-all group-hover:scale-110 group-hover:shadow-sm group-active:scale-95"
-                    style={{ backgroundColor: c }}
+                    style={{ backgroundColor: swatch.hex }}
                   />
                 </button>
               ))}
@@ -151,16 +151,16 @@ export function PalettesSection({
                       {group.label}
                     </span>
                     <div className="flex gap-0.5 flex-1">
-                      {group.colors.map((c, i) => (
+                      {group.colors.map((swatch, i) => (
                         <button
                           key={`${group.label}-${i}`}
-                          onClick={() => onSelectColor(c)}
+                          onClick={() => onSelectColor(swatch)}
                           className="group flex-1"
-                          title={c}
+                          title={swatch.hex}
                         >
                           <div
                             className="w-full h-4 rounded-sm ring-1 ring-inset ring-black/8 dark:ring-white/10 transition-all group-hover:scale-y-125 group-active:scale-95"
-                            style={{ backgroundColor: c }}
+                            style={{ backgroundColor: swatch.hex }}
                           />
                         </button>
                       ))}

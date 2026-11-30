@@ -9,8 +9,8 @@ import { Copy, Check } from "lucide-react";
 import {
   hsvToRgb,
   rgbToHsv,
-  rgbToHsl,
-  hslToRgb,
+  rgbToHslF,
+  hslToRgbF,
   rgbToHex,
   hexToRgb,
   type ColorValue,
@@ -18,6 +18,7 @@ import {
   convertColorGamut,
   fromHex,
   toCssColor4,
+  toHex,
 } from "@opengpex/editor/core/engine/color";
 import type { GamutId } from "@opengpex/editor/core/types/primitives";
 
@@ -27,6 +28,7 @@ import {
   getRecentColors,
   addRecentColor,
   getHarmonyColors,
+  type ColorSwatch,
 } from "./constants";
 import { SvArea } from "./components/SvArea";
 import { Sliders } from "./components/Sliders";
@@ -86,8 +88,14 @@ export function ColorPickerPro({
   const [hsv, setHsv] = useState({ h: 0, s: 0, v: 1 });
   const [hexInput, setHexInput] = useState(colorHex);
   const [copied, setCopied] = useState(false);
-  const [originalColor] = useState(colorHex);
-  const [recentColors, setRecentColors] = useState<string[]>(getRecentColors);
+  // Reset target snapshot: the FULL structured value at mount (not its 8-bit
+  // hex view) — resetting a wide-gamut color must restore the wide-gamut
+  // coords, which a hex-only snapshot would silently flatten.
+  const [originalSwatch] = useState<ColorSwatch>(() => ({
+    hex: colorHex,
+    color: structured ? activeValue : undefined,
+  }));
+  const [recentColors, setRecentColors] = useState<ColorSwatch[]>(getRecentColors);
   const [showHarmonyPanel, setShowHarmonyPanel] = useState(false);
   const [activePalette, setActivePalette] =
     useState<keyof typeof PRESET_PALETTES>("Vibrant");
@@ -266,21 +274,36 @@ export function ColorPickerPro({
     let num = parseInt(val, 10);
     if (isNaN(num)) return;
     num = Math.max(0, Math.min(255, num));
-    const rgb = hexToRgb(colorHex) || { r: 0, g: 0, b: 0 };
-    rgb[channel] = num;
-    emitChange(fromHex(rgbToHex(rgb.r, rgb.g, rgb.b), activeAlpha));
+    // Baseline = the CURRENT float coords in the view gamut, NOT the 8-bit hex
+    // view: routing the edit through `colorHex` silently flattened a
+    // wide-gamut color to sRGB 8-bit and dropped its gamut tag. The 0–255
+    // input itself is inherently 8-bit for the edited channel, but every
+    // untouched channel keeps its full float precision and the gamut tag
+    // survives (the working-space normalization happens at storage).
+    const rgb = { ...displayValue.coords };
+    rgb[channel] = num / 255;
+    const next: ColorValue = { ...displayValue, coords: rgb, alpha: activeAlpha };
+    emitChange({ ...next, hex: toHex(next) });
   };
 
   const handleHslChange = (channel: "h" | "s" | "l", val: string) => {
     let num = parseInt(val, 10);
     if (isNaN(num)) return;
-    const currentRgb = hexToRgb(colorHex) || { r: 0, g: 0, b: 0 };
-    const currentHsl = rgbToHsl(currentRgb.r, currentRgb.g, currentRgb.b);
+    // Float HSL round trip over the current view-gamut coords (see
+    // handleRgbChange) — the quantized 8-bit helpers would quantize the
+    // UNEDITED channels too.
+    const c = displayValue.coords;
+    const currentHsl = rgbToHslF(c.r, c.g, c.b);
     if (channel === "h") num = Math.max(0, Math.min(360, num));
     else num = Math.max(0, Math.min(100, num));
     currentHsl[channel] = num;
-    const rgb = hslToRgb(currentHsl.h, currentHsl.s, currentHsl.l);
-    emitChange(fromHex(rgbToHex(rgb.r, rgb.g, rgb.b), activeAlpha));
+    const rgb = hslToRgbF(currentHsl.h, currentHsl.s, currentHsl.l);
+    const next: ColorValue = {
+      ...displayValue,
+      coords: { r: rgb.r, g: rgb.g, b: rgb.b },
+      alpha: activeAlpha,
+    };
+    emitChange({ ...next, hex: toHex(next) });
   };
 
   // ---- Actions ----
@@ -291,25 +314,32 @@ export function ColorPickerPro({
   };
 
   const handleCommitColor = (cStr: string) => {
-    addRecentColor(cStr);
+    // Persist the FULL structured display value, not just the hex string: a
+    // wide-gamut recent must re-enter as wide-gamut. `cStr` remains the
+    // dedupe/display key (=== displayValue.hex at every call site).
+    addRecentColor({ hex: cStr.toUpperCase(), color: displayValue });
     setRecentColors(getRecentColors());
-    emitCommit(fromHex(cStr, activeAlpha));
+    emitCommit(displayValue);
   };
 
-  const handlePresetClick = (cStr: string) => {
-    emitChange(fromHex(cStr, activeAlpha));
-    setHexInput(cStr.toUpperCase());
-    handleCommitColor(cStr);
+  const handlePresetClick = (swatch: ColorSwatch) => {
+    const cv = swatch.color ?? fromHex(swatch.hex, activeAlpha);
+    emitChange(cv);
+    setHexInput(swatch.hex.toUpperCase());
+    addRecentColor(swatch.color ? swatch : { hex: swatch.hex, color: cv });
+    setRecentColors(getRecentColors());
+    emitCommit(cv);
   };
 
   const handleResetToOriginal = () => {
-    emitChange(fromHex(originalColor, activeAlpha));
-    setHexInput(originalColor.toUpperCase());
+    const cv = originalSwatch.color ?? fromHex(originalSwatch.hex, activeAlpha);
+    emitChange({ ...cv, alpha: activeAlpha });
+    setHexInput(originalSwatch.hex.toUpperCase());
   };
 
   // ---- Computed Values ----
   const currentRgb = hexToRgb(colorHex) || { r: 0, g: 0, b: 0 };
-  const currentHsl = rgbToHsl(currentRgb.r, currentRgb.g, currentRgb.b);
+  const currentHsl = rgbToHslF(currentRgb.r / 255, currentRgb.g / 255, currentRgb.b / 255);
   const hueColor = rgbToHex(
     hsvToRgb(hsv.h, 1, 1).r,
     hsvToRgb(hsv.h, 1, 1).g,
@@ -317,8 +347,8 @@ export function ColorPickerPro({
   );
 
   const harmonyColors = useMemo(() => {
-    return getHarmonyColors(hsv.h, hsv.s, hsv.v);
-  }, [hsv.h, hsv.s, hsv.v]);
+    return getHarmonyColors(hsv.h, hsv.s, hsv.v, viewGamut, activeAlpha);
+  }, [hsv.h, hsv.s, hsv.v, viewGamut, activeAlpha]);
 
   const previewCss =
     structured && viewGamut !== "srgb"
@@ -349,7 +379,7 @@ export function ColorPickerPro({
         onCopy={handleCopy}
         onCommitColor={handleCommitColor}
         setHexInput={setHexInput}
-        onPresetClick={handlePresetClick}
+        onPresetClick={(c: string) => handlePresetClick({ hex: c })}
       />
     );
   }
@@ -440,7 +470,7 @@ export function ColorPickerPro({
         colorHex={colorHex}
         previewCss={previewCss}
         cssReadout={cssReadout}
-        originalColor={originalColor}
+        originalColor={originalSwatch.hex}
         showAlpha={showAlpha}
         alpha={alpha}
         onHueDown={handleHueDown}

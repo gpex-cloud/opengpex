@@ -425,7 +425,6 @@ export const ClipOptionsMain = React.memo(function ClipOptionsMain() {
                  * affordance of the "X" — see commands.ts for the full
                  * matrix.
                  */}
-                <div className="mx-1 w-px h-5 bg-[var(--border-subtle)]" />
 
                 <div className="mx-1 w-px h-5 bg-[var(--border-subtle)]" />
                 <Tooltip
