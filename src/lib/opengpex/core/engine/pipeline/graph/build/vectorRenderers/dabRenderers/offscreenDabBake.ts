@@ -50,6 +50,8 @@ import { getSharedGpuDevice } from '@opengpex/editor/core/engine/gpu/device/GpuD
 import { readbackToPixels } from '@opengpex/editor/core/engine/gpu/readback';
 import { getConversionMatrix, linearToSrgb } from '@opengpex/editor/core/engine/color';
 import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
+import { linearFloatToFloat16 } from '@opengpex/editor/core/engine/color/float16';
+import type { HighDepthSource } from '@opengpex/editor/core/engine/sources/HighDepthCache';
 import type { DabParams } from '@opengpex/editor/core/engine/pipeline/scene/Scene';
 import {
   bakeFrozenConfinementCoverage,
@@ -111,16 +113,26 @@ export function workingLinearToSrgbBytes(pixels: Float32Array): Uint8ClampedArra
 }
 
 /**
- * Bake a dab stamp stream offscreen and return an sRGB 8-bit straight-alpha
- * ImageBitmap sized exactly `dab.width × dab.height` (the caller's tight box,
- * instance positions in box-local px — the same packing the scene translator
- * produces, just NOT re-based into layer space).
+ * Bake a dab stamp stream offscreen and return BOTH tracks of the product,
+ * sized exactly `dab.width × dab.height` (the caller's tight box, instance
+ * positions in box-local px — the same packing the scene translator produces,
+ * just NOT re-based into layer space):
+ *
+ *   • `bitmap` — the 8-bit sRGB straight-alpha display track (the historical
+ *     return value, unchanged);
+ *   • `highDepthSource` — the bake-precision master: the SAME straight-alpha
+ *     LINEAR working-gamut readback quantized to f16 bit patterns
+ *     (`rgba16float`), the format the live preview's transient texture
+ *     already is. The paint-commit service registers it as the product
+ *     asset's master, so the committed layer renders from the same precision
+ *     the drag preview showed — the 8-bit canvas encode stops being the
+ *     commit's precision floor (invariant A).
  *
  * Throws when the GPU device is unavailable or the tip bitmap is not decoded
  * (the overlay awaits `ensureBuiltinTipsReady` first; a miss here is a real
  * error, not a transient preview gap).
  */
-export async function bakeDabToBitmap(dab: DabParams): Promise<ImageBitmap> {
+export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBitmap; highDepthSource: HighDepthSource }> {
   const device = getSharedGpuDevice().getDevice();
   if (!device) throw new Error('Dab bake: shared GPU device unavailable');
   const { width, height } = dab;
@@ -241,5 +253,16 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<ImageBitmap> {
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Dab bake: OffscreenCanvas 2d context unavailable');
   ctx.putImageData(imageData, 0, 0);
-  return canvas.transferToImageBitmap();
+  const bitmap = canvas.transferToImageBitmap();
+  // The master is the SAME readback, requantized to the resident texture's
+  // own container (f16 bit patterns) — one conversion pass, no second GPU
+  // round trip. Straight alpha verbatim (f16 encodes it losslessly enough:
+  // alpha precision at f16 far exceeds the 8-bit display track).
+  const highDepthSource: HighDepthSource = {
+    data: linearFloatToFloat16(pixels),
+    width,
+    height,
+    dataFormat: 'rgba16float',
+  };
+  return { bitmap, highDepthSource };
 }

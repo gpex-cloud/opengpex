@@ -2,6 +2,11 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.2.7
+
+- Brush: textured dab brush strokes now preserve full 16-bit wide-gamut color precision after release, eliminating banding and color shifts between the live drag preview and the committed layer.
+- Layers: live vector, text, and color layers now display their layer type instead of a misleading 8-bit depth badge in the image info panel, and use a distinct active indicator color in the layers list.
+
 ## 2.2.6
 
 - Color: fine-tuning a picked color through the RGB or HSL number fields no longer silently flattens wide-gamut colors to ordinary sRGB — the other channels and the color space are preserved at full precision.

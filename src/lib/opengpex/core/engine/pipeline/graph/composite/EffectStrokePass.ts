@@ -44,7 +44,7 @@ import {
   packStrokeComposeUniform,
   STROKE_COMPOSE_UNIFORM_BUFFER_SIZE,
   STROKE_COMPOSE_WORKGROUP,
-} from '@opengpex/editor/core/engine/gpu/shaders/strokeCompose';
+} from '@opengpex/editor/core/engine/gpu/shaders/effectStrokeCompose';
 import type { StrokePosition } from '@opengpex/editor/core/types/models';
 import { engineContentCache } from '@opengpex/editor/core/engine/gpu/resources/EngineContentCache';
 import { acquireEffectOutputTransient, type FilterPassContext } from './FilterPass';

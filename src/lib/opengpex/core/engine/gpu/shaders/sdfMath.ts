@@ -18,7 +18,7 @@
  */
 
 /**
- * sdfPrimitives.ts — engine-neutral SDF building blocks shared across shaders
+ * sdfMath.ts — engine-neutral SDF building blocks shared across shaders
  * (GPU vmask primitives).
  *
  * These three pure functions used to live inline inside `sdf.ts`'s SDF_WGSL
@@ -31,7 +31,7 @@
  *
  * Coordinate convention: logical pixel space, `d < 0` inside, `d = 0` on outline.
  *
- * @module core/gpu/shaders/sdfPrimitives
+ * @module core/gpu/shaders/sdfMath
  */
 
 export const SDF_PRIMITIVES_WGSL = /* wgsl */ `

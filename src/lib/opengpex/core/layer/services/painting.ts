@@ -55,6 +55,9 @@
 
 import { Frame, Layer } from '@opengpex/editor/core/types';
 import type { PixelService, AssetService, EditorActions } from '@opengpex/editor/core/types';
+import type { PaintBakeResult } from '@opengpex/editor/core/engine/protocol/results';
+import type { HighDepthSource } from '@opengpex/editor/core/engine/sources/HighDepthCache';
+import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
 import type { LayerService } from '../types';
 import { LayerFactory } from '../factory';
 
@@ -96,6 +99,17 @@ export interface PaintBakeRequest {
   strokeDirtyRect: { x: number; y: number; w: number; h: number } | null;
   /** Optional structural placement, resolved by the caller (see above). */
   placement?: PaintBakePlacement;
+  /**
+   * Bake-precision master (NEW-LAYER commits only): the stroke's straight
+   * linear working-gamut f16 pixels, box-local — same box as `strokeBitmap`.
+   * When present, the product asset registers with a working-gamut 16-bit
+   * identity (`prophoto-rgb / linear / rgba16float`) and this master as its
+   * `dec:` payload + HighDepthCache warm, so the layer renders at full
+   * precision and exports at the user-chosen depth; the 8-bit WebP product
+   * remains the display fallback (invariant A). Overwrite commits must NOT
+   * supply one (their composite track is 8-bit; the Worker drops it).
+   */
+  highDepthSource?: HighDepthSource;
 }
 
 export function createPaintOperations(
@@ -112,7 +126,7 @@ export function createPaintOperations(
    * runs in the Worker.
    */
   async function commit(frame: Frame, request: PaintBakeRequest): Promise<void> {
-    const { strokeBitmap, strokeOffset, targetLayer, isNewLayer, canvasSize, strokeDirtyRect, placement } = request;
+    const { strokeBitmap, strokeOffset, targetLayer, isNewLayer, canvasSize, strokeDirtyRect, placement, highDepthSource } = request;
 
     // ── Phase 1: Prepare transferables (main thread, <2ms) ──
     let existingBitmap: ImageBitmap | null = null;
@@ -146,12 +160,76 @@ export function createPaintOperations(
       existingLayerBounding,
     });
 
-    // ── Phase 3: Finalize on main thread (<2ms) ──
+    // High-depth master stays on the main thread (no Worker round-trip): only
+    // new-layer commits whose master dimensions match the finalized product
+    // rect register as 16-bit; mismatched or overwrite masters are dropped with
+    // a warning so the 8-bit display track and 16-bit master can never disagree.
+    let master: HighDepthSource | undefined;
+    if (highDepthSource) {
+      if (!isNewLayer) {
+        console.warn('[paint] highDepthSource dropped: overwrite commits have no 16-bit master');
+      } else if (highDepthSource.width !== result.cropW || highDepthSource.height !== result.cropH) {
+        console.warn(
+          `[paint] highDepthSource dropped: dimension mismatch (${highDepthSource.width}x${highDepthSource.height} vs ${result.cropW}x${result.cropH})`,
+        );
+      } else {
+        master = highDepthSource;
+      }
+    }
+
+    // ── Phase 3 + 4 (see finalizeCommit) ──
+    return finalizeCommit(frame, {
+      request,
+      canvasSize,
+      result,
+      master,
+      placement,
+    });
+  }
+
+  /**
+   * Phase 3 (asset registration with the bake-precision identity) + Phase 4
+   * (structural write) — the SHARED terminal of both the legacy Worker track
+   * and the GPU overwrite track. High-depth master: register the product with
+   * its REAL identity (linear working gamut, 16-bit f16) instead of the
+   * sRGB/8-bit default. Write ordering per the AssetService contract: persist
+   * the heavy `dec:` payload under the content hash BEFORE the light record
+   * claims `dataFormat`, so the rawbuf predicate never claims bytes that are
+   * not yet on disk. `register` then warms HighDepthCache from `highDepthData`
+   * (the engine seam), so the first render of the committed layer samples the
+   * same precision the drag preview showed.
+   */
+  async function finalizeCommit(
+    frame: Frame,
+    args: {
+      request: PaintBakeRequest;
+      canvasSize: { w: number; h: number };
+      result: PaintBakeResult;
+      master?: HighDepthSource;
+      placement?: PaintBakePlacement;
+    },
+  ): Promise<void> {
+    const { request, canvasSize, result, master, placement } = args;
+    const { targetLayer, isNewLayer } = request;
+    if (master) {
+      await assets.storeDec(result.hash, master.data);
+    }
     const asset = await assets.register({
       displayBlob: result.blob,
       width: result.cropW,
       height: result.cropH,
       precomputedHash: result.hash,
+      ...(master
+        ? {
+            colorIdentity: {
+              gamut: WORKING_GAMUT,
+              trc: 'linear',
+              bitDepth: 16,
+              dataFormat: 'rgba16float',
+            },
+            highDepthData: master.data,
+          }
+        : {}),
     });
     pixels.image.writeBitmap(asset.url, result.bitmap);
 

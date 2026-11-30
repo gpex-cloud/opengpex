@@ -27,8 +27,8 @@
 
 import type { LayerBlendMode } from '@opengpex/editor/core/types';
 import { ADJUST_WGSL } from './adjust';
-import { SOURCENORMALIZE_WGSL } from './sourceNormalize';
-import { SDF_PRIMITIVES_WGSL } from './sdfPrimitives';
+import { SOURCENORMALIZE_WGSL } from './sourceNorm';
+import { SDF_PRIMITIVES_WGSL } from './sdfMath';
 import { BLEND_MATH_WGSL } from './blendMath';
 
 /**

@@ -37,12 +37,79 @@ import type { PaintBakeResult } from '../../protocol/results';
 
 export class PaintBakeHandler {
   async handle(job: PaintBakeJob): Promise<{ result: PaintBakeResult; transfer: Transferable[] }> {
+    return job.isNewLayer ? this.handleCreateNewLayer(job) : this.handleOverwriteLayer(job);
+  }
+
+  /**
+   * New-layer path: no existing layer to composite against.
+   *
+   * Two sub-cases:
+   * 1. Pre-cropped integral box (e.g. offscreen GPU dab bake): the caller
+   *    already finalized the AA-padded, canvas-clamped rect — encode the
+   *    bitmap directly without allocating a full-canvas OffscreenCanvas.
+   * 2. Canvas-sized stroke buffer (e.g. first retouch stroke): crop directly
+   *    to `strokeDirtyRect ± AA_MARGIN` (or fall back to a full-canvas bounds
+   *    scan when no dirty rect was supplied).
+   */
+  private async handleCreateNewLayer(job: PaintBakeJob): Promise<{ result: PaintBakeResult; transfer: Transferable[] }> {
+    const { existingBitmap, strokeBitmap, strokeOffset, canvasSize, strokeDirtyRect } = job;
+    existingBitmap?.close();
+
+    const offX = strokeOffset?.x ?? 0;
+    const offY = strokeOffset?.y ?? 0;
+    if (
+      strokeDirtyRect &&
+      Number.isInteger(strokeDirtyRect.x) &&
+      Number.isInteger(strokeDirtyRect.y) &&
+      Number.isInteger(strokeDirtyRect.w) &&
+      Number.isInteger(strokeDirtyRect.h) &&
+      strokeDirtyRect.x >= 0 &&
+      strokeDirtyRect.y >= 0 &&
+      strokeDirtyRect.x + strokeDirtyRect.w <= canvasSize.w &&
+      strokeDirtyRect.y + strokeDirtyRect.h <= canvasSize.h &&
+      offX === strokeDirtyRect.x &&
+      offY === strokeDirtyRect.y &&
+      strokeBitmap.width === strokeDirtyRect.w &&
+      strokeBitmap.height === strokeDirtyRect.h
+    ) {
+      const encodeCanvas = new OffscreenCanvas(strokeDirtyRect.w, strokeDirtyRect.h);
+      const encodeCtx = encodeCanvas.getContext('2d');
+      if (!encodeCtx) throw new Error('Failed to get encode canvas context');
+      encodeCtx.drawImage(strokeBitmap, 0, 0);
+      const blob = await encodeCanvas.convertToBlob({ type: 'image/webp', quality: 1.0 });
+      const hash = await calculateContentHash(blob);
+      const result: PaintBakeResult = {
+        blob,
+        bitmap: strokeBitmap,
+        cropX: strokeDirtyRect.x,
+        cropY: strokeDirtyRect.y,
+        cropW: strokeDirtyRect.w,
+        cropH: strokeDirtyRect.h,
+        hash,
+      };
+      return { result, transfer: [strokeBitmap] };
+    }
+
+    const compositeCanvas = new OffscreenCanvas(canvasSize.w, canvasSize.h);
+    const compositeCtx = compositeCanvas.getContext('2d');
+    if (!compositeCtx) throw new Error('Failed to get composite canvas context');
+    compositeCtx.drawImage(strokeBitmap, offX, offY);
+    strokeBitmap.close();
+
+    return this.cropAndEncode(compositeCanvas, compositeCtx, canvasSize, strokeDirtyRect);
+  }
+
+  /**
+   * Overwrite-layer path: composites the new stroke over the existing layer's
+   * bitmap in 2D, scans the union bounds (or lets cropAndEncode fall back to a
+   * full-canvas scan when no dirty rect is provided), crops, and encodes.
+   */
+  private async handleOverwriteLayer(job: PaintBakeJob): Promise<{ result: PaintBakeResult; transfer: Transferable[] }> {
     const {
       existingBitmap, existingLayerRect, strokeBitmap, strokeOffset,
-      canvasSize, isNewLayer, strokeDirtyRect, existingLayerBounding,
+      canvasSize, strokeDirtyRect, existingLayerBounding,
     } = job;
 
-    // ── Composite ──
     const compositeCanvas = new OffscreenCanvas(canvasSize.w, canvasSize.h);
     const compositeCtx = compositeCanvas.getContext('2d');
     if (!compositeCtx) throw new Error('Failed to get composite canvas context');
@@ -55,60 +122,53 @@ export class PaintBakeHandler {
     compositeCtx.drawImage(strokeBitmap, strokeOffset?.x ?? 0, strokeOffset?.y ?? 0);
     strokeBitmap.close();
 
-    // ── Content bounds detection ──
-    let cropX: number, cropY: number, cropW: number, cropH: number;
-
-    if (isNewLayer && strokeDirtyRect) {
-      // Fast path: new layer has ONLY stroke content → stroke dirty rect IS content bounds
-      // Pad the crop by the shared AA margin: the composite rasterization bleeds
-      // ~half a pixel of coverage beyond analytic geometry (geometry/margins).
-      cropX = Math.max(0, strokeDirtyRect.x - AA_MARGIN);
-      cropY = Math.max(0, strokeDirtyRect.y - AA_MARGIN);
-      const cropR = Math.min(canvasSize.w, strokeDirtyRect.x + strokeDirtyRect.w + AA_MARGIN);
-      const cropB = Math.min(canvasSize.h, strokeDirtyRect.y + strokeDirtyRect.h + AA_MARGIN);
-      cropW = cropR - cropX;
-      cropH = cropB - cropY;
-    } else if (strokeDirtyRect && !isNewLayer && existingLayerBounding && existingLayerRect) {
-      // Existing layer: scan within expanded dirty rect union with existing layer bounds
+    let contentBounds: { x: number; y: number; w: number; h: number } | null = null;
+    if (strokeDirtyRect && existingLayerBounding && existingLayerRect) {
       const drawX = existingLayerRect.x;
       const drawY = existingLayerRect.y;
-      const existR = drawX + existingLayerBounding.w;
-      const existB = drawY + existingLayerBounding.h;
-      const strokeR = strokeDirtyRect.x + strokeDirtyRect.w;
-      const strokeB = strokeDirtyRect.y + strokeDirtyRect.h;
-
-      // Union of existing layer rect + stroke dirty rect (clamped to canvas)
       const scanX = Math.max(0, Math.floor(Math.min(drawX, strokeDirtyRect.x)) - AA_MARGIN);
       const scanY = Math.max(0, Math.floor(Math.min(drawY, strokeDirtyRect.y)) - AA_MARGIN);
-      const scanR = Math.min(canvasSize.w, Math.ceil(Math.max(existR, strokeR)) + AA_MARGIN);
-      const scanB = Math.min(canvasSize.h, Math.ceil(Math.max(existB, strokeB)) + AA_MARGIN);
+      const scanR = Math.min(canvasSize.w, Math.ceil(Math.max(drawX + existingLayerBounding.w, strokeDirtyRect.x + strokeDirtyRect.w)) + AA_MARGIN);
+      const scanB = Math.min(canvasSize.h, Math.ceil(Math.max(drawY + existingLayerBounding.h, strokeDirtyRect.y + strokeDirtyRect.h)) + AA_MARGIN);
       const scanW = scanR - scanX;
       const scanH = scanB - scanY;
 
-      // Only scan the union region
       const regionImageData = compositeCtx.getImageData(scanX, scanY, scanW, scanH);
-      const contentBounds = calculateContentBoundsFromImageData(regionImageData, scanW, scanH);
-
-      // Offset back to canvas coordinates + the shared AA margin (geometry/margins)
-      cropX = Math.max(0, scanX + contentBounds.x - AA_MARGIN);
-      cropY = Math.max(0, scanY + contentBounds.y - AA_MARGIN);
-      const cropR = Math.min(canvasSize.w, scanX + contentBounds.x + contentBounds.w + AA_MARGIN);
-      const cropB = Math.min(canvasSize.h, scanY + contentBounds.y + contentBounds.h + AA_MARGIN);
-      cropW = cropR - cropX;
-      cropH = cropB - cropY;
-    } else {
-      // Fallback: no dirty rect available — full canvas scan
-      const compositeImageData = compositeCtx.getImageData(0, 0, canvasSize.w, canvasSize.h);
-      const contentBounds = calculateContentBoundsFromImageData(compositeImageData, canvasSize.w, canvasSize.h);
-      cropX = Math.max(0, contentBounds.x - AA_MARGIN);
-      cropY = Math.max(0, contentBounds.y - AA_MARGIN);
-      const cropR = Math.min(canvasSize.w, contentBounds.x + contentBounds.w + AA_MARGIN);
-      const cropB = Math.min(canvasSize.h, contentBounds.y + contentBounds.h + AA_MARGIN);
-      cropW = cropR - cropX;
-      cropH = cropB - cropY;
+      const localBounds = calculateContentBoundsFromImageData(regionImageData, scanW, scanH);
+      contentBounds = {
+        x: scanX + localBounds.x,
+        y: scanY + localBounds.y,
+        w: localBounds.w,
+        h: localBounds.h,
+      };
     }
 
-    // ── Crop ──
+    return this.cropAndEncode(compositeCanvas, compositeCtx, canvasSize, contentBounds);
+  }
+
+  /**
+   * Resolves the final AA-padded, canvas-clamped crop rect (scanning the full
+   * canvas when `rawBounds` is null), crops the composite canvas, and encodes
+   * the WebP blob, transferable ImageBitmap, and content hash.
+   */
+  private async cropAndEncode(
+    compositeCanvas: OffscreenCanvas,
+    compositeCtx: OffscreenCanvasRenderingContext2D,
+    canvasSize: { w: number; h: number },
+    rawBounds: { x: number; y: number; w: number; h: number } | null,
+  ): Promise<{ result: PaintBakeResult; transfer: Transferable[] }> {
+    const bounds = rawBounds ?? calculateContentBoundsFromImageData(
+      compositeCtx.getImageData(0, 0, canvasSize.w, canvasSize.h),
+      canvasSize.w,
+      canvasSize.h,
+    );
+    const cropX = Math.max(0, bounds.x - AA_MARGIN);
+    const cropY = Math.max(0, bounds.y - AA_MARGIN);
+    const cropR = Math.min(canvasSize.w, bounds.x + bounds.w + AA_MARGIN);
+    const cropB = Math.min(canvasSize.h, bounds.y + bounds.h + AA_MARGIN);
+    const cropW = cropR - cropX;
+    const cropH = cropB - cropY;
+
     let finalCanvas: OffscreenCanvas;
     if (cropW < canvasSize.w || cropH < canvasSize.h) {
       finalCanvas = new OffscreenCanvas(cropW, cropH);
@@ -118,14 +178,12 @@ export class PaintBakeHandler {
       finalCanvas = compositeCanvas;
     }
 
-    // ── Encode + bitmap + hash in parallel ──
     const [blob, bitmap] = await Promise.all([
       finalCanvas.convertToBlob({ type: 'image/webp', quality: 1.0 }),
       createImageBitmap(finalCanvas),
     ]);
     const hash = await calculateContentHash(blob);
 
-    // Transfer bitmap back to main thread (zero-copy)
     const result: PaintBakeResult = { blob, bitmap, cropX, cropY, cropW, cropH, hash };
     return { result, transfer: [bitmap] };
   }

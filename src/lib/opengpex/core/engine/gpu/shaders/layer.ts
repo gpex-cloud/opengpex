@@ -27,8 +27,8 @@
  */
 
 import { ADJUST_WGSL } from './adjust';
-import { SOURCENORMALIZE_WGSL } from './sourceNormalize';
-import { SDF_PRIMITIVES_WGSL } from './sdfPrimitives';
+import { SOURCENORMALIZE_WGSL } from './sourceNorm';
+import { SDF_PRIMITIVES_WGSL } from './sdfMath';
 
 // ADJUST_WGSL leads with COLORSPACE_WGSL (srgb_to_linear / gamut_to_working /
 // tone_map_filmic); SOURCENORMALIZE_WGSL uses those, so it must follow — WGSL has
@@ -266,7 +266,7 @@ export const VMASK_SHAPE_RECT = 0;
 export const VMASK_SHAPE_ELLIPSE = 1;
 
 /**
- * Layer `flags` bit layout constants moved to `sourceNormalize.ts` (the single
+ * Layer `flags` bit layout constants moved to `sourceNorm.ts` (the single
  * source of truth shared by all three sampling passes). Re-exported
  * here so existing importers (`CompositePass`, `BlendPass`) keep resolving them from
  * `shaders/layer` unchanged.
@@ -281,5 +281,5 @@ export {
   LAYER_GAMUT_MASK,
   LAYER_RENDER_INTENT_SHIFT,
   LAYER_RENDER_INTENT_MASK,
-} from './sourceNormalize';
+} from './sourceNorm';
 

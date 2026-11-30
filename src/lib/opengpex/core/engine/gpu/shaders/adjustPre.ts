@@ -60,7 +60,7 @@
  */
 
 import { ADJUST_WGSL } from './adjust';
-import { SOURCENORMALIZE_WGSL } from './sourceNormalize';
+import { SOURCENORMALIZE_WGSL } from './sourceNorm';
 import { FILMIC_WHITE_DOMAIN } from '@opengpex/editor/core/engine/color/filmic';
 
 /**

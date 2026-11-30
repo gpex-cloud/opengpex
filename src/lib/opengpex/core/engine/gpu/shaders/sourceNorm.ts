@@ -18,7 +18,7 @@
  */
 
 /**
- * sourceNormalize.ts — the SINGLE source of truth for the layer `flags` u32 bit
+ * sourceNorm.ts — the SINGLE source of truth for the layer `flags` u32 bit
  * layout, plus the WGSL that unpacks it and normalises a sampled source pixel into
  * WORKING-space (ProPhoto RGB, `WORKING_GAMUT`) linear light with its rendering
  * intent applied (RAW image handling).
@@ -36,7 +36,7 @@
  * consuming shader module MUST concatenate `COLORSPACE_WGSL` BEFORE this string
  * (WGSL has no imports; every definition must precede its first use).
  *
- * @module core/gpu/shaders/sourceNormalize
+ * @module core/gpu/shaders/sourceNorm
  */
 
 // ────────────────────────────────────────────────────────────

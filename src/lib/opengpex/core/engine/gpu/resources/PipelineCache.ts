@@ -59,7 +59,7 @@ import {
 import {
   buildStrokeComposeWgsl,
   STROKE_COMPOSE_UNIFORM_BUFFER_SIZE,
-} from '../shaders/strokeCompose';
+} from '../shaders/effectStrokeCompose';
 import {
   buildEffectMaskBakeWgsl,
   EFFECT_MASK_BAKE_UNIFORM_BUFFER_SIZE,

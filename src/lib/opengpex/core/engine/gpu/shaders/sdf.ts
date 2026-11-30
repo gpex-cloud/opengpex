@@ -57,7 +57,7 @@
  * @module core/gpu/shaders/sdf
  */
 
-import { SDF_PRIMITIVES_WGSL } from './sdfPrimitives';
+import { SDF_PRIMITIVES_WGSL } from './sdfMath';
 
 export const SDF_WGSL = /* wgsl */ `
 struct SdfUniforms {

@@ -48,6 +48,7 @@
 import { InteractionHandler, InteractionEvent, Layer, StrokePoint, asLocalShape } from '@opengpex/editor/core/types';
 import type { DabStrokeData } from '@opengpex/editor/core/types';
 import { LayerFactory } from '@opengpex/editor/core/layer';
+import { AA_MARGIN } from '@opengpex/editor/core/geometry/margins';
 import { VECTOR_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/vector';
 import { toWorkingLinearRgba } from '@opengpex/editor/core/engine/color';
 import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
@@ -303,8 +304,23 @@ export const createDabStrokeHandler = (): InteractionHandler => {
       // rasterize outside the bake target, exactly where the coverage multiply
       // would have zeroed them. An empty intersection means the stroke paints
       // nothing visible — bail before any GPU work.
-      const box = clipBoxToRect(dabBox(), selectionClipRect(confinement));
-      if (!box) {
+      const rawBox = clipBoxToRect(dabBox(), selectionClipRect(confinement));
+      if (!rawBox) {
+        clearPreview(e);
+        reset(e);
+        return;
+      }
+      // Finalize the bake box ONCE up front: integerize (floor/ceil), expand
+      // by AA_MARGIN, and clamp to the canvas. Both the 8-bit display bitmap
+      // and the 16-bit f16 master are rasterized directly at this final product
+      // rect so the Worker only encodes the bitmap (no full-canvas redraw and
+      // no round-trip master crop).
+      const boxX0 = Math.max(0, Math.floor(rawBox.x) - AA_MARGIN);
+      const boxY0 = Math.max(0, Math.floor(rawBox.y) - AA_MARGIN);
+      const boxX1 = Math.min(frame.canvas.w, Math.ceil(rawBox.x + rawBox.w) + AA_MARGIN);
+      const boxY1 = Math.min(frame.canvas.h, Math.ceil(rawBox.y + rawBox.h) + AA_MARGIN);
+      const box = { x: boxX0, y: boxY0, w: boxX1 - boxX0, h: boxY1 - boxY0 };
+      if (box.w < 1 || box.h < 1) {
         clearPreview(e);
         reset(e);
         return;
@@ -355,7 +371,12 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             scatter: p.scatter,
           });
           const instances = packDabInstances(stamps, p.size);
-          const strokeBitmap = await bakeDabToBitmap({
+          // The bake returns BOTH tracks: the 8-bit display bitmap (historical)
+          // and the f16 working-gamut master — the same precision the drag
+          // preview's transient texture is. The master rides the commit so the
+          // registered asset renders from full precision, not from the 8-bit
+          // canvas encode floor.
+          const { bitmap: strokeBitmap, highDepthSource } = await bakeDabToBitmap({
             instances,
             instanceCount: stamps.length,
             // The dab pipeline consumes working-gamut LINEAR straight-alpha; the
@@ -419,6 +440,7 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             canvasSize: { w: frame.canvas.w, h: frame.canvas.h },
             strokeDirtyRect: box,
             placement: autoGroupPlacement,
+            highDepthSource,
           });
           // Undo policy lives at the application layer: one checkpoint closes
           // the whole commit (stroke + its auto group) as a single Edit step.

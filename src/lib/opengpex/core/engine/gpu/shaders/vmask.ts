@@ -81,7 +81,7 @@
  * @module core/gpu/shaders/vmask
  */
 
-import { SDF_PRIMITIVES_WGSL } from './sdfPrimitives';
+import { SDF_PRIMITIVES_WGSL } from './sdfMath';
 
 /** Compute workgroup tile edge (WORKGROUP_SIZE × WORKGROUP_SIZE texels/group). */
 export const VMASK_WORKGROUP_SIZE = 8;

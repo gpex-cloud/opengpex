@@ -231,11 +231,28 @@ export const LayerItem = React.memo(
  }
 `}
           >
-            {isActive && (
-              <div
-                className={`absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r-full transition-all duration-300 ${layer.nature === 'logical' ? "bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.4)]" : "bg-pink-400 shadow-[0_0_8px_rgba(244,114,182,0.4)]"} ${isScrolling ? "opacity-50" : "opacity-100"}`}
-              />
-            )}
+            {isActive && (() => {
+              // Nature+type bar (three-way, same fields the clip/merge/retouch
+              // strategies already read): cyan = logical fragment (renders a
+              // SHARED source asset, owns none); pink = physical image (owns
+              // committed pixels); violet = live geometry (vector/text/color —
+              // content computed per-frame from geometry + ColorValue, no
+              // committed pixels of its own — assetId rides the transparent-
+              // pixel placeholder). The placeholder's 8-bit identity must not
+              // read as "physical bitmap" here, same root as the FileInfo
+              // depth chip fix.
+              const isLiveGeometry = layer.nature !== 'logical' && layer.type !== 'image';
+              const bar = layer.nature === 'logical'
+                ? "bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.4)]"
+                : isLiveGeometry
+                  ? "bg-yellow-400 shadow-[0_0_8px_rgba(252,211,77,0.4)]"
+                  : "bg-pink-400 shadow-[0_0_8px_rgba(244,114,182,0.4)]";
+              return (
+                <div
+                  className={`absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r-full transition-all duration-300 ${bar} ${isScrolling ? "opacity-50" : "opacity-100"}`}
+                />
+              );
+            })()}
           </div>
 
           <div className="relative z-10 flex-1 min-w-0 flex items-center h-full px-1.5 gap-2">

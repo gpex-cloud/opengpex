@@ -172,15 +172,20 @@ function useHoverTargetLayerInfo(activeFrame: Frame, baseW: number, baseH: numbe
   const layerDim = targetLayer?.visibleShape?.rect || targetLayer?.bounding || { w: 0, h: 0 };
   const isHighRes = layerDim.w * layerDim.h > baseW * baseH * 1.2;
   const isUpScaled = layerDim.w * layerDim.h < baseW * baseH * 0.8;
-  // Bit depth comes from the layer's OWN asset colour identity (same
-  // per-asset anchor as frameBitDepth). Reading frame-level metadata here
-  // would show the document's depth even when the target layer carries a
-  // different one (cross-frame pasted fragments).
-  const layerBitDepth = targetLayer?.assetId
-    ? assets.get(targetLayer.assetId)?.bitDepth
-    : undefined;
-
-  return { hoveredLayerId, layerDim, isHighRes, isUpScaled, layerBitDepth };
+  // Non-image layers (vector / text / color / group) render live from geometry
+  // or act as containers — show the layer type directly instead of querying
+  // asset bit depth. Only image layers carry committed pixel assets; ignore
+  // the built-in transparent placeholder if an image layer is still blank.
+  let chipLabel: string | undefined;
+  if (targetLayer) {
+    if (targetLayer.type !== 'image') {
+      chipLabel = targetLayer.type;
+    } else if (targetLayer.assetId && targetLayer.assetId !== 'asset-transparent-pixel') {
+      const bitDepth = assets.get(targetLayer.assetId)?.bitDepth;
+      if (bitDepth != null) chipLabel = `${bitDepth}-bit`;
+    }
+  }
+  return { hoveredLayerId, layerDim, isHighRes, isUpScaled, chipLabel };
 }
 
 /**
@@ -197,7 +202,7 @@ const LayerDimensionCard = React.memo(function LayerDimensionCard({
   baseW: number;
   baseH: number;
 }) {
-  const { hoveredLayerId, layerDim, isHighRes, isUpScaled, layerBitDepth } =
+  const { hoveredLayerId, layerDim, isHighRes, isUpScaled, chipLabel } =
     useHoverTargetLayerInfo(activeFrame, baseW, baseH);
 
   return (
@@ -206,9 +211,9 @@ const LayerDimensionCard = React.memo(function LayerDimensionCard({
         <span className="text-[8px] font-black text-[var(--text-muted)] uppercase tracking-tight leading-none">
           {hoveredLayerId ? "Hovered Layer" : "Active Layer"}
         </span>
-        {layerBitDepth != null && (
-          <span className="text-[8px] font-bold text-[var(--text-muted)] bg-[var(--bg-stage)] px-1.5 py-0 rounded shadow-sm border border-[var(--border-subtle)] uppercase leading-none">
-            {layerBitDepth}-bit
+        {chipLabel && (
+          <span className="text-[8px] font-bold text-[var(--text-muted)] bg-[var(--bg-stage)] px-1.5 py-0 rounded shadow-sm border border-[var(--border-subtle)] leading-none">
+            {chipLabel}
           </span>
         )}
       </div>
