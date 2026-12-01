@@ -30,22 +30,36 @@
  */
 
 import type { InteractionHandler } from '@opengpex/editor/core/types';
-import { CraftDrawerAPI } from '../../drawers/CraftDrawer/protocols';
-import type { CraftDrawerConfig } from '../../drawers/CraftDrawer/protocols';
-import { MOSAIC_OVERLAY_SIGNAL_IS_STROKING } from './protocols';
+import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
+import {
+  RETOUCH_OVERLAY_SIGNAL_IS_STROKING,
+  RetouchOverlayAPI,
+  type RetouchOverlayConfig,
+} from './protocols';
+import {
+  LEGACY_CRAFT_DRAWER_CONFIG_KEY,
+  resolveRetouchConfig,
+  type LegacyRetouchFields,
+} from './panel/useRetouchPanel';
 import { createRetouchSession } from './stroke/factory';
-import { normalizeMosaicMode } from './stroke/types';
+import { normalizeRetouchMode } from './stroke/types';
 import { pickCloneSource } from './stroke/clone/cloneSource';
 import type { StrokeSession } from './stroke/types';
 
 /** Shared signal keys */
-const ACTIVE_CRAFT_KEY = CraftDrawerAPI.signals.activeCraft;
-const IS_STROKING_KEY = MOSAIC_OVERLAY_SIGNAL_IS_STROKING;
+export const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
+const IS_STROKING_KEY = RETOUCH_OVERLAY_SIGNAL_IS_STROKING;
 
-/** Reads the persisted retouch mode from plugin config (whitelist-normalized). */
+/** Reads the persisted retouch mode from RetouchOverlay's scoped config with legacy fallback. */
 function currentMode(e: { state: { pluginConfig: Record<string, unknown> } }): string {
-  const config = e.state.pluginConfig[CraftDrawerAPI.configKey] as unknown as CraftDrawerConfig | undefined;
-  return normalizeMosaicMode(config?.mosaicToolMode);
+  const ownSlice = e.state.pluginConfig[RetouchOverlayAPI.configKey] as
+    | RetouchOverlayConfig
+    | undefined;
+  const legacySlice = e.state.pluginConfig[LEGACY_CRAFT_DRAWER_CONFIG_KEY] as
+    | LegacyRetouchFields
+    | undefined;
+  const effective = resolveRetouchConfig(ownSlice, legacySlice);
+  return normalizeRetouchMode(effective.retouchToolMode);
 }
 
 /** Single module-level mutable state: the active stroke session */
@@ -74,7 +88,7 @@ let previewHold: OffscreenCanvas | null = null;
  * complete stroke lifecycle.
  */
 export const createRetouchStrokeHandler = (): InteractionHandler => ({
-  id: 'mosaic-stroke',
+  id: 'retouch-stroke',
   priority: 150,
   // Alt is a ROUTING spring channel (the Dispatcher filters every handler
   // that does not declare an override on an engaged channel). Clone needs
@@ -86,10 +100,10 @@ export const createRetouchStrokeHandler = (): InteractionHandler => ({
   springOverride: ['alt'],
 
   test: (e) => {
-    // Only active in craft mode when activeCraft === 'mosaic'
+    // Only active in craft mode when activeCraft === 'retouch'
     if (e.state.interaction.interactionMode !== 'craft') return false;
     const craft = e.state.interaction.signals[ACTIVE_CRAFT_KEY];
-    if (craft !== 'mosaic') return false;
+    if (craft !== 'retouch') return false;
 
     // Alt held outside clone mode: yield the press to the global layer-move
     // spring (bare spring fallback, mirroring the clip tools' yield branch).

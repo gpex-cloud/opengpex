@@ -35,14 +35,14 @@ import { LayerFactory } from '@opengpex/editor/core/layer';
 import { VECTOR_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/vector';
 import { InteractionTransaction } from '@opengpex/editor/stage/interaction/Transaction';
 import { applyTaper, densifyTaperZones, IncrementalStrokeTrajectory, taperZones, tightenStroke } from '../geometry';
-import { CraftDrawerAPI } from '../../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import * as P from '../protocols';
 import { makeSamplePressure } from './shared/pressure';
 import { collectPointerSamples } from './shared/input';
 import { createRopeSampler } from './shared/gesture';
 import { readPaintParams, type PaintParams } from './paintParams';
 
-const ACTIVE_CRAFT_KEY = CraftDrawerAPI.signals.activeCraft;
+const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
 const DRAWING_STROKE_KEY = P.BrushOverlayAPI.signals.drawingStroke;
 
 let ephemeralPreviewSeq = 0;

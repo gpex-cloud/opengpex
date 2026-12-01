@@ -20,11 +20,41 @@
 'use client';
 
 import { EditorCommand, EditorContextValue, Layer } from '@opengpex/editor/core/types';
-import type { MarkerData } from './marker/types';
+import type { MarkerData, MarkerKind } from './marker/types';
+import { MARKER_REGISTRY } from './marker/registry';
+// Side-effect import: ensures built-in markers are registered before cycling or validating kinds.
+import './marker';
 import { isSegmentData, segmentLayoutOf, segmentContainment, shiftSegmentEndpoints } from './marker/shapes/line-segment/geometry';
 import { squareizeMarker } from './marker/squareize';
-import { resolveAutoGroupPlacement } from '../../drawers/CraftDrawer/protocols';
+import { resolveAutoGroupPlacement } from '../../drawers/CraftContainer/protocols';
+import { ACTIVE_CRAFT_SIGNAL_KEY, type MarkerPanelConfig } from './panel/useMarkerPanel';
 import * as P from './protocols';
+
+// ─── Helpers ───────────────────────────────────────────────────────────────────
+
+/**
+ * Cycle activeMarkerKind by `step` (+1 forward / -1 backward) within the
+ * declaration order of MARKER_REGISTRY.
+ *
+ * Guarded: only fires when the active craft signal is 'marker'. No-op
+ * otherwise so the Tab key remains free for other modes.
+ */
+function cycleMarkerKind(ctx: EditorContextValue, step: 1 | -1): void {
+  const craft = ctx.state.interaction.signals[ACTIVE_CRAFT_SIGNAL_KEY] as string | null;
+  if (craft !== 'marker') return;
+
+  const order = MARKER_REGISTRY.kinds();
+  if (order.length === 0) return;
+
+  const config = ctx.scoped!.selfConfig as Partial<MarkerPanelConfig>;
+  const current = config.activeMarkerKind ?? order[0];
+  const idx = order.indexOf(current);
+  // `(idx + step + len) % len` keeps the modulo non-negative even for step=-1.
+  const next = order[(idx + step + order.length) % order.length];
+
+  ctx.scoped!.setSelfConfig({ activeMarkerKind: next } as Partial<MarkerPanelConfig>);
+  ctx.actions.notifyHUD(`Marker: ${MARKER_REGISTRY.get(next)?.label ?? next}`, 'info');
+}
 
 // ─── Commands ──────────────────────────────────────────────────────────────────
 
@@ -168,8 +198,48 @@ const squareizeMarkerCommand: EditorCommand<{ frameId: string; layerId: string }
   },
 };
 
+/**
+ * cmd.cycle_marker_forward: Cycles activeMarkerKind forward through MARKER_REGISTRY.
+ * Bound via local keydown listener in useMarkerToolLifecycle (Tab while active).
+ */
+const cycleMarkerForwardCommand: EditorCommand<void, void> = {
+  id: P.CMD_CYCLE_MARKER_FORWARD,
+  name: 'Next Marker Type',
+  category: 'Drawing',
+  execute: (ctx: EditorContextValue) => cycleMarkerKind(ctx, +1),
+};
+
+/**
+ * cmd.cycle_marker_backward: Cycles activeMarkerKind backward through MARKER_REGISTRY.
+ * Bound via local keydown listener in useMarkerToolLifecycle (Shift+Tab while active).
+ */
+const cycleMarkerBackwardCommand: EditorCommand<void, void> = {
+  id: P.CMD_CYCLE_MARKER_BACKWARD,
+  name: 'Previous Marker Type',
+  category: 'Drawing',
+  execute: (ctx: EditorContextValue) => cycleMarkerKind(ctx, -1),
+};
+
+/**
+ * cmd.set_marker_kind: Direct sub-type selection, used when the marker tool is
+ * entered from an existing marker layer (double-click, Cmd-click, or Escape
+ * re-arm) so the toolbar reflects that layer's kind instead of whatever was
+ * drawn last. Unknown kinds are ignored rather than written.
+ */
+const setMarkerKindCommand: EditorCommand<{ kind: MarkerKind }, void> = {
+  id: P.CMD_SET_MARKER_KIND,
+  name: 'Set Marker Type',
+  execute: (ctx: EditorContextValue, payload: { kind: MarkerKind }) => {
+    if (!MARKER_REGISTRY.get(payload.kind)) return;
+    ctx.scoped!.setSelfConfig({ activeMarkerKind: payload.kind } as Partial<MarkerPanelConfig>);
+  },
+};
+
 export const MARKER_OVERLAY_COMMANDS = [
   placeCommand,
   updateMarkerCommand,
   squareizeMarkerCommand,
+  cycleMarkerForwardCommand,
+  cycleMarkerBackwardCommand,
+  setMarkerKindCommand,
 ];

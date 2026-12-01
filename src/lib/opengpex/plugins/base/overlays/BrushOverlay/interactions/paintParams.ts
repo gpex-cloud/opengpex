@@ -19,8 +19,9 @@
 
 /**
  * paintParams.ts — Frozen paint parameters for both brush engines, read out
- * of the shared CraftDrawer / ColorOptions config at pointerdown so mid-stroke
- * slider edits cannot split a stroke.
+ * of BrushOverlay's scoped config (with read-only legacy fallback) and
+ * ColorOptions config at pointerdown so mid-stroke slider edits cannot split
+ * a stroke.
  *
  * @module plugins/base/overlays/BrushOverlay/interactions/paintParams
  */
@@ -28,12 +29,13 @@
 import { type ColorValue, fromHex } from '@opengpex/editor/core/engine/color';
 import type { StrokeTipShape } from '@opengpex/editor/core/types';
 import type { BrushDefinition } from '@opengpex/editor/core/types/brush';
-import { tipShapeFromCraftKeys } from '../../../drawers/CraftDrawer/utils/brushKeyMap';
-import { CraftDrawerAPI, CraftDrawerConfig } from '../../../drawers/CraftDrawer/protocols';
+import { tipShapeFromCraftKeys } from '../panel/brushKeyMap';
+import { LEGACY_CRAFT_DRAWER_CONFIG_KEY, resolveBrushConfig } from '../panel/useBrushPanel';
+import { BrushOverlayAPI, type BrushOverlayConfig } from '../protocols';
 import { ColorOptionsAPI } from '../../../options/ColorOptions/protocols';
 import type { InteractionEvent } from '@opengpex/editor/core/types';
 
-/** Only used when CraftDrawer has no persisted size yet. */
+/** Only used when BrushOverlay has no persisted size yet. */
 export const FALLBACK_BRUSH_SIZE = 12;
 
 /** Per-stroke jitter seed — deterministic within a session, frozen at pointerdown. */
@@ -44,7 +46,7 @@ export interface PaintParams {
   color: ColorValue;
   /** Tip diameter at pressure 1, logical px. */
   size: number;
-  /** 0..1 (the CraftDrawer slider is 0..100). */
+  /** 0..1 (the brush slider is 0..100). */
   hardness: number;
   /** 0..1 — lands on `layer.opacity`, applied downstream by `drawLayer`. */
   opacity: number;
@@ -63,10 +65,9 @@ export interface PaintParams {
   /** Fast-thin/slow-thick velocity dynamics toggle. */
   velocity: boolean;
   /**
-   * Frozen tip shape (calligraphic flat), read from the ACTIVE brush
-   * definition (a tip-level global property — it has no slider of its own).
-   * `undefined` = round tip; the stroke payload omits the field entirely so
-   * legacy strokes and round-tip strokes stay indistinguishable.
+   * Frozen tip shape (calligraphic flat). `undefined` = round tip; the stroke
+   * payload omits the field entirely so legacy strokes and round-tip strokes
+   * stay indistinguishable.
    */
   tip?: StrokeTipShape;
 }
@@ -93,21 +94,24 @@ export interface DabPaintParams {
 }
 
 /**
- * The dialed tip shape from the LIVE CraftDrawer slider keys (Batch 2.5):
- * the Tip Shape group is the authority once a stroke starts — the definition
- * tip only seeds the sliders on pick. Round dialed values collapse to
- * `undefined` so round strokes omit the payload field entirely (legacy
- * contract). The tool slot parameter is retained for symmetry with the other
- * frozen reads; the tip sliders are shared across postures.
+ * The dialed tip shape from the LIVE brush slider keys: the Tip Shape group is
+ * the authority once a stroke starts — the definition tip only seeds the
+ * sliders on pick. Round dialed values collapse to `undefined` so round strokes
+ * omit the payload field entirely (legacy contract). The tool slot parameter is
+ * retained for symmetry with the other frozen reads; the tip sliders are shared
+ * across postures.
  */
-function resolveTipShape(craft: Record<string, unknown>, _tool: 'brush' | 'eraser' | 'retouch'): StrokeTipShape | undefined {
+function resolveTipShape(craft: BrushOverlayConfig, _tool: 'brush' | 'eraser' | 'retouch'): StrokeTipShape | undefined {
   void _tool;
-  return tipShapeFromCraftKeys(craft as Pick<CraftDrawerConfig, 'brushTipRoundness' | 'brushTipAngleDeg' | 'brushTipFollow'>);
+  return tipShapeFromCraftKeys(craft);
 }
 
-/** Read the vector paint parameters out of the shared CraftDrawer / ColorOptions config. */
+/** Read the vector paint parameters out of BrushOverlay / ColorOptions config. */
 export function readPaintParams(e: InteractionEvent): PaintParams {
-  const craft = e.state.pluginConfig[CraftDrawerAPI.configKey] || {};
+  const craft = resolveBrushConfig(
+    e.state.pluginConfig[BrushOverlayAPI.configKey] as BrushOverlayConfig | undefined,
+    e.state.pluginConfig[LEGACY_CRAFT_DRAWER_CONFIG_KEY] as BrushOverlayConfig | undefined,
+  );
   const colorCfg = e.state.pluginConfig[ColorOptionsAPI.configKey] || {};
 
   return {
@@ -120,48 +124,49 @@ export function readPaintParams(e: InteractionEvent): PaintParams {
       ...((colorCfg.pendingColor as ColorValue | undefined) ?? fromHex('#FFFFFF')),
       alpha: 1,
     },
-    size: (craft.brushSize as number) ?? FALLBACK_BRUSH_SIZE,
-    hardness: ((craft.brushHardness as number) ?? 80) / 100,
-    opacity: ((craft.brushOpacity as number) ?? 100) / 100,
+    size: craft.brushSize ?? FALLBACK_BRUSH_SIZE,
+    hardness: (craft.brushHardness ?? 80) / 100,
+    opacity: (craft.brushOpacity ?? 100) / 100,
     // Normalize the tri-state config field: omitted = AA on.
-    antiAliased: (craft.brushAntiAliased as boolean | undefined ?? true) !== false,
+    antiAliased: (craft.brushAntiAliased ?? true) !== false,
     // Input dynamics (all default off / neutral).
-    stabilizer: (craft.brushStabilizer as number | undefined) ?? 0,
+    stabilizer: craft.brushStabilizer ?? 0,
     pressureOpacity: craft.brushPressureOpacity === true,
     // Per-end taper fractions; fall back to the legacy single-slider key so
     // pre-split configs and old presets keep their behaviour.
-    taperHead: ((craft.brushTaperStart as number | undefined) ?? (craft.brushTaper as number | undefined) ?? 0) / 100,
-    taperTail: ((craft.brushTaperEnd as number | undefined) ?? (craft.brushTaper as number | undefined) ?? 0) / 100,
+    taperHead: (craft.brushTaperStart ?? craft.brushTaper ?? 0) / 100,
+    taperTail: (craft.brushTaperEnd ?? craft.brushTaper ?? 0) / 100,
     velocity: craft.brushVelocity === true,
-    // Tip shape from the ACTIVE brush definition (no slider of its own).
     // Round tips normalize to `undefined` so round strokes omit the field.
     tip: resolveTipShape(craft, 'brush'),
   };
 }
 
-/** Read the texture-stamp paint parameters out of the CraftDrawer / ColorOptions config. */
+/** Read the texture-stamp paint parameters out of BrushOverlay / ColorOptions config. */
 export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): DabPaintParams {
-  const craft = e.state.pluginConfig[CraftDrawerAPI.configKey] || {};
+  const craft = resolveBrushConfig(
+    e.state.pluginConfig[BrushOverlayAPI.configKey] as BrushOverlayConfig | undefined,
+    e.state.pluginConfig[LEGACY_CRAFT_DRAWER_CONFIG_KEY] as BrushOverlayConfig | undefined,
+  );
   const colorCfg = e.state.pluginConfig[ColorOptionsAPI.configKey] || {};
   const tip = def.tip.kind === 'bitmap' ? def.tip : null;
   if (!tip) {
     // The router guarantees a bitmap tip; this is a defensive fallback.
     throw new Error('Dab stroke started without a bitmap-tip brush definition');
   }
-  // Sliders are the authority once dialed (Batch 2.5 semantics); the
-  // definition's own opacity is the fallback seed.
-  const rawOpacity = (craft.brushOpacity as number | undefined)
+  // Sliders are the authority once dialed; the definition's own opacity is the fallback seed.
+  const rawOpacity = craft.brushOpacity
     ?? Math.round((def.defaults.opacity ?? 1) * 100);
   return {
     color: {
       ...((colorCfg.pendingColor as ColorValue | undefined) ?? fromHex('#FFFFFF')),
       alpha: 1,
     },
-    size: (craft.brushSize as number) ?? def.defaults.size ?? FALLBACK_BRUSH_SIZE,
+    size: craft.brushSize ?? def.defaults.size ?? FALLBACK_BRUSH_SIZE,
     opacity: rawOpacity / 100,
-    pressureOpacity: (craft.brushPressureOpacity as boolean | undefined)
+    pressureOpacity: craft.brushPressureOpacity
       ?? (def.defaults.dynamics.pressureOpacity === true),
-    stabilizer: (craft.brushStabilizer as number | undefined) ?? def.defaults.dynamics.stabilizer ?? 0,
+    stabilizer: craft.brushStabilizer ?? def.defaults.dynamics.stabilizer ?? 0,
     spacing: tip.spacing,
     tipAssetId: tip.tipAssetId,
     // Finite-checked dialed reads: a NaN that slipped into the persisted
@@ -174,11 +179,9 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
     angleDeg: Number.isFinite(craft.brushTipAngleDeg as number)
       ? Math.min(Math.max(craft.brushTipAngleDeg as number, 0), 180)
       : tip.angleDeg,
-    followDirection: (craft.brushTipFollow as boolean | undefined) ?? tip.followDirection,
-    // Texture-jitter dials (slider authority — Batch 2.5 semantics): the
-    // dialed craft keys rule once present; the definition's own dynamics is
-    // the fallback seed. Finite-checked like every numeric read here — a NaN
-    // that slipped into the persisted config must not enter the sampler.
+    followDirection: craft.brushTipFollow ?? tip.followDirection,
+    // Texture-jitter dials: the dialed keys rule once present; the definition's
+    // own dynamics is the fallback seed. Finite-checked like every numeric read.
     sizeJitter: Number.isFinite(craft.brushSizeJitter as number)
       ? Math.min(Math.max((craft.brushSizeJitter as number) / 100, 0), 1)
       : (def.defaults.dynamics.sizeJitter ?? 0),

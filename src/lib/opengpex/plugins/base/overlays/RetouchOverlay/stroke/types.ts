@@ -58,7 +58,7 @@ const DEFAULT_RETOUCH_MODE: RetouchMode = 'clone';
  * can never route a stroke to the wrong kernel (previously each site
  * hand-rolled `=== 'heal' ? … : …`, which silently swallowed any new mode).
  */
-export function normalizeMosaicMode(value: unknown): RetouchMode {
+export function normalizeRetouchMode(value: unknown): RetouchMode {
   return RETOUCH_SESSION_MODES.includes(value as RetouchMode) ? (value as RetouchMode) : DEFAULT_RETOUCH_MODE;
 }
 

@@ -30,7 +30,7 @@ import {
   useBrushColor,
 } from './hooks';
 import { useBrushStabilizerGuideFastSync } from './useFastSync';
-import { PaintbrushIcon } from '../../drawers/CraftDrawer/icon';
+import { PaintbrushIcon } from '@opengpex/editor/icons';
 
 // ─── BrushOverlayMain ─────────────────────────────────────────────────────────
 

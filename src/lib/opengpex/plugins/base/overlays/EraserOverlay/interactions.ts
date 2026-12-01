@@ -29,14 +29,14 @@
  */
 
 import type { InteractionHandler } from '@opengpex/editor/core/types';
-import { CraftDrawerAPI } from '../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
 import { ERASER_OVERLAY_SIGNAL_IS_STROKING } from './protocols';
 import { createStrokeSession } from './stroke/factory';
 import { executeBake } from './stroke/bake';
 import type { StrokeSession } from './stroke/types';
 
 /** Shared signal keys */
-const ACTIVE_CRAFT_KEY = CraftDrawerAPI.signals.activeCraft;
+const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
 const IS_STROKING_KEY = ERASER_OVERLAY_SIGNAL_IS_STROKING;
 
 /** Single module-level mutable state: the active stroke session */

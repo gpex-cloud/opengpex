@@ -27,15 +27,30 @@
  */
 
 import { MARKER_REGISTRY } from './registry';
-import { hasCornerRadius, type MarkerData, type MarkerKind } from './types';
-import type { CraftDrawerConfig, PendingMarkerStyle } from '../../../drawers/CraftDrawer/protocols';
+import {
+  hasCornerRadius,
+  type MarkerData,
+  type MarkerDataBase,
+  type MarkerKind,
+} from './types';
+
+export type PendingMarkerStyle = Partial<MarkerDataBase> & {
+  cornerRadius?: number;
+  sides?: number;
+  points?: number;
+};
+
+export interface MarkerPendingConfig {
+  pendingMarkerByKind?: Partial<Record<MarkerKind, PendingMarkerStyle>>;
+  pendingMarkerData?: PendingMarkerStyle;
+}
 
 /**
  * The remembered style for `kind`: its own entry first, then the legacy single
  * preset (pre per-kind storage) as a fallback, else nothing.
  */
 export function resolvePendingMarkerStyle(
-  config: Pick<CraftDrawerConfig, 'pendingMarkerByKind' | 'pendingMarkerData'> | undefined,
+  config: MarkerPendingConfig | undefined,
   kind: MarkerKind,
 ): PendingMarkerStyle | undefined {
   return config?.pendingMarkerByKind?.[kind] ?? config?.pendingMarkerData;
@@ -47,7 +62,7 @@ export function resolvePendingMarkerStyle(
  * layer of that kind is being edited. `undefined` for an unregistered kind.
  */
 export function resolveNextMarkerData(
-  config: Pick<CraftDrawerConfig, 'pendingMarkerByKind' | 'pendingMarkerData'> | undefined,
+  config: MarkerPendingConfig | undefined,
   kind: MarkerKind,
 ): MarkerData | undefined {
   const def = MARKER_REGISTRY.get(kind);
@@ -88,7 +103,7 @@ export function mergePendingMarkerStyle(
 
 /** `config.pendingMarkerByKind` with `kind` replaced by `style`. */
 export function withPendingMarkerStyle(
-  config: Pick<CraftDrawerConfig, 'pendingMarkerByKind'> | undefined,
+  config: Pick<MarkerPendingConfig, 'pendingMarkerByKind'> | undefined,
   kind: MarkerKind,
   style: PendingMarkerStyle,
 ): Partial<Record<MarkerKind, PendingMarkerStyle>> {

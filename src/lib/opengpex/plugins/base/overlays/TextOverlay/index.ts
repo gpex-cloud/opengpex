@@ -17,8 +17,12 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
+import React from 'react';
+import { Type } from 'lucide-react';
 import { EditorPlugin } from '@opengpex/editor/core/types';
+import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
 import { TextOverlayMain } from './components';
+import { TextPanel } from './panel';
 import { createTextMoveHandler, createTextResizeHandler, createTextRotateHandler, createTextPlaceHandler, createTextDblClickEditHandler } from './interactions';
 import { TEXT_OVERLAY_COMMANDS } from './commands';
 import * as P from './protocols';
@@ -54,6 +58,12 @@ export const plugin: EditorPlugin = {
   slot: 'STAGE_OVERLAY',
   component: TextOverlayMain,
 
+  // Text preferences live in TextOverlay's own pluginConfig slice
+  // (`opengpex.overlays.text_overlay`). Intentionally seeded empty so
+  // first-time migration from the legacy CraftDrawer slice detects an empty
+  // slice cleanly, and every user-chosen value survives persistence pruning.
+  initialConfig: {},
+
   interactions: [
     createTextMoveHandler(),        // Priority 170 - Cmd+drag to move (highest)
     createTextRotateHandler(),      // Priority 165 - drag rotation handle
@@ -63,6 +73,19 @@ export const plugin: EditorPlugin = {
   ],
 
   commands: TEXT_OVERLAY_COMMANDS,
+
+  contributions: {
+    ui: [
+      {
+        slot: CraftContainerAPI.slots.panel,
+        component: TextPanel,
+        group: 'craft.text',
+        title: 'Text',
+        icon: React.createElement(Type, { size: 12 }),
+        order: 401,
+      },
+    ],
+  },
 
   signals: [
     {

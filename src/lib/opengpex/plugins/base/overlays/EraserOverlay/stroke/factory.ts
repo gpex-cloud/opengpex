@@ -28,8 +28,10 @@
 
 import type { InteractionEvent, Layer, Frame, BitmapMask } from '@opengpex/editor/core/types';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
-import { CraftDrawerAPI, CraftDrawerConfig } from '../../../drawers/CraftDrawer/protocols';
-import { tipShapeFromCraftKeys } from '../../../drawers/CraftDrawer/utils/brushKeyMap';
+import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
+import { BrushOverlayAPI, type BrushOverlayConfig } from '../../BrushOverlay/protocols';
+import { tipShapeFromCraftKeys } from '../../BrushOverlay/panel/brushKeyMap';
+import { LEGACY_CRAFT_DRAWER_CONFIG_KEY, resolveBrushConfig } from '../../BrushOverlay/panel/useBrushPanel';
 import { LayersDrawerAPI, type MaskEditingSignal } from '../../../drawers/LayersDrawer/protocols';
 import { DEFAULT_BRUSH_SIZE } from '../protocols';
 import { MaskStrokeSession } from './session';
@@ -38,7 +40,7 @@ import type { StrokeSession, StrokeConfig } from './types';
 import { ensureBuiltinTipsReady } from '@opengpex/editor/core/brush/tip-assets';
 
 /** Shared signal keys */
-const ACTIVE_CRAFT_KEY = CraftDrawerAPI.signals.activeCraft;
+const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
 
 /** Session-scoped jitter seed counter (deterministic within a session). */
 let eraserDabSeedSeq = 0;
@@ -229,25 +231,28 @@ function createMaskSession(
 /**
  * Reads mask brush configuration from plugin state.
  *
- * Translates the PERSISTED CraftDrawer panel keys (`craftConfig.brushSize` etc.)
- * into the tool-neutral `StrokeConfig` field names. Mask edits paint pure white
- * into a non-destructive mask, so no brush colour is sourced.
+ * Translates the persisted BrushOverlay panel keys (`craftConfig.brushSize`
+ * etc., with read-only legacy fallback) into the tool-neutral `StrokeConfig`
+ * field names. Mask edits paint pure white into a non-destructive mask, so no
+ * brush colour is sourced.
  */
 function readBrushConfig(e: InteractionEvent, frame: Frame): StrokeConfig {
-  const craftConfig = (e.state.pluginConfig[CraftDrawerAPI.configKey] ?? {}) as Partial<CraftDrawerConfig>;
+  const craftConfig = resolveBrushConfig(
+    e.state.pluginConfig[BrushOverlayAPI.configKey] as BrushOverlayConfig | undefined,
+    e.state.pluginConfig[LEGACY_CRAFT_DRAWER_CONFIG_KEY] as BrushOverlayConfig | undefined,
+  );
 
   // HARD mask edge: straight from the panel's AA toggle. The panel keeps the
-  // AA ⇔ hardness two-way binding (AA off forces hardness to 100, hardness < 100
+  // AA <=> hardness two-way binding (AA off forces hardness to 100, hardness < 100
   // forces AA back on — a soft tip must be AA'd), so `hard: true` only ever
   // pairs with hardness 100. Shared by BOTH families (restore and eraser read
   // the same toggle — zero special-casing).
-  const eraserAntiAliased = craftConfig.eraserAntiAliased as boolean | undefined;
+  const eraserAntiAliased = craftConfig.eraserAntiAliased;
 
-  // Flat tip shape from the DIALED Tip Shape sliders (Batch 2.5 — the
-  // definition tip only seeds the sliders on pick; `restore` shares the
-  // eraser posture's keys). Round dialed values normalize to `undefined`
-  // (plain circular dab, legacy behavior).
-  const tipShape = tipShapeFromCraftKeys(craftConfig as Pick<CraftDrawerConfig, 'brushTipRoundness' | 'brushTipAngleDeg' | 'brushTipFollow'>);
+  // Flat tip shape from the DIALED Tip Shape sliders (the definition tip only
+  // seeds the sliders on pick; `restore` shares the eraser posture's keys).
+  // Round dialed values normalize to `undefined` (plain circular dab).
+  const tipShape = tipShapeFromCraftKeys(craftConfig);
 
   // Engine routing (Batch 3b): a dab-engine ACTIVE brush swaps the stamp
   // source to the registered tip bitmap (spacing + jitter from its tip /

@@ -24,7 +24,7 @@
 import { getLayerKind } from '@opengpex/editor/core/layer/kinds';
 import React, { useRef, useEffect } from "react";
 import { Eye, EyeOff, Lock, Unlock, Star, Paintbrush, PenTool, Image as ImageIcon, Folder } from "lucide-react";
-import { DoubleSquareIcon, HealIcon, MosaicIcon, SharpenIcon, StampIcon } from "@opengpex/editor/plugins/base/drawers/CraftDrawer/icon";
+import { DoubleSquareIcon, HealIcon, MosaicIcon, SharpenIcon, StampIcon } from "@opengpex/editor/icons";
 import { Motion } from "@opengpex/editor/core/motion";
 import {
   Reorder,

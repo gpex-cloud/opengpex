@@ -25,56 +25,93 @@ import { useFastSync } from '@opengpex/editor/core/state/volatile';
 import { exportCloneSources, getCloneOriginFor, getCloneSourceFor, restoreCloneSource, subscribeCloneSource } from './stroke/clone/cloneSource';
 import { clearCloneSourceFor } from './stroke/clone/cloneSource';
 import { useRetouchCursorFastSync } from './useFastSync';
-import { CraftDrawerAPI, MOSAIC_SIZE_PRESETS } from '../../drawers/CraftDrawer/protocols';
-import type { CraftDrawerConfig } from '../../drawers/CraftDrawer/protocols';
-import { normalizeMosaicMode } from './stroke/types';
+import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
+import { RETOUCH_SIZE_PRESETS } from './presets';
+import { RetouchOverlayAPI, type RetouchOverlayConfig } from './protocols';
+import {
+  LEGACY_CRAFT_DRAWER_CONFIG_KEY,
+  resolveRetouchConfig,
+  type LegacyRetouchFields,
+} from './panel/useRetouchPanel';
+import { normalizeRetouchMode } from './stroke/types';
 
 // ─── useRetouchOverlayState ─────────────────────────────────────────────────────
 
 /**
  * useRetouchOverlayState: Hook for RetouchOverlay main component state
  *
- * Manages cursor hiding (base cursor 'none') in mosaic mode
- * and Escape exit logic. Returns whether in active mosaic mode.
+ * Manages cursor hiding (base cursor 'none'), Escape exit, and Tab / Shift+Tab
+ * retouch mode cycling while in mosaic mode. Returns whether in active mosaic mode.
  */
 export function useRetouchOverlayState() {
   const { state, activeFrame } = useEditorState();
   const { actions } = useEditorServices();
 
-  const activeCraft = state.interaction.signals[CraftDrawerAPI.signals.activeCraft] as string | null;
-  const isMosaicMode = activeCraft === 'mosaic';
+  const activeCraft =
+    (state.interaction.signals[CraftContainerAPI.signals.activeCraft] as
+      | string
+      | null
+      | undefined) ?? null;
+  const isRetouchMode = activeCraft === 'retouch';
 
   // Registers the 'none' base cursor so the DOM circle replaces the system
   // cursor; unregistering is owner-scoped to this tool.
   useEffect(() => {
-    if (!isMosaicMode) return;
-    actions.fast.cursor.register('mosaic', 'none');
+    if (!isRetouchMode) return;
+    actions.fast.cursor.register('retouch', 'none');
     return () => {
-      actions.fast.cursor.register('mosaic', null);
+      actions.fast.cursor.register('retouch', null);
     };
-  }, [isMosaicMode]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isRetouchMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Escape key exits mosaic mode. It also clears the clone source anchor
+  // Escape key exits retouch mode. It also clears the clone source anchor
   // (explicit-arm semantics: leaving the tool must never leave a stale
   // sample origin behind for the next session).
   useEffect(() => {
-    if (!isMosaicMode || !activeFrame) return;
+    if (!isRetouchMode || !activeFrame) return;
 
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
         clearCloneSourceFor(activeFrame.id);
-        actions.executeCommand(CraftDrawerAPI.commands.deactivate.uid);
+        actions.executeCommand(CraftContainerAPI.commands.deactivate.uid);
       }
     };
 
     document.addEventListener('keydown', handleEscape);
     return () => document.removeEventListener('keydown', handleEscape);
-  }, [isMosaicMode, actions, activeFrame]);
+  }, [isRetouchMode, actions, activeFrame]);
+
+  // Tab / Shift+Tab cycling over retouch sub-modes while the retouch tool is active.
+  useEffect(() => {
+    if (!isRetouchMode) return;
+
+    const handleTab = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab') return;
+
+      const target = e.target as HTMLElement | null;
+      const isTextInput =
+        (target?.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'range') ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.isContentEditable;
+      if (isTextInput) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.shiftKey) {
+        actions.executeCommand(RetouchOverlayAPI.commands.cycleRetouchBackward.uid);
+      } else {
+        actions.executeCommand(RetouchOverlayAPI.commands.cycleRetouchForward.uid);
+      }
+    };
+
+    document.addEventListener('keydown', handleTab, true);
+    return () => document.removeEventListener('keydown', handleTab, true);
+  }, [isRetouchMode, actions]);
 
   return {
-    isMosaicMode,
+    isRetouchMode,
     activeCraft,
     activeFrame,
   };
@@ -187,14 +224,17 @@ export function useRetouchCursorTracking(
 // ─── useRetouchParams ───────────────────────────────────────────────────────────
 
 /**
- * useRetouchParams: Reads current mosaic (retouch) parameters
+ * useRetouchParams: Reads current retouch parameters from RetouchOverlay's
+ * scoped config slice with read-only legacy CraftDrawer fallback.
  */
 export function useRetouchParams() {
-  const [craftConfig] = usePluginConfig<CraftDrawerConfig>(CraftDrawerAPI.configKey);
-  const sizePreset = craftConfig?.mosaicSizePreset ?? 'M';
-  const presetData = MOSAIC_SIZE_PRESETS[sizePreset as keyof typeof MOSAIC_SIZE_PRESETS] ?? MOSAIC_SIZE_PRESETS['M'];
-  const mode = normalizeMosaicMode(craftConfig?.mosaicToolMode);
-  const customDiameter = craftConfig?.mosaicStampDiameter;
+  const [ownSlice] = usePluginConfig<RetouchOverlayConfig>(RetouchOverlayAPI.configKey);
+  const [legacySlice] = usePluginConfig<LegacyRetouchFields>(LEGACY_CRAFT_DRAWER_CONFIG_KEY);
+  const effective = resolveRetouchConfig(ownSlice, legacySlice);
+  const sizePreset = effective.retouchSizePreset ?? 'M';
+  const presetData = RETOUCH_SIZE_PRESETS[sizePreset as keyof typeof RETOUCH_SIZE_PRESETS] ?? RETOUCH_SIZE_PRESETS['M'];
+  const mode = normalizeRetouchMode(effective.retouchToolMode);
+  const customDiameter = effective.retouchStampDiameter;
   const brushDiameter = customDiameter != null && customDiameter > 0 ? customDiameter : presetData.brushDiameter;
 
   return {
@@ -233,26 +273,31 @@ export function useRetouchParams() {
  * frame id + canvas bounds inside the registry module; the module's live
  * state always wins over a stale persisted copy.
  */
-export function useCloneSourcePersistence(isMosaicMode: boolean): void {
+export function useCloneSourcePersistence(isRetouchMode: boolean): void {
   const { activeFrame } = useEditorState();
-  const [craftConfig, setCraftConfig] = usePluginConfig<CraftDrawerConfig>(CraftDrawerAPI.configKey);
+  const { actions } = useEditorServices();
+  const [ownSlice] = usePluginConfig<RetouchOverlayConfig>(RetouchOverlayAPI.configKey);
+  const [legacySlice] = usePluginConfig<LegacyRetouchFields>(LEGACY_CRAFT_DRAWER_CONFIG_KEY);
+  const effective = resolveRetouchConfig(ownSlice, legacySlice);
   const frameId = activeFrame?.id ?? null;
 
   useEffect(() => {
-    if (!isMosaicMode || !frameId || !activeFrame) return;
-    restoreCloneSource(frameId, activeFrame.canvas, craftConfig.retouchCloneSources?.[frameId]);
+    if (!isRetouchMode || !frameId || !activeFrame) return;
+    restoreCloneSource(frameId, activeFrame.canvas, effective.retouchCloneSources?.[frameId]);
     // Deliberately narrow deps: re-restoring on every config write would
     // fight the persist effect below; the module registry is authoritative.
-  }, [isMosaicMode, frameId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isRetouchMode, frameId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const frameIdRef = useRef(frameId);
   useLayoutEffect(() => { frameIdRef.current = frameId; }, [frameId]);
-  const setCraftConfigRef = useRef(setCraftConfig);
-  useLayoutEffect(() => { setCraftConfigRef.current = setCraftConfig; }, [setCraftConfig]);
+  const actionsRef = useRef(actions);
+  useLayoutEffect(() => { actionsRef.current = actions; }, [actions]);
   useEffect(() => subscribeCloneSource(() => {
     const fid = frameIdRef.current;
     if (!fid) return;
-    setCraftConfigRef.current({ retouchCloneSources: exportCloneSources() });
+    actionsRef.current.updatePluginConfig(RetouchOverlayAPI.configKey, {
+      retouchCloneSources: exportCloneSources(),
+    });
   }), []);
 }
 

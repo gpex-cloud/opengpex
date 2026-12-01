@@ -22,9 +22,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { MARKER_CURSOR } from '@opengpex/editor/icons';
 import { useEditorState, useEditorServices } from '@opengpex/editor/core/context';
-import { CraftDrawerAPI } from '../../drawers/CraftDrawer/protocols';
-import type { CraftDrawerConfig } from '../../drawers/CraftDrawer/protocols';
-import { resolveMarkerToolState, type MarkerToolState } from './protocols';
+import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
+import type { MarkerPanelConfig } from './panel/useMarkerPanel';
+import { MarkerOverlayAPI, resolveMarkerToolState, type MarkerToolState } from './protocols';
 
 // Fast-track (Ticker/DOM) synchronizers live in the sibling `useFastSync.ts`,
 // per the overlay convention (Brush/Clip/Layer/Text): useMarkerSelectionFastSync.
@@ -35,12 +35,12 @@ import { resolveMarkerToolState, type MarkerToolState } from './protocols';
  */
 export function useMarkerOverlayState() {
   const { state, activeLayer } = useEditorState();
-  const activeCraft = state.interaction.signals[CraftDrawerAPI.signals.activeCraft] as string | null;
+  const activeCraft = state.interaction.signals[CraftContainerAPI.signals.activeCraft] as string | null;
   const isMarkerMode = activeCraft === 'marker';
-  // The armed sub-type (what the next drag draws) — CraftDrawer owns it; the
-  // overlay only reads it to derive the selection's tool state.
+  // The armed sub-type (what the next drag draws) lives in MarkerOverlay's own
+  // pluginConfig slice.
   const armedKind = (
-    state.pluginConfig[CraftDrawerAPI.configKey] as Partial<CraftDrawerConfig> | undefined
+    state.pluginConfig[MarkerOverlayAPI.configKey] as Partial<MarkerPanelConfig> | undefined
   )?.activeMarkerKind;
   const toolState = resolveMarkerToolState(activeLayer, armedKind);
   return { isMarkerMode, activeCraft, armedKind, toolState };
@@ -81,7 +81,7 @@ export function useMarkerToolLifecycle(isMarkerMode: boolean) {
   const toolStateRef = useRef<MarkerToolState>(resolveMarkerToolState(null, undefined));
   useLayoutEffect(() => {
     const armedKind = (
-      state.pluginConfig[CraftDrawerAPI.configKey] as Partial<CraftDrawerConfig> | undefined
+      state.pluginConfig[MarkerOverlayAPI.configKey] as Partial<MarkerPanelConfig> | undefined
     )?.activeMarkerKind;
     toolStateRef.current = resolveMarkerToolState(activeLayer, armedKind);
   });
@@ -120,6 +120,33 @@ export function useMarkerToolLifecycle(isMarkerMode: boolean) {
     return () => document.removeEventListener('keydown', handleEscape);
   }, [isMarkerMode]);
 
+  // ─── Tab / Shift+Tab cycling over marker kinds ──────────────────────────
+  useEffect(() => {
+    if (!isMarkerMode) return;
+
+    const handleTab = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab') return;
+
+      const target = e.target as HTMLElement | null;
+      const isTextInput =
+        (target?.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'range') ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.isContentEditable;
+      if (isTextInput) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.shiftKey) {
+        actions.executeCommand(MarkerOverlayAPI.commands.cycleMarkerBackward.uid);
+      } else {
+        actions.executeCommand(MarkerOverlayAPI.commands.cycleMarkerForward.uid);
+      }
+    };
+
+    document.addEventListener('keydown', handleTab, true);
+    return () => document.removeEventListener('keydown', handleTab, true);
+  }, [isMarkerMode, actions]);
+
   // Safety net: drop this tool's cursor registration on unmount.
   useEffect(() => {
     return () => {
@@ -154,7 +181,7 @@ export function useMarkerEscapeAction() {
   const toolStateRef = useRef<MarkerToolState>(resolveMarkerToolState(null, undefined));
   useLayoutEffect(() => {
     const armedKind = (
-      state.pluginConfig[CraftDrawerAPI.configKey] as Partial<CraftDrawerConfig> | undefined
+      state.pluginConfig[MarkerOverlayAPI.configKey] as Partial<MarkerPanelConfig> | undefined
     )?.activeMarkerKind;
     toolStateRef.current = resolveMarkerToolState(activeLayer, armedKind);
   });
@@ -167,11 +194,11 @@ export function useMarkerEscapeAction() {
 
     const toolState = toolStateRef.current;
     if (toolState.phase === 'inactive' && toolState.selectedKind) {
-      actions.executeCommand(CraftDrawerAPI.commands.setMarkerKind.uid, { kind: toolState.selectedKind });
+      actions.executeCommand(MarkerOverlayAPI.commands.setMarkerKind.uid, { kind: toolState.selectedKind });
       return true;
     }
 
-    actions.executeCommand(CraftDrawerAPI.commands.deactivate.uid);
+    actions.executeCommand(CraftContainerAPI.commands.deactivate.uid);
     actions.fast.cursor.notifyHover(null);
     return true;
   }, [actions]);

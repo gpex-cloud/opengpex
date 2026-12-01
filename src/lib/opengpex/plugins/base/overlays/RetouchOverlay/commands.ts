@@ -11,19 +11,93 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  *
- * You should have received a copy of the GNU General Public License,
+ * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  *
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
+'use client';
+
+import type { EditorCommand, EditorContextValue } from '@opengpex/editor/core/types';
+import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
+import {
+  LEGACY_CRAFT_DRAWER_CONFIG_KEY,
+  buildRetouchMigrationPatch,
+  resolveRetouchConfig,
+  type LegacyRetouchFields,
+} from './panel/useRetouchPanel';
+import {
+  CMD_CYCLE_RETOUCH_MODE_BACKWARD,
+  CMD_CYCLE_RETOUCH_MODE_FORWARD,
+  RetouchOverlayAPI,
+  type RetouchOverlayConfig,
+} from './protocols';
+import { RETOUCH_SESSION_MODES, normalizeRetouchMode } from './stroke/types';
+
+// ─── Helpers ───────────────────────────────────────────────────────────────────
+
 /**
- * The paint-stroke bake commit moved to CORE (`core/layer/services/painting.ts`,
- * `layers.paint.commit`): it is a mechanism shared by every paint
- * producer (retouch stamps AND the dab brush), so it no longer lives as a
- * plugin command. This overlay now registers no custom command of its own.
+ * Cycles `retouchToolMode` by `step` (+1 forward / -1 backward) within
+ * `RETOUCH_SESSION_MODES`. Guarded: only fires while CraftContainer's
+ * activeCraft signal is `'retouch'`.
  */
+function cycleRetouchMode(ctx: EditorContextValue, step: 1 | -1): void {
+  const craft = ctx.state.interaction.signals[CraftContainerAPI.signals.activeCraft] as
+    | string
+    | null
+    | undefined;
+  if (craft !== 'retouch') return;
 
-import type { EditorCommand } from '@opengpex/editor/core/types';
+  const pluginConfig = ctx.state.pluginConfig;
+  const ownSlice = pluginConfig?.[RetouchOverlayAPI.configKey] as RetouchOverlayConfig | undefined;
+  const legacySlice = pluginConfig?.[LEGACY_CRAFT_DRAWER_CONFIG_KEY] as
+    | LegacyRetouchFields
+    | undefined;
+  const effective = resolveRetouchConfig(ownSlice, legacySlice);
 
-export const RETOUCH_OVERLAY_COMMANDS: EditorCommand[] = [];
+  const order = RETOUCH_SESSION_MODES;
+  const current = normalizeRetouchMode(effective.retouchToolMode);
+  const idx = order.indexOf(current);
+  // `(idx + step + len) % len` keeps the modulo non-negative even for step = -1.
+  const next = order[(idx + step + order.length) % order.length];
+
+  const patch: Partial<RetouchOverlayConfig> = {
+    ...(buildRetouchMigrationPatch(ownSlice, legacySlice) ?? {}),
+    retouchToolMode: next,
+  };
+  ctx.actions.updatePluginConfig(RetouchOverlayAPI.configKey, patch);
+  // No HUD: the panel tabs, toolbar glyph, and cursor badge already announce
+  // the switch visually — a toast on every Tab press would be noise.
+}
+
+// ─── Commands ──────────────────────────────────────────────────────────────────
+
+/**
+ * cmd.cycle_retouch_mode_forward: Cycles mosaicToolMode forward through
+ * RETOUCH_SESSION_MODES. Bound via local capture-phase keydown listener in
+ * RetouchOverlay/hooks.ts (Tab while active).
+ */
+export const cycleRetouchForwardCommand: EditorCommand<void, void> = {
+  id: CMD_CYCLE_RETOUCH_MODE_FORWARD,
+  name: 'Next Retouch Mode',
+  category: 'Drawing',
+  execute: (ctx: EditorContextValue) => cycleRetouchMode(ctx, +1),
+};
+
+/**
+ * cmd.cycle_retouch_mode_backward: Cycles mosaicToolMode backward through
+ * RETOUCH_SESSION_MODES. Bound via local capture-phase keydown listener in
+ * RetouchOverlay/hooks.ts (Shift+Tab while active).
+ */
+export const cycleRetouchBackwardCommand: EditorCommand<void, void> = {
+  id: CMD_CYCLE_RETOUCH_MODE_BACKWARD,
+  name: 'Previous Retouch Mode',
+  category: 'Drawing',
+  execute: (ctx: EditorContextValue) => cycleRetouchMode(ctx, -1),
+};
+
+export const RETOUCH_OVERLAY_COMMANDS: EditorCommand[] = [
+  cycleRetouchForwardCommand,
+  cycleRetouchBackwardCommand,
+];

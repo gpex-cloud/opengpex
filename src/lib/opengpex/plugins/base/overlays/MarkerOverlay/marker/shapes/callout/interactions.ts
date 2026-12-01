@@ -25,12 +25,12 @@
 import type { InteractionEvent, InteractionHandler, Layer } from '@opengpex/editor/core/types';
 import { asLocalShape } from '@opengpex/editor/core/types';
 import { InteractionTransaction } from '@opengpex/editor/stage/interaction/Transaction';
-import { CraftDrawerAPI } from '../../../../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../../../../../drawers/CraftContainer/protocols';
 import type { CalloutMarkerData } from '../../types';
 import { layoutCallout } from './geometry';
 import { CALLOUT_TAIL_HANDLE_ATTR } from './TailHandle';
 
-const ACTIVE_CRAFT_KEY = CraftDrawerAPI.signals.activeCraft;
+const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
 
 /** The layer world matrix type as exposed by the GeometryService (plugins never import geometry operators). */
 type LayerMatrix = ReturnType<InteractionEvent['geometry']['transform']['getLayerWorldMatrix']>;

@@ -19,11 +19,19 @@
 
 import { InteractionHandler, InteractionEvent, Layer, asLocalRect } from '@opengpex/editor/core/types';
 import { LayerFactory } from '@opengpex/editor/core/layer';
-import { CraftDrawerAPI, getReferenceFontSize } from '../../../drawers/CraftDrawer/protocols';
-import type { PendingTextData } from '../../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
+import { getReferenceFontSize } from '../sizing';
 import { getInitialLineBoxHeight, getInitialPointTextBoxWidth } from '../geometry';
-import { TEXT_OVERLAY_EVT_COMMIT_REQUEST, TEXT_PLACE_MARQUEE_TRANSIENT_KEY } from '../protocols';
-import type { PlaceMarqueeRect } from '../protocols';
+import {
+  TextOverlayAPI,
+  TEXT_OVERLAY_EVT_COMMIT_REQUEST,
+  TEXT_PLACE_MARQUEE_TRANSIENT_KEY,
+} from '../protocols';
+import type {
+  PendingTextData,
+  PlaceMarqueeRect,
+  TextOverlayConfig,
+} from '../protocols';
 import { ColorOptionsAPI } from '../../../options/ColorOptions/protocols';
 import { fromHex, type ColorValue } from '@opengpex/editor/core/engine/color';
 import { TEXT_DEFAULT_LINE_HEIGHT, TEXT_STYLE_DEFAULTS } from '../hooks/styling';
@@ -73,12 +81,24 @@ export const createTextPlaceHandler = (): InteractionHandler => {
   let startPoint: { x: number; y: number } | null = null;
   let dragging = false;
 
-  /** Reads the user's pre-edit style preset for a new text layer. */
+  /**
+   * Reads the user's pre-edit style preset for a new text layer.
+   * Prefers TextOverlay's own scoped config slice (`TextOverlayAPI.configKey`)
+   * with a read-only fallback to the legacy CraftDrawer slice when the panel
+   * has not yet run its one-time migration.
+   */
   const readPendingStyle = (e: InteractionEvent) => {
-    const craftConfig = e.state.pluginConfig[CraftDrawerAPI.configKey] as
+    const textConfig = e.state.pluginConfig[TextOverlayAPI.configKey] as
+      | Partial<TextOverlayConfig>
+      | undefined;
+    const legacyConfig = e.state.pluginConfig[CraftContainerAPI.legacyConfigKey] as
       | { pendingTextData?: PendingTextData }
       | undefined;
-    const pending = craftConfig?.pendingTextData;
+    const scopedPending = textConfig?.pendingTextData;
+    const hasScopedValues =
+      !!scopedPending &&
+      Object.values(scopedPending).some((value) => value !== undefined);
+    const pending = hasScopedValues ? scopedPending : legacyConfig?.pendingTextData;
     const fontSize = pending?.fontSize || getReferenceFontSize(e.activeFrame.canvas.w, e.activeFrame.canvas.h);
     const lineHeight = pending?.lineHeight || TEXT_DEFAULT_LINE_HEIGHT;
     return { pending, fontSize, lineHeight };

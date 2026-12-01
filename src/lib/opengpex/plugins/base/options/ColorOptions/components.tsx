@@ -31,7 +31,7 @@ import FancyGroup, { type FancyGroupItem } from "@opengpex/editor/widgets/FancyG
 import PluginSlot from "@opengpex/editor/workspace/components/PluginSlot";
 import { useColorOptions } from "./hooks";
 import {
-  COLOR_OPTIONS_CRAFT_SLOT,
+  COLOR_OPTIONS_CRAFT2_SLOT,
   samplerStripTools,
   samplerBarTools,
   type SamplerTool,
@@ -247,9 +247,9 @@ export const ColorOptionsComponent = React.memo(
           </AnimatePresence>
         </div>
 
-        {/* Craft Tool Slot: tool trigger buttons contributed by other plugins (CraftDrawer) */}
+        {/* Craft2 Tool Slot: tool trigger buttons contributed by CraftContainer */}
         <PluginSlot
-          name={COLOR_OPTIONS_CRAFT_SLOT}
+          name={COLOR_OPTIONS_CRAFT2_SLOT}
           className="flex items-center ml-1"
         />
 

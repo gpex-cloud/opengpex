@@ -166,6 +166,58 @@ export interface BrushStabilizerGuide {
   readonly ropeCanvas: { readonly x: number; readonly y: number };
 }
 
+// ─── Scoped Plugin Config ───────────────────────────────────────────────────────
+
+/**
+ * BrushOverlayConfig: Scoped brush and eraser panel preferences stored under
+ * `BrushOverlayAPI.configKey` (`opengpex.overlays.brush_overlay`).
+ *
+ * Shared by BrushOverlay and EraserOverlay (including restore mode). Every
+ * field is optional so `initialConfig: {}` can distinguish an unmigrated empty
+ * slice from user-chosen values during the one-time legacy CraftDrawer migration.
+ */
+export interface BrushOverlayConfig {
+  brushSize?: number;
+  brushOpacity?: number;
+  brushHardness?: number;
+  /**
+   * Brush edge anti-aliasing toggle, two-way bound to `brushHardness`.
+   * `false` freezes `antiAliased: false` into committed strokes for a binary
+   * pixel-pencil edge. Omitted defaults to true.
+   */
+  brushAntiAliased?: boolean;
+  /**
+   * Eraser edge anti-aliasing toggle, two-way bound to `brushHardness`.
+   * `false` routes `hard: true` into the eraser's BitmapMask for a binary
+   * pencil-eraser edge. Omitted defaults to true.
+   */
+  eraserAntiAliased?: boolean;
+  /** Rope-model stabilizer slack in screen px (0 = off, 100 = steady). */
+  brushStabilizer?: number;
+  /** Pen pressure to per-point ink opacity dynamics toggle. */
+  brushPressureOpacity?: boolean;
+  /** Legacy merged stroke taper percentage (0..100). */
+  brushTaper?: number;
+  /** Stroke entry taper percentage (0..100). */
+  brushTaperStart?: number;
+  /** Stroke exit taper percentage (0..100). */
+  brushTaperEnd?: number;
+  /** Fast-thin / slow-thick velocity dynamics toggle. */
+  brushVelocity?: boolean;
+  /** Tip shape roundness percentage (5..100, 100 = round). */
+  brushTipRoundness?: number;
+  /** Tip shape fixed angle in degrees (0..180). */
+  brushTipAngleDeg?: number;
+  /** Tangent-follow toggle for texture-stamp (dab) tips. */
+  brushTipFollow?: boolean;
+  /** Dab size jitter amplitude percentage (0..100). */
+  brushSizeJitter?: number;
+  /** Dab angle jitter amplitude in degrees (0..90). */
+  brushAngleJitter?: number;
+  /** Dab scatter amplitude percentage (0..100). */
+  brushScatter?: number;
+}
+
 // ─── Cross-Plugin Typed Facade ──────────────────────────────────────────────────
 
 /**

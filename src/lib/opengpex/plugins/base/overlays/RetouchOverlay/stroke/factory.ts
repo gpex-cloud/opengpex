@@ -25,10 +25,15 @@
 
 import type { InteractionEvent, Frame } from '@opengpex/editor/core/types';
 import { sampleImageData } from '@opengpex/editor/core/engine/utils/sample-utils';
-import { CraftDrawerAPI, MOSAIC_SIZE_PRESETS } from '../../../drawers/CraftDrawer/protocols';
-import type { CraftDrawerConfig } from '../../../drawers/CraftDrawer/protocols';
+import { RETOUCH_SIZE_PRESETS } from '../presets';
+import { RetouchOverlayAPI, type RetouchOverlayConfig } from '../protocols';
+import {
+  LEGACY_CRAFT_DRAWER_CONFIG_KEY,
+  resolveRetouchConfig,
+  type LegacyRetouchFields,
+} from '../panel/useRetouchPanel';
 import { RetouchStrokeSession } from './session';
-import { normalizeMosaicMode, RETOUCH_SPACING_RATIO } from './types';
+import { normalizeRetouchMode, RETOUCH_SPACING_RATIO } from './types';
 import { getCloneSourceFor } from './clone/cloneSource';
 import type { StrokeSession } from './types';
 import {
@@ -112,28 +117,36 @@ export function createRetouchSession(e: InteractionEvent): StrokeSession | null 
     return null;
   }
 
-  // Read preset size + active variant from CraftDrawer config. Every mode is
-  // a sub-mode of the single mosaic Craft button; the size presets table is
-  // shared (brushDiameter is the stamp diameter everywhere; blockSize is
-  // only meaningful to the mosaic kernel). Mode normalization goes through
-  // the shared whitelist so stale/partial config can never route a stroke to
-  // the wrong kernel.
-  const craftConfig = e.state.pluginConfig[CraftDrawerAPI.configKey] as unknown as CraftDrawerConfig | undefined;
-  const mode = normalizeMosaicMode(craftConfig?.mosaicToolMode);
-  const preset = craftConfig?.mosaicSizePreset ?? 'M';
-  const presetData = MOSAIC_SIZE_PRESETS[preset as keyof typeof MOSAIC_SIZE_PRESETS] ?? MOSAIC_SIZE_PRESETS['M'];
+  // Read preset size + active variant from RetouchOverlay's scoped config slice
+  // (with read-only fallback to the legacy CraftDrawer slice before one-time
+  // migration completes). Every mode is a sub-mode of the single mosaic craft
+  // button; the size presets table is shared (brushDiameter is the stamp
+  // diameter everywhere; blockSize is only meaningful to the mosaic kernel).
+  // Mode normalization goes through the shared whitelist so stale/partial
+  // config can never route a stroke to the wrong kernel.
+  const ownSlice = e.state.pluginConfig[RetouchOverlayAPI.configKey] as
+    | RetouchOverlayConfig
+    | undefined;
+  const legacySlice = e.state.pluginConfig[LEGACY_CRAFT_DRAWER_CONFIG_KEY] as
+    | LegacyRetouchFields
+    | undefined;
+  const retouchConfig = resolveRetouchConfig(ownSlice, legacySlice);
+  const mode = normalizeRetouchMode(retouchConfig.retouchToolMode);
+  const preset = retouchConfig.retouchSizePreset ?? 'M';
+  const presetData = RETOUCH_SIZE_PRESETS[preset as keyof typeof RETOUCH_SIZE_PRESETS] ?? RETOUCH_SIZE_PRESETS['M'];
   // Custom diameter override (typed into the panel's Diameter row) wins over
   // the preset; the mosaic block grid follows at the presets' ratio (d/2.5).
-  const customDiameter = craftConfig?.mosaicStampDiameter;
+  const customDiameter = retouchConfig.retouchStampDiameter;
   const isCustomDiameter = customDiameter != null && customDiameter > 0;
-  // Diameter authority chain (Batch 3b): a typed custom diameter wins; next
-  // comes the ACTIVE brush definition's own size seed when the retouch slot
-  // points at a library brush with one (the brush IS the size memory); the
-  // legacy preset table is the fallback.
+  // Diameter authority chain: a typed custom diameter wins; otherwise the
+  // preset table is the strict authority. The active library brush's
+  // `defaults.size` is deliberately NOT consulted here — it would silently
+  // swallow preset clicks (switching presets appeared to do nothing while a
+  // library brush with a size seed was bound to the retouch slot).
   const activeDef = e.brushes.resolveActiveBrushForTool('retouch');
   const brushDiameter = isCustomDiameter
     ? customDiameter
-    : activeDef?.defaults.size ?? presetData.brushDiameter;
+    : presetData.brushDiameter;
   const blockSize = isCustomDiameter
     ? Math.max(2, Math.round(brushDiameter / 2.5))
     : presetData.blockSize;
@@ -141,9 +154,9 @@ export function createRetouchSession(e: InteractionEvent): StrokeSession | null 
   // Convolution parameters for blur/sharpen (panel sliders; canvas-space
   // radius px, strength in [0,100] → [0,1]. The kernels re-scale the radius
   // into sample space).
-  const blurRadius = craftConfig?.mosaicBlurRadius ?? 8;
-  const strength = (craftConfig?.mosaicBlurStrength ?? 60) / 100;
-  const hardness = craftConfig?.retouchHardness ?? 75;
+  const blurRadius = retouchConfig.retouchBlurRadius ?? 8;
+  const strength = (retouchConfig.retouchBlurStrength ?? 60) / 100;
+  const hardness = retouchConfig.retouchHardness ?? 75;
 
   // Downsample large canvases for source readback.
   // The mosaic stroke session only needs average block colors (≤640 target);

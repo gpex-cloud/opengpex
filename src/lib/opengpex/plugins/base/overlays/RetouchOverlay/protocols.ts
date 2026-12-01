@@ -20,21 +20,98 @@
 /**
  * RetouchOverlay Plugin Protocols
  *
- * Defines constants and signals for mosaic overlay plugin.
- * RetouchOverlay renders mosaic cursor and stroke preview in STAGE_OVERLAY layer.
+ * Constants, scoped config contract, and typed cross-plugin facade for the
+ * retouch overlay plugin (Heal / Clone / Mosaic / Blur / Sharpen).
  */
 
-export const PLUGIN_ID = 'overlays.mosaic_overlay';
+import type { RetouchMode } from './stroke/types';
+
+export const PLUGIN_ID = 'overlays.retouch_overlay';
 export const PLUGIN_AUTHOR = 'opengpex';
 
 // ─── Signal IDs ────────────────────────────────────────────────────────────────
 
-/** Whether stroke is in progress (true = drawing in progress) */
-export const SIGNAL_DRAWING_MOSAIC = 'signal.drawing_mosaic';
-export const SIGNAL_IS_STROKING = SIGNAL_DRAWING_MOSAIC;
+/** Whether a retouch stroke is currently in progress (true = drawing in progress). */
+export const SIGNAL_DRAWING_RETOUCH = 'signal.drawing_retouch';
+export const SIGNAL_IS_STROKING = SIGNAL_DRAWING_RETOUCH;
 
-// ─── Cross-Plugin Constants (cross-plugin references) ───────────────────────────
+// ─── Command IDs ───────────────────────────────────────────────────────────────
 
-/** Cross-plugin signal storage key: whether drawing is in progress */
-export const MOSAIC_OVERLAY_SIGNAL_IS_STROKING = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${SIGNAL_IS_STROKING}`;
+/** Retouch sub-mode cycling (Tab / Shift+Tab while the retouch tool is active). */
+export const CMD_CYCLE_RETOUCH_MODE_FORWARD = 'cmd.cycle_retouch_mode_forward';
+export const CMD_CYCLE_RETOUCH_MODE_BACKWARD = 'cmd.cycle_retouch_mode_backward';
 
+// ─── Scoped Plugin Config ──────────────────────────────────────────────────────
+
+/** Size preset keys shared across the five retouch sub-modes. */
+export type RetouchSizePreset = 'XS' | 'S' | 'M' | 'L' | 'XL';
+
+/** Persisted per-frame clone source entry (anchor + aligned stroke origin). */
+export interface RetouchCloneSourceEntry {
+  anchor: { x: number; y: number };
+  origin: { x: number; y: number } | null;
+}
+
+/**
+ * RetouchOverlayConfig: Scoped retouch tool preferences stored under
+ * `RetouchOverlayAPI.configKey` (`opengpex.overlays.retouch_overlay`).
+ *
+ * Every field is optional so `initialConfig: {}` distinguishes an unmigrated
+ * empty slice from user-chosen values during the one-time legacy CraftDrawer
+ * migration.
+ */
+export interface RetouchOverlayConfig {
+  /** Retouch brush size preset (XS / S / M / L / XL). */
+  retouchSizePreset?: RetouchSizePreset;
+  /** Active retouch sub-mode (mosaic / heal / blur / sharpen / clone). */
+  retouchToolMode?: RetouchMode;
+  /** Box blur radius in canvas pixels (1..64) for blur/sharpen stamps. */
+  retouchBlurRadius?: number;
+  /** Effect strength (0..100) for blur/sharpen stamps. */
+  retouchBlurStrength?: number;
+  /** Clone edge hardness (0..100, 100 = hard edge). */
+  retouchHardness?: number;
+  /** Remove Dust detection sensitivity (0..100, heal mode). */
+  retouchDustSensitivity?: number;
+  /** Custom stamp diameter override in canvas pixels (2..400). */
+  retouchStampDiameter?: number;
+  /** Per-frame clone sources mirrored from the in-memory clone source registry. */
+  retouchCloneSources?: Record<string, RetouchCloneSourceEntry>;
+}
+
+// ─── Cross-Plugin Constants ────────────────────────────────────────────────────
+
+/** Cross-plugin signal storage key: whether a retouch stroke is in progress. */
+export const RETOUCH_OVERLAY_SIGNAL_IS_STROKING = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${SIGNAL_IS_STROKING}` as const;
+
+/** Cross-plugin command UID: cycle active retouch sub-mode forward (Tab). */
+export const RETOUCH_OVERLAY_CMD_CYCLE_FORWARD = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_CYCLE_RETOUCH_MODE_FORWARD}` as const;
+
+/** Cross-plugin command UID: cycle active retouch sub-mode backward (Shift+Tab). */
+export const RETOUCH_OVERLAY_CMD_CYCLE_BACKWARD = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_CYCLE_RETOUCH_MODE_BACKWARD}` as const;
+
+// ─── Cross-Plugin Typed Facade ─────────────────────────────────────────────────
+
+/**
+ * RetouchOverlayAPI: Structured cross-plugin facade for external consumers.
+ */
+export const RetouchOverlayAPI = {
+  signals: {
+    /** Whether a retouch stroke is currently in progress. */
+    isStroking: RETOUCH_OVERLAY_SIGNAL_IS_STROKING,
+  },
+  commands: {
+    /** Cycle the active retouch sub-mode forward (Tab while retouch tool is active). */
+    cycleRetouchForward: { uid: RETOUCH_OVERLAY_CMD_CYCLE_FORWARD } as {
+      uid: string;
+      _payload: void;
+    },
+    /** Cycle the active retouch sub-mode backward (Shift+Tab while retouch tool is active). */
+    cycleRetouchBackward: { uid: RETOUCH_OVERLAY_CMD_CYCLE_BACKWARD } as {
+      uid: string;
+      _payload: void;
+    },
+  },
+  /** pluginConfig storage key (`opengpex.overlays.retouch_overlay`). */
+  configKey: `${PLUGIN_AUTHOR}.${PLUGIN_ID}` as const,
+} as const;

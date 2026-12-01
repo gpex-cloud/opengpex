@@ -29,13 +29,13 @@ import {VECTOR_TRANSIENT_KEY} from '@opengpex/editor/core/state/volatile/vector'
 import {InteractionTransaction} from '@opengpex/editor/stage/interaction/Transaction';
 import {createTransformHandler, ResizeHandle} from '@opengpex/editor/stage/interaction/handlers/TransformHandler';
 import {createGizmoRotateHandler} from '@opengpex/editor/stage/interaction/handlers/GizmoRotateHandler';
-import {CraftDrawerAPI} from '../../drawers/CraftDrawer/protocols';
-import type { CraftDrawerConfig } from '../../drawers/CraftDrawer/protocols';
+import {CraftContainerAPI} from '../../drawers/CraftContainer/protocols';
+import type { MarkerPanelConfig } from './panel/useMarkerPanel';
 import {MARKER_REGISTRY} from './marker/registry';
 import {_CMD_PLACE_UID, MarkerOverlayAPI, resolveMarkerToolState} from './protocols';
 
 /** Shared signal keys (cross-plugin constants) */
-const ACTIVE_CRAFT_KEY = CraftDrawerAPI.signals.activeCraft;
+const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
 const DRAWING_MARKER_KEY = MarkerOverlayAPI.signals.drawingMarker;
 
 /**
@@ -68,12 +68,12 @@ function findMarkerLayerAtPoint(layers: LayerService, geometry: GeometryService,
 }
 
 /**
- * The data the NEXT marker is drawn with: CraftDrawer's armed kind, its registry
+ * The data the NEXT marker is drawn with: MarkerOverlay's armed kind, its registry
  * defaults overlaid with that kind's remembered style (same resolver the panel
  * uses, so what the panel shows is exactly what gets drawn).
  */
 function resolveMarkerData(e: { state: { pluginConfig: Record<string, unknown> } }): MarkerData | null {
-  const config = e.state.pluginConfig[CraftDrawerAPI.configKey] as CraftDrawerConfig | undefined;
+  const config = e.state.pluginConfig[MarkerOverlayAPI.configKey] as MarkerPanelConfig | undefined;
   const order = MARKER_REGISTRY.kinds();
   if (order.length === 0) return null;
   const kind = config?.activeMarkerKind ?? order[0];
@@ -131,10 +131,10 @@ export const createMarkerMoveHandler = (): InteractionHandler => {
       // ACTIVE state (panel edits this layer, handles shown). The INACTIVE
       // detached-ghost state only arises from an explicit kind change afterwards.
       e.actions.setActiveLayer(frame.id, targetLayerId);
-      const armed = (e.state.pluginConfig[CraftDrawerAPI.configKey] as unknown as CraftDrawerConfig | undefined)?.activeMarkerKind;
+      const armed = (e.state.pluginConfig[MarkerOverlayAPI.configKey] as Partial<MarkerPanelConfig> | undefined)?.activeMarkerKind;
       const next = resolveMarkerToolState(layer, armed);
       if (next.phase === 'inactive' && next.selectedKind) {
-        e.actions.executeCommand(CraftDrawerAPI.commands.setMarkerKind.uid, { kind: next.selectedKind });
+        e.actions.executeCommand(MarkerOverlayAPI.commands.setMarkerKind.uid, { kind: next.selectedKind });
       }
 
       startCanvas = { x: e.point.canvas.x, y: e.point.canvas.y };
@@ -776,10 +776,10 @@ export const createMarkerDblClickActivateHandler = (): InteractionHandler => {
       if (!hit) return;
       // Pan-mode gate above guarantees the marker craft is not active, so the
       // toggle semantics of activateCraft cannot deactivate it here.
-      e.actions.executeCommand(CraftDrawerAPI.commands.activateMarker.uid);
+      e.actions.executeCommand(CraftContainerAPI.commands.activateMarker.uid);
       const kind = hit.markerData?.kind;
       if (kind) {
-        e.actions.executeCommand(CraftDrawerAPI.commands.setMarkerKind.uid, { kind });
+        e.actions.executeCommand(MarkerOverlayAPI.commands.setMarkerKind.uid, { kind });
       }
       e.actions.setActiveLayer(e.activeFrame.id, hit.id);
     },

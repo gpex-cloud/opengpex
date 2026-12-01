@@ -47,6 +47,13 @@ export const CMD_UPDATE_MARKER = 'cmd.update_marker';
 /** Regularizes the selected marker's bounding box to its natural proportions (undoable — panel button). */
 export const CMD_SQUAREIZE_MARKER = 'cmd.squareize_marker';
 
+/** Marker sub-type cycling (Tab / Shift+Tab while the marker tool is active). */
+export const CMD_CYCLE_MARKER_FORWARD = 'cmd.cycle_marker_forward';
+export const CMD_CYCLE_MARKER_BACKWARD = 'cmd.cycle_marker_backward';
+
+/** Set the active marker sub-type directly (used when entering the tool from an existing marker layer). */
+export const CMD_SET_MARKER_KIND = 'cmd.set_marker_kind';
+
 // ─── Internal UID Constants ──────────────────────────────────────────────────────
 
 /** Internal command UID: place a new marker layer */
@@ -57,6 +64,15 @@ export const MARKER_OVERLAY_CMD_UPDATE_MARKER = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.$
 
 /** Cross-plugin command UID: squareize the selected marker's bounding box */
 export const MARKER_OVERLAY_CMD_SQUAREIZE_MARKER = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_SQUAREIZE_MARKER}`;
+
+/** Cross-plugin command UID: cycle active marker kind forward */
+export const MARKER_OVERLAY_CMD_CYCLE_MARKER_FORWARD = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_CYCLE_MARKER_FORWARD}`;
+
+/** Cross-plugin command UID: cycle active marker kind backward */
+export const MARKER_OVERLAY_CMD_CYCLE_MARKER_BACKWARD = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_CYCLE_MARKER_BACKWARD}`;
+
+/** Cross-plugin command UID: set active marker kind directly */
+export const MARKER_OVERLAY_CMD_SET_MARKER_KIND = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_SET_MARKER_KIND}`;
 
 // ─── Cross-Plugin Typed Facade ──────────────────────────────────────────────────
 
@@ -79,6 +95,21 @@ export const MarkerOverlayAPI = {
     squareizeMarker: { uid: MARKER_OVERLAY_CMD_SQUAREIZE_MARKER } as {
       uid: string;
       _payload: { frameId: string; layerId: string };
+    },
+    /** Set the active marker sub-type (unknown kinds are ignored) */
+    setMarkerKind: { uid: MARKER_OVERLAY_CMD_SET_MARKER_KIND } as {
+      uid: string;
+      _payload: { kind: MarkerKind };
+    },
+    /** Cycle the active marker sub-type forward (Tab while marker tool is active) */
+    cycleMarkerForward: { uid: MARKER_OVERLAY_CMD_CYCLE_MARKER_FORWARD } as {
+      uid: string;
+      _payload: void;
+    },
+    /** Cycle the active marker sub-type backward (Shift+Tab while marker tool is active) */
+    cycleMarkerBackward: { uid: MARKER_OVERLAY_CMD_CYCLE_MARKER_BACKWARD } as {
+      uid: string;
+      _payload: void;
     },
   },
   /** pluginConfig storage key */

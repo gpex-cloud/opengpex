@@ -106,11 +106,11 @@ export const BRUSH_PARAM_SPECS: Readonly<
       { key: 'brushSize', label: 'Size', ariaLabel: 'Size', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 1, valueMax: 500, unit: 'px', curvePower: 3, numericField: true },
       { key: 'brushOpacity', label: 'Opacity', ariaLabel: 'Opacity', sliderMin: 1, sliderMax: 100, sliderStep: 1, valueMin: 1, valueMax: 100, unit: '%', numericField: true },
       { key: 'brushHardness', label: 'Hardness', ariaLabel: 'Hardness', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 0, valueMax: 100, unit: '%', numericField: true },
-      { key: 'brushStabilizer', label: 'Smoothing', ariaLabel: 'Smoothing', sliderMin: 0, sliderMax: 100, sliderStep: 1, numericField: false },
-      { key: 'brushTaperStart', label: 'Taper Start', ariaLabel: 'Taper Start', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
-      { key: 'brushTaperEnd', label: 'Taper End', ariaLabel: 'Taper End', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
-      { key: 'brushTipRoundness', label: 'Roundness', ariaLabel: 'Roundness', sliderMin: 5, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
-      { key: 'brushTipAngleDeg', label: 'Angle', ariaLabel: 'Angle', sliderMin: 0, sliderMax: 180, sliderStep: 1, unit: '°', numericField: false },
+      { key: 'brushStabilizer', label: 'Smoothing', ariaLabel: 'Smoothing', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 0, valueMax: 100, unit: '%', numericField: true },
+      { key: 'brushTaperStart', label: 'Taper Start', ariaLabel: 'Taper Start', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 0, valueMax: 100, unit: '%', numericField: true },
+      { key: 'brushTaperEnd', label: 'Taper End', ariaLabel: 'Taper End', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 0, valueMax: 100, unit: '%', numericField: true },
+      { key: 'brushTipRoundness', label: 'Roundness', ariaLabel: 'Roundness', sliderMin: 5, sliderMax: 100, sliderStep: 1, valueMin: 5, valueMax: 100, unit: '%', numericField: true },
+      { key: 'brushTipAngleDeg', label: 'Angle', ariaLabel: 'Angle', sliderMin: 0, sliderMax: 180, sliderStep: 1, valueMin: 0, valueMax: 180, unit: '°', numericField: true },
       { key: 'brushSizeJitter', label: 'Size Jitter', ariaLabel: 'Size Jitter', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
       { key: 'brushAngleJitter', label: 'Angle Jitter', ariaLabel: 'Angle Jitter', sliderMin: 0, sliderMax: 90, sliderStep: 1, unit: '°', numericField: false },
       { key: 'brushScatter', label: 'Scatter', ariaLabel: 'Scatter', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
@@ -127,8 +127,8 @@ export const BRUSH_PARAM_SPECS: Readonly<
       { key: 'brushSize', label: 'Size', ariaLabel: 'Size', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 1, valueMax: 500, unit: 'px', curvePower: 3, numericField: true },
       { key: 'brushOpacity', label: 'Opacity', ariaLabel: 'Opacity', sliderMin: 1, sliderMax: 100, sliderStep: 1, valueMin: 1, valueMax: 100, unit: '%', numericField: true },
       { key: 'brushHardness', label: 'Hardness', ariaLabel: 'Hardness', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 0, valueMax: 100, unit: '%', numericField: true },
-      { key: 'brushTipRoundness', label: 'Roundness', ariaLabel: 'Roundness', sliderMin: 5, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
-      { key: 'brushTipAngleDeg', label: 'Angle', ariaLabel: 'Angle', sliderMin: 0, sliderMax: 180, sliderStep: 1, unit: '°', numericField: false },
+      { key: 'brushTipRoundness', label: 'Roundness', ariaLabel: 'Roundness', sliderMin: 5, sliderMax: 100, sliderStep: 1, valueMin: 5, valueMax: 100, unit: '%', numericField: true },
+      { key: 'brushTipAngleDeg', label: 'Angle', ariaLabel: 'Angle', sliderMin: 0, sliderMax: 180, sliderStep: 1, valueMin: 0, valueMax: 180, unit: '°', numericField: true },
       { key: 'brushSizeJitter', label: 'Size Jitter', ariaLabel: 'Size Jitter', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
       { key: 'brushAngleJitter', label: 'Angle Jitter', ariaLabel: 'Angle Jitter', sliderMin: 0, sliderMax: 90, sliderStep: 1, unit: '°', numericField: false },
       { key: 'brushScatter', label: 'Scatter', ariaLabel: 'Scatter', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
@@ -140,40 +140,49 @@ export const BRUSH_PARAM_SPECS: Readonly<
   },
 };
 
-// ─── Slider ⇄ value converters (the power-curve seat) ────────────────────────
+import {
+  resolveParams,
+  sliderToValue,
+  valueToSlider,
+  type ParamSpec,
+  type ResolvedNumericParamSpec,
+  type ResolvedSwitchParamSpec,
+} from '@opengpex/editor/core/helpers/param-engine';
 
-/**
- * Map a slider position to the spec's real value domain. Linear pass-through
- * unless the spec declares `curvePower` + a value domain, in which case the
- * travel fraction is raised to that power (finer control near the small end)
- * and stretched across [valueMin, valueMax]. Rounded to an integer — the
- * historical brush mapping the panel used before this table existed.
- */
-export function sliderToValue(spec: BrushNumericParamSpec, slider: number): number {
-  if (spec.curvePower === undefined || spec.valueMin === undefined || spec.valueMax === undefined) {
-    return slider;
-  }
-  const fraction = (slider - spec.sliderMin) / (spec.sliderMax - spec.sliderMin);
-  return Math.round(spec.valueMin + (spec.valueMax - spec.valueMin) * Math.pow(fraction, spec.curvePower));
-}
-
-/**
- * Inverse of {@link sliderToValue}: real value → slider travel. Rounding on
- * both sides makes the pair idempotent on the reachable value set (every
- * `sliderToValue` output maps back to its own slider position) — the guard
- * test pins exactly that fixed-point property, not a naive v→v round trip
- * (values between reachable steps, e.g. a hand-typed 499px, legitimately
- * snap to the nearest slider stop).
- */
-export function valueToSlider(spec: BrushNumericParamSpec, value: number): number {
-  if (spec.curvePower === undefined || spec.valueMin === undefined || spec.valueMax === undefined) {
-    return value;
-  }
-  const fraction = (value - spec.valueMin) / (spec.valueMax - spec.valueMin);
-  return Math.round(spec.sliderMin + (spec.sliderMax - spec.sliderMin) * Math.pow(fraction, 1 / spec.curvePower));
-}
+export { sliderToValue, valueToSlider };
 
 /** The numeric specs of one posture, keyed by config field (panel lookups). */
 export function brushNumericSpecs(posture: 'brush' | 'eraser'): Readonly<Record<string, BrushNumericParamSpec>> {
   return Object.fromEntries(BRUSH_PARAM_SPECS[posture].numeric.map((s) => [s.key, s]));
+}
+
+/** Resolves a posture's numeric and switch specs into `param-engine` UI specs. */
+export function resolveBrushSpecs(posture: 'brush' | 'eraser'): {
+  numeric: Readonly<Record<string, ResolvedNumericParamSpec>>;
+  switches: Readonly<Record<string, ResolvedSwitchParamSpec>>;
+} {
+  const table = BRUSH_PARAM_SPECS[posture];
+  const rawNumeric: ParamSpec<undefined>[] = table.numeric.map((s) => ({
+    kind: 'numeric',
+    ...s,
+  }));
+  const rawSwitches: ParamSpec<undefined>[] = table.switches.map((s) => ({
+    kind: 'switch',
+    ...s,
+  }));
+
+  const numeric = Object.fromEntries(
+    resolveParams(rawNumeric, undefined).map((s) => [
+      s.key,
+      s as ResolvedNumericParamSpec,
+    ]),
+  );
+  const switches = Object.fromEntries(
+    resolveParams(rawSwitches, undefined).map((s) => [
+      s.key,
+      s as ResolvedSwitchParamSpec,
+    ]),
+  );
+
+  return { numeric, switches };
 }

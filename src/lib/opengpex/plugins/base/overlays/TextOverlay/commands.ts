@@ -23,7 +23,7 @@ import { EditorContextValue, EditorCommand, Layer, asLocalShape, VolatileState }
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import type { TextLayerData } from '@opengpex/editor/core/types/models';
 import { normalizeBoxMode } from '@opengpex/editor/core/types/models';
-import { resolveAutoGroupPlacement } from '../../drawers/CraftDrawer/protocols';
+import { resolveAutoGroupPlacement } from '../../drawers/CraftContainer/protocols';
 import { measureTextBounding, measuredBoxesDiffer } from './hooks/measuring';
 import { affectsTextStyleLayout, type TextStyleField } from './hooks/styling';
 import { compensateCenterX, compensateCenterY } from './geometry';

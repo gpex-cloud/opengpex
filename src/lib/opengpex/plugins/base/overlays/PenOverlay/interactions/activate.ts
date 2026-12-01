@@ -31,7 +31,7 @@
  */
 
 import type { InteractionHandler } from '@opengpex/editor/core/types';
-import { CraftDrawerAPI } from '../../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { findPenLayerBoxAt } from './shared';
 
 /** Max gap between two presses to count as a double-click (fallback path). */
@@ -75,7 +75,7 @@ export const createPenDblClickActivateHandler = (): InteractionHandler => {
       if (!layerId) return;
       // Pan-mode gate above guarantees the pen craft is not active, so the
       // toggle semantics of activateCraft cannot deactivate it here.
-      e.actions.executeCommand(CraftDrawerAPI.commands.activatePen.uid);
+      e.actions.executeCommand(CraftContainerAPI.commands.activatePen.uid);
       e.actions.setActiveLayer(e.activeFrame.id, layerId);
     },
 

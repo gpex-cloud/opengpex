@@ -17,30 +17,37 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
+import React from 'react';
 import { EditorPlugin } from '@opengpex/editor/core/types';
+import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
 import { RetouchOverlayMain } from './components';
+import { MosaicIcon } from './icons';
+import { RetouchPanel } from './panel';
 import { createRetouchStrokeHandler } from './interactions';
 import { RETOUCH_OVERLAY_COMMANDS } from './commands';
 import * as P from './protocols';
 
 /**
- * RetouchOverlay Plugin: Mosaic cursor + real-time pixelation stroke overlay
+ * RetouchOverlay Plugin: Retouch cursor + real-time stroke overlay
+ * (Heal / Clone / Mosaic / Blur / Sharpen).
  *
  * Render in STAGE_OVERLAY layer:
- * - Double-layer circular cursor with mosaic badge (follows mouse at 60fps)
- * - Real-time pixelated stroke preview Canvas
+ * - Double-layer circular cursor with active retouch mode badge (follows mouse at 60fps)
+ * - Clone source marker and aligned ghost ring (in clone mode)
+ * - Real-time stroke preview canvas
  *
- * Activated when activeCraft is 'mosaic'.
+ * Activated when `CraftContainerAPI.signals.activeCraft === 'mosaic'`.
+ * Contributes the self-sufficient `RetouchPanel` to `CraftContainerAPI.slots.panel`.
  *
  * Interaction priority:
- * - mosaic-stroke (150): Mosaic stroke interaction
+ * - mosaic-stroke (150): Retouch stroke interaction
  */
 export const plugin: EditorPlugin = {
   manifest: {
     id: P.PLUGIN_ID,
-    displayName: 'Mosaic Overlay',
+    displayName: 'Retouch Overlay',
     version: '1.0.0',
-    description: 'Mosaic cursor and real-time stroke preview overlay for the canvas stage.',
+    description: 'Retouch cursor and real-time stroke preview overlay for the canvas stage.',
     category: 'overlays',
     author: P.PLUGIN_AUTHOR,
     requirements: {
@@ -52,8 +59,27 @@ export const plugin: EditorPlugin = {
   slot: 'STAGE_OVERLAY',
   component: RetouchOverlayMain,
 
+  // Retouch preferences live in RetouchOverlay's own pluginConfig slice
+  // (`opengpex.overlays.retouch_overlay`). Intentionally seeded empty so
+  // first-time migration from the legacy CraftDrawer slice detects an empty
+  // slice cleanly, and every user-chosen value survives persistence pruning.
+  initialConfig: {},
+
+  contributions: {
+    ui: [
+      {
+        slot: CraftContainerAPI.slots.panel,
+        component: RetouchPanel,
+        group: 'craft.retouch',
+        title: 'Retouch',
+        icon: React.createElement(MosaicIcon, { size: 12 }),
+        order: 406,
+      },
+    ],
+  },
+
   interactions: [
-    createRetouchStrokeHandler(),  // Priority 150 - Mosaic stroke interaction
+    createRetouchStrokeHandler(), // Priority 150 - Retouch stroke interaction
   ],
 
   commands: RETOUCH_OVERLAY_COMMANDS,
@@ -61,7 +87,7 @@ export const plugin: EditorPlugin = {
   signals: [
     {
       id: P.SIGNAL_IS_STROKING,
-      name: 'Is Mosaic Stroking',
+      name: 'Is Retouch Stroking',
       defaultValue: false,
       scope: 'public',
     },

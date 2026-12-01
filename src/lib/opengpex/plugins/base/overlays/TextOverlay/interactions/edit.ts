@@ -18,7 +18,7 @@
  */
 
 import { InteractionHandler, Layer } from '@opengpex/editor/core/types';
-import { CraftDrawerAPI } from '../../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import {
   CMD_EDIT_START_UID,
   EDITING_TEXT_KEY,
@@ -111,7 +111,7 @@ export const createTextDblClickEditHandler = (): InteractionHandler => {
       // the tool's pre-edit state (drawer open, place/move semantics live).
       // Pan mode guarantees the craft is not active (activateCraft is a
       // toggle — activating it unconditionally here is safe).
-      e.actions.executeCommand(CraftDrawerAPI.commands.activateText.uid);
+      e.actions.executeCommand(CraftContainerAPI.commands.activateText.uid);
       // cmd.edit_start activates the layer and opens the inline editing
       // session (modify session, own snapshot/undo handling).
       e.actions.executeCommand(CMD_EDIT_START_UID, {

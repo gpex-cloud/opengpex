@@ -17,8 +17,12 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
+import React from 'react';
+import { Star } from 'lucide-react';
 import { EditorPlugin } from '@opengpex/editor/core/types';
+import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
 import { MarkerOverlayMain } from './components';
+import { MarkerPanel } from './panel';
 import { createMarkerMoveHandler, createMarkerDrawHandler, createMarkerResizeHandler, createMarkerRotateHandler, createMarkerDblClickActivateHandler, createMarkerSquareizeHandler } from './interactions';
 import { MARKER_OVERLAY_COMMANDS } from './commands';
 import { markerContributor } from './contribution';
@@ -57,13 +61,28 @@ export const plugin: EditorPlugin = {
   slot: 'STAGE_OVERLAY',
   component: MarkerOverlayMain,
 
-  // Scene-assembly exposure: the marker → `renderer:'sdf'` translator. Wired
-  // into the engine's vector-source registry by core/plugin/registry.ts. The
-  // SAME source doubles as the hit-test truth: the engine's void probe derives
-  // coverage rings from its analytic `solverOutline`, so hit and render read
-  // one artifact on every pick path.
+  // Marker preferences live in MarkerOverlay's own pluginConfig slice
+  // (`opengpex.overlays.marker_overlay`). Intentionally seeded empty so
+  // first-time migration from the legacy CraftDrawer slice detects an empty
+  // slice cleanly, and every user-chosen value survives persistence pruning.
+  initialConfig: {},
+
+  // Scene-assembly exposure (`engine.vectorSource`) translates marker layers
+  // into declarative SDF sources for rendering and void-probe hit-testing.
+  // UI contribution (`ui`) mounts the self-sufficient MarkerPanel into the
+  // CraftContainer drawer's panel slot.
   contributions: {
     engine: { vectorSource: markerContributor },
+    ui: [
+      {
+        slot: CraftContainerAPI.slots.panel,
+        component: MarkerPanel,
+        group: 'craft.marker',
+        title: 'Marker',
+        icon: React.createElement(Star, { size: 12 }),
+        order: 402,
+      },
+    ],
   },
 
   interactions: [

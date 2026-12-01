@@ -92,7 +92,7 @@ import { usePluginCommands } from "@opengpex/editor/core/context";
 import type { CurvesState } from "@opengpex/editor/core/types/models";
 import type { AdjustmentDrawerCommandsMap } from "../../commands.d";
 import type { CurveChannel } from "../../protocols";
-import { NumberField } from "../../components";
+import { NumberField } from "@opengpex/editor/widgets/NumberField";
 import {
   curveToPathD,
   findHitIndex,

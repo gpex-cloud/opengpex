@@ -22,11 +22,11 @@
  *
  * Every per-field concern derives from this module instead of being
  * hand-copied at its consumer:
- * - pendingTextData routing (pre-edit style persistence in CraftDrawer)
- *   → `pickStyleFields`;
- * - editing-session dirty checking → session.ts walks TEXT_STYLE_FIELDS;
- * - new-layer creation defaults → TEXT_STYLE_DEFAULTS / TEXT_DEFAULT_LINE_HEIGHT;
- * - the "re-measure the box" trigger set → LAYOUT_AFFECTING_FIELDS.
+ * - pendingTextData routing (pre-edit style persistence in TextOverlay's scoped config)
+ *   -> `pickStyleFields`;
+ * - editing-session dirty checking -> session.ts walks TEXT_STYLE_FIELDS;
+ * - new-layer creation defaults -> TEXT_STYLE_DEFAULTS / TEXT_DEFAULT_LINE_HEIGHT;
+ * - the "re-measure the box" trigger set -> LAYOUT_AFFECTING_FIELDS.
  *
  * Intentionally NOT consumed by the core engine: textLayout.ts and the
  * TextCaretKit keep their own literal fallbacks (e.g. lineHeight 1.4) because
@@ -35,7 +35,7 @@
  */
 
 import type { TextLayerData } from '@opengpex/editor/core/types/models';
-import type { PendingTextData } from '../../../drawers/CraftDrawer/protocols';
+import type { PendingTextData } from '../protocols';
 
 /** Line height used when the user has not chosen one. */
 export const TEXT_DEFAULT_LINE_HEIGHT = 1.4;
@@ -65,7 +65,7 @@ export type TextStyleField = (typeof TEXT_STYLE_FIELDS)[number];
  * Static default of every style field except fontSize: the size default is
  * canvas-adaptive (user's explicit preference, else getReferenceFontSize), so
  * it has no static value here and is resolved at its two consumer sites (the
- * CraftDrawer panel synthesis and the text-place creation path).
+ * TextOverlay panel synthesis and the text-place creation path).
  */
 export const TEXT_STYLE_DEFAULTS = {
   fontFamily: 'Inter',
@@ -120,7 +120,7 @@ export function textLayoutSignature(td: Partial<TextLayerData> | undefined): str
 
 /**
  * Extracts the style fields present in a textData patch — the single routing
- * rule for persisting style changes into pendingTextData (CraftDrawer's
+ * rule for persisting style changes into pendingTextData (TextOverlay's
  * pre-edit style persistence). Non-style fields (content, color, boxMode,
  * boxWidth/boxHeight) never route there; color is owned by ColorOptions.
  */

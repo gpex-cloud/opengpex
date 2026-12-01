@@ -57,13 +57,13 @@ import {
   type LayerService,
 } from '@opengpex/editor/core/types';
 import { cloneFrameDraft, readFrameDraft } from '@opengpex/editor/core/state/drafts';
-import { CraftDrawerAPI } from '../../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import * as P from '../protocols';
 import type { PenDraft, PenDraftSelection, PenPhase, PenSelection } from '../pen/penState';
 import type { PenToolState } from '../pen/penState';
 import { makeLayerPointMapping, screenToleranceToLayer } from '../pen/geometry';
 
-export const ACTIVE_CRAFT_KEY = CraftDrawerAPI.signals.activeCraft;
+export const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
 
 /** The key this tool owns inside `Frame.drafts` (matches the codec's toolId). */
 export const PEN_TOOL_ID = 'pen';

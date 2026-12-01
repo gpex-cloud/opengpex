@@ -64,8 +64,8 @@ export const CMD_EXIT_SAMPLER = 'cmd.exit_sampler';
  */
 export const SIGNAL_SAMPLER_ACTIVE = 'signal.sampler.active';
 
-/** Contribution slot: tool trigger button injection slot (contributed by plugins like CraftDrawer) */
-export const COLOR_OPTIONS_CRAFT_SLOT = 'COLOR_OPTIONS_CRAFT_SLOT';
+/** Contribution slot: tool trigger button injection slot (contributed by CraftContainer) */
+export const COLOR_OPTIONS_CRAFT2_SLOT = 'COLOR_OPTIONS_CRAFT2_SLOT';
 
 /**
  * Window event: the USER applied a colour through the global colour chip —
@@ -226,8 +226,8 @@ export const ColorOptionsAPI = {
   },
   /** Contribution slots exposed for external plugin injection */
   slots: {
-    /** Tool trigger buttons slot (contributed by CraftDrawer) */
-    craft: COLOR_OPTIONS_CRAFT_SLOT,
+    /** Tool trigger buttons slot (contributed by CraftContainer) */
+    craft2: COLOR_OPTIONS_CRAFT2_SLOT,
   },
   /** Window events dispatched on explicit user actions */
   events: {

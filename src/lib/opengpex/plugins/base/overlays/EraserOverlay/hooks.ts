@@ -22,8 +22,13 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useEditorState, useEditorServices, usePluginConfig, useVolatileInteraction } from '@opengpex/editor/core/context';
 import { useBrushCursorFastSync } from './useFastSync';
-import { CraftDrawerAPI } from '../../drawers/CraftDrawer/protocols';
-import type { CraftDrawerConfig } from '../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
+import { BrushOverlayAPI, type BrushOverlayConfig } from '../BrushOverlay/protocols';
+import {
+  LEGACY_CRAFT_DRAWER_CONFIG_KEY,
+  resolveBrushConfig,
+  type LegacyBrushFields,
+} from '../BrushOverlay/panel/useBrushPanel';
 import { DEFAULT_BRUSH_SIZE } from './protocols';
 
 // ─── useEraserOverlayState ─────────────────────────────────────────────────────
@@ -39,7 +44,7 @@ export function useEraserOverlayState() {
   const { state, activeFrame } = useEditorState();
   const { actions } = useEditorServices();
 
-  const activeCraft = state.interaction.signals[CraftDrawerAPI.signals.activeCraft] as string | null;
+  const activeCraft = state.interaction.signals[CraftContainerAPI.signals.activeCraft] as string | null;
   const isEraserMode = activeCraft === 'eraser' || activeCraft === 'restore';
 
   // Registers the 'none' base cursor so the DOM circle replaces the system
@@ -61,7 +66,7 @@ export function useEraserOverlayState() {
         e.preventDefault();
         e.stopPropagation();
         // Deactivate tool via CraftDrawer's command system (following signal ownership boundaries)
-        actions.executeCommand(CraftDrawerAPI.commands.deactivate.uid);
+        actions.executeCommand(CraftContainerAPI.commands.deactivate.uid);
       }
     };
 
@@ -69,7 +74,7 @@ export function useEraserOverlayState() {
     return () => document.removeEventListener('keydown', handleEscape);
   }, [isEraserMode, actions]);
 
-  // Tab key toggles eraser ↔ restore
+  // Tab key toggles eraser <-> restore
   useEffect(() => {
     if (!isEraserMode) return;
 
@@ -78,7 +83,7 @@ export function useEraserOverlayState() {
         e.preventDefault();
         e.stopPropagation();
         const nextCraft = activeCraft === 'eraser' ? 'restore' : 'eraser';
-        actions.setStateSignal(CraftDrawerAPI.signals.activeCraft, nextCraft);
+        actions.setStateSignal(CraftContainerAPI.signals.activeCraft, nextCraft);
       }
     };
 
@@ -253,14 +258,18 @@ export function useBrushCursorTracking(
 /**
  * useBrushParams: Reads current brush parameters.
  *
- * Reads brush parameters from CraftDrawer's pluginConfig, returning currently active size/opacity/hardness.
+ * Reads brush parameters from BrushOverlay's scoped config slice (with
+ * read-only fallback to the legacy CraftDrawer slice), returning currently
+ * active size/opacity/hardness.
  */
 export function useBrushParams() {
-  const [craftConfig] = usePluginConfig<CraftDrawerConfig>(CraftDrawerAPI.configKey);
+  const [ownConfig] = usePluginConfig<BrushOverlayConfig>(BrushOverlayAPI.configKey);
+  const [legacyConfig] = usePluginConfig<LegacyBrushFields>(LEGACY_CRAFT_DRAWER_CONFIG_KEY);
+  const effectiveConfig = resolveBrushConfig(ownConfig, legacyConfig);
 
-  const brushSize = craftConfig?.brushSize ?? DEFAULT_BRUSH_SIZE;
-  const brushOpacity = craftConfig?.brushOpacity ?? 100;
-  const brushHardness = craftConfig?.brushHardness ?? 80;
+  const brushSize = effectiveConfig.brushSize ?? DEFAULT_BRUSH_SIZE;
+  const brushOpacity = effectiveConfig.brushOpacity ?? 100;
+  const brushHardness = effectiveConfig.brushHardness ?? 80;
 
   return { brushSize, brushOpacity, brushHardness };
 }

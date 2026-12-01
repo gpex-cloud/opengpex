@@ -112,7 +112,7 @@ export type LayerIconToken =
  * `sourceTool: 'brush'` onto a paint layer (the former "paint + brush stamp →
  * BrushPanel" branch was unreachable — removed with its consumer in P1).
  */
-export type LayerUiHint = 'text' | 'marker' | 'pen' | 'mosaic';
+export type LayerUiHint = 'text' | 'marker' | 'pen' | 'retouch';
 
 /**
  * Static declaration of one layer type (data columns plus the `ui` inference
@@ -267,7 +267,7 @@ export const LAYER_KINDS: Readonly<Record<Layer['type'], LayerKind>> = {
     ui: (layer) => {
       const tool = layer.metadata?.sourceTool;
       return tool === 'mosaic' || tool === 'heal' || tool === 'blur' || tool === 'sharpen' || tool === 'clone'
-        ? 'mosaic'
+        ? 'retouch'
         : null;
     },
     // Image layers may be blank (canvas-sized host layers) — no payload gate.

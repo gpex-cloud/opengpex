@@ -22,7 +22,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useEditorState, useEditorServices } from '@opengpex/editor/core/context';
 import type { Frame } from '@opengpex/editor/core/types';
-import { CraftDrawerAPI } from '../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
 import { PenOverlayAPI, PEN_HIT_TOLERANCE_SCREEN_PX } from './protocols';
 import { deleteDraftAnchor, deleteCommittedAnchor, endActiveSubpath } from './pen/penState';
 import { findDraftSubpathAt, hitTestDraftSegment, type PenHitOps } from './pen/hitTest';
@@ -350,7 +350,7 @@ export function usePenToolLifecycle(isPenMode: boolean) {
     // committed and, left receptive, would silently connect the next
     // session's first click to the stale point. Dropping it is lossless.
     pruneLoneAnchors(actions, frame);
-    actions.executeCommand(CraftDrawerAPI.commands.deactivate.uid);
+    actions.executeCommand(CraftContainerAPI.commands.deactivate.uid);
     actions.fast.cursor.notifyHover(null);
     return true;
   }, [actions]);

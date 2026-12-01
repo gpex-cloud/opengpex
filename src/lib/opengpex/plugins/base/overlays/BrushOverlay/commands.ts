@@ -24,7 +24,7 @@ import {
   EditorCommand,
   Layer,
 } from '@opengpex/editor/core/types';
-import { resolveAutoGroupPlacement } from '../../drawers/CraftDrawer/protocols';
+import { resolveAutoGroupPlacement } from '../../drawers/CraftContainer/protocols';
 import * as P from './protocols';
 
 // ─── Commands ──────────────────────────────────────────────────────────────────

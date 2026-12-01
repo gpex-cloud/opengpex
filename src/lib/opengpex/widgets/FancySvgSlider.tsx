@@ -39,7 +39,7 @@
  */
 
 import React, { useCallback, useRef } from 'react';
-import { NumberField } from '@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/components';
+import { NumberField } from './NumberField';
 
 // ─── Constants ──────────────────────────────────────────────────────────────────
 
@@ -90,6 +90,8 @@ export interface FancySvgSliderProps {
   withInput?: boolean;
   /** Decimal precision for the NumberField display. */
   precision?: number;
+  /** Optional width class override for the integrated NumberField (default `w-12`). */
+  inputWidthClassName?: string;
 
   // ─── Events ───
   /** Called on pointerdown — use for undo checkpoint. */
@@ -121,6 +123,7 @@ export default function FancySvgSlider({
   bipolar,
   withInput = false,
   precision,
+  inputWidthClassName,
   onDragStart,
   onChange,
   onDragEnd,
@@ -163,7 +166,7 @@ export default function FancySvgSlider({
 
   // ─── Pointer event handlers ───────────────────────────────────────────────
 
-  const handlePointerDown = useCallback((e: React.PointerEvent<SVGSVGElement>) => {
+  const handlePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (disabled) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     e.preventDefault();
@@ -174,7 +177,7 @@ export default function FancySvgSlider({
     onChange(val);
   }, [disabled, clientXToValue, onChange, onDragStart]);
 
-  const handlePointerMove = useCallback((e: React.PointerEvent<SVGSVGElement>) => {
+  const handlePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragRef.current) return;
     const val = clientXToValue(e.clientX);
     if (val === lastCommitted.current) return; // NO-OP guard
@@ -182,7 +185,7 @@ export default function FancySvgSlider({
     onChange(val);
   }, [clientXToValue, onChange]);
 
-  const handlePointerUp = useCallback((e: React.PointerEvent<SVGSVGElement>) => {
+  const handlePointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragRef.current) return;
     e.currentTarget.releasePointerCapture(e.pointerId);
     dragRef.current = false;
@@ -191,7 +194,7 @@ export default function FancySvgSlider({
 
   // ─── Keyboard support ─────────────────────────────────────────────────────
 
-  const handleKeyDown = useCallback((e: React.KeyboardEvent<SVGSVGElement>) => {
+  const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
     if (disabled) return;
     let newValue: number | null = null;
     switch (e.key) {
@@ -252,32 +255,34 @@ export default function FancySvgSlider({
   const fillX = isBipolar ? Math.min(thumbX, zeroX) : 0;
   const fillW = isBipolar ? Math.abs(thumbX - zeroX) : thumbX;
 
-  const heightClass = slim ? 'h-3' : 'h-5';
-
   return (
     <div className={`flex items-center gap-1.5 leading-none ${className}`}>
-      <div className="flex-1 min-w-0 relative">
-        <svg
-          ref={svgRef}
-          viewBox={`0 0 ${VB_W} ${VB_H}`}
-          preserveAspectRatio="none"
-          overflow="visible"
-          tabIndex={disabled ? -1 : 0}
-          className={`block w-full ${heightClass} select-none touch-none outline-none ${
-            disabled ? 'cursor-not-allowed opacity-50' : 'cursor-ew-resize'
-          }`}
-          role="slider"
-          aria-label={ariaLabel}
-          aria-valuemin={min}
-          aria-valuemax={max}
-          aria-valuenow={Math.round(value * stepMultiplier) / stepMultiplier}
-          aria-disabled={disabled || undefined}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          onKeyDown={handleKeyDown}
-        >
+      <div
+        tabIndex={disabled ? -1 : 0}
+        role="slider"
+        aria-label={ariaLabel}
+        aria-valuemin={min}
+        aria-valuemax={max}
+        aria-valuenow={Math.round(value * stepMultiplier) / stepMultiplier}
+        aria-disabled={disabled || undefined}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onKeyDown={handleKeyDown}
+        className={`flex-1 min-w-0 px-[5px] select-none touch-none outline-none ${
+          disabled ? 'cursor-not-allowed opacity-50' : 'cursor-ew-resize'
+        }`}
+      >
+        <div className="relative">
+          <svg
+            ref={svgRef}
+            viewBox={`0 0 ${VB_W} ${VB_H}`}
+            preserveAspectRatio="none"
+            overflow="visible"
+            className="block w-full pointer-events-none"
+            style={{ height: slim ? '12px' : '20px' }}
+          >
           {/* Track background — either gradient via foreignObject or plain rect */}
           {trackGradient ? (
             <foreignObject x={0} y={TRACK_Y} width={VB_W} height={TRACK_H}>
@@ -338,6 +343,7 @@ export default function FancySvgSlider({
             }}
           />
         </div>
+        </div>
       </div>
 
       {/* Optional integrated NumberField */}
@@ -352,6 +358,7 @@ export default function FancySvgSlider({
             disabled={disabled}
             onCommit={onFieldCommit ?? onChange}
             ariaLabel={`${ariaLabel} numeric input`}
+            widthClassName={inputWidthClassName}
           />
         </div>
       )}

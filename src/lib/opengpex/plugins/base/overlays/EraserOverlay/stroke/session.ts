@@ -35,14 +35,14 @@
 
 import type { Frame, InteractionEvent, IMatrix3x3, LocalPolygon } from '@opengpex/editor/core/types';
 import type { BitmapMaskOverrideMap } from '@opengpex/editor/core/types';
-import { CraftDrawerAPI } from '../../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { StrokeSmoother, type Point2D } from './smoothing';
 import { StampEngine } from '@opengpex/editor/core/brush/canvas-stamp';
 import { tipBitmapPeek } from '@opengpex/editor/core/brush/tip-assets';
 import type { StrokeSession, StrokeConfig, MaskBakeRequest, MaskBakeRecord, BakeRequest } from './types';
 
 /** Shared signal key for active craft */
-const ACTIVE_CRAFT_KEY = CraftDrawerAPI.signals.activeCraft;
+const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
 
 // ─── Construction Params ───────────────────────────────────────────────────────
 

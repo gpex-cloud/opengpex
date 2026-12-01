@@ -27,7 +27,7 @@ import {
 import { TransformHud } from '@opengpex/editor/widgets/affordances';
 import { usePenHudAnchor } from './usePenHudAnchor';
 import type { Layer } from '@opengpex/editor/core/types';
-import { CraftDrawerAPI } from '../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
 import { usePenSurfaceSync } from './useFastSync';
 import { usePenToolLifecycle } from './hooks';
 import { setPenRubberLine, setPenSurfaceGroup } from './interactions';
@@ -53,7 +53,7 @@ import { setPenRubberLine, setPenSurfaceGroup } from './interactions';
  */
 export const PenOverlayMain = React.memo(function PenOverlayMain() {
   const { state, activeFrame } = useEditorState();
-  const activeCraft = state.interaction.signals[CraftDrawerAPI.signals.activeCraft] as string | null;
+  const activeCraft = state.interaction.signals[CraftContainerAPI.signals.activeCraft] as string | null;
   const isPenMode = activeCraft === 'pen';
 
   // Cursor + keyboard lifecycle (self-gated on isPenMode; runs every render).

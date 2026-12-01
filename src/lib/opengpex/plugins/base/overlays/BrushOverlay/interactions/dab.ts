@@ -60,7 +60,8 @@ import {
 import { packDabInstances, sampleDabStamps } from '@opengpex/editor/core/brush/dab-sampler';
 import { bakeDabToBitmap } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/dabRenderers/offscreenDabBake';
 import { setTipBitmapSource } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/dabRenderers/DabBrushRenderer';
-import { CraftDrawerAPI, resolveAutoGroupPlacement } from '../../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
+import { resolveAutoGroupPlacement } from '../../../drawers/CraftContainer/protocols';
 import * as P from '../protocols';
 import { makeSamplePressure } from './shared/pressure';
 import { collectPointerSamples } from './shared/input';
@@ -73,7 +74,7 @@ import {
   type ConfinementCoverage,
 } from './shared/confinement';
 
-const ACTIVE_CRAFT_KEY = CraftDrawerAPI.signals.activeCraft;
+const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
 const DRAWING_STROKE_KEY = P.BrushOverlayAPI.signals.drawingStroke;
 
 /**

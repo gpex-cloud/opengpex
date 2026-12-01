@@ -26,7 +26,7 @@ import { TransformHud } from '@opengpex/editor/widgets/affordances';
 import { useTextHudAnchor } from '../useTextHudAnchor';
 import { usePreEditFrameSync } from '../hooks/useFastSync';
 import { TEXT_OVERLAY_SIGNAL_EDITING_TEXT_LAYER_ID } from '../protocols';
-import { CraftDrawerAPI } from '../../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import type { Layer } from '@opengpex/editor/core/types';
 
 /**
@@ -115,7 +115,7 @@ export const PreEditFrame = React.memo(function PreEditFrame() {
         actions={
           <button
             type="button"
-            onClick={() => actions.executeCommand(CraftDrawerAPI.commands.deactivate.uid)}
+            onClick={() => actions.executeCommand(CraftContainerAPI.commands.deactivate.uid)}
             title="Exit (Esc)"
             aria-label="Exit"
             className="flex items-center outline-none rounded px-1 text-[10px] font-bold leading-none text-rose-400 hover:bg-white/10 pointer-events-auto cursor-pointer"
@@ -159,7 +159,7 @@ function PreEditGhost({ layerId }: { layerId: string }) {
  */
 function useTextOverlayGate() {
   const { state, activeFrame } = useEditorState();
-  const activeCraft = state.interaction.signals[CraftDrawerAPI.signals.activeCraft] as string | null;
+  const activeCraft = state.interaction.signals[CraftContainerAPI.signals.activeCraft] as string | null;
   const editingLayerId = state.interaction.signals[TEXT_OVERLAY_SIGNAL_EDITING_TEXT_LAYER_ID] as string | null;
   return { activeFrame, activeCraft, editingLayerId };
 }

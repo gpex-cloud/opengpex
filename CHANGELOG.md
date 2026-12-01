@@ -2,6 +2,10 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.2.8
+
+- Workspace: every craft tool — Brush, Marker, Pen, Text, and Retouch — now has its own self-contained panel inside a unified tool container, replacing the old shared craft drawer. Panels remember your settings and open straight onto the active tool, and sliders gain exact typed value entry next to them via a new shared parameter engine.
+
 ## 2.2.7
 
 - Brush: textured dab brush strokes now preserve full 16-bit wide-gamut color precision after release, eliminating banding and color shifts between the live drag preview and the committed layer.

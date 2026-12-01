@@ -97,7 +97,7 @@ import { deriveChainHistogram } from "@opengpex/editor/core/engine/color";
 import { usePluginCommands } from "@opengpex/editor/core/context";
 import type { LevelsState } from "@opengpex/editor/core/types/models";
 import type { AdjustmentDrawerCommandsMap } from "../../commands.d";
-import { NumberField } from "../../components";
+import { NumberField } from "@opengpex/editor/widgets/NumberField";
 import { clamp, histogramToPathD } from "../helpers";
 import {
   gammaToTrackFraction,

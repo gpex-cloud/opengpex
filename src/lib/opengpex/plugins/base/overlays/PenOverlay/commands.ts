@@ -25,7 +25,7 @@ import {LayerFactory} from '@opengpex/editor/core/layer/factory';
 import {asLocalRect, asLocalPolygon, type LocalPolygon} from '@opengpex/editor/core/types';
 import {getClipBox} from '@opengpex/editor/core/helpers/selection';
 import {penBoundsPad, rebasePenDataToBounds} from './pen/transform';
-import {CraftDrawerAPI, resolveAutoGroupPlacement} from '../../drawers/CraftDrawer/protocols';
+import {CraftContainerAPI, resolveAutoGroupPlacement} from '../../drawers/CraftContainer/protocols';
 import type { ColorValue } from '@opengpex/editor/core/engine/color';
 import * as P from './protocols';
 import {committableSubpaths, draftToPenPathData} from './pen/penState';
@@ -177,7 +177,7 @@ const applyMaskCommand: EditorCommand<{ feather?: number }, void> = {
     // the result.
     clearPenDraftInStep(ctx, frame.id);
     publishPenPhase(ctx.actions.setStateSignal, 'idle');
-    ctx.actions.executeCommand(CraftDrawerAPI.commands.deactivate.uid);
+    ctx.actions.executeCommand(CraftContainerAPI.commands.deactivate.uid);
   },
 } as EditorCommand<{ feather?: number }, void>;
 
@@ -255,14 +255,19 @@ const applyAsBezierCommand: EditorCommand<void, void> = {
     // Land the user in the pen tool first: the conversion's whole point is
     // anchor editing, and the phase signal the activation publishes is what
     // the panel keys off.
-    ctx.actions.executeCommand(CraftDrawerAPI.commands.activatePen.uid);
+    ctx.actions.executeCommand(CraftContainerAPI.commands.activatePen.uid);
 
-    // Anchor budget (pen panel slider, persisted in the CraftDrawer config):
-    // the fit tolerance adapts until the draft fits within the budget, so a
-    // dense AI contour (thousands of vertices) converts to an editable
-    // anchor count instead of freezing the overlay.
-    const craftConfig = (ctx.state.pluginConfig[CraftDrawerAPI.configKey] ?? {}) as { penAnchorBudget?: number };
-    const budget = craftConfig.penAnchorBudget ?? P.PEN_IMPORT_DEFAULT_ANCHOR_BUDGET;
+    // Anchor budget (pen panel slider, persisted in PenOverlay's scoped config
+    // slice with read-only fallback to the legacy CraftDrawer slice when the
+    // panel has not yet run its one-time migration): the fit tolerance adapts
+    // until the draft fits within the budget, so a dense AI contour converts to
+    // an editable anchor count instead of freezing the overlay.
+    const penConfig = (ctx.state.pluginConfig[P.PenOverlayAPI.configKey] ?? {}) as P.PenOverlayConfig;
+    const legacyConfig = (ctx.state.pluginConfig[CraftContainerAPI.legacyConfigKey] ?? {}) as { penAnchorBudget?: number };
+    const budget =
+      penConfig.penAnchorBudget ??
+      legacyConfig.penAnchorBudget ??
+      P.PEN_IMPORT_DEFAULT_ANCHOR_BUDGET;
 
     const fit = ringsToPenSubPathsBudgeted(box.rings, ctx.geometry.bezier, budget, P.PEN_IMPORT_FIT_TOLERANCE_DOC_PX);
     const subs = fit.subs;

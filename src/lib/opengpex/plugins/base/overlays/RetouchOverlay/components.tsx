@@ -22,10 +22,9 @@
 import React, { useRef } from 'react';
 import { useEditorState } from '@opengpex/editor/core/context';
 import { EDITOR_Z_INDEX } from '@opengpex/editor/core/helpers/config';
-import { useRetouchOverlayState, useRetouchCursorTracking, useRetouchParams } from './hooks';
+import { useRetouchOverlayState, useRetouchCursorTracking, useRetouchParams, useCloneGhostTracking } from './hooks';
 import { useStrokePreviewFastSync } from './useFastSync';
-import { RETOUCH_MODE_ICONS } from '../../drawers/CraftDrawer/icon';
-import { useCloneGhostTracking } from './hooks';
+import { RETOUCH_MODE_ICONS } from './icons';
 
 // ─── RetouchOverlayMain ─────────────────────────────────────────────────────────
 
@@ -37,9 +36,9 @@ import { useCloneGhostTracking } from './hooks';
  * - StrokePreview: Real-time stroke preview canvas
  */
 export const RetouchOverlayMain = React.memo(function RetouchOverlayMain() {
-  const { isMosaicMode } = useRetouchOverlayState();
+  const { isRetouchMode } = useRetouchOverlayState();
 
-  if (!isMosaicMode) return null;
+  if (!isRetouchMode) return null;
 
   return (
     <>

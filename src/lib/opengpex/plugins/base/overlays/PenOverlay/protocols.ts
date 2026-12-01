@@ -109,6 +109,25 @@ export const PenOverlayAPI = {
   configKey: `${PLUGIN_AUTHOR}.${PLUGIN_ID}` as const,
 } as const;
 
+// ─── Scoped Config Type ────────────────────────────────────────────────────────
+
+/**
+ * Pen tool configuration slice stored in `state.pluginConfig` under
+ * `PenOverlayAPI.configKey` (`opengpex.overlays.pen_overlay`).
+ */
+export interface PenOverlayConfig {
+  /** Feather radius preset (px, 0-100) for "Apply as Mask". */
+  penFeather?: number;
+  /** Anchor budget detent (100/200/300/400) for "Apply as Bezier". */
+  penAnchorBudget?: number;
+  /** Last-used pen shape-layer fill hex color (sRGB). */
+  penFillHex?: string;
+  /** Last-used pen shape-layer stroke hex color (sRGB). */
+  penStrokeHex?: string;
+  /** Last-used pen shape-layer stroke width (px, 0 = no stroke). */
+  penStrokeWidth?: number;
+}
+
 // ─── Shared thresholds ─────────────────────────────────────────────────────────
 
 /**

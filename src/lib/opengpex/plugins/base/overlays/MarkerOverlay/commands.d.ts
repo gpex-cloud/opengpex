@@ -8,7 +8,7 @@
  */
 
 import type { CommandInstance, InteractionSignalValue, Layer } from '@opengpex/editor/core/types';
-import type { MarkerData } from './marker/types';
+import type { MarkerData, MarkerKind } from './marker/types';
 
 /** Type map for usePluginCommands<MarkerOverlayCommandsMap>() */
 export interface MarkerOverlayCommandsMap {
@@ -16,6 +16,9 @@ export interface MarkerOverlayCommandsMap {
   placeCmd: CommandInstance<{ frameId: string; layer: Layer }>;
   updateMarkerCmd: CommandInstance<{ frameId: string; layerId: string; patch: Partial<MarkerData> }>;
   squareizeMarkerCmd: CommandInstance<{ frameId: string; layerId: string }>;
+  cycleMarkerForwardCmd: CommandInstance;
+  cycleMarkerBackwardCmd: CommandInstance;
+  setMarkerKindCmd: CommandInstance<{ kind: MarkerKind }>;
 }
 
 /** Type map for usePluginSignals<MarkerOverlaySignalsMap>() */

@@ -25,7 +25,7 @@ import { Layer, Frame } from '@opengpex/editor/core/types';
 import type { LayersDrawerCommandsMap } from './commands.d';
 import { calcFullLayerStack, computeMergeStatus, type MergeStatus } from './utils';
 import { MASK_EDITING_KEY, type MaskEditingSignal } from './protocols';
-import { CraftDrawerAPI } from '../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../CraftContainer/protocols';
 
 /**
  * useLayerCommands: Command Discovery Hook.
@@ -126,9 +126,8 @@ export function useMaskEdit() {
     const enterMaskEdit = useCallback((layerId: string, maskId: string) => {
         if (!activeFrame) return;
 
-        // Write editing signal + activate eraser via signal (CraftDrawer auto-sets mode='craft')
         actions.setStateSignal(MASK_EDITING_KEY, { layerId, maskId });
-        actions.setStateSignal(CraftDrawerAPI.signals.activeCraft, 'eraser');
+        actions.setStateSignal(CraftContainerAPI.signals.activeCraft, 'eraser');
     }, [activeFrame, actions]);
 
     /**
@@ -178,7 +177,7 @@ export function useMaskEditMonitor() {
 
     const maskEditing = state.interaction.signals[MASK_EDITING_KEY] as MaskEditingSignal;
     const interactionMode = state.interaction.interactionMode;
-    const activeCraft = state.interaction.signals[CraftDrawerAPI.signals.activeCraft] as string | null;
+    const activeCraft = state.interaction.signals[CraftContainerAPI.signals.activeCraft] as string | null;
 
     // Track previous values to detect transitions
     const prevModeRef = useRef(interactionMode);

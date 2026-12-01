@@ -61,6 +61,8 @@ interface FunctionTabsProps<T> {
   activeTone?: FunctionTabsActiveTone;
   /** Declare only when the tabs sit inside a modal dialog (option tooltips render above it). */
   forModal?: boolean;
+  /** Optional grid column count; omitted = single-row flex strip. */
+  columns?: number;
 }
 
 export default function FunctionTabs<T extends string>({
@@ -72,6 +74,7 @@ export default function FunctionTabs<T extends string>({
   size = 'md',
   activeTone = 'default',
   forModal = false,
+  columns,
 }: FunctionTabsProps<T>) {
   const isSm = size === 'sm';
 
@@ -81,15 +84,21 @@ export default function FunctionTabs<T extends string>({
   const buttonRadius = isSm ? 'rounded-md' : 'rounded-lg';
   const fontSize = isSm ? 'text-[9px] font-black uppercase tracking-wider' : 'text-[10px] font-bold';
   const gap = isSm ? 'gap-1' : 'gap-2';
+  const isGrid = typeof columns === 'number' && columns > 0;
+  const itemContainerClass = isGrid ? 'min-w-0' : 'flex-1';
 
   return (
-    <div className={`flex p-0.5 bg-zinc-100/80 dark:bg-black/20 ${containerRadius} border border-zinc-200 dark:border-white/5 ${className} shadow-inner`}>
+    <div
+      style={isGrid ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` } : undefined}
+      className={`${isGrid ? 'grid gap-0.5' : 'flex'} p-0.5 bg-zinc-100/80 dark:bg-black/20 ${containerRadius} border border-zinc-200 dark:border-white/5 ${className} shadow-inner`}
+    >
       {options.map((opt) => {
         const isActive = opt.value === value;
         const isDisabled = disabled || opt.disabled;
         const button = (
           <button
             key={opt.value}
+            type="button"
             onClick={() => onChange(opt.value)}
             disabled={isDisabled}
             className={`
@@ -117,13 +126,13 @@ export default function FunctionTabs<T extends string>({
               align={opt.tooltipAlign || 'center'}
               forModal={forModal}
               display="block" 
-              containerClassName="flex-1"
+              containerClassName={itemContainerClass}
             >
               {button}
             </Tooltip>
           );
         }
-        return <div key={opt.value} className="flex-1">{button}</div>;
+        return <div key={opt.value} className={itemContainerClass}>{button}</div>;
       })}
     </div>
   );

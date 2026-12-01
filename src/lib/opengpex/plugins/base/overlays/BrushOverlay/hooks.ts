@@ -22,11 +22,17 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useEditorState, useEditorServices, usePluginConfig, useVolatileInteraction } from '@opengpex/editor/core/context';
 import { toCssColor4, type ColorValue } from '@opengpex/editor/core/engine/color';
-import { CraftDrawerAPI, type CraftDrawerConfig } from '../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
 import { ColorOptionsAPI } from '../../options/ColorOptions/protocols';
+import { BrushOverlayAPI, type BrushOverlayConfig } from './protocols';
+import {
+  LEGACY_CRAFT_DRAWER_CONFIG_KEY,
+  resolveBrushConfig,
+  type LegacyBrushFields,
+} from './panel/useBrushPanel';
 import { useBrushCursorFastSync } from './useFastSync';
 
-/** Only used when CraftDrawer has no persisted size yet (mirrors interactions.ts). */
+/** Only used when BrushOverlay has no persisted size yet (mirrors interactions.ts). */
 const FALLBACK_BRUSH_SIZE = 12;
 
 // ─── useBrushOverlayState ─────────────────────────────────────────────────────
@@ -37,7 +43,7 @@ const FALLBACK_BRUSH_SIZE = 12;
  */
 export function useBrushOverlayState() {
   const { state, activeFrame } = useEditorState();
-  const activeCraft = state.interaction.signals[CraftDrawerAPI.signals.activeCraft] as string | null;
+  const activeCraft = state.interaction.signals[CraftContainerAPI.signals.activeCraft] as string | null;
   return { isBrushMode: activeCraft === 'brush', activeCraft, activeFrame };
 }
 
@@ -45,14 +51,16 @@ export function useBrushOverlayState() {
 
 /**
  * Paint parameters for the CURSOR ring. The gesture itself re-reads the same
- * config in `interactions.ts` (outside React), so these two must stay in sync.
+ * config in `interactions/paintParams.ts` (outside React), so these two must stay in sync.
  */
 export function useBrushParams() {
-  const [craftConfig] = usePluginConfig<CraftDrawerConfig>(CraftDrawerAPI.configKey);
+  const [ownConfig] = usePluginConfig<BrushOverlayConfig>(BrushOverlayAPI.configKey);
+  const [legacyConfig] = usePluginConfig<LegacyBrushFields>(LEGACY_CRAFT_DRAWER_CONFIG_KEY);
+  const effectiveConfig = resolveBrushConfig(ownConfig, legacyConfig);
   return {
-    brushSize: craftConfig?.brushSize ?? FALLBACK_BRUSH_SIZE,
-    brushOpacity: craftConfig?.brushOpacity ?? 100,
-    brushHardness: craftConfig?.brushHardness ?? 80,
+    brushSize: effectiveConfig.brushSize ?? FALLBACK_BRUSH_SIZE,
+    brushOpacity: effectiveConfig.brushOpacity ?? 100,
+    brushHardness: effectiveConfig.brushHardness ?? 80,
   };
 }
 
@@ -191,7 +199,7 @@ export function useBrushToolLifecycle(isBrushMode: boolean) {
 
       e.preventDefault();
       e.stopPropagation();
-      actions.executeCommand(CraftDrawerAPI.commands.deactivate.uid);
+      actions.executeCommand(CraftContainerAPI.commands.deactivate.uid);
     };
 
     document.addEventListener('keydown', handleEscape);

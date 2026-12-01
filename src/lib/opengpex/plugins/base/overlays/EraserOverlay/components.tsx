@@ -25,7 +25,7 @@ import { EDITOR_Z_INDEX } from '@opengpex/editor/core/helpers/config';
 import { useEraserOverlayState, useBrushCursorTracking, useBrushParams } from './hooks';
 import { useStrokePreviewFastSync, useMaskFocusOverlayFastSync } from './useFastSync';
 import { MASK_EDITING_KEY, MASK_FOCUS_KEY, type MaskEditingSignal } from '../../drawers/LayersDrawer/protocols';
-import { EraserIcon } from '../../drawers/CraftDrawer/icon';
+import { EraserIcon } from '@opengpex/editor/icons';
 
 // ─── EraserOverlayMain ─────────────────────────────────────────────────────────
 

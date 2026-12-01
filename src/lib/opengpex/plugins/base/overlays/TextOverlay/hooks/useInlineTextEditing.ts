@@ -23,7 +23,7 @@ import { useEffect, useCallback, useRef, useState } from 'react';
 import { useEditorState, useEditorServices, useVolatileInteraction } from '@opengpex/editor/core/context';
 import { asLocalShape, VolatileState } from '@opengpex/editor/core/types';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
-import { CraftDrawerAPI } from '../../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { LayersDrawerAPI } from '../../../drawers/LayersDrawer/protocols';
 import {
   TEXT_OVERLAY_SIGNAL_EDITING_TEXT_LAYER_ID,
@@ -578,7 +578,7 @@ export function useInlineTextEditing(
   // Switching away from the text tool (toolbar click or hotkey) commits the
   // session — the blur fallback was removed with the two-stage arbitration, so
   // this is the explicit replacement for that trigger.
-  const activeCraft = state.interaction.signals[CraftDrawerAPI.signals.activeCraft];
+  const activeCraft = state.interaction.signals[CraftContainerAPI.signals.activeCraft];
   const prevCraftRef = useRef(activeCraft);
   useEffect(() => {
     if (prevCraftRef.current === 'text' && activeCraft !== 'text') {

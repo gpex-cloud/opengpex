@@ -19,7 +19,7 @@
 
 import { useEffect } from 'react';
 import { useEditorState, useEditorServices } from '@opengpex/editor/core/context';
-import { CraftDrawerAPI } from '../../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { TEXT_OVERLAY_SIGNAL_EDITING_TEXT_LAYER_ID } from '../protocols';
 import { TEXT_CURSOR } from '@opengpex/editor/icons';
 
@@ -35,7 +35,7 @@ export function useTextOverlayState() {
   const { state, activeFrame } = useEditorState();
   const { actions } = useEditorServices();
 
-  const activeCraft = state.interaction.signals[CraftDrawerAPI.signals.activeCraft];
+  const activeCraft = state.interaction.signals[CraftContainerAPI.signals.activeCraft];
   const editingLayerId = state.interaction.signals[TEXT_OVERLAY_SIGNAL_EDITING_TEXT_LAYER_ID] as string | null;
 
   // Detect if the layer pointed by signal is still valid
@@ -56,7 +56,7 @@ export function useTextOverlayState() {
         e.preventDefault();
         e.stopPropagation();
         // Deactivate tool via CraftDrawer's command system (following signal ownership boundaries)
-        actions.executeCommand(CraftDrawerAPI.commands.deactivate.uid);
+        actions.executeCommand(CraftContainerAPI.commands.deactivate.uid);
       }
     };
 

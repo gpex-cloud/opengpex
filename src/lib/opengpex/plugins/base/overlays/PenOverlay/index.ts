@@ -17,8 +17,12 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
+import React from 'react';
+import { PenTool } from 'lucide-react';
 import { EditorPlugin } from '@opengpex/editor/core/types';
+import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
 import { PenOverlayMain } from './components';
+import { PenPanel } from './panel';
 import { createPenDblClickActivateHandler, createPenDrawHandler, createPenEditHandler, createPenMoveHandler, createPenResizeHandler, createPenRotateHandler } from './interactions';
 import { PEN_OVERLAY_COMMANDS } from './commands';
 import { penContributor } from './contribution';
@@ -64,6 +68,12 @@ export const plugin: EditorPlugin = {
   slot: 'STAGE_OVERLAY',
   component: PenOverlayMain,
 
+  // Pen preferences live in PenOverlay's own pluginConfig slice
+  // (`opengpex.overlays.pen_overlay`). Intentionally seeded empty so
+  // first-time migration from the legacy CraftDrawer slice detects an empty
+  // slice cleanly, and every user-chosen value survives persistence pruning.
+  initialConfig: {},
+
   interactions: [
     createPenDblClickActivateHandler(), // Priority 175 — pan-mode double-click enters the tool
     createPenRotateHandler(), // Priority 166 — gizmo rotate handle on the active pen layer
@@ -78,6 +88,16 @@ export const plugin: EditorPlugin = {
   contributions: {
     engine: { vectorSource: penContributor },
     state: { draftCodec: penDraftCodec },
+    ui: [
+      {
+        slot: CraftContainerAPI.slots.panel,
+        component: PenPanel,
+        group: 'craft.pen',
+        title: 'Pen',
+        icon: React.createElement(PenTool, { size: 12 }),
+        order: 403,
+      },
+    ],
   },
 
   signals: [

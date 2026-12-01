@@ -32,7 +32,7 @@ import { defineLineSegmentKind } from '../definition';
  */
 export const DarrowDefinition = defineLineSegmentKind<DarrowMarkerData>({
   kind: 'darrow',
-  label: 'Double Arrow',
+  label: 'Dbl Arrow',
   icon: React.createElement(MoveDiagonal2, { size: 16 }),
   headA: true,
   headB: true,

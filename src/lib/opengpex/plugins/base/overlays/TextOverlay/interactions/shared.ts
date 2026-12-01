@@ -18,7 +18,7 @@
  */
 
 import { GeometryService, Frame, Layer, LayerService, InteractionEvent } from '@opengpex/editor/core/types';
-import { CraftDrawerAPI } from '../../../drawers/CraftDrawer/protocols';
+import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { TEXT_OVERLAY_SIGNAL_EDITING_TEXT_LAYER_ID, _CMD_PLACE_UID, _CMD_EDIT_START_UID } from '../protocols';
 
 // ─── Edit-start caret handoff ──────────────────────────────────────────────────
@@ -53,7 +53,7 @@ export function consumePendingEditCaretPoint(): PendingEditCaretPoint | null {
 }
 
 /** Shared signal keys (cross-plugin constants) */
-export const ACTIVE_CRAFT_KEY = CraftDrawerAPI.signals.activeCraft;
+export const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
 export const EDITING_TEXT_KEY = TEXT_OVERLAY_SIGNAL_EDITING_TEXT_LAYER_ID;
 
 /** Command UIDs (from protocols, Single Source of Truth) */

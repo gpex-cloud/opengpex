@@ -118,7 +118,34 @@ export const TextOverlayAPI = {
     /** Activate an existing text layer and enter inline editing (select-tool double-click) */
     editStart: { uid: `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_EDIT_START}` } as { uid: string; _payload: { frameId: string; layerId: string } },
   },
+  /** pluginConfig storage key */
+  configKey: `${PLUGIN_AUTHOR}.${PLUGIN_ID}` as const,
 } as const;
+
+// ─── Scoped Config Types ───────────────────────────────────────────────────────
+
+/** Pending text style preset (persisted across tool activations) */
+export interface PendingTextData {
+  fontFamily?: string;
+  fontSize?: number;
+  fontWeight?: number;
+  align?: 'left' | 'center' | 'right';
+  lineHeight?: number;
+  letterSpacing?: number;
+  verticalAlign?: 'top' | 'middle' | 'bottom';
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+}
+
+/**
+ * Text tool configuration slice stored in `state.pluginConfig` under
+ * `TextOverlayAPI.configKey` (`opengpex.overlays.text_overlay`).
+ */
+export interface TextOverlayConfig {
+  /** User-configured text style preset for next text layer creation. */
+  pendingTextData?: PendingTextData;
+}
 
 // ─── Session Types ─────────────────────────────────────────────────────────────
 
