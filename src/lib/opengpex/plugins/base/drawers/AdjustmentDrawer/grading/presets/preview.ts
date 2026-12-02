@@ -101,8 +101,8 @@ export function baselineCaptureLayers(frame: Frame, activeLayerId: string | unde
  */
 export async function captureThumbSource(
   frame: Frame,
-  capture: (frame: Frame, opts?: { scale?: number; layers?: Layer[] }) => Promise<SampledPixels>,
-  layers?: Layer[],
+  capture: (frame: Frame, opts: { layers: Layer[]; scale?: number }) => Promise<SampledPixels>,
+  layers: Layer[],
 ): Promise<HTMLCanvasElement | null> {
   const snap = await capture(frame, { scale: thumbCaptureScale(frame), layers });
   // sampleGpuRawData converts the raw premultiplied-linear readback into the

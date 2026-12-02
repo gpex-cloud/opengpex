@@ -25,10 +25,10 @@
  * session keeps driving it once per pointermove and the grid dedupe lives here.
  */
 
+import { srgbToLinear } from '@opengpex/editor/core/engine/color/trc';
+
 /** Geometry + buffers the kernel needs, supplied by the session each call. */
 export interface PixelateContext {
-  /** Stroke buffer context (canvas space) stamps are painted into. */
-  ctx: OffscreenCanvasRenderingContext2D;
   /** Composited source pixels (sample space). */
   source: {
     data: Uint8ClampedArray | Uint8Array;
@@ -43,6 +43,13 @@ export interface PixelateContext {
   processedBlocks: Set<string>;
   /** Frozen selection rect (canvas coords) or null when unconstrained. */
   confinementRect: { x: number; y: number; w: number; h: number } | null;
+  /**
+   * Block sink: receives each pixelated block's canvas-space rect and its
+   * average color as STRAIGHT LINEAR-light float RGBA (r,g,b decoded from the
+   * 8-bit source's sRGB encoding; a in [0,1]). The session blends the block
+   * into the linear float stroke buffer — the kernel never touches a canvas.
+   */
+  emitBlock: (x: number, y: number, w: number, h: number, r: number, g: number, b: number, a: number) => void;
   /** Dirty rect trackers, mutated in place by the kernel (session-owned). */
   dirty: { minX: number; minY: number; maxX: number; maxY: number };
 }
@@ -130,12 +137,16 @@ export function pixelateAt(pc: PixelateContext, cx: number, cy: number): void {
 }
 
 /**
- * Computes the average color of a block from source pixels
- * and fills that block on the stroke buffer.
+ * Computes the average color of a block from source pixels and emits it as a
+ * straight linear RGBA block via `emitBlock`.
  *
  * Source ImageData may be downsampled (sampleScale < 1). Canvas-space
- * coordinates are mapped to sample-space for pixel lookups, while
- * fillRect still operates in full canvas coordinates.
+ * coordinates are mapped to sample-space for pixel lookups, while the emitted
+ * block rect still spans full canvas coordinates.
+ *
+ * Value-domain note: the block average is computed in the source's own 8-bit
+ * sRGB-encoded domain (algorithm unchanged), then decoded to linear light at
+ * the emit boundary — the linearization point of the mosaic kernel.
  */
 function pixelateBlock(pc: PixelateContext, px: number, py: number, size: number): void {
   const { canvasSize, sampleScale, source } = pc;
@@ -183,12 +194,13 @@ function pixelateBlock(pc: PixelateContext, px: number, py: number, size: number
   const avgA = Math.round(totalA / count) / 255;
   if (avgA <= 0) return;
 
-  // Clamp fill rect to canvas bounds
+  // Clamp the emitted block rect to canvas bounds
   const x0 = Math.max(0, px);
   const y0 = Math.max(0, py);
   const x1 = Math.min(canvasSize.w, px + size);
   const y1 = Math.min(canvasSize.h, py + size);
 
-  pc.ctx.fillStyle = `rgba(${avgR}, ${avgG}, ${avgB}, ${avgA})`;
-  pc.ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+  // Linearization boundary: decode the 8-bit sRGB-encoded average into
+  // straight linear light for the float stroke buffer (shared trc decode).
+  pc.emitBlock(x0, y0, x1 - x0, y1 - y0, srgbToLinear(avgR / 255), srgbToLinear(avgG / 255), srgbToLinear(avgB / 255), avgA);
 }

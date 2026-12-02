@@ -287,5 +287,111 @@ export const LayerUtils = {
     }
 
     return { targetPatch, otherPatches };
-  }
+  },
+
+  /**
+   * Returns all non-host, non-group layers in `frame.layers.order` whose own
+   * `visible` flag and every ancestor group's `visible` flag are true.
+   */
+  getVisibleRenderLayers(frame: Frame): Layer[] {
+    const out: Layer[] = [];
+    for (const id of frame.layers.order) {
+      const l = frame.layers.byId[id];
+      if (l && !l.hostId && l.type !== 'group' && isLayerEffectivelyVisible(frame, l)) {
+        out.push(l);
+      }
+    }
+    return out;
+  },
+
+  /**
+   * Ordered (bottom-to-top) list of effectively visible, non-host, non-group
+   * layers at or below `layerId` in `frame.layers.order`. Resolves hosted
+   * sub-layers up to their host; for a group target, cuts off at its highest
+   * member so all visible members are included.
+   */
+  getLayersBelow(frame: Frame, layerId: string): Layer[] {
+    const { order, byId } = frame.layers;
+    const rawTarget = byId[layerId];
+    if (!rawTarget) return [];
+    const target = rawTarget.hostId ? byId[rawTarget.hostId] : rawTarget;
+    if (!target) return [];
+
+    let cutoffIdx = -1;
+    if (target.type === 'group') {
+      const members = collectGroupMemberIds(frame, target.id);
+      for (let i = 0; i < order.length; i++) {
+        if (members.has(order[i])) cutoffIdx = i;
+      }
+    } else {
+      cutoffIdx = order.indexOf(target.id);
+    }
+    if (cutoffIdx < 0) return [];
+
+    const out: Layer[] = [];
+    for (let i = 0; i <= cutoffIdx; i++) {
+      const l = byId[order[i]];
+      if (l && !l.hostId && l.type !== 'group' && isLayerEffectivelyVisible(frame, l)) {
+        out.push(l);
+      }
+    }
+    return out;
+  },
+
+  /**
+   * Isolates `layerId` as a renderable subset: returns `[target]` when it is a
+   * non-host layer, or all non-host members in draw order when `target` is a
+   * group. Filters out hidden layers/ancestors unless `includeHidden` is true.
+   */
+  getLayerOrGroupMembers(frame: Frame, layerId: string, opts?: { includeHidden?: boolean }): Layer[] {
+    const includeHidden = opts?.includeHidden ?? false;
+    const target = frame.layers.byId[layerId];
+    if (!target) return [];
+    if (target.type !== 'group') {
+      return !target.hostId && (includeHidden || isLayerEffectivelyVisible(frame, target)) ? [target] : [];
+    }
+    const members = collectGroupMemberIds(frame, target.id);
+    const out: Layer[] = [];
+    for (const id of frame.layers.order) {
+      const l = frame.layers.byId[id];
+      if (
+        l &&
+        members.has(l.id) &&
+        !l.hostId &&
+        l.type !== 'group' &&
+        (includeHidden || isLayerEffectivelyVisible(frame, l))
+      ) {
+        out.push(l);
+      }
+    }
+    return out;
+  },
 };
+
+function isLayerEffectivelyVisible(frame: Frame, layer: Layer | undefined): boolean {
+  if (!layer || layer.visible === false) return false;
+  let gid = layer.groupId;
+  const seen = new Set<string>();
+  while (gid && !seen.has(gid)) {
+    seen.add(gid);
+    const group = frame.layers.byId[gid];
+    if (!group) break;
+    if (group.visible === false) return false;
+    gid = group.groupId;
+  }
+  return true;
+}
+
+function collectGroupMemberIds(frame: Frame, groupId: string): Set<string> {
+  const members = new Set<string>([groupId]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const id of frame.layers.order) {
+      const l = frame.layers.byId[id];
+      if (!l || members.has(l.id) || !l.groupId || !members.has(l.groupId)) continue;
+      members.add(l.id);
+      grew = true;
+    }
+  }
+  return members;
+}

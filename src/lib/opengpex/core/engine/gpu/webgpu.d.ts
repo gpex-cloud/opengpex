@@ -522,6 +522,7 @@ interface GPUComputePipelineDescriptor {
 
 interface GPUComputePipeline {
   readonly label?: string;
+  getBindGroupLayout(index: number): GPUBindGroupLayout;
 }
 
 interface GPUComputePassEncoder {

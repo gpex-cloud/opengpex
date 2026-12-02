@@ -58,7 +58,7 @@
  * @module core/engine/utils/readback-utils
  */
 
-import { linearToSrgb, linearToGamma, linearToRec2020 } from '@opengpex/editor/core/engine/color/trc';
+import { linearToSrgb, linearToGamma, linearToRec2020, srgbToLinear } from '@opengpex/editor/core/engine/color/trc';
 import { floatToHalf } from '@opengpex/editor/core/engine/color/float16';
 import { getConversionMatrix } from '@opengpex/editor/core/engine/color/matrices';
 import { deriveMatrix64, WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
@@ -719,4 +719,97 @@ export function unpremultiplyEncodePq10(
     out[i + 3] = Math.round(clamp01(a) * 1023);
   }
   return out;
+}
+
+/**
+ * Blend a straight-alpha 8-bit sRGB-TRC stroke raster INTO a premultiplied
+ * LINEAR working-gamut base buffer — the retouch commit chain's overwrite
+ * composite (`compositeLinear`).
+ *
+ * The stroke raster leaves the GPU/CPU session as an 8-bit raster encoded in
+ * the DISPLAY-track canvas gamut with the sRGB transfer curve (both 'srgb'
+ * and 'display-p3' canvas gamuts encode through `linearToSrgb` — see
+ * `unpremultiplyEncodeGamut`'s encode table). This function is the exact
+ * inverse of that exit, so the stroke re-enters the SAME domain the base
+ * lives in before the single terminal encode point runs:
+ *
+ *     byte/255 → `srgbToLinear` → canvasGamut→working-gamut matrix (linear)
+ *     → premultiply by alpha → premultiplied source-over into the base
+ *
+ * Single-domain discipline: the base is mutated IN PLACE, always inside the
+ * caller's encode window (blend then encode, nothing else touches the buffer
+ * in between), so the "readback buffer is never mutated" contract of
+ * `unpremultiplyLinearF32` is not violated — this is the producer completing
+ * its own composite before the terminal encode reads it.
+ *
+ * Pure and DOM-free (the caller reads the stroke bitmap's pixels; this
+ * function only does math), so the golden tests pin it without a canvas.
+ *
+ * @param base          - Premultiplied LINEAR working-gamut RGBA f32 buffer,
+ *                        mutated in place (`baseW * baseH * 4` floats).
+ * @param stroke        - Straight 8-bit sRGB-TRC RGBA raster (`strokeW * strokeH * 4` bytes).
+ * @param dstX, dstY    - Stroke raster's top-left in BASE-LOCAL texels; the
+ *                        blend clips to the base bounds (a stroke patch
+ *                        hanging off an ROI edge is cropped, never wrapped).
+ */
+export function blendStraightSrgb8IntoPremulLinear(
+  base: Float32Array,
+  baseW: number,
+  baseH: number,
+  stroke: Uint8ClampedArray | Uint8Array,
+  strokeW: number,
+  strokeH: number,
+  dstX: number,
+  dstY: number,
+  opts: { canvasGamut: 'srgb' | 'display-p3' },
+): void {
+  const expectedBase = baseW * baseH * 4;
+  if (base.length < expectedBase) {
+    throw new Error(
+      `[blendStroke] base buffer too small: got ${base.length}, need ${expectedBase} (${baseW}×${baseH} RGBA)`,
+    );
+  }
+  const expectedStroke = strokeW * strokeH * 4;
+  if (stroke.length < expectedStroke) {
+    throw new Error(
+      `[blendStroke] stroke buffer too small: got ${stroke.length}, need ${expectedStroke} (${strokeW}×${strokeH} RGBA)`,
+    );
+  }
+
+  // The display-track canvas gamuts always encode through the sRGB transfer
+  // curve; only the gamut MATRIX differs between 'srgb' and 'display-p3'.
+  const matrix = getConversionMatrix(opts.canvasGamut as WorkingColorSpace, WORKING_GAMUT);
+  if (!matrix) {
+    throw new Error(`[blendStroke] no conversion matrix for ${opts.canvasGamut}→${WORKING_GAMUT}`);
+  }
+  const m0 = matrix[0], m1 = matrix[1], m2 = matrix[2];
+  const m3 = matrix[3], m4 = matrix[4], m5 = matrix[5];
+  const m6 = matrix[6], m7 = matrix[7], m8 = matrix[8];
+
+  for (let sy = 0; sy < strokeH; sy++) {
+    const by = dstY + sy;
+    if (by < 0 || by >= baseH) continue;
+    for (let sx = 0; sx < strokeW; sx++) {
+      const bx = dstX + sx;
+      if (bx < 0 || bx >= baseW) continue;
+      const si = (sy * strokeW + sx) * 4;
+      const a = stroke[si + 3] / 255;
+
+      // Decode the stroke to STRAIGHT linear working-gamut, then premultiply.
+      const lr = srgbToLinear(stroke[si] / 255);
+      const lg = srgbToLinear(stroke[si + 1] / 255);
+      const lb = srgbToLinear(stroke[si + 2] / 255);
+      const pr = (m0 * lr + m1 * lg + m2 * lb) * a;
+      const pg = (m3 * lr + m4 * lg + m5 * lb) * a;
+      const pb = (m6 * lr + m7 * lg + m8 * lb) * a;
+
+      // Premultiplied source-over — order-independent, associative.
+      const bi = (by * baseW + bx) * 4;
+      const invA = 1 - a;
+      base[bi] = pr + base[bi] * invA;
+      base[bi + 1] = pg + base[bi + 1] * invA;
+      base[bi + 2] = pb + base[bi + 2] * invA;
+      base[bi + 3] = a + base[bi + 3] * invA;
+    }
+  }
 }

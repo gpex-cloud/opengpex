@@ -37,6 +37,12 @@ import type { PaintBakeResult } from '../../protocol/results';
 
 export class PaintBakeHandler {
   async handle(job: PaintBakeJob): Promise<{ result: PaintBakeResult; transfer: Transferable[] }> {
+    // PRE-COMPOSED passthrough (GPU linear-composite track): the bitmap is
+    // already the finished product at `rect` — encode verbatim, no compositing
+    // on either branch.
+    if (job.preComposed) {
+      return this.encodePreCroppedPassthrough(job.strokeBitmap, job.preComposed.rect);
+    }
     return job.isNewLayer ? this.handleCreateNewLayer(job) : this.handleOverwriteLayer(job);
   }
 
@@ -44,9 +50,11 @@ export class PaintBakeHandler {
    * New-layer path: no existing layer to composite against.
    *
    * Two sub-cases:
-   * 1. Pre-cropped integral box (e.g. offscreen GPU dab bake): the caller
-   *    already finalized the AA-padded, canvas-clamped rect — encode the
-   *    bitmap directly without allocating a full-canvas OffscreenCanvas.
+   * 1. Pre-cropped integral box (e.g. offscreen GPU dab bake or the retouch
+   *    stamp session readback): the caller already finalized the AA-padded,
+   *    canvas-clamped rect — the PRE-CROPPED PASSTHROUGH branch encodes the
+   *    bitmap directly, with no full-canvas OffscreenCanvas allocation and
+   *    no crop scan. The caller's rect IS the product rect, verbatim.
    * 2. Canvas-sized stroke buffer (e.g. first retouch stroke): crop directly
    *    to `strokeDirtyRect ± AA_MARGIN` (or fall back to a full-canvas bounds
    *    scan when no dirty rect was supplied).
@@ -72,22 +80,7 @@ export class PaintBakeHandler {
       strokeBitmap.width === strokeDirtyRect.w &&
       strokeBitmap.height === strokeDirtyRect.h
     ) {
-      const encodeCanvas = new OffscreenCanvas(strokeDirtyRect.w, strokeDirtyRect.h);
-      const encodeCtx = encodeCanvas.getContext('2d');
-      if (!encodeCtx) throw new Error('Failed to get encode canvas context');
-      encodeCtx.drawImage(strokeBitmap, 0, 0);
-      const blob = await encodeCanvas.convertToBlob({ type: 'image/webp', quality: 1.0 });
-      const hash = await calculateContentHash(blob);
-      const result: PaintBakeResult = {
-        blob,
-        bitmap: strokeBitmap,
-        cropX: strokeDirtyRect.x,
-        cropY: strokeDirtyRect.y,
-        cropW: strokeDirtyRect.w,
-        cropH: strokeDirtyRect.h,
-        hash,
-      };
-      return { result, transfer: [strokeBitmap] };
+      return this.encodePreCroppedPassthrough(strokeBitmap, strokeDirtyRect);
     }
 
     const compositeCanvas = new OffscreenCanvas(canvasSize.w, canvasSize.h);
@@ -97,6 +90,35 @@ export class PaintBakeHandler {
     strokeBitmap.close();
 
     return this.cropAndEncode(compositeCanvas, compositeCtx, canvasSize, strokeDirtyRect);
+  }
+
+  /**
+   * PRE-CROPPED PASSTHROUGH — an independent encode branch, not a disguised
+   * full-canvas composite: the incoming stroke bitmap is ALREADY the exact
+   * `strokeDirtyRect`-sized, canvas-aligned product, so it encodes verbatim
+   * at its own rect. No compositing, no crop, no margin, no bounds scan —
+   * the caller's rect is the product rect, passed through unchanged.
+   */
+  private async encodePreCroppedPassthrough(
+    strokeBitmap: ImageBitmap,
+    rect: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+  ): Promise<{ result: PaintBakeResult; transfer: Transferable[] }> {
+    const encodeCanvas = new OffscreenCanvas(rect.w, rect.h);
+    const encodeCtx = encodeCanvas.getContext('2d');
+    if (!encodeCtx) throw new Error('Failed to get encode canvas context');
+    encodeCtx.drawImage(strokeBitmap, 0, 0);
+    const blob = await encodeCanvas.convertToBlob({ type: 'image/webp', quality: 1.0 });
+    const hash = await calculateContentHash(blob);
+    const result: PaintBakeResult = {
+      blob,
+      bitmap: strokeBitmap,
+      cropX: rect.x,
+      cropY: rect.y,
+      cropW: rect.w,
+      cropH: rect.h,
+      hash,
+    };
+    return { result, transfer: [strokeBitmap] };
   }
 
   /**

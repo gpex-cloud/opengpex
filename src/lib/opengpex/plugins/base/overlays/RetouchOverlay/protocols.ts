@@ -46,6 +46,13 @@ export const CMD_CYCLE_RETOUCH_MODE_BACKWARD = 'cmd.cycle_retouch_mode_backward'
 /** Size preset keys shared across the five retouch sub-modes. */
 export type RetouchSizePreset = 'XS' | 'S' | 'M' | 'L' | 'XL';
 
+/**
+ * Layer sampling range for retouch capture:
+ *   - `'up-to'`: current layer and all visible layers below it (default).
+ *   - `'only'`:  current layer isolated on transparent edges.
+ */
+export type RetouchSampleScope = 'up-to' | 'only';
+
 /** Persisted per-frame clone source entry (anchor + aligned stroke origin). */
 export interface RetouchCloneSourceEntry {
   anchor: { x: number; y: number };
@@ -65,8 +72,19 @@ export interface RetouchOverlayConfig {
   retouchSizePreset?: RetouchSizePreset;
   /** Active retouch sub-mode (mosaic / heal / blur / sharpen / clone). */
   retouchToolMode?: RetouchMode;
-  /** Box blur radius in canvas pixels (1..64) for blur/sharpen stamps. */
+  /**
+   * Blur Gaussian sigma in canvas pixels (1..20; kernel reach = ceil(3σ)) for
+   * blur stamps. Sharpen carries no user radius (fixed internal sigma).
+   * Legacy stored values were DIAMETER semantics; `retouchRadiusUnit`
+   * distinguishes unmigrated (diameter) from migrated (sigma) values.
+   */
   retouchBlurRadius?: number;
+  /**
+   * Unit marker for `retouchBlurRadius`: 'sigma' = migrated σ semantics.
+   * Absent = legacy diameter value, converted once on read via
+   * σ = round(value / 2).
+   */
+  retouchRadiusUnit?: 'sigma';
   /** Effect strength (0..100) for blur/sharpen stamps. */
   retouchBlurStrength?: number;
   /** Clone edge hardness (0..100, 100 = hard edge). */
@@ -77,6 +95,8 @@ export interface RetouchOverlayConfig {
   retouchStampDiameter?: number;
   /** Per-frame clone sources mirrored from the in-memory clone source registry. */
   retouchCloneSources?: Record<string, RetouchCloneSourceEntry>;
+  /** Layer sampling range for retouch capture ('up-to' = Current & Below, 'only' = Current Layer). */
+  retouchSampleScope?: RetouchSampleScope;
 }
 
 // ─── Cross-Plugin Constants ────────────────────────────────────────────────────

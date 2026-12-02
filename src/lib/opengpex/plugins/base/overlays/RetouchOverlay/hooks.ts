@@ -26,7 +26,7 @@ import { exportCloneSources, getCloneOriginFor, getCloneSourceFor, restoreCloneS
 import { clearCloneSourceFor } from './stroke/clone/cloneSource';
 import { useRetouchCursorFastSync } from './useFastSync';
 import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
-import { RETOUCH_SIZE_PRESETS } from './presets';
+import { RETOUCH_SIZE_PRESETS } from './paramSpecs';
 import { RetouchOverlayAPI, type RetouchOverlayConfig } from './protocols';
 import {
   LEGACY_CRAFT_DRAWER_CONFIG_KEY,

@@ -25,8 +25,8 @@ import { ParamSliderRow } from '@opengpex/editor/core/helpers/param-engine';
 import FunctionTabs from '@opengpex/editor/widgets/FunctionTabs';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { RETOUCH_MODE_ICONS } from '../icons';
-import { resolveRetouchSpecs } from '../paramSpecs';
-import { RETOUCH_SIZE_PRESETS } from '../presets';
+import { RETOUCH_SIZE_PRESETS, resolveRetouchSpecs } from '../paramSpecs';
+import type { RetouchSampleScope } from '../protocols';
 import { clearCloneSourceFor } from '../stroke/clone/cloneSource';
 import { runFullFrameDustRemoval } from '../stroke/dust/dustRemoval';
 import { useRetouchPanel } from './useRetouchPanel';
@@ -70,6 +70,11 @@ const PRESET_OPTIONS = (['XS', 'S', 'M', 'L', 'XL'] as const).map((key) => {
   };
 });
 
+const SAMPLE_SCOPE_OPTIONS: { value: RetouchSampleScope; label: string }[] = [
+  { value: 'up-to', label: 'Current & Below' },
+  { value: 'only', label: 'Current Layer' },
+];
+
 const RETOUCH_SPECS = resolveRetouchSpecs();
 
 // ─── RetouchPanel ──────────────────────────────────────────────────────────────
@@ -89,6 +94,8 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
     setSizePreset,
     toolMode,
     setToolMode,
+    sampleScope,
+    setSampleScope,
     blurRadius,
     setBlurRadius,
     blurStrength,
@@ -194,10 +201,14 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
         </>
       )}
 
-      {/* Blur/Sharpen: shared radius + strength sliders (one blur pass serves both) */}
+      {/* Blur/Sharpen: hardness feather + strength; Radius (sigma) is blur-only —
+          sharpen pins its internal blur sigma, so the radius control would be dead. */}
       {isConv && (
         <>
-          <ParamSliderRow spec={RETOUCH_SPECS.retouchBlurRadius} value={blurRadius} onChange={setBlurRadius} />
+          <ParamSliderRow spec={RETOUCH_SPECS.retouchHardness} value={hardness} onChange={setHardness} />
+          {toolMode === 'blur' && (
+            <ParamSliderRow spec={RETOUCH_SPECS.retouchBlurRadius} value={blurRadius} onChange={setBlurRadius} />
+          )}
           <ParamSliderRow spec={RETOUCH_SPECS.retouchBlurStrength} value={blurStrength} onChange={setBlurStrength} />
         </>
       )}
@@ -231,6 +242,19 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
         {/* Free-entry diameter: editing switches to a custom stamp size
             (no preset tab highlighted); clicking a preset tab reverts. */}
         <ParamSliderRow spec={RETOUCH_SPECS.retouchStampDiameter} value={stampDiameter} onChange={setStampDiameter} />
+      </div>
+
+      {/* Sampling range: shared across all retouch modes */}
+      <div className="flex flex-col gap-1.5 mt-1.5">
+        <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight px-1">
+          Sample
+        </span>
+        <FunctionTabs
+          options={SAMPLE_SCOPE_OPTIONS}
+          value={sampleScope}
+          onChange={setSampleScope}
+          size="sm"
+        />
       </div>
     </div>
   );

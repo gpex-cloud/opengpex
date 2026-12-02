@@ -20,6 +20,7 @@
 export { RetouchPanel } from './RetouchPanel';
 export {
   useRetouchPanel,
+  normalizeRetouchSampleScope,
   LEGACY_CRAFT_DRAWER_CONFIG_KEY,
   RETOUCH_CONFIG_KEYS,
   hasRetouchConfigValues,

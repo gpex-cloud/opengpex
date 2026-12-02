@@ -22,7 +22,8 @@
 import { useMemo, useCallback, useState, useEffect, useRef } from 'react';
 import { useEditorState, useEditorServices, usePluginSelfConfig, usePluginCommands, usePluginSignals } from '@opengpex/editor/core/context';
 import { asWorldShape } from '@opengpex/editor/core/types';
-import type { Frame, Layer, WorldShape } from '@opengpex/editor/core/types';
+import type { Frame, WorldShape } from '@opengpex/editor/core/types';
+import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import type { SampledPixels } from '@opengpex/editor/core/engine/types';
 import * as P from './protocols';
 import { ColorOptionsConfig } from './protocols';
@@ -121,48 +122,6 @@ function computeSnapshotRoi(
 }
 
 /**
- * Layer subset for CURRENT-LAYER sampling — what `capture({ layers })`
- * receives instead of the engine's default "all visible, non-host, non-group".
- *
- * The active layer alone, or — when it is a group — every non-group descendant of
- * it. Membership is `groupId` (the user-facing hierarchy); `hostId` satellites
- * (exchange / fragment triplets) stay out, exactly as the engine's own default
- * filter does.
- *
- * VISIBILITY IS DELIBERATELY NOT FILTERED: `renderReadback` forces `visible: true`
- * on a hand-picked subset ("the caller hand-picked this subset"), so a hidden
- * active layer still samples its own pixels rather than collapsing to an empty
- * scene. That is the engine's contract for subsets, not an accident here.
- *
- * `null` = no active layer → fall back to the engine default (all layers), which
- * is the only non-arbitrary answer when there is no "current" layer to mean.
- */
-function currentLayerSubset(frame: Frame, activeLayerId: string | null): Layer[] | null {
-  if (!activeLayerId) return null;
-  const active = frame.layers.byId[activeLayerId];
-  if (!active) return null;
-  if (active.type !== 'group') return [active];
-
-  // Transitive closure over `groupId`, by fixpoint rather than one pass: nothing
-  // guarantees a nested group appears AFTER its parent in `order`.
-  const members = new Set<string>([active.id]);
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const id of frame.layers.order) {
-      const l = frame.layers.byId[id];
-      if (!l || members.has(l.id) || !l.groupId || !members.has(l.groupId)) continue;
-      members.add(l.id);
-      grew = true;
-    }
-  }
-  // Emit in the frame's DRAW ORDER — `capture()` composites the subset in the
-  // order it is handed, so `order` is what keeps a group's internal stacking.
-  return frame.layers.order
-    .map((id) => frame.layers.byId[id])
-    .filter((l) => l && !l.hostId && l.type !== 'group' && members.has(l.id));
-}
-
-/**
  * useColorOptions: Command Discovery Hook for the ColorOptions plugin.
  * Transparently passes fillAsLayerCmd reference, component layer explicitly calls .execute() and constructs payload.
  */
@@ -203,10 +162,12 @@ export const useColorOptions = () => {
    * set. (There is no mid-drag switch to worry about: the tool strip is only
    * clickable between picks, never while the button is held.)
    */
+  const activeLayerId = activeLayer?.id;
   const sampleLayers = useMemo(() => {
-    if (sampleAllLayers || !activeFrame) return undefined;
-    return currentLayerSubset(activeFrame, activeLayer?.id ?? null) ?? undefined;
-  }, [sampleAllLayers, activeFrame, activeLayer?.id]);
+    if (!activeFrame) return [];
+    if (sampleAllLayers || !activeLayerId) return LayerUtils.getVisibleRenderLayers(activeFrame);
+    return LayerUtils.getLayerOrGroupMembers(activeFrame, activeLayerId, { includeHidden: true });
+  }, [sampleAllLayers, activeFrame, activeLayerId]);
 
   // Canvas color sampler state — driven directly by global interactionMode === 'sample' (Single Source of Truth).
   const isSampling = state.interaction.interactionMode === 'sample';

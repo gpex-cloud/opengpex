@@ -23,6 +23,15 @@ import {
   type ResolvedNumericParamSpec,
 } from '@opengpex/editor/core/helpers/param-engine';
 
+/** Preset sizes for retouch tool family (brushDiameter, blockSize). */
+export const RETOUCH_SIZE_PRESETS = {
+  XS: { brushDiameter: 10, blockSize: 4 },
+  S: { brushDiameter: 20, blockSize: 8 },
+  M: { brushDiameter: 40, blockSize: 16 },
+  L: { brushDiameter: 80, blockSize: 32 },
+  XL: { brushDiameter: 160, blockSize: 64 },
+} as const;
+
 export type RetouchParamKey =
   | 'retouchHardness'
   | 'retouchBlurRadius'
@@ -52,18 +61,21 @@ export const RETOUCH_PARAM_SPECS: readonly NumericParamSpec<
   },
   {
     kind: 'numeric',
+    // Gaussian sigma semantics: kernel reach = ceil(3σ), so the 1..20 range
+    // maps exactly onto the 3..60 box kernel the convolution uses. Shown only
+    // for blur (sharpen pins its internal sigma).
     key: 'retouchBlurRadius',
     label: 'Radius',
     ariaLabel: 'Radius',
     sliderMin: 1,
-    sliderMax: 64,
+    sliderMax: 20,
     sliderStep: 1,
     valueMin: 1,
-    valueMax: 64,
+    valueMax: 20,
     precision: 0,
-    unit: 'px',
+    unit: 'σ',
     numericField: true,
-    defaultValue: 8,
+    defaultValue: 4,
   },
   {
     kind: 'numeric',

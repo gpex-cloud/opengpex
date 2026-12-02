@@ -439,7 +439,7 @@ export const CraftContainerComponent = React.memo(
         />
 
         {activeEntries.length > 0 ? (
-          <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+          <div className="flex-1 min-h-0 overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
             <motion.div layout="position" className="flex flex-col gap-2">
               {activeEntries.map((entry) => {
                 const Component = entry.Component;

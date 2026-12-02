@@ -40,7 +40,7 @@
  * - Pure geometry: no kernels, no canvas, deterministic.
  */
 
-import type { Point2D } from './types';
+import type { Point2D } from '../types';
 
 export class ArcLengthFollower {
   private readonly spacing: number;

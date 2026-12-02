@@ -25,13 +25,22 @@ import {
   useEditorState,
   usePluginConfig,
 } from '@opengpex/editor/core/context';
-import { RETOUCH_SIZE_PRESETS } from '../presets';
+import { RETOUCH_SIZE_PRESETS } from '../paramSpecs';
 import {
   RetouchOverlayAPI,
   type RetouchOverlayConfig,
+  type RetouchSampleScope,
   type RetouchSizePreset,
 } from '../protocols';
 import { normalizeRetouchMode, type RetouchMode } from '../stroke/types';
+
+/**
+ * Normalizes a persisted retouch sampling scope value against the supported
+ * whitelist. Defaults to `'up-to'` (Current & Below) when omitted or unknown.
+ */
+export function normalizeRetouchSampleScope(value: unknown): RetouchSampleScope {
+  return value === 'only' ? 'only' : 'up-to';
+}
 
 // ─── Legacy Migration Keys & Helpers ──────────────────────────────────────────
 
@@ -59,16 +68,29 @@ const LEGACY_KEY_ALIAS: Partial<Record<keyof RetouchOverlayConfig, keyof LegacyR
   retouchStampDiameter: 'mosaicStampDiameter',
 };
 
-/** Exhaustive list of the 8 retouch config keys owned by RetouchOverlay. */
+/**
+ * One-time unit migration of `retouchBlurRadius`: stored values written before
+ * the sigma migration carry DIAMETER semantics (1..64 box radius px); the
+ * slider now carries Gaussian SIGMA semantics (1..20, kernel reach ceil(3σ)).
+ * σ = round(diameter / 2) preserves the effective blur width. `retouchRadiusUnit`
+ * marks migrated slices so the conversion runs exactly once.
+ */
+export function migrateBlurRadiusToSigma(value: number): number {
+  return Math.max(1, Math.min(20, Math.round(value / 2)));
+}
+
+/** Exhaustive list of the 10 retouch config keys owned by RetouchOverlay. */
 export const RETOUCH_CONFIG_KEYS: readonly (keyof RetouchOverlayConfig)[] = [
   'retouchSizePreset',
   'retouchToolMode',
   'retouchBlurRadius',
+  'retouchRadiusUnit',
   'retouchBlurStrength',
   'retouchHardness',
   'retouchDustSensitivity',
   'retouchStampDiameter',
   'retouchCloneSources',
+  'retouchSampleScope',
 ] as const;
 
 function readWithLegacyAlias<K extends keyof RetouchOverlayConfig>(
@@ -120,12 +142,18 @@ export function buildRetouchMigrationPatch(
       hasAny = true;
     }
   }
+  if (patch.retouchBlurRadius !== undefined) {
+    patch.retouchBlurRadius = migrateBlurRadiusToSigma(patch.retouchBlurRadius);
+    patch.retouchRadiusUnit = 'sigma';
+  }
   return hasAny ? patch : null;
 }
 
 /**
  * Resolves the effective retouch configuration by merging defined legacy fields
  * (and pre-rename `mosaic*` keys) beneath RetouchOverlay's canonical slice.
+ * The blur radius is returned in sigma semantics: slices written before the
+ * sigma migration (no `retouchRadiusUnit` marker) are converted on read.
  */
 export function resolveRetouchConfig(
   ownSlice: LegacyRetouchFields | undefined,
@@ -139,6 +167,10 @@ export function resolveRetouchConfig(
     if (val !== undefined) {
       (resolved as Record<string, unknown>)[key] = val;
     }
+  }
+  if (resolved.retouchBlurRadius !== undefined && resolved.retouchRadiusUnit !== 'sigma') {
+    resolved.retouchBlurRadius = migrateBlurRadiusToSigma(resolved.retouchBlurRadius);
+    resolved.retouchRadiusUnit = 'sigma';
   }
   return resolved;
 }
@@ -154,13 +186,17 @@ export function buildRetouchModeDefaultsPatch(
   const shared: Partial<RetouchOverlayConfig> = {
     retouchSizePreset: 'M',
     retouchStampDiameter: undefined,
+    retouchSampleScope: 'up-to',
   };
   switch (mode) {
     case 'clone':
       return { ...shared, retouchHardness: 75 };
     case 'blur':
     case 'sharpen':
-      return { ...shared, retouchBlurRadius: 8, retouchBlurStrength: 60 };
+      // Radius is sigma semantics (blur only shows it); 4 sigma keeps the
+      // historical default's effective blur width. Hardness is shared with
+      // clone so the feather plateau resets consistently.
+      return { ...shared, retouchBlurRadius: 4, retouchRadiusUnit: 'sigma', retouchBlurStrength: 60, retouchHardness: 75 };
     case 'heal':
       return { ...shared, retouchDustSensitivity: 25 };
     case 'mosaic':
@@ -229,7 +265,10 @@ export function useRetouchPanel() {
     ? Math.max(2, Math.round(stampDiameter / 2.5))
     : presetValues.blockSize;
   const toolMode = normalizeRetouchMode(effectiveConfig.retouchToolMode);
-  const blurRadius = effectiveConfig.retouchBlurRadius ?? 8;
+  const sampleScope = normalizeRetouchSampleScope(effectiveConfig.retouchSampleScope);
+  // Blur radius in SIGMA semantics (resolved config already migrated legacy
+  // diameter values; absent = the 4σ default).
+  const blurRadius = effectiveConfig.retouchBlurRadius ?? 4;
   const blurStrength = effectiveConfig.retouchBlurStrength ?? 60;
   const hardness = effectiveConfig.retouchHardness ?? 75;
   const dustSensitivity = effectiveConfig.retouchDustSensitivity ?? 25;
@@ -258,10 +297,20 @@ export function useRetouchPanel() {
     [setOwnConfig],
   );
 
+  const setSampleScope = useCallback(
+    (scope: RetouchSampleScope) => {
+      setOwnConfig({ retouchSampleScope: normalizeRetouchSampleScope(scope) });
+    },
+    [setOwnConfig],
+  );
+
   const setBlurRadius = useCallback(
-    (radius: number) => {
+    (sigma: number) => {
+      // Sigma slider range 1..20 (kernel reach = ceil(3σ)); the write stamps
+      // the unit marker so the read-side legacy conversion never re-runs.
       setOwnConfig({
-        retouchBlurRadius: Math.max(1, Math.min(64, Math.round(radius) || 1)),
+        retouchBlurRadius: Math.max(1, Math.min(20, Math.round(sigma) || 1)),
+        retouchRadiusUnit: 'sigma',
       });
     },
     [setOwnConfig],
@@ -304,6 +353,8 @@ export function useRetouchPanel() {
     setSizePreset,
     toolMode,
     setToolMode,
+    sampleScope,
+    setSampleScope,
     blurRadius,
     setBlurRadius,
     blurStrength,

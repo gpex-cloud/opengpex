@@ -55,11 +55,18 @@ import { SceneAssembler } from '@opengpex/editor/core/engine/pipeline/scene/Scen
 import { highDepthCache } from '@opengpex/editor/core/engine/sources/HighDepthCache';
 import { imageBitmapCache } from '@opengpex/editor/core/engine/sources/ImageBitmapCache';
 import type { HighDepthSource, HighDepthFetcher } from '@opengpex/editor/core/engine/sources/HighDepthCache';
-import { unpremultiplyEncodeGamut, unpremultiplyEncodeLinearF16 } from '@opengpex/editor/core/engine/utils/readback-utils';
+import { unpremultiplyEncodeGamut, unpremultiplyEncodeLinearF16, blendStraightSrgb8IntoPremulLinear } from '@opengpex/editor/core/engine/utils/readback-utils';
 import { resampleBilinear } from '@opengpex/editor/core/engine/color/resampleHighDepth';
 import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
+import { getSharedGpuDevice } from '@opengpex/editor/core/engine/gpu/device/GpuDevice';
+import { createBlurSharpenStampSession } from '@opengpex/editor/core/engine/pipeline/custom/blurSharpenComposeBatch';
 import { canvasToBlob, toDisplayTrackCanvasColorSpace } from '../utils/pixel-utils';
 import type { CompositedImage, SampledPixels } from '../types';
+import type {
+  LinearCompositeRequest,
+  LinearCompositeResult,
+  RetouchStampSessionHandle,
+} from '@opengpex/editor/core/types/services';
 import type { FileService } from '@opengpex/editor/core/files';
 import type {
   Layer,
@@ -109,6 +116,19 @@ import { snapWorldRectToLatticeExpanded } from '@opengpex/editor/core/geometry/o
  */
 
 // ─── Request interface ───
+
+/**
+ * Document DEPTH-BASELINE GATE — the single authority deciding whether an
+ * internal composite / stamp session / paint commit may register a 16-bit
+ * master. The implementation lives in the dependency-free pure module
+ * `engine/utils/depthBaseline.ts` so CORE services (painting.ts) enforce the
+ * SAME gate without importing this dispatcher's render-graph module graph;
+ * the names are re-exported here to keep the existing call sites and tests
+ * stable.
+ */
+export { resolveDepthBaseline, type DepthBaselineGate, HIGH_DEPTH_MASTER_IDENTITY } from '@opengpex/editor/core/engine/utils/depthBaseline';
+
+import { resolveDepthBaseline as _resolveDepthBaseline } from '@opengpex/editor/core/engine/utils/depthBaseline';
 
 export interface CompositeRequest {
   layers: Layer[];
@@ -410,10 +430,8 @@ export class CompositeDispatcher {
    * `engine/utils/sample-utils.ts`.
    *
    * @param frame The document frame (supplies `assetId` for gamut arbitration).
+   * @param opts.layers Pre-filtered layer list to composite in draw order.
    * @param opts.roi    World-space coverage region. Defaults to the full artboard.
-   * @param opts.layers Layer subset to composite. Defaults to all visible, non-group,
-   *                    non-host layers (mirrors `render.compositeFrame`). Passing a
-   *                    single layer yields "current layer" sampling.
    * @param opts.scale  Snapshot texels per world pixel (default 1 = document
    *                    pixels). Pass `min(1, camera.k)` to snapshot at DISPLAY
    *                    resolution: coverage then equals the viewport at any zoom
@@ -423,11 +441,9 @@ export class CompositeDispatcher {
    */
   async capture(
     frame: Frame,
-    opts?: { roi?: WorldShape; layers?: Layer[]; scale?: number },
+    opts: { layers: Layer[]; roi?: WorldShape; scale?: number },
   ): Promise<SampledPixels> {
-    const layers = opts?.layers ?? frame.layers.order
-      .map((id) => frame.layers.byId[id])
-      .filter((l) => !l.hostId && l.visible !== false && l.type !== 'group');
+    const layers = opts.layers;
 
     const roi: WorldShape = opts?.roi
       ?? asWorldShape({ x: -frame.canvas.w / 2, y: -frame.canvas.h / 2, w: frame.canvas.w, h: frame.canvas.h });
@@ -448,5 +464,117 @@ export class CompositeDispatcher {
       scale,
       gamut: docGamut,
     };
+  }
+
+  /**
+   * Internal composite fully in the PREMULTIPLIED LINEAR domain, exiting
+   * UN-premultiplied dual-track ({ bitmap, highDepthSource }) — the same
+   * commit shape the offscreen dab bake returns. The 16-bit master passes
+   * the DOCUMENT depth-baseline gate only; 8-bit documents get the 8-bit
+   * bitmap alone. Returns null when WebGPU is unavailable — the caller is
+   * expected to fall back to the Worker 2D compositor silently.
+   */
+  async compositeLinear(request: LinearCompositeRequest): Promise<LinearCompositeResult | null> {
+    if (!getSharedGpuDevice().getDevice()) return null;
+    const { fpixels, width, height, docGamut, docBitDepth, roiRect } =
+      await this.renderReadback(request.layers, request.roi, request.frame);
+
+    const gate = _resolveDepthBaseline(docBitDepth);
+    const canvasColorSpace = toDisplayTrackCanvasColorSpace(docGamut);
+
+    // Stroke overlay blend — INSIDE the premultiplied linear domain, BEFORE
+    // the terminal encode. The stroke arrives as the session exit's 8-bit
+    // sRGB-TRC raster; `blendStraightSrgb8IntoPremulLinear` inverts exactly
+    // that encode, so the composite (and both output tracks) stay in one
+    // linear premultiplied domain with the single encode point at the exit.
+    if (request.stroke) {
+      const { bitmap, offset } = request.stroke;
+      const sCanvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+      const sCtx = sCanvas.getContext('2d', { colorSpace: canvasColorSpace, willReadFrequently: true });
+      if (!sCtx) throw new Error('compositeLinear: stroke decode 2d context unavailable');
+      // Same-gamut draw + read: values come back as stored (no implicit
+      // browser conversion), matching the raster the session exit encoded.
+      sCtx.drawImage(bitmap, 0, 0);
+      const strokePx = sCtx.getImageData(0, 0, bitmap.width, bitmap.height, { colorSpace: canvasColorSpace }).data;
+      // Canvas texels → ROI-local texels: the ROI sits on the document pixel
+      // lattice, so the integer subtraction is exact.
+      blendStraightSrgb8IntoPremulLinear(
+        fpixels,
+        width,
+        height,
+        strokePx,
+        bitmap.width,
+        bitmap.height,
+        offset.x - (roiRect.x + request.frame.canvas.w / 2),
+        offset.y - (roiRect.y + request.frame.canvas.h / 2),
+        { canvasGamut: canvasColorSpace },
+      );
+    }
+
+    // 8-bit display track — the shared single encode point (un-premultiply
+    // BEFORE the TRC encode), landing on a canvas tagged with the same gamut.
+    const encoded = unpremultiplyEncodeGamut(fpixels, width, height, {
+      sourceGamut: WORKING_GAMUT,
+      targetGamut: canvasColorSpace,
+      bitDepth: 8,
+    }) as Uint8ClampedArray;
+    const composed = new OffscreenCanvas(width, height);
+    const cctx = composed.getContext('2d', { colorSpace: canvasColorSpace });
+    if (!cctx) throw new Error('compositeLinear: OffscreenCanvas 2d context unavailable');
+    const imgData = cctx.createImageData(width, height, { colorSpace: canvasColorSpace });
+    imgData.data.set(encoded);
+    cctx.putImageData(imgData, 0, 0);
+    const bitmap = composed.transferToImageBitmap();
+
+    let highDepthSource: HighDepthSource | undefined;
+    if (gate.registerHighDepth) {
+      highDepthSource = {
+        data: unpremultiplyEncodeLinearF16(fpixels, width, height, {
+          sourceGamut: WORKING_GAMUT,
+          targetGamut: docGamut as WorkingColorSpace,
+        }),
+        width,
+        height,
+        dataFormat: 'rgba16float',
+      };
+    }
+
+    // Optional WebP display blob — encoded engine-side from the composed
+    // canvas while it is still hot, so the paint-commit overwrite track never
+    // re-encodes on the main thread.
+    const displayBlob = request.wantDisplayBlob ? await composed.convertToBlob({ type: 'image/webp', quality: 1.0 }) : undefined;
+
+    return {
+      bitmap,
+      ...(highDepthSource ? { highDepthSource } : {}),
+      width,
+      height,
+      bounds: roiRect,
+      ...(displayBlob ? { displayBlob } : {}),
+    };
+  }
+
+  /**
+   * THIN FACADE (deliberate — postmortem lesson #1): the blur/sharpen stamp
+   * session's state machine (textures, ping-pong, coalescing, readback)
+   * lives entirely in `pipeline/custom/blurSharpenComposeBatch.ts`. This
+   * method only arbitrates the document depth gate + gamut and forwards.
+   * Returns null when WebGPU is unavailable (caller falls back to the CPU
+   * kernel track silently).
+   */
+  createRetouchStampSession(options: {
+    readonly canvas: { readonly w: number; readonly h: number };
+    readonly base: { readonly data: Float32Array; readonly width: number; readonly height: number };
+    readonly frame: Frame;
+  }): RetouchStampSessionHandle | null {
+    const docAsset = options.frame.assetId ? this.assets.get(options.frame.assetId) : undefined;
+    const gate = _resolveDepthBaseline(docAsset?.bitDepth);
+    const docGamut: GamutId = docAsset?.gamut ?? 'srgb';
+    return createBlurSharpenStampSession({
+      canvas: options.canvas,
+      base: options.base,
+      highDepth: gate.registerHighDepth,
+      docGamut,
+    });
   }
 }

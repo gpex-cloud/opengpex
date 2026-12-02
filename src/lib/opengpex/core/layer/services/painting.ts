@@ -53,11 +53,12 @@
  * with any container it formed.
  */
 
-import { Frame, Layer } from '@opengpex/editor/core/types';
+import { Frame, Layer, asWorldShape } from '@opengpex/editor/core/types';
 import type { PixelService, AssetService, EditorActions } from '@opengpex/editor/core/types';
 import type { PaintBakeResult } from '@opengpex/editor/core/engine/protocol/results';
 import type { HighDepthSource } from '@opengpex/editor/core/engine/sources/HighDepthCache';
-import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
+import { resolveDepthBaseline, HIGH_DEPTH_MASTER_IDENTITY } from '@opengpex/editor/core/engine/utils/depthBaseline';
+import { AA_MARGIN } from '@opengpex/editor/core/geometry/margins';
 import type { LayerService } from '../types';
 import { LayerFactory } from '../factory';
 
@@ -107,9 +108,51 @@ export interface PaintBakeRequest {
    * `dec:` payload + HighDepthCache warm, so the layer renders at full
    * precision and exports at the user-chosen depth; the 8-bit WebP product
    * remains the display fallback (invariant A). Overwrite commits must NOT
-   * supply one (their composite track is 8-bit; the Worker drops it).
+   * supply one on this field: their 16-bit master, when the document depth
+   * gate allows one, is produced by the GPU linear-composite track INSIDE
+   * this service (`compositeLinear`) and registered straight from there — a
+   * session-supplied overwrite master is still dropped with a warning.
    */
   highDepthSource?: HighDepthSource;
+}
+
+// ─── Commit-box derivation (pure) ───────────────────────────────────────────────
+
+/**
+ * The COMMIT BOX — the GPU linear-composite overwrite track's product rect,
+ * derived exactly like the Worker track's crop: the union of the stroke's
+ * dirty rect and the target layer's placement rect, expanded by the AA margin
+ * (the feathered stroke rim lives outside the raw dirty rect), clamped to the
+ * canvas, and integral. A stroke landing anywhere OTHER than the top-left
+ * corner yields a box with the SAME non-zero offset — the derivation never
+ * slides content toward the origin.
+ *
+ * Pure so the unit tests pin the derivation without any service wiring.
+ * Returns null when there is no dirty rect (the caller falls back to the
+ * Worker track's full-canvas bounds scan).
+ */
+export function resolveOverwriteCommitBox(
+  strokeDirtyRect: { x: number; y: number; w: number; h: number } | null,
+  layerRect: { x: number; y: number; w: number; h: number } | null,
+  canvasSize: { w: number; h: number },
+): { x: number; y: number; w: number; h: number } | null {
+  if (!strokeDirtyRect) return null;
+  const uX0 = layerRect ? Math.min(strokeDirtyRect.x, layerRect.x) : strokeDirtyRect.x;
+  const uY0 = layerRect ? Math.min(strokeDirtyRect.y, layerRect.y) : strokeDirtyRect.y;
+  const uX1 = layerRect
+    ? Math.max(strokeDirtyRect.x + strokeDirtyRect.w, layerRect.x + layerRect.w)
+    : strokeDirtyRect.x + strokeDirtyRect.w;
+  const uY1 = layerRect
+    ? Math.max(strokeDirtyRect.y + strokeDirtyRect.h, layerRect.y + layerRect.h)
+    : strokeDirtyRect.y + strokeDirtyRect.h;
+  const x0 = Math.max(0, Math.floor(uX0) - AA_MARGIN);
+  const y0 = Math.max(0, Math.floor(uY0) - AA_MARGIN);
+  const x1 = Math.min(canvasSize.w, Math.ceil(uX1) + AA_MARGIN);
+  const y1 = Math.min(canvasSize.h, Math.ceil(uY1) + AA_MARGIN);
+  const w = x1 - x0;
+  const h = y1 - y0;
+  if (w <= 0 || h <= 0) return null;
+  return { x: x0, y: y0, w, h };
 }
 
 export function createPaintOperations(
@@ -128,52 +171,83 @@ export function createPaintOperations(
   async function commit(frame: Frame, request: PaintBakeRequest): Promise<void> {
     const { strokeBitmap, strokeOffset, targetLayer, isNewLayer, canvasSize, strokeDirtyRect, placement, highDepthSource } = request;
 
-    // ── Phase 1: Prepare transferables (main thread, <2ms) ──
-    let existingBitmap: ImageBitmap | null = null;
-    let existingLayerRect: { x: number; y: number; w: number; h: number } | null = null;
-    let existingLayerBounding: { w: number; h: number; cx: number; cy: number } | null = null;
+    // ── Document depth-baseline gate (BOTH branches enforce it) ──
+    // The document's OWN asset bit depth is the authority (same as export): a
+    // 16-bit document may register a 16-bit master; an 8-bit document only
+    // ever lands an 8-bit WebP product — a participating layer's format never
+    // inflates the product.
+    const gate = resolveDepthBaseline(frame.assetId ? assets.get(frame.assetId)?.bitDepth : undefined);
 
-    if (targetLayer.src && !isNewLayer) {
-      try {
-        existingBitmap = await pixels.image.acquireOwned(targetLayer.src);
-        if (existingBitmap) {
-          const drawX = canvasSize.w / 2 + targetLayer.cx - targetLayer.bounding.w / 2;
-          const drawY = canvasSize.h / 2 + targetLayer.cy - targetLayer.bounding.h / 2;
-          existingLayerRect = { x: drawX, y: drawY, w: targetLayer.bounding.w, h: targetLayer.bounding.h };
-          existingLayerBounding = { w: targetLayer.bounding.w, h: targetLayer.bounding.h, cx: targetLayer.cx, cy: targetLayer.cy };
+    // ── Overwrite: GPU linear-composite track ──
+    // The retouch overwrite composite runs in the premultiplied LINEAR domain
+    // (compositeLinear) when the GPU is available, so repeated overwrites keep
+    // a 16-bit linear master identity instead of compounding 8-bit sRGB
+    // quantization. Unavailable (no WebGPU, stubbed facade) → the legacy
+    // Worker 8-bit 2D track below, behavior unchanged.
+    let result: PaintBakeResult;
+    let gpuMaster: HighDepthSource | undefined;
+    const gpuTrack = !isNewLayer && strokeDirtyRect
+      ? await commitOverwriteViaLinear(frame, request, gate)
+      : null;
+    if (gpuTrack) {
+      result = gpuTrack.result;
+      gpuMaster = gpuTrack.master;
+    } else {
+      // ── Phase 1: Prepare transferables (main thread, <2ms) ──
+      let existingBitmap: ImageBitmap | null = null;
+      let existingLayerRect: { x: number; y: number; w: number; h: number } | null = null;
+      let existingLayerBounding: { w: number; h: number; cx: number; cy: number } | null = null;
+
+      if (targetLayer.src && !isNewLayer) {
+        try {
+          existingBitmap = await pixels.image.acquireOwned(targetLayer.src);
+          if (existingBitmap) {
+            const drawX = canvasSize.w / 2 + targetLayer.cx - targetLayer.bounding.w / 2;
+            const drawY = canvasSize.h / 2 + targetLayer.cy - targetLayer.bounding.h / 2;
+            existingLayerRect = { x: drawX, y: drawY, w: targetLayer.bounding.w, h: targetLayer.bounding.h };
+            existingLayerBounding = { w: targetLayer.bounding.w, h: targetLayer.bounding.h, cx: targetLayer.cx, cy: targetLayer.cy };
+          }
+        } catch (loadErr) {
+          console.warn('[paint] Failed to acquireOwned existing layer bitmap:', loadErr);
         }
-      } catch (loadErr) {
-        console.warn('[paint] Failed to acquireOwned existing layer bitmap:', loadErr);
       }
+
+      // ── Phase 2: Worker composite + crop + encode ──
+      result = await pixels.image.paintBake({
+        type: 'PAINT_BAKE',
+        existingBitmap,
+        existingLayerRect,
+        strokeBitmap,
+        strokeOffset: strokeOffset ?? { x: 0, y: 0 },
+        canvasSize,
+        isNewLayer,
+        strokeDirtyRect,
+        existingLayerBounding,
+      });
     }
 
-    // ── Phase 2: Worker composite + crop + encode ──
-    const result = await pixels.image.paintBake({
-      type: 'PAINT_BAKE',
-      existingBitmap,
-      existingLayerRect,
-      strokeBitmap,
-      strokeOffset: strokeOffset ?? { x: 0, y: 0 },
-      canvasSize,
-      isNewLayer,
-      strokeDirtyRect,
-      existingLayerBounding,
-    });
-
-    // High-depth master stays on the main thread (no Worker round-trip): only
-    // new-layer commits whose master dimensions match the finalized product
-    // rect register as 16-bit; mismatched or overwrite masters are dropped with
-    // a warning so the 8-bit display track and 16-bit master can never disagree.
+    // ── Master gate (both tracks converge here) ──
+    // High-depth masters stay on the main thread (no Worker round-trip). A
+    // master registers ONLY when: the document depth gate is open (16-bit
+    // document) AND its dimensions match the finalized product rect. Mismatch,
+    // overwrite-Worker-track, and 8-bit-document masters are dropped with a
+    // warning so the 8-bit display track and the 16-bit master can never
+    // disagree. The GPU overwrite track's master (a) was already gated by
+    // compositeLinear and (b) is re-checked here against the same gate — the
+    // gate is a contract at BOTH branches, not a patch on one of them.
     let master: HighDepthSource | undefined;
-    if (highDepthSource) {
-      if (!isNewLayer) {
-        console.warn('[paint] highDepthSource dropped: overwrite commits have no 16-bit master');
-      } else if (highDepthSource.width !== result.cropW || highDepthSource.height !== result.cropH) {
+    const candidate = gpuMaster ?? highDepthSource;
+    if (candidate) {
+      if (!gate.registerHighDepth) {
+        console.warn('[paint] highDepthSource dropped: 8-bit document baseline registers no 16-bit master');
+      } else if (!gpuMaster && !isNewLayer) {
+        console.warn('[paint] highDepthSource dropped: Worker overwrite track has no 16-bit master');
+      } else if (candidate.width !== result.cropW || candidate.height !== result.cropH) {
         console.warn(
-          `[paint] highDepthSource dropped: dimension mismatch (${highDepthSource.width}x${highDepthSource.height} vs ${result.cropW}x${result.cropH})`,
+          `[paint] highDepthSource dropped: dimension mismatch (${candidate.width}x${candidate.height} vs ${result.cropW}x${result.cropH})`,
         );
       } else {
-        master = highDepthSource;
+        master = candidate;
       }
     }
 
@@ -185,6 +259,92 @@ export function createPaintOperations(
       master,
       placement,
     });
+  }
+
+  /**
+   * The GPU overwrite track: composite target-layer ∪ stroke in the
+   * premultiplied LINEAR domain via `pixels.render.compositeLinear`, then send
+   * the finished product to the Worker as a PRE-COMPOSED passthrough job (the
+   * Worker only re-encodes WebP + hash off the main thread — the 16-bit master
+   * never rides it). Returns null when the GPU track is unavailable (no
+   * compositeLinear on the facade, no WebGPU, missing dirty rect, or a
+   * composite failure) — the caller then falls back to the legacy Worker 8-bit
+   * 2D track with the stroke bitmap untouched.
+   */
+  async function commitOverwriteViaLinear(
+    frame: Frame,
+    request: PaintBakeRequest,
+    gate: ReturnType<typeof resolveDepthBaseline>,
+  ): Promise<{ result: PaintBakeResult; master?: HighDepthSource } | null> {
+    const compositeLinear = pixels.render.compositeLinear;
+    if (typeof compositeLinear !== 'function') return null;
+    const { strokeBitmap, strokeOffset, targetLayer, canvasSize, strokeDirtyRect } = request;
+
+    // Commit box: stroke dirty rect ∪ target layer placement rect, AA-margin
+    // expanded, canvas clamped (the same derivation the Worker track crops
+    // with — pinned by resolveOverwriteCommitBox's tests).
+    const drawX = canvasSize.w / 2 + targetLayer.cx - targetLayer.bounding.w / 2;
+    const drawY = canvasSize.h / 2 + targetLayer.cy - targetLayer.bounding.h / 2;
+    const box = resolveOverwriteCommitBox(
+      strokeDirtyRect,
+      { x: drawX, y: drawY, w: targetLayer.bounding.w, h: targetLayer.bounding.h },
+      canvasSize,
+    );
+    if (!box) return null;
+
+    // Canvas texels → world coordinates (canvas origin = world (-w/2, -h/2)).
+    let out;
+    try {
+      out = await compositeLinear({
+        layers: [targetLayer],
+        roi: asWorldShape({
+          x: box.x - canvasSize.w / 2,
+          y: box.y - canvasSize.h / 2,
+          w: box.w,
+          h: box.h,
+        }),
+        frame,
+        stroke: { bitmap: strokeBitmap, offset: strokeOffset ?? { x: 0, y: 0 } },
+        wantDisplayBlob: true,
+      });
+    } catch (err) {
+      console.warn('[paint] compositeLinear failed, falling back to the Worker 2D track:', err);
+      return null;
+    }
+    if (!out) return null;
+
+    // The GPU track consumed the stroke pixels; the composed product bitmap is
+    // now the transferable that rides the passthrough encode job.
+    strokeBitmap.close();
+
+    // Passthrough encode job: the Worker closes the transferable and hands the
+    // same bitmap back as result.bitmap. The product rect is the commit box,
+    // verbatim — out.width/height are the ROI texels at 1:1 (integral).
+    const result = await pixels.image.paintBake({
+      type: 'PAINT_BAKE',
+      existingBitmap: null,
+      existingLayerRect: null,
+      strokeBitmap: out.bitmap,
+      strokeOffset: { x: 0, y: 0 },
+      canvasSize,
+      isNewLayer: false,
+      strokeDirtyRect: null,
+      existingLayerBounding: null,
+      preComposed: {
+        rect: {
+          x: box.x,
+          y: box.y,
+          w: out.width,
+          h: out.height,
+        },
+      },
+    });
+
+    // Master: compositeLinear gated it on the document depth baseline (8-bit
+    // docs get none); re-check the gate here so the contract holds at this
+    // branch explicitly, then let the shared master gate verify dimensions.
+    const master = out.highDepthSource && gate.registerHighDepth ? out.highDepthSource : undefined;
+    return { result, ...(master ? { master } : {}) };
   }
 
   /**
@@ -221,12 +381,7 @@ export function createPaintOperations(
       precomputedHash: result.hash,
       ...(master
         ? {
-            colorIdentity: {
-              gamut: WORKING_GAMUT,
-              trc: 'linear',
-              bitDepth: 16,
-              dataFormat: 'rgba16float',
-            },
+            colorIdentity: { ...HIGH_DEPTH_MASTER_IDENTITY },
             highDepthData: master.data,
           }
         : {}),

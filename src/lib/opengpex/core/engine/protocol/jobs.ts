@@ -145,6 +145,14 @@ export interface PaintBakeJob {
   strokeDirtyRect: { x: number; y: number; w: number; h: number } | null;
   /** Existing layer's pose box, used to bound the union scan region. */
   existingLayerBounding: { w: number; h: number; cx: number; cy: number } | null;
+  /**
+   * PRE-COMPOSED passthrough switch (GPU linear-composite track): when
+   * present, `strokeBitmap` IS the already-composited product (the engine's
+   * `compositeLinear` output, transferred) and the job skips every compositing
+   * / crop branch — it runs the verbatim passthrough encode at `rect`. No
+   * master rides the job (the 16-bit track stays on the main thread).
+   */
+  preComposed?: { rect: { x: number; y: number; w: number; h: number } };
 }
 
 // ─── Job union ───
