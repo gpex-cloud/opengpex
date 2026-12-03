@@ -265,7 +265,8 @@ export type BitmapMaskOverrideMap = Record<string, BitmapMaskOverrideEntry>;
 export interface FilterMaskOverrideEntry {
   source: ImageBitmap | OffscreenCanvas;
   bounds: LocalRect;
-  version: number;
+  /** Issued monotonically by `fast.overrideFilterMask`; callers may omit it. */
+  version?: number;
   painted: boolean;
   category?: FilterCategory;
   params?: LayerFilterParams;

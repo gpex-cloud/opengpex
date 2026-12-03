@@ -26,6 +26,10 @@
 
 import type { Frame, InteractionEvent } from '@opengpex/editor/core/types';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
+import {
+  MOSAIC_BLOCK_SIZE_MAX,
+  MOSAIC_BLOCK_SIZE_MIN,
+} from '@opengpex/editor/core/layer/filters';
 import { RETOUCH_SIZE_PRESETS } from '../paramSpecs';
 import { RetouchOverlayAPI, type RetouchOverlayConfig } from '../protocols';
 import {
@@ -90,9 +94,18 @@ export function createRetouchSession(e: InteractionEvent): StrokeSession | null 
   const isCustomDiameter = customDiameter != null && customDiameter > 0;
   const activeDef = e.brushes.resolveActiveBrushForTool('retouch');
   const brushDiameter = isCustomDiameter ? customDiameter : presetData.brushDiameter;
-  const blockSize = isCustomDiameter
+  const derivedBlockSize = isCustomDiameter
     ? Math.max(2, Math.round(brushDiameter / 2.5))
     : presetData.blockSize;
+  // An explicit Block Size dial value wins over the preset-derived fallback —
+  // a cold mosaic stroke must seed the same block size the panel displayed.
+  const blockSize =
+    retouchConfig.retouchBlockSize != null
+      ? Math.max(
+          MOSAIC_BLOCK_SIZE_MIN,
+          Math.min(MOSAIC_BLOCK_SIZE_MAX, Math.round(retouchConfig.retouchBlockSize)),
+        )
+      : derivedBlockSize;
 
   const sigma = retouchConfig.retouchBlurRadius ?? 4;
   const strength = (retouchConfig.retouchBlurStrength ?? 60) / 100;

@@ -21,6 +21,43 @@ import { useRef } from 'react';
 import { useFastSync } from '@opengpex/editor/core/state/volatile';
 import { VolatileState, Frame, CameraState } from '@opengpex/editor/core/types';
 import { getStrokeBuffer, getStrokeVersion } from './interactions';
+import type { RetouchMode } from './stroke/types';
+
+export interface HardnessInnerRingLayout {
+  visible: boolean;
+  radius: number;
+  diameter: number;
+  dashed: boolean;
+}
+
+/**
+ * Pure geometry helper for the masked-filter cursor hardness inner ring.
+ *
+ * Shown only in masked-filter modes (`blur`, `sharpen`, `mosaic`) as a dashed
+ * inner circle scaled by `clamp(hardness / 100, 0, 1)` so it never exceeds the
+ * outer brush ring. Clone and heal modes keep the single outer ring unchanged.
+ */
+export function computeHardnessInnerRing(
+  screenDiameter: number,
+  mode: RetouchMode,
+  hardness: number,
+): HardnessInnerRingLayout {
+  const isMaskedMode = mode === 'blur' || mode === 'sharpen' || mode === 'mosaic';
+  if (!isMaskedMode) {
+    return { visible: false, radius: 0, diameter: 0, dashed: false };
+  }
+  const safeDiameter = Number.isFinite(screenDiameter) ? Math.max(0, screenDiameter) : 0;
+  const hardnessFraction = Number.isFinite(hardness)
+    ? Math.min(1, Math.max(0, hardness / 100))
+    : 0;
+  const radius = (safeDiameter / 2) * hardnessFraction;
+  return {
+    visible: true,
+    radius,
+    diameter: radius * 2,
+    dashed: true,
+  };
+}
 
 /**
  * useStrokePreviewFastSync: Stroke preview camera follow + dirty detection.
@@ -102,16 +139,32 @@ export function useRetouchCursorFastSync(
   cursorRef: React.RefObject<HTMLDivElement | null>,
   isActive: boolean,
   brushDiameter: number,
+  mode: RetouchMode,
+  hardness: number,
 ) {
-  const lastCameraKRef = useRef<number>(1);
+  const lastSyncRef = useRef<{
+    cameraK: number;
+    brushDiameter: number;
+    mode: RetouchMode;
+    hardness: number;
+  } | null>(null);
 
   useFastSync(cursorRef, isActive, (_v: VolatileState, _f: Frame, cam: CameraState) => {
     const el = cursorRef.current;
     if (!el) return;
 
     const cameraK = cam.k;
-    if (Math.abs(cameraK - lastCameraKRef.current) < 0.001) return;
-    lastCameraKRef.current = cameraK;
+    const prev = lastSyncRef.current;
+    if (
+      prev &&
+      Math.abs(cameraK - prev.cameraK) < 0.001 &&
+      prev.brushDiameter === brushDiameter &&
+      prev.mode === mode &&
+      prev.hardness === hardness
+    ) {
+      return;
+    }
+    lastSyncRef.current = { cameraK, brushDiameter, mode, hardness };
 
     // Calculate new screen diameter
     const screenDiameter = Math.max(brushDiameter * cameraK, 4);
@@ -132,6 +185,20 @@ export function useRetouchCursorFastSync(
     if (children[1]) {
       (children[1] as HTMLElement).style.width = `${screenDiameter - 2}px`;
       (children[1] as HTMLElement).style.height = `${screenDiameter - 2}px`;
+    }
+
+    // Masked-filter hardness inner ring
+    const hardnessSvg = el.querySelector('[data-ring="hardness"]') as SVGSVGElement | null;
+    if (hardnessSvg) {
+      const innerRing = computeHardnessInnerRing(screenDiameter, mode, hardness);
+      hardnessSvg.setAttribute('width', `${screenDiameter}`);
+      hardnessSvg.setAttribute('height', `${screenDiameter}`);
+      const circle = hardnessSvg.querySelector('circle');
+      if (circle) {
+        circle.setAttribute('cx', `${halfSize}`);
+        circle.setAttribute('cy', `${halfSize}`);
+        circle.setAttribute('r', `${innerRing.radius}`);
+      }
     }
 
     // Crosshair

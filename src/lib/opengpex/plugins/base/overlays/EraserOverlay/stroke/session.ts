@@ -128,9 +128,9 @@ interface SessionRecord extends MaskSessionRecordDesc {
   initialSnapshot: OffscreenCanvas | null;
   ctx: OffscreenCanvasRenderingContext2D | null;
   /**
-   * Per-record upload-dedup version. Bumped on EVERY content change of this
-   * record (bootstrap async load, stamps) so the engine's upload dedup never
-   * mistakes a redraw for "unchanged".
+   * Internal per-record change counter, bumped on every content mutation of
+   * this record (bootstrap async load, stamps). The persisted volatile entry's
+   * upload-dedup version is issued monotonically by `fast.overrideBitmapMask`.
    */
   version: number;
 }

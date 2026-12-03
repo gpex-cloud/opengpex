@@ -26,6 +26,15 @@ import { createCursorService } from './cursors';
 import type { SpringChannel, BitmapMaskOverrideMap, FilterMaskOverrideMap } from '@opengpex/editor/core/types';
 
 /**
+ * Sole issuer of volatile mask-override versions for both bitmap masks
+ * (`overrideBitmapMask`) and pixel-filter masks (`overrideFilterMask`).
+ * Strictly monotonic for the lifetime of the application so resident-texture
+ * upload deduplication can never observe a stale-equal version across
+ * sessions, tools, or canvas rebuilds.
+ */
+let nextMaskOverrideVersion = 1;
+
+/**
  * Dependencies injected into the fast-track facade factory.
  *
  * Everything the facade needs is passed in explicitly so the facade itself is a
@@ -143,10 +152,16 @@ export function createFastFacade(deps: FastFacadeDeps) {
         const compositeKey = getCompositeKey(frameId, id);
         const draft = v.buffered.layers[compositeKey];
         // The eraser streams the FULL live map each frame — replace, don't merge.
+        // Persisted entry versions are always facade-issued (monotonic across the
+        // app lifetime); any caller-supplied version is ignored.
+        const versionedMap: BitmapMaskOverrideMap = {};
+        for (const [maskId, entry] of Object.entries(map)) {
+          versionedMap[maskId] = { ...entry, version: nextMaskOverrideVersion++ };
+        }
         v.buffered.layers[compositeKey] = {
           patch: draft?.patch,
           useIncreComp: draft?.useIncreComp,
-          bmask: map,
+          bmask: versionedMap,
           fmask: draft?.fmask,
         };
       });
@@ -156,11 +171,17 @@ export function createFastFacade(deps: FastFacadeDeps) {
       mutateVolatile(v => {
         const compositeKey = getCompositeKey(frameId, id);
         const draft = v.buffered.layers[compositeKey];
+        // Persisted entry versions are always facade-issued (monotonic across the
+        // app lifetime); any caller-supplied version is ignored.
+        const versionedMap: FilterMaskOverrideMap = {};
+        for (const [instanceId, entry] of Object.entries(map)) {
+          versionedMap[instanceId] = { ...entry, version: nextMaskOverrideVersion++ };
+        }
         v.buffered.layers[compositeKey] = {
           patch: draft?.patch,
           useIncreComp: draft?.useIncreComp,
           bmask: draft?.bmask,
-          fmask: map,
+          fmask: versionedMap,
         };
       });
     },

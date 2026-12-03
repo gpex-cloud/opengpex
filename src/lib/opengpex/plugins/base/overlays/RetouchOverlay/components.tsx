@@ -23,7 +23,7 @@ import React, { useRef } from 'react';
 import { useEditorState } from '@opengpex/editor/core/context';
 import { EDITOR_Z_INDEX } from '@opengpex/editor/core/helpers/config';
 import { useRetouchOverlayState, useRetouchCursorTracking, useRetouchParams, useCloneGhostTracking } from './hooks';
-import { useStrokePreviewFastSync } from './useFastSync';
+import { computeHardnessInnerRing, useStrokePreviewFastSync } from './useFastSync';
 import { RETOUCH_MODE_ICONS } from './icons';
 
 // ─── RetouchOverlayMain ─────────────────────────────────────────────────────────
@@ -124,15 +124,16 @@ const CloneSourceMarker = React.memo(function CloneSourceMarker() {
  */
 const RetouchCursor = React.memo(function RetouchCursor() {
   const cursorRef = useRef<HTMLDivElement>(null);
-  const { brushDiameter, mode } = useRetouchParams();
+  const { brushDiameter, mode, hardness } = useRetouchParams();
   const ModeBadgeIcon = RETOUCH_MODE_ICONS[mode];
   const { activeFrame } = useEditorState();
 
-  useRetouchCursorTracking(cursorRef, true, brushDiameter);
+  useRetouchCursorTracking(cursorRef, true, brushDiameter, mode, hardness);
 
   const cameraK = activeFrame?.camera.k || 1;
   const screenDiameter = Math.max(brushDiameter * cameraK, 4);
   const halfSize = screenDiameter / 2;
+  const hardnessRing = computeHardnessInnerRing(screenDiameter, mode, hardness);
 
   return (
     <div
@@ -170,6 +171,29 @@ const RetouchCursor = React.memo(function RetouchCursor() {
           boxSizing: 'border-box',
         }}
       />
+
+      {/* Hardness inner ring: dashed circle in masked-filter modes (blur / sharpen / mosaic) */}
+      {hardnessRing.visible && (
+        <svg
+          data-ring="hardness"
+          className="absolute pointer-events-none"
+          width={screenDiameter}
+          height={screenDiameter}
+          style={{ left: 0, top: 0, overflow: 'visible' }}
+          aria-hidden="true"
+        >
+          <circle
+            cx={halfSize}
+            cy={halfSize}
+            r={hardnessRing.radius}
+            fill="none"
+            stroke="rgba(255, 255, 255, 0.8)"
+            strokeWidth="1"
+            strokeDasharray={hardnessRing.dashed ? '3 2.5' : undefined}
+            strokeOpacity="0.55"
+          />
+        </svg>
+      )}
 
       {/* Center crosshair */}
       <div

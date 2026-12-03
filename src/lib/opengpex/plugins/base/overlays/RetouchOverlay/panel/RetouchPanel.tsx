@@ -62,8 +62,8 @@ const PRESET_OPTIONS = (['XS', 'S', 'M', 'L', 'XL'] as const).map((key) => {
     icon: (
       <span className="flex flex-col items-center gap-1 py-0.5">
         <span className="text-[12px] font-black">{key}</span>
-        {/* Caption = stamp diameter (what the Diameter row edits). The mosaic
-            block size is communicated by the section label instead. */}
+        {/* Caption = stamp diameter (what the Diameter row edits). Mosaic's
+            block size has its own dial in the masked-filter section above. */}
         <span className="text-[9px] font-medium opacity-60">{data.brushDiameter}px</span>
       </span>
     ),
@@ -73,6 +73,12 @@ const PRESET_OPTIONS = (['XS', 'S', 'M', 'L', 'XL'] as const).map((key) => {
 const SAMPLE_SCOPE_OPTIONS: { value: RetouchSampleScope; label: string }[] = [
   { value: 'up-to', label: 'Current & Below' },
   { value: 'only', label: 'Current Layer' },
+];
+
+/** Filter-mask stroke op for the blur / sharpen / mosaic modes. */
+const MASK_ACTION_OPTIONS: { value: 'add' | 'remove'; label: string }[] = [
+  { value: 'add', label: 'Paint' },
+  { value: 'remove', label: 'Restore' },
 ];
 
 const RETOUCH_SPECS = resolveRetouchSpecs();
@@ -96,19 +102,22 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
     setToolMode,
     sampleScope,
     setSampleScope,
-    blurRadius,
-    setBlurRadius,
-    blurStrength,
-    setBlurStrength,
     hardness,
     setHardness,
     dustSensitivity,
     setDustSensitivity,
     stampDiameter,
-    blockSize,
     isCustomDiameter,
     setStampDiameter,
     resetCurrentModeParams,
+    maskAction,
+    setMaskAction,
+    maskedCategory,
+    maskedRowKey,
+    maskedSpecs,
+    filterParamValue,
+    filterParamChange,
+    filterParamDragEnd,
   } = useRetouchPanel();
 
   // Header SplitButton "Reset to defaults" listener: restores the current
@@ -126,7 +135,7 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
     };
   }, [resetCurrentModeParams]);
 
-  const isConv = toolMode === 'blur' || toolMode === 'sharpen';
+  const isMasked = maskedCategory != null;
   const isClone = toolMode === 'clone';
   const isHeal = toolMode === 'heal';
   const { activeFrame } = useEditorState();
@@ -201,15 +210,34 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
         </>
       )}
 
-      {/* Blur/Sharpen: hardness feather + strength; Radius (sigma) is blur-only —
-          sharpen pins its internal blur sigma, so the radius control would be dead. */}
-      {isConv && (
+      {/* Masked-filter modes (blur / sharpen / mosaic): the category's live
+          tuning dial (Radius σ / Strength / Block Size), followed by the
+          Paint/Restore action switch. The dial's ownership is resolved by the
+          hook — an existing same-category instance on the host layer is edited
+          live through the volatile draft and committed as ONE undo step per
+          drag; without an instance the dial edits the tool config (a
+          preference, no undo step) and the next stroke materializes it. The
+          legacy blur Strength row is gone on purpose: blur degree is carried
+          entirely by sigma. */}
+      {isMasked && maskedSpecs && maskedRowKey && (
         <>
-          <ParamSliderRow spec={RETOUCH_SPECS.retouchHardness} value={hardness} onChange={setHardness} />
-          {toolMode === 'blur' && (
-            <ParamSliderRow spec={RETOUCH_SPECS.retouchBlurRadius} value={blurRadius} onChange={setBlurRadius} />
-          )}
-          <ParamSliderRow spec={RETOUCH_SPECS.retouchBlurStrength} value={blurStrength} onChange={setBlurStrength} />
+          <ParamSliderRow
+            spec={maskedSpecs[maskedRowKey]}
+            value={filterParamValue}
+            onChange={filterParamChange}
+            onDragEnd={filterParamDragEnd}
+          />
+          <div className="mt-0.5 flex flex-col gap-1.5">
+            <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight px-1">
+              Action
+            </span>
+            <FunctionTabs
+              options={MASK_ACTION_OPTIONS}
+              value={maskAction}
+              onChange={(v) => setMaskAction(v as typeof maskAction)}
+              size="sm"
+            />
+          </div>
         </>
       )}
 
@@ -228,10 +256,11 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
         </>
       )}
 
-      {/* Lower: Size preset (block size for mosaic, stamp diameter for the rest) */}
+      {/* Lower: Size preset + free-entry stamp diameter (+ masked-filter Hardness).
+          Mosaic's Block Size dial lives in the masked-filter section above. */}
       <div className="flex flex-col gap-1.5 mt-1.5">
         <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight px-1">
-          {toolMode === 'mosaic' ? `Block Size (${blockSize}px)` : 'Stamp Size'}
+          Brush / Stamp Size
         </span>
         <FunctionTabs
           options={PRESET_OPTIONS}
@@ -241,21 +270,30 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
         />
         {/* Free-entry diameter: editing switches to a custom stamp size
             (no preset tab highlighted); clicking a preset tab reverts. */}
-        <ParamSliderRow spec={RETOUCH_SPECS.retouchStampDiameter} value={stampDiameter} onChange={setStampDiameter} />
+        <div className="mt-0.5">
+          <ParamSliderRow spec={RETOUCH_SPECS.retouchStampDiameter} value={stampDiameter} onChange={setStampDiameter} />
+        </div>
+        {isMasked && (
+          <ParamSliderRow spec={RETOUCH_SPECS.retouchHardness} value={hardness} onChange={setHardness} />
+        )}
       </div>
 
-      {/* Sampling range: shared across all retouch modes */}
-      <div className="flex flex-col gap-1.5 mt-1.5">
-        <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight px-1">
-          Sample
-        </span>
-        <FunctionTabs
-          options={SAMPLE_SCOPE_OPTIONS}
-          value={sampleScope}
-          onChange={setSampleScope}
-          size="sm"
-        />
-      </div>
+      {/* Sampling range: a paint-capture concern — clone/heal composite from
+          other layers, while the masked-filter modes always filter the host
+          layer's own content, so the control is hidden there. */}
+      {(isClone || isHeal) && (
+        <div className="flex flex-col gap-1.5 mt-1.5">
+          <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight px-1">
+            Sample
+          </span>
+          <FunctionTabs
+            options={SAMPLE_SCOPE_OPTIONS}
+            value={sampleScope}
+            onChange={setSampleScope}
+            size="sm"
+          />
+        </div>
+      )}
     </div>
   );
 });

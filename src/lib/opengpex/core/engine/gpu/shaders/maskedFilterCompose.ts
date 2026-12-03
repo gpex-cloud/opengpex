@@ -625,17 +625,20 @@ fn cs_masked_filter_compose(@builtin(global_invocation_id) gid : vec3<u32>) {
   }
 
   let c_src = base_rgb(base);
-  var target = c_src;
+  // The colour the mask-weighted blend moves toward, seeded with the decoded
+  // base (weight-0 output is exactly this seed). The bare word is a WGSL
+  // reserved keyword and fails to parse on device, hence target_rgb.
+  var target_rgb = c_src;
   if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_BLUR}u || u.mode == ${MASKED_FILTER_COMPOSE_MODE_SHARPEN}u) {
     let f = textureLoad(filtered_tex, stage_xy - u.read_origin, 0);
     let c_f = filtered_rgb(f, c_src);
     if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_SHARPEN}u) {
-      target = sharpen_rgb(c_src, c_f);
+      target_rgb = sharpen_rgb(c_src, c_f);
     } else {
-      target = c_f;
+      target_rgb = c_f;
     }
   } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_MOSAIC}u) {
-    target = mosaic_rgb(stage_xy);
+    target_rgb = mosaic_rgb(stage_xy);
   }
 
   // Mask bounds: the painted weight is fetched through NORMALIZED bounds
@@ -661,7 +664,7 @@ fn cs_masked_filter_compose(@builtin(global_invocation_id) gid : vec3<u32>) {
   // THE ONLY blend factor is the mask weight — never the base alpha. The
   // output is straight linear with the base alpha VERBATIM (the filter never
   // moves coverage), matching the scene-texture contract downstream.
-  let out_rgb = mix(c_src, target, clamp(mask_w, 0.0, 1.0));
+  let out_rgb = mix(c_src, target_rgb, clamp(mask_w, 0.0, 1.0));
   textureStore(dst_tex, roi_xy, vec4<f32>(out_rgb, base.a));
 }
 `;

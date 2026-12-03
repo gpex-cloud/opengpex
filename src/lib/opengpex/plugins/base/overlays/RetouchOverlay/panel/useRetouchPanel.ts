@@ -19,19 +19,33 @@
 
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   useEditorServices,
   useEditorState,
   usePluginConfig,
 } from '@opengpex/editor/core/context';
-import { RETOUCH_SIZE_PRESETS } from '../paramSpecs';
+import { updateFilterParams } from '@opengpex/editor/core/layer/filters';
+import type { LayerFilterParams } from '@opengpex/editor/core/types';
+import {
+  RETOUCH_SIZE_PRESETS,
+  resolveMaskedFilterSpecs,
+  type MaskedFilterRowKey,
+} from '../paramSpecs';
 import {
   RetouchOverlayAPI,
+  type RetouchMaskAction,
   type RetouchOverlayConfig,
   type RetouchSampleScope,
   type RetouchSizePreset,
 } from '../protocols';
+import {
+  createMaskedFilterSliderChannel,
+  maskedFilterCategoryForMode,
+  readMaskedFilterRowValue,
+  resolveMaskedFilterPanelTarget,
+} from './maskedFilterParams';
 import { normalizeRetouchMode, type RetouchMode } from '../stroke/types';
 
 /**
@@ -79,13 +93,14 @@ export function migrateBlurRadiusToSigma(value: number): number {
   return Math.max(1, Math.min(20, Math.round(value / 2)));
 }
 
-/** Exhaustive list of the 11 retouch config keys owned by RetouchOverlay. */
+/** Exhaustive list of the 12 retouch config keys owned by RetouchOverlay. */
 export const RETOUCH_CONFIG_KEYS: readonly (keyof RetouchOverlayConfig)[] = [
   'retouchSizePreset',
   'retouchToolMode',
   'retouchBlurRadius',
   'retouchRadiusUnit',
   'retouchBlurStrength',
+  'retouchBlockSize',
   'retouchHardness',
   'retouchDustSensitivity',
   'retouchStampDiameter',
@@ -193,16 +208,20 @@ export function buildRetouchModeDefaultsPatch(
     case 'clone':
       return { ...shared, retouchHardness: 75 };
     case 'blur':
+      // Blur's only dial is the Gaussian sigma (4 keeps the historical
+      // default's effective blur width); there is no strength dial to reset
+      // because blur renders none. Hardness is shared with clone so the
+      // feather plateau resets consistently.
+      return { ...shared, retouchBlurRadius: 4, retouchRadiusUnit: 'sigma', retouchHardness: 75 };
     case 'sharpen':
-      // Radius is sigma semantics (blur only shows it); 4 sigma keeps the
-      // historical default's effective blur width. Hardness is shared with
-      // clone so the feather plateau resets consistently.
       return { ...shared, retouchBlurRadius: 4, retouchRadiusUnit: 'sigma', retouchBlurStrength: 60, retouchHardness: 75 };
     case 'heal':
       return { ...shared, retouchDustSensitivity: 25 };
     case 'mosaic':
     default:
-      return shared;
+      // Clearing the explicit block-size override re-derives it from the
+      // active size preset (M → 16px, the factory default).
+      return { ...shared, retouchBlockSize: undefined };
   }
 }
 
@@ -220,7 +239,7 @@ export function buildRetouchModeDefaultsPatch(
  * literal key) into RetouchOverlay's own slice.
  */
 export function useRetouchPanel() {
-  const { state } = useEditorState();
+  const { state, activeFrame } = useEditorState();
   const { actions } = useEditorServices();
 
   const [rawOwnSlice] = usePluginConfig<RetouchOverlayConfig>(RetouchOverlayAPI.configKey);
@@ -260,19 +279,29 @@ export function useRetouchPanel() {
   const customDiameter = effectiveConfig.retouchStampDiameter;
   const isCustomDiameter = customDiameter != null && customDiameter > 0;
   const stampDiameter = isCustomDiameter ? customDiameter : presetValues.brushDiameter;
-  // Mosaic block size follows the diameter at the presets' ratio (d/2.5)
-  // when custom, so the pixelation grid stays proportional.
-  const blockSize = isCustomDiameter
+  // Mosaic block size derived from the diameter at the presets' ratio (d/2.5)
+  // — the fallback when no explicit Block Size dial value is stored.
+  const derivedBlockSize = isCustomDiameter
     ? Math.max(2, Math.round(stampDiameter / 2.5))
     : presetValues.blockSize;
   const toolMode = normalizeRetouchMode(effectiveConfig.retouchToolMode);
   const sampleScope = normalizeRetouchSampleScope(effectiveConfig.retouchSampleScope);
-  // Blur radius in SIGMA semantics (resolved config already migrated legacy
-  // diameter values; absent = the 4σ default).
-  const blurRadius = effectiveConfig.retouchBlurRadius ?? 4;
-  const blurStrength = effectiveConfig.retouchBlurStrength ?? 60;
+  // Filter-mask stroke op: absent values normalize to 'add' (Paint Mask).
+  const maskAction: RetouchMaskAction =
+    effectiveConfig.retouchMaskAction === 'remove' ? 'remove' : 'add';
   const hardness = effectiveConfig.retouchHardness ?? 75;
   const dustSensitivity = effectiveConfig.retouchDustSensitivity ?? 25;
+  // Mosaic block size: an explicit Block Size dial value wins; otherwise it
+  // follows the diameter at the presets' ratio (d/2.5) so the pixelation
+  // grid stays proportional (M preset → 16px, the chain's factory default).
+  const explicitBlockSize =
+    effectiveConfig.retouchBlockSize != null
+      ? readMaskedFilterRowValue('mosaic', 'maskBlockSize', {
+          instance: null,
+          config: effectiveConfig,
+        })
+      : null;
+  const effectiveBlockSize = explicitBlockSize ?? derivedBlockSize;
 
   const setSizePreset = useCallback(
     (preset: RetouchSizePreset) => {
@@ -305,23 +334,9 @@ export function useRetouchPanel() {
     [setOwnConfig],
   );
 
-  const setBlurRadius = useCallback(
-    (sigma: number) => {
-      // Sigma slider range 1..20 (kernel reach = ceil(3σ)); the write stamps
-      // the unit marker so the read-side legacy conversion never re-runs.
-      setOwnConfig({
-        retouchBlurRadius: Math.max(1, Math.min(20, Math.round(sigma) || 1)),
-        retouchRadiusUnit: 'sigma',
-      });
-    },
-    [setOwnConfig],
-  );
-
-  const setBlurStrength = useCallback(
-    (strength: number) => {
-      setOwnConfig({
-        retouchBlurStrength: Math.max(0, Math.min(100, Math.round(strength) || 0)),
-      });
+  const setMaskAction = useCallback(
+    (action: RetouchMaskAction) => {
+      setOwnConfig({ retouchMaskAction: action === 'remove' ? 'remove' : 'add' });
     },
     [setOwnConfig],
   );
@@ -348,6 +363,155 @@ export function useRetouchPanel() {
     setOwnConfig(buildRetouchModeDefaultsPatch(toolMode));
   }, [setOwnConfig, toolMode]);
 
+  // ─── Masked-filter dial ownership (blur / sharpen / mosaic) ──────────────
+
+  const maskedCategory = maskedFilterCategoryForMode(toolMode);
+  const maskedRowKey: MaskedFilterRowKey | null =
+    maskedCategory === 'blur'
+      ? 'maskRadius'
+      : maskedCategory === 'sharpen'
+        ? 'maskStrength'
+        : maskedCategory === 'mosaic'
+          ? 'maskBlockSize'
+          : null;
+  const maskedSpecs = useMemo(
+    () => (maskedCategory ? resolveMaskedFilterSpecs(maskedCategory) : null),
+    [maskedCategory],
+  );
+
+  // Which record owns the dial: the host layer's strategy-B tail instance of
+  // the category when one exists, else the tool config. Pure read — this
+  // never creates instances, so switching modes/layers cannot resurrect or
+  // fabricate anything.
+  const filterTarget = useMemo(
+    () => (activeFrame && maskedCategory ? resolveMaskedFilterPanelTarget(activeFrame, maskedCategory) : null),
+    [activeFrame, maskedCategory],
+  );
+  const filterInstanceId = filterTarget?.instance?.id ?? null;
+
+  // Live drag mirror: while a gesture parks its value on the slider channel,
+  // the controlled row feeds from this local value (the store stays frozen
+  // until the gesture's single commit, and the config case never writes
+  // per-move at all).
+  const [fastFilterValue, setFastFilterValue] = useState<number | null>(null);
+
+  // The config a cold stroke would seed: the stored slice with the mosaic
+  // block size resolved to its effective value (explicit dial value, else
+  // the preset/diameter derivation). The config-case dial must display and
+  // commit against exactly this, or the row and the next stroke would
+  // disagree.
+  const seedingConfig = useMemo<RetouchOverlayConfig>(
+    () => ({ ...effectiveConfig, retouchBlockSize: effectiveBlockSize }),
+    [effectiveConfig, effectiveBlockSize],
+  );
+
+  const ownedFilterValue = useMemo(() => {
+    if (!maskedCategory || !maskedRowKey) return null;
+    return readMaskedFilterRowValue(maskedCategory, maskedRowKey, {
+      instance: filterTarget?.instance ?? null,
+      config: seedingConfig,
+    });
+  }, [maskedCategory, maskedRowKey, filterTarget, seedingConfig]);
+
+  const filterParamValue =
+    fastFilterValue ?? (ownedFilterValue != null ? ownedFilterValue : 0);
+
+  // Live preview binding: patch the instance's params against the FRESHEST
+  // layer draft (not the Redux baseline — the draft replaces the chain
+  // wholesale, so a stale baseline would resurrect last frame's values
+  // mid-gesture). The facade preserves the draft's `fmask` slot, so the
+  // filter-mask preview channel is never clobbered by a params drag.
+  const previewFilterParams = useCallback(
+    (patch: Partial<LayerFilterParams>) => {
+      if (!activeFrame || !filterTarget?.instance) return;
+      const { hostLayerId, instance } = filterTarget;
+      const latest =
+        actions.fast.latestLayer(activeFrame.id, hostLayerId) ??
+        activeFrame.layers.byId[hostLayerId];
+      if (!latest) return;
+      // An instance missing from the freshest chain (deleted mid-gesture)
+      // yields a null patch — the preview silently stops instead of
+      // resurrecting it.
+      const filtersPatch = updateFilterParams(latest, instance.id, patch);
+      if (filtersPatch) actions.fast.overrideLayer(activeFrame.id, hostLayerId, filtersPatch);
+    },
+    [activeFrame, filterTarget, actions],
+  );
+
+  // The gesture's ONE undoable dispatch, wrapped in flushSync so the landing
+  // layer write and the render commit stay in the same React flush (the
+  // masked-filter stroke commit's same discipline).
+  const commitFilterParams = useCallback(
+    (instanceId: string, params: Partial<LayerFilterParams>) => {
+      if (!activeFrame || !filterTarget) return;
+      const hostLayerId = filterTarget.hostLayerId;
+      flushSync(() => {
+        actions.adv.layer.filter.updateParams.execute({
+          layerId: hostLayerId,
+          instanceId,
+          params,
+        });
+      });
+    },
+    [activeFrame, filterTarget, actions],
+  );
+
+  const discardFilterDraft = useCallback(() => {
+    if (!filterTarget) return;
+    actions.fast.discardLayerDraft(filterTarget.hostLayerId);
+  }, [filterTarget, actions]);
+
+  // The guarded slider channel: exactly ONE commit per drag gesture (one
+  // undoable updateParams under instance ownership, one config write under
+  // config ownership) with the trailing onChange(..., false) release
+  // emission intercepted.
+  const filterChannel = useMemo(() => {
+    if (!maskedCategory || !maskedRowKey || !filterTarget) return null;
+    return createMaskedFilterSliderChannel({
+      instanceId: filterInstanceId,
+      category: maskedCategory,
+      rowKey: maskedRowKey,
+      previewParams: previewFilterParams,
+      commitUpdateParams: commitFilterParams,
+      discardDraft: discardFilterDraft,
+      writeConfig: setOwnConfig,
+      onLiveValue: setFastFilterValue,
+      onCommit: () => setFastFilterValue(null),
+    });
+  }, [
+    maskedCategory,
+    maskedRowKey,
+    filterTarget,
+    filterInstanceId,
+    previewFilterParams,
+    commitFilterParams,
+    discardFilterDraft,
+    setOwnConfig,
+  ]);
+
+  // A drag interrupted by unmount must still land its single commit (and its
+  // draft discard) — the same cleanup contract the effects panels run.
+  const filterChannelRef = useRef(filterChannel);
+  useEffect(() => {
+    filterChannelRef.current = filterChannel;
+  }, [filterChannel]);
+  useEffect(() => {
+    return () => {
+      // No-op unless a drag is actually parked on the channel.
+      filterChannelRef.current?.onDragEnd();
+    };
+  }, []);
+
+  const filterParamChange = useCallback(
+    (value: number, isLive?: boolean) => {
+      filterChannel?.onChange(value, isLive);
+    },
+    [filterChannel],
+  );
+  const filterParamDragEnd = useCallback(() => {
+    filterChannel?.onDragEnd();
+  }, [filterChannel]);
+
   return {
     sizePreset,
     presetValues,
@@ -356,18 +520,23 @@ export function useRetouchPanel() {
     setToolMode,
     sampleScope,
     setSampleScope,
-    blurRadius,
-    setBlurRadius,
-    blurStrength,
-    setBlurStrength,
     hardness,
     setHardness,
     dustSensitivity,
     setDustSensitivity,
     stampDiameter,
-    blockSize,
     isCustomDiameter,
     setStampDiameter,
     resetCurrentModeParams,
+    // Masked-filter tool rows (blur / sharpen / mosaic)
+    maskAction,
+    setMaskAction,
+    maskedCategory,
+    maskedRowKey,
+    maskedSpecs,
+    filterTarget,
+    filterParamValue,
+    filterParamChange,
+    filterParamDragEnd,
   };
 }

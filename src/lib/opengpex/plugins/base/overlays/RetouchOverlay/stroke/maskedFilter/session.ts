@@ -245,8 +245,6 @@ export class MaskedFilterSession implements StrokeSession {
 
   /** True once any mutation actually painted or erased weight. */
   private painted = false;
-  /** Per-mutation override version (the engine's upload dedup key). */
-  private overrideVersion = 0;
   private _version = 0;
   private placeholderCanvas: OffscreenCanvas | null = null;
 
@@ -298,6 +296,10 @@ export class MaskedFilterSession implements StrokeSession {
         };
         this.surface = this.makeSurface(w, h);
         this.surface.pixels.set(seedPixels.subarray(0, w * h * 4));
+        // Flush the loaded seed buffer into the medium before any later
+        // stamp-local sync: the canvas is both the preview upload carrier and
+        // the commit blob source, so an unsynced seed reads back transparent.
+        this.surface.sync({ minX: 0, minY: 0, maxX: w - 1, maxY: h - 1 });
         this.coverageDirty = true;
         this.state = 'ready';
         this.replayPendingPoints();
@@ -482,7 +484,6 @@ export class MaskedFilterSession implements StrokeSession {
 
     if (!dirty) return;
     this.painted = true;
-    this.overrideVersion++;
     this.surface.sync(dirty);
     this.dispatchPreview();
     this._version++;
@@ -512,9 +513,8 @@ export class MaskedFilterSession implements StrokeSession {
 
   /**
    * Grows the mask canvas when a stamp extends past the current bounds.
-   * Existing texels are preserved at their shifted positions; the override
-   * version bumps with the next mutation's dispatch (growth alone paints no
-   * weight, so it never dispatches by itself).
+   * Existing texels are preserved at their shifted positions; growth alone
+   * paints no weight, so it never dispatches by itself.
    */
   private ensureBoundsCover(rect: { x: number; y: number; w: number; h: number }): void {
     if (!this.bounds || !this.surface) return;
@@ -564,7 +564,8 @@ export class MaskedFilterSession implements StrokeSession {
   /**
    * Streams the FULL single-entry override map through the volatile channel.
    * `category`/`params` ride only on cold strokes (the committed instance
-   * already owns its metadata on warm strokes).
+   * already owns its metadata on warm strokes). The persisted entry version is
+   * issued monotonically by `fast.overrideFilterMask`.
    */
   private dispatchPreview(): void {
     if (!this.surface || !this.bounds || this.state === 'ended' || this.state === 'failed') return;
@@ -572,7 +573,6 @@ export class MaskedFilterSession implements StrokeSession {
     const entry = {
       source: this.surface.source,
       bounds: asLocalRect({ x: this.bounds.x, y: this.bounds.y, w: this.bounds.w, h: this.bounds.h }),
-      version: this.overrideVersion,
       painted: true,
       ...(cold ? { category, params } : {}),
     };
@@ -590,6 +590,17 @@ export class MaskedFilterSession implements StrokeSession {
  * once, draws it at the seed size, and pins RGB to the encoding white. A
  * failed read rejects — the session then fails closed instead of painting
  * over unknown content.
+ *
+ * OWNERSHIP: `loadBitmap` is cache-first and returns the cache's SHARED
+ * bitmap — the same instance the render path borrows every frame through
+ * `getOrFetch`, and the same instance the next stroke's gate reads whenever
+ * the committed src resolves to it again (asset ids are content hashes, so
+ * a byte-identical mask dedups to the SAME url, and a no-op stroke or an
+ * undo leaves `mask.src` pointing at a previously loaded url). This reader
+ * must therefore never `close()` the bitmap: closing detaches the cache's
+ * entry, and every later reader of that src would then draw a detached
+ * ImageBitmap and abort its stroke with InvalidStateError. The bitmap's
+ * lifetime is owned by ImageBitmapCache; drawing here is a pure borrow.
  */
 function readCommittedPixelsDefault(
   e: InteractionEvent,
@@ -597,11 +608,8 @@ function readCommittedPixelsDefault(
   width: number,
   height: number,
 ): Promise<Uint8ClampedArray> {
-  return e.pixels.image.loadBitmap(src).then((bitmap) => {
-    const pixels = drawBitmapIntoBuffer(bitmap, width, height);
-    bitmap.close();
-    return pixels;
-  });
+  return e.pixels.image.loadBitmap(src).then((bitmap) =>
+    drawBitmapIntoBuffer(bitmap, width, height));
 }
 
 /** Draws a bitmap into a fresh straight-RGBA buffer at the given size. */

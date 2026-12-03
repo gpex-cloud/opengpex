@@ -22,6 +22,15 @@ import {
   type NumericParamSpec,
   type ResolvedNumericParamSpec,
 } from '@opengpex/editor/core/helpers/param-engine';
+import {
+  BLUR_SIGMA_DEFAULT,
+  BLUR_SIGMA_MAX,
+  BLUR_SIGMA_MIN,
+  MOSAIC_BLOCK_SIZE_DEFAULT,
+  MOSAIC_BLOCK_SIZE_MAX,
+  MOSAIC_BLOCK_SIZE_MIN,
+} from '@opengpex/editor/core/layer/filters';
+import type { FilterCategory } from '@opengpex/editor/core/types';
 
 /** Preset sizes for retouch tool family (brushDiameter, blockSize). */
 export const RETOUCH_SIZE_PRESETS = {
@@ -134,5 +143,147 @@ export function resolveRetouchSpecs(): Readonly<
     ]),
   ) as Readonly<
     Record<RetouchParamKey, ResolvedNumericParamSpec<RetouchParamKey>>
+  >;
+}
+
+// ─── Masked-filter category rows (blur / sharpen / mosaic) ────────────────────
+
+/**
+ * Row identity for the masked-filter tools' declarative spec table. The key
+ * is the stable contract between the spec table, the panel wiring, and the
+ * pure params/patch vocabulary in `panel/maskedFilterParams.ts`.
+ */
+export type MaskedFilterRowKey = 'maskRadius' | 'maskStrength' | 'maskBlockSize' | 'maskHardness';
+
+/**
+ * Declarative slider specs for the three masked-filter tools, mirroring the
+ * `core/brush/paramSpecs.ts` convention: one table, rows in display order,
+ * keyed per category. Each category shows exactly ONE tuning dial plus the
+ * shared Hardness row:
+ *
+ *   - blur    → Radius (σ): blur degree is carried entirely by the Gaussian
+ *     sigma; a separate strength dial would leak a sharp-ghost haze, so the
+ *     legacy Strength row is intentionally absent.
+ *   - sharpen → Strength (%): display scale mirrors the tool-config percent
+ *     value; the stored instance param is its 0..1 fraction (see
+ *     `maskedFilterParamsPatch` for the single conversion site).
+ *   - mosaic  → Block Size (px, integer).
+ *
+ * Bounds/defaults are lifted from the core filter vocabulary
+ * (`core/layer/filters.ts`) so the panel can never drift from the chain's
+ * own clamping ranges.
+ */
+export const MASKED_FILTER_PARAM_SPECS: Readonly<
+  Record<FilterCategory, readonly NumericParamSpec<undefined, MaskedFilterRowKey>[]>
+> = {
+  blur: [
+    {
+      kind: 'numeric',
+      key: 'maskRadius',
+      label: 'Radius',
+      ariaLabel: 'Radius',
+      sliderMin: BLUR_SIGMA_MIN,
+      sliderMax: BLUR_SIGMA_MAX,
+      sliderStep: 1,
+      valueMin: BLUR_SIGMA_MIN,
+      valueMax: BLUR_SIGMA_MAX,
+      precision: 0,
+      unit: 'σ',
+      numericField: true,
+      defaultValue: BLUR_SIGMA_DEFAULT,
+    },
+    {
+      kind: 'numeric',
+      key: 'maskHardness',
+      label: 'Hardness',
+      ariaLabel: 'Hardness',
+      sliderMin: 0,
+      sliderMax: 100,
+      sliderStep: 1,
+      valueMin: 0,
+      valueMax: 100,
+      precision: 0,
+      unit: '%',
+      numericField: true,
+      defaultValue: 75,
+    },
+  ],
+  sharpen: [
+    {
+      kind: 'numeric',
+      key: 'maskStrength',
+      label: 'Strength',
+      ariaLabel: 'Strength',
+      sliderMin: 0,
+      sliderMax: 100,
+      sliderStep: 1,
+      valueMin: 0,
+      valueMax: 100,
+      precision: 0,
+      unit: '%',
+      numericField: true,
+      defaultValue: 60,
+    },
+    {
+      kind: 'numeric',
+      key: 'maskHardness',
+      label: 'Hardness',
+      ariaLabel: 'Hardness',
+      sliderMin: 0,
+      sliderMax: 100,
+      sliderStep: 1,
+      valueMin: 0,
+      valueMax: 100,
+      precision: 0,
+      unit: '%',
+      numericField: true,
+      defaultValue: 75,
+    },
+  ],
+  mosaic: [
+    {
+      kind: 'numeric',
+      key: 'maskBlockSize',
+      label: 'Block Size',
+      ariaLabel: 'Block Size',
+      sliderMin: MOSAIC_BLOCK_SIZE_MIN,
+      sliderMax: MOSAIC_BLOCK_SIZE_MAX,
+      sliderStep: 1,
+      valueMin: MOSAIC_BLOCK_SIZE_MIN,
+      valueMax: MOSAIC_BLOCK_SIZE_MAX,
+      precision: 0,
+      unit: 'px',
+      numericField: true,
+      defaultValue: MOSAIC_BLOCK_SIZE_DEFAULT,
+    },
+    {
+      kind: 'numeric',
+      key: 'maskHardness',
+      label: 'Hardness',
+      ariaLabel: 'Hardness',
+      sliderMin: 0,
+      sliderMax: 100,
+      sliderStep: 1,
+      valueMin: 0,
+      valueMax: 100,
+      precision: 0,
+      unit: '%',
+      numericField: true,
+      defaultValue: 75,
+    },
+  ],
+};
+
+/** Resolves one category's masked-filter slider specs for `ParamSliderRow`. */
+export function resolveMaskedFilterSpecs(
+  category: FilterCategory,
+): Readonly<Record<MaskedFilterRowKey, ResolvedNumericParamSpec<MaskedFilterRowKey>>> {
+  return Object.fromEntries(
+    resolveParams(MASKED_FILTER_PARAM_SPECS[category], undefined).map((s) => [
+      s.key,
+      s as ResolvedNumericParamSpec<MaskedFilterRowKey>,
+    ]),
+  ) as Readonly<
+    Record<MaskedFilterRowKey, ResolvedNumericParamSpec<MaskedFilterRowKey>>
   >;
 }

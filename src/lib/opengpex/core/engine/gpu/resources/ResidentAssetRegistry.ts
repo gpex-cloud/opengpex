@@ -73,8 +73,12 @@ export class ResidentAssetRegistry {
     const existing = this.assets.get(assetId);
     const meta = this.assetMeta.get(assetId);
     if (existing && meta) {
+      // Skip upload only when the source object is the SAME reference AND
+      // (when versioned) the version matches. A new canvas/bitmap object
+      // always re-uploads regardless of version; unversioned uploads retain
+      // exact source-reference equality deduplication.
       const unchanged =
-        version !== undefined ? meta.version === version : meta.source === src.data;
+        meta.source === src.data && (version === undefined || meta.version === version);
       if (unchanged) return;
     }
 

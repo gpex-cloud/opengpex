@@ -29,3 +29,15 @@ export {
   buildRetouchModeDefaultsPatch,
   type LegacyRetouchFields,
 } from './useRetouchPanel';
+export {
+  maskedFilterCategoryForMode,
+  resolveMaskedFilterPanelTarget,
+  readMaskedFilterRowValue,
+  maskedFilterParamsPatch,
+  maskedFilterConfigPatch,
+  createMaskedFilterSliderChannel,
+  type MaskedFilterPanelTarget,
+  type MaskedFilterSliderChannel,
+  type MaskedFilterSliderChannelEnv,
+  type MaskedFilterValueSources,
+} from './maskedFilterParams';

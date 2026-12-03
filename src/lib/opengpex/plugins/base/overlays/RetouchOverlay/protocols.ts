@@ -94,6 +94,12 @@ export interface RetouchOverlayConfig {
   retouchRadiusUnit?: 'sigma';
   /** Effect strength (0..100) for blur/sharpen stamps. */
   retouchBlurStrength?: number;
+  /**
+   * Explicit mosaic block size in px (2..128) — the value the Mosaic tool's
+   * Block Size row edits and a cold mosaic stroke seeds. Absent = derived
+   * from the active size preset / custom stamp diameter at the preset ratio.
+   */
+  retouchBlockSize?: number;
   /** Clone edge hardness (0..100, 100 = hard edge). */
   retouchHardness?: number;
   /** Remove Dust detection sensitivity (0..100, heal mode). */

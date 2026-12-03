@@ -33,7 +33,7 @@ import {
   resolveRetouchConfig,
   type LegacyRetouchFields,
 } from './panel/useRetouchPanel';
-import { normalizeRetouchMode } from './stroke/types';
+import { normalizeRetouchMode, type RetouchMode } from './stroke/types';
 
 // ─── useRetouchOverlayState ─────────────────────────────────────────────────────
 
@@ -126,6 +126,8 @@ export function useRetouchCursorTracking(
   cursorRef: React.RefObject<HTMLDivElement | null>,
   isActive: boolean,
   brushDiameter: number,
+  mode: RetouchMode,
+  hardness: number,
 ) {
   const pointerRef = useRef({ x: 0, y: 0 });
   const rafIdRef = useRef<number>(0);
@@ -143,8 +145,8 @@ export function useRetouchCursorTracking(
     springMetaRef.current = springChannels.meta;
   }, [springChannels]);
 
-  // Real-time synchronization of cursor size
-  useRetouchCursorFastSync(cursorRef, isActive, brushDiameter);
+  // Real-time synchronization of cursor size and hardness inner ring
+  useRetouchCursorFastSync(cursorRef, isActive, brushDiameter, mode, hardness);
 
   // Pointer position tracking
   useEffect(() => {
@@ -236,10 +238,12 @@ export function useRetouchParams() {
   const mode = normalizeRetouchMode(effective.retouchToolMode);
   const customDiameter = effective.retouchStampDiameter;
   const brushDiameter = customDiameter != null && customDiameter > 0 ? customDiameter : presetData.brushDiameter;
+  const hardness = effective.retouchHardness ?? 75;
 
   return {
     mode,
     brushDiameter,
+    hardness,
   };
 }
 
