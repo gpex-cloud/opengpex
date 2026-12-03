@@ -92,6 +92,11 @@ type FilteredLayerNode = CompiledScene['scene']['layers'][number];
  * whole-layer blur/edgeFeather values, the base dims and the declared
  * content window. Any change forces the chain's FULL path (cold re-seed),
  * while mask-only changes take the INCREMENTAL path — see MaskedFilterPass.ts.
+ * `lin` tracks the EFFECTIVE linearity (`isSourceLinear(layer, override)`):
+ * the pipeline override alone only asserts an upstream pass already produced
+ * linear temporaries, so warming the resident master (e.g. a high-depth
+ * decode that flips `layer.source.trc` to `'linear'`) must still invalidate
+ * in-flight cache slots.
  */
 function upstreamSourceKey(
   layer: FilteredLayerNode,
@@ -105,7 +110,7 @@ function upstreamSourceKey(
   return [
     `dim:${prepared.texture.width}x${prepared.texture.height}`,
     `epoch:${rasterAssetId}:${rasterEpoch}`,
-    `lin:${prepared.sourceIsLinear ? 1 : 0}`,
+    `lin:${isSourceLinear(layer, prepared.sourceIsLinear) ? 1 : 0}`,
     `gamut:${prepared.sourceIsWorkingGamut ? 1 : 0}`,
     `intent:${prepared.sourceIntentApplied ? 1 : 0}`,
     `adj:${layer.adjustStages?.length ?? 0}`,
@@ -148,13 +153,21 @@ export function prepareMaskedFilterSources(
     // the wrong order) bakes here. The bake consumes the layer's grade
     // coverage array like prepareFilteredSources' bake does.
     let base = prepared.texture;
-    let baseIsLinear = prepared.sourceIsLinear;
+    // Domain authority: `isSourceLinear(layer, pipelineOverride)` — the two-arg
+    // form every other consumer uses. The override only asserts "an upstream
+    // pass already produced linear temporaries"; otherwise the LAYER's own
+    // `source.trc` decides (a linear 16-bit master resident via the filtered
+    // sources path declares override=false yet already holds linear light, so
+    // reading the flag alone would sRGB-decode it a second time and darken).
+    let baseIsLinear = isSourceLinear(layer, prepared.sourceIsLinear);
     let suppressAdjust = prepared.suppressAdjust;
     let sourceIsWorkingGamut = prepared.sourceIsWorkingGamut;
     let sourceIntentApplied = prepared.sourceIntentApplied;
     let baked = false;
     if (!prepared.suppressAdjust && layer.adjustStages && layer.adjustStages.length > 0) {
-      const assetIsLinear = baseIsLinear || isSourceLinear(layer);
+      // baseIsLinear already folds in the layer trc via isSourceLinear above,
+      // so it IS the effective input linearity for the bake.
+      const assetIsLinear = baseIsLinear;
       const raw = ctx.texturePool.acquire({
         width: base.width,
         height: base.height,

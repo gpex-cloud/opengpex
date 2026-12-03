@@ -91,6 +91,12 @@ export const plugin: EditorPlugin = {
       defaultValue: false,
       scope: 'public',
     },
+    {
+      id: P.SIGNAL_ACTIVE_FILTER_INSTANCE,
+      name: 'Active Filter Instance (jump-to-retouch)',
+      defaultValue: null,
+      scope: 'public',
+    },
   ],
 };
 

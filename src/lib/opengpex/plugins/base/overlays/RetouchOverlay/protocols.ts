@@ -35,6 +35,18 @@ export const PLUGIN_AUTHOR = 'opengpex';
 export const SIGNAL_DRAWING_RETOUCH = 'signal.drawing_retouch';
 export const SIGNAL_IS_STROKING = SIGNAL_DRAWING_RETOUCH;
 
+/**
+ * The filter instance the user jumped to from the layers drawer's filter
+ * list. Payload: `{ layerId, instanceId, nonce }` — named after what it
+ * CARRIES (the filter instance to activate), matching the
+ * `signal.active_effect_instance` precedent. The nonce lets a consumer tell
+ * a fresh jump apart from a stale signal left in persisted interaction
+ * state. The jump never creates or resurrects the instance — it only
+ * records the selection; the panel's existing tail-resolution stays the
+ * sole dial owner.
+ */
+export const SIGNAL_ACTIVE_FILTER_INSTANCE = 'signal.active_filter_instance';
+
 // ─── Command IDs ───────────────────────────────────────────────────────────────
 
 /** Retouch sub-mode cycling (Tab / Shift+Tab while the retouch tool is active). */
@@ -134,6 +146,11 @@ export const RetouchOverlayAPI = {
   signals: {
     /** Whether a retouch stroke is currently in progress. */
     isStroking: RETOUCH_OVERLAY_SIGNAL_IS_STROKING,
+    /**
+     * Cross-plugin jump channel from the layers drawer's filter list:
+     * `{ layerId, instanceId, nonce }` — the filter row the user clicked.
+     */
+    activeFilterInstance: `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${SIGNAL_ACTIVE_FILTER_INSTANCE}`,
   },
   commands: {
     /** Cycle the active retouch sub-mode forward (Tab while retouch tool is active). */

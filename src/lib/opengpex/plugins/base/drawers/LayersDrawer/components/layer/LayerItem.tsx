@@ -54,6 +54,13 @@ import { hasLayerAdjustments } from "../../utils";
 import { getEffectChain, sortEffectInstancesForRender } from '@opengpex/editor/core/layer/effects';
 import { EffectGroupItem, EffectMemberRow } from '../mask/EffectGroupItem';
 import { effectInstanceOrdinal } from '@opengpex/editor/core/layer/effects';
+import {
+  FilterGroupItem,
+  FilterMemberRow,
+  filterStackSummary,
+  planFilterGroup,
+} from '../mask/FilterGroupItem';
+import { getFilterChain, filterInstanceOrdinal } from '@opengpex/editor/core/layer/filters';
 import type { LayersDrawerCommandsMap } from "../../commands.d";
 
 interface LayerItemProps {
@@ -114,11 +121,14 @@ export const LayerItem = React.memo(
 
     const containerRef = useRef<HTMLDivElement>(null);
     const dragControls = useDragControls();
-    const [isMasksExpanded, setIsMasksExpanded] = React.useState(false);
+    const [isMasksExpanded, setIsMasksExpanded] = React.useState(true);
     const [isSubLayersExpanded, setIsSubLayersExpanded] = React.useState(false);
-    // Effects section visibility (A8): shown only while the layer carries
-    // instances, toggled by the dedicated show/hide button in the row.
-    const [isEffectsExpanded, setIsEffectsExpanded] = React.useState(false);
+    // Effects section visibility: expanded by default while the layer carries
+    // instances, toggled via the Show/Hide Effects menu entry.
+    const [isEffectsExpanded, setIsEffectsExpanded] = React.useState(true);
+    // Filters section visibility: expanded by default while the layer carries
+    // filter instances, toggled via the Show/Hide Filters menu entry.
+    const [isFiltersExpanded, setIsFiltersExpanded] = React.useState(true);
     // Intrinsic dimensions of the layer's source image, straight from the
     // asset light record (AssetEntry.width/height; pool is hydrate-populated,
     // sync KB-level read). The object-view-box thumbnail crop below is
@@ -142,6 +152,10 @@ export const LayerItem = React.memo(
     // instances are all disabled shows nothing here (no dot, no menu entry),
     // and re-enabling lives in the effects drawer.
     const hasEffects = getEffectChain(layer).some((e) => e.enabled);
+    // Filter family (Layer.filters): presence keys on the RAW chain length —
+    // disabled instances still count, because the filter list keeps them
+    // visible so they can be re-enabled.
+    const { count: filtersLength, has: hasFilters } = filterStackSummary(layer);
 
     useEffect(() => {
       if (isActive && containerRef.current) {
@@ -412,7 +426,7 @@ export const LayerItem = React.memo(
                 {/* Indicator dots: purple = has user sub-layers, teal = has masks, amber = has adjustments.
                     Only shown when the layer has collapsed content underneath.
                     exchange/frag sub-layers (internal clip system) are excluded. */}
-                {(hasVisibleSubLayersDot || hasMasks || hasAdjustments || hasEffects) && (
+                {(hasVisibleSubLayersDot || hasMasks || hasAdjustments || hasEffects || hasFilters) && (
                   <div className="flex gap-0.5 shrink-0 opacity-40">
                     {hasVisibleSubLayersDot && (
                       <div className="w-1 h-1 rounded-full" style={{ backgroundColor: '#c084fc' }} />
@@ -423,6 +437,9 @@ export const LayerItem = React.memo(
                 {hasEffects && (
                   <div className="w-1 h-1 rounded-full bg-indigo-400" />
                 )}
+                    {hasFilters && (
+                      <div className="w-1 h-1 rounded-full bg-sky-400" title={`${filtersLength} filter${filtersLength === 1 ? '' : 's'}`} />
+                    )}
                     {hasAdjustments && (
                       <div className="w-1 h-1 rounded-full bg-amber-400" />
                     )}
@@ -498,6 +515,13 @@ export const LayerItem = React.memo(
                 effectsLength={getEffectChain(layer).filter((e) => e.enabled).length}
                 isEffectsExpanded={isEffectsExpanded}
                 setIsEffectsExpanded={setIsEffectsExpanded}
+                hasFilters={hasFilters}
+                // The filter count covers the WHOLE chain: disabled instances
+                // stay listed (an eye-off row must remain re-enableable), so
+                // they count here too.
+                filtersLength={filtersLength}
+                isFiltersExpanded={isFiltersExpanded}
+                setIsFiltersExpanded={setIsFiltersExpanded}
                 canMergeBack={canMergeBack}
                 canMergeBackAll={canMergeBackAll}
                 canRasterize={
@@ -567,9 +591,8 @@ export const LayerItem = React.memo(
           )}
         </AnimatePresence>
 
-        {/* Effects family (A8): visible only when toggled open by the row's
-            show-effects button; the family row itself is always the collapsed
-            group row with the floating member panel (no flat variant). */}
+        {/* Effects family: expanded by default when the layer carries enabled
+            effects, collapsible via the Show/Hide Effects menu entry. */}
         <AnimatePresence>
           {isEffectsExpanded && hasEffects && (
             <motion.div
@@ -590,6 +613,41 @@ export const LayerItem = React.memo(
                 }
                 if (enabled.length >= 2) {
                   return <EffectGroupItem layerId={layer.id} instances={enabled} chain={chain} />;
+                }
+                return null;
+              })()}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Filter family (Layer.filters): expanded by default when the layer
+            carries filter instances, collapsible via the Show/Hide Filters
+            menu entry; single instance renders flat, two or more collapse into
+            the group row with the floating member panel. Unlike effects,
+            DISABLED instances render too — an eye-off row must stay reachable
+            so it can be re-enabled. */}
+        <AnimatePresence>
+          {isFiltersExpanded && hasFilters && (
+            <motion.div
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: "auto", opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              className="ml-1.5 mr-0.5 mt-0.5 mb-0.5 pl-1.5 border-l border-sky-500/25 dark:border-sky-500/40 flex flex-col gap-0.5 overflow-hidden"
+            >
+              {(() => {
+                const chain = getFilterChain(layer);
+                const plan = planFilterGroup(layer);
+                if (plan === 'flat') {
+                  return (
+                    <FilterMemberRow
+                      layerId={layer.id}
+                      instance={chain[0]}
+                      ordinal={filterInstanceOrdinal(chain, chain[0].id)}
+                    />
+                  );
+                }
+                if (plan === 'group') {
+                  return <FilterGroupItem layerId={layer.id} instances={[...chain]} />;
                 }
                 return null;
               })()}

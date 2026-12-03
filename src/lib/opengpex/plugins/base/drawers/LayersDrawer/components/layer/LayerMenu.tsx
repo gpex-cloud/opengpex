@@ -36,6 +36,7 @@ import {
   Maximize2,
   Image as ImageIcon,
   Sparkles,
+  Droplets,
 } from "lucide-react";
 import { useEditorServices, usePluginCommands } from "@opengpex/editor/core/context";
 import { PenOverlayAPI } from "@opengpex/editor/plugins/base/overlays/PenOverlay/protocols";
@@ -64,6 +65,12 @@ interface LayerMenuProps {
   effectsLength?: number;
   isEffectsExpanded?: boolean;
   setIsEffectsExpanded?: (v: boolean) => void;
+  /** Whether this layer carries filter instances (gates the toggle) */
+  hasFilters?: boolean;
+  /** Filter instance count (whole chain, disabled included), for the menu description */
+  filtersLength?: number;
+  isFiltersExpanded?: boolean;
+  setIsFiltersExpanded?: (v: boolean) => void;
   /** Whether this layer can be merged back to its source (is a cut fragment with sourceLayerId + assocMaskId) */
   canMergeBack?: boolean;
   /** Whether this layer has fragments that can be merged back (hole masks whose fragment still exists) */
@@ -98,6 +105,10 @@ export const LayerMenu = React.memo(
     effectsLength,
     isEffectsExpanded,
     setIsEffectsExpanded,
+    hasFilters,
+    filtersLength,
+    isFiltersExpanded,
+    setIsFiltersExpanded,
     canMergeBack,
     canMergeBackAll,
     canRasterize,
@@ -149,6 +160,18 @@ export const LayerMenu = React.memo(
         value: isEffectsExpanded ? "close-effects" : "open-effects",
         icon: <Sparkles size={12} />,
         description: `(${effectsLength ?? 0})`,
+      });
+    }
+
+    // Filter family (Layer.filters): the count covers the WHOLE chain —
+    // disabled instances stay listed in the filter list (eye-off rows remain
+    // re-enableable), so they count here too.
+    if (hasFilters) {
+      options.push({
+        label: isFiltersExpanded ? "Hide Filters" : "Show Filters",
+        value: isFiltersExpanded ? "close-filters" : "open-filters",
+        icon: <Droplets size={12} />,
+        description: `(${filtersLength ?? 0})`,
       });
     }
 
@@ -248,6 +271,10 @@ export const LayerMenu = React.memo(
         setIsEffectsExpanded?.(true);
       } else if (val === "close-effects") {
         setIsEffectsExpanded?.(false);
+      } else if (val === "open-filters") {
+        setIsFiltersExpanded?.(true);
+      } else if (val === "close-filters") {
+        setIsFiltersExpanded?.(false);
       } else if (val === "merge-back" || val === "merge-all-fragments") {
         // Both actions dispatch the same unified mergeBack command —
         // the command auto-detects fragment vs source role based on layer metadata.
