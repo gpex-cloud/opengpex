@@ -59,14 +59,14 @@ import { unpremultiplyEncodeGamut, unpremultiplyEncodeLinearF16, blendStraightSr
 import { resampleBilinear } from '@opengpex/editor/core/engine/color/resampleHighDepth';
 import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
 import { getSharedGpuDevice } from '@opengpex/editor/core/engine/gpu/device/GpuDevice';
-import { createBlurSharpenStampSession } from '@opengpex/editor/core/engine/pipeline/custom/blurSharpenComposeBatch';
 import { canvasToBlob, toDisplayTrackCanvasColorSpace } from '../utils/pixel-utils';
-import type { CompositedImage, SampledPixels } from '../types';
 import type {
+  CompositeRequest,
+  CompositedImage,
   LinearCompositeRequest,
   LinearCompositeResult,
-  RetouchStampSessionHandle,
-} from '@opengpex/editor/core/types/services';
+  SampledPixels,
+} from '../types';
 import type { FileService } from '@opengpex/editor/core/files';
 import type {
   Layer,
@@ -115,7 +115,7 @@ import { snapWorldRectToLatticeExpanded } from '@opengpex/editor/core/geometry/o
  * constraint) — see `pixel-utils.ts::toDisplayTrackCanvasColorSpace`.
  */
 
-// ─── Request interface ───
+// ─── Depth-baseline gate re-export ───
 
 /**
  * Document DEPTH-BASELINE GATE — the single authority deciding whether an
@@ -129,34 +129,6 @@ import { snapWorldRectToLatticeExpanded } from '@opengpex/editor/core/geometry/o
 export { resolveDepthBaseline, type DepthBaselineGate, HIGH_DEPTH_MASTER_IDENTITY } from '@opengpex/editor/core/engine/utils/depthBaseline';
 
 import { resolveDepthBaseline as _resolveDepthBaseline } from '@opengpex/editor/core/engine/utils/depthBaseline';
-
-export interface CompositeRequest {
-  layers: Layer[];
-  /** ROI must be in world-space (branded WorldShape). Use geometry.shape.localToWorldShape() to convert. */
-  roi: WorldShape;
-  /**
-   * Full source frame context. Supplies the document's DPI (inherited by the
-   * synthetic ROI sub-frame) and its base asset id (resolves the
-   * document-anchored bake gamut) — the caller no longer pre-computes
-   * either and passes them in separately.
-   */
-  frame: Frame;
-  /** When specified, the composite is scaled (post-encode canvas scale) to exactly this size. */
-  outputSize?: { w: number; h: number };
-  /**
-   * Explicit GESTURE-TIME pose overrides keyed by layer id — today only the
-   * scale slots (`LayerPoseOverride.scale/scaleY`), consumed by
-   * `computeWorldMatrix` about the layer's bounding center. This is how the
-   * fragment-transform bake renders a magnification that is NOT a persistent
-   * layer field (`Layer.scale` stays deprecated and constantly 1.0): the
-   * caller passes the final gesture scale here, the composite samples the
-   * full-resolution shared source texture through it, and the caller swaps
-   * the baked result in as a new asset with the pose reset. Deliberately
-   * per-request (never stored on the layer) so the same seam that drives the
-   * live preview drives the bake — bake pixels ≡ preview pixels.
-   */
-  poseOverrides?: Record<string, LayerPoseOverride>;
-}
 
 
 // ─── CompositeDispatcher ───
@@ -539,42 +511,12 @@ export class CompositeDispatcher {
       };
     }
 
-    // Optional WebP display blob — encoded engine-side from the composed
-    // canvas while it is still hot, so the paint-commit overwrite track never
-    // re-encodes on the main thread.
-    const displayBlob = request.wantDisplayBlob ? await composed.convertToBlob({ type: 'image/webp', quality: 1.0 }) : undefined;
-
     return {
       bitmap,
       ...(highDepthSource ? { highDepthSource } : {}),
       width,
       height,
       bounds: roiRect,
-      ...(displayBlob ? { displayBlob } : {}),
     };
-  }
-
-  /**
-   * THIN FACADE (deliberate — postmortem lesson #1): the blur/sharpen stamp
-   * session's state machine (textures, ping-pong, coalescing, readback)
-   * lives entirely in `pipeline/custom/blurSharpenComposeBatch.ts`. This
-   * method only arbitrates the document depth gate + gamut and forwards.
-   * Returns null when WebGPU is unavailable (caller falls back to the CPU
-   * kernel track silently).
-   */
-  createRetouchStampSession(options: {
-    readonly canvas: { readonly w: number; readonly h: number };
-    readonly base: { readonly data: Float32Array; readonly width: number; readonly height: number };
-    readonly frame: Frame;
-  }): RetouchStampSessionHandle | null {
-    const docAsset = options.frame.assetId ? this.assets.get(options.frame.assetId) : undefined;
-    const gate = _resolveDepthBaseline(docAsset?.bitDepth);
-    const docGamut: GamutId = docAsset?.gamut ?? 'srgb';
-    return createBlurSharpenStampSession({
-      canvas: options.canvas,
-      base: options.base,
-      highDepth: gate.registerHighDepth,
-      docGamut,
-    });
   }
 }

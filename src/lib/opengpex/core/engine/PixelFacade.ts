@@ -39,7 +39,6 @@ import { cachePerfSnapshot } from './sources/cachePerf';
 import { getGpuEngine } from './pipeline/WebGpuEngine';
 import { ImageDispatcher } from './dispatch/ImageDispatcher';
 import { CompositeDispatcher } from './dispatch/CompositeDispatcher';
-import type { CompositeRequest } from './dispatch/CompositeDispatcher';
 import { ExportDispatcher } from './dispatch/ExportDispatcher';
 import type { ExportRequest } from './dispatch/ExportDispatcher';
 import { imageBitmapCache } from './sources/ImageBitmapCache';
@@ -47,14 +46,15 @@ import { highDepthCache } from './sources/HighDepthCache';
 import { download } from './utils/pixel-utils';
 import { unpackLayerHistogramBuffer } from '@opengpex/editor/core/engine/color/histograms';
 import type { LayerHistogramData } from '@opengpex/editor/core/engine/color/histograms';
-import type { CompositedImage, SampledPixels } from './types';
-import type { PaintBakeJob } from './protocol/jobs';
-import type { PaintBakeResult } from './protocol/results';
 import type {
+  CompositeRequest,
+  CompositedImage,
   LinearCompositeRequest,
   LinearCompositeResult,
-  RetouchStampSessionHandle,
-} from '@opengpex/editor/core/types/services';
+  SampledPixels,
+} from './types';
+import type { PaintBakeJob } from './protocol/jobs';
+import type { PaintBakeResult } from './protocol/results';
 import type {
   PixelService,
   GeometryService,
@@ -293,14 +293,6 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
       /** Premultiplied-linear internal composite, dual-track un-premultiplied exit. */
       compositeLinear: (request: LinearCompositeRequest): Promise<LinearCompositeResult | null> => {
         return compositeDispatcher.compositeLinear(request);
-      },
-      /** GPU blur/sharpen stamp session facade (null when WebGPU unavailable). */
-      createRetouchStampSession: (options: {
-        readonly canvas: { readonly w: number; readonly h: number };
-        readonly base: { readonly data: Float32Array; readonly width: number; readonly height: number };
-        readonly frame: Frame;
-      }): RetouchStampSessionHandle | null => {
-        return compositeDispatcher.createRetouchStampSession(options);
       },
     },
 

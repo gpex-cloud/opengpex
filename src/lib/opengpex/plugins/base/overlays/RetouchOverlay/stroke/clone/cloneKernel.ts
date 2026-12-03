@@ -32,7 +32,7 @@
  * the previous stroke's bake is already committed, so the next session's
  * composite naturally sees it — Photoshop-aligned semantics.)
  *
- * Implementation contract (mirrors healKernel.ts / convKernel.ts):
+ * Implementation contract (mirrors healKernel.ts):
  * - Pure CPU on plain RGBA buffers (ImageData-shaped), DOM-free, unit
  *   testable without canvas.
  * - Fully deterministic: no RNG; identical inputs produce identical patches.

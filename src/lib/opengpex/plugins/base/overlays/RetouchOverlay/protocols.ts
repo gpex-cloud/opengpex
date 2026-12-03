@@ -60,6 +60,13 @@ export interface RetouchCloneSourceEntry {
 }
 
 /**
+ * Filter-mask stroke op for the blur / sharpen / mosaic modes: 'add' paints
+ * coverage into the filter mask (Paint Mask), 'remove' erases it (Erase
+ * Mask). Absent values normalize to 'add' at the stroke factory.
+ */
+export type RetouchMaskAction = 'add' | 'remove';
+
+/**
  * RetouchOverlayConfig: Scoped retouch tool preferences stored under
  * `RetouchOverlayAPI.configKey` (`opengpex.overlays.retouch_overlay`).
  *
@@ -97,6 +104,8 @@ export interface RetouchOverlayConfig {
   retouchCloneSources?: Record<string, RetouchCloneSourceEntry>;
   /** Layer sampling range for retouch capture ('up-to' = Current & Below, 'only' = Current Layer). */
   retouchSampleScope?: RetouchSampleScope;
+  /** Filter-mask stroke op for blur / sharpen / mosaic ('add' = Paint Mask, 'remove' = Erase Mask). */
+  retouchMaskAction?: RetouchMaskAction;
 }
 
 // ─── Cross-Plugin Constants ────────────────────────────────────────────────────

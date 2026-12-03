@@ -305,7 +305,6 @@ export function createPaintOperations(
         }),
         frame,
         stroke: { bitmap: strokeBitmap, offset: strokeOffset ?? { x: 0, y: 0 } },
-        wantDisplayBlob: true,
       });
     } catch (err) {
       console.warn('[paint] compositeLinear failed, falling back to the Worker 2D track:', err);

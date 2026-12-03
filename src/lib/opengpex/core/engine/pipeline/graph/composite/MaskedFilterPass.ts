@@ -108,11 +108,14 @@
  * the LAYER-LOCAL PHYSICAL frame (logical × texelsPerLogical) through the
  * pure translation `texOrigin = contentWindowOffset − cropOffset`. Mask
  * bounds arrive in layer-LOCAL LOGICAL px and are scaled into that frame
- * before the ROI maths; a painted mask bitmap must cover its transformed
- * bounds rect 1:1 with base texels (the paint-session contract — the shader
- * fetches mask texel = physical texel − bounds origin). A stage WITHOUT a
- * mask is a whole-layer stage: its blend weight is 1 everywhere, served by a
- * shared lazily-created white weight texture (the compose shader always
+ * before the ROI maths; the compose fetches the mask through NORMALIZED
+ * bounds coordinates (offset in the bounds rect / bounds size), so a painted
+ * mask bitmap's own texel density affects only SHARPNESS, never coverage —
+ * any density covers exactly its bounds rect. A density-matched 1:1 bitmap
+ * (dims == bounds × texelsPerLogical, the paint-session quality guideline)
+ * is merely the crispest case, not a correctness requirement. A stage WITHOUT
+ * a mask is a whole-layer stage: its blend weight is 1 everywhere, served by
+ * a shared lazily-created white weight texture (the compose shader always
  * fetches a mask — there is no weight-1 uniform path).
  *
  * CACHE LIFETIME: owned exact-size textures (never pooled — the pool does not
@@ -642,12 +645,17 @@ export class MaskedFilterPass {
       texOriginY: params.texOriginY,
       texW: base.width,
       texH: base.height,
-      // Mask fetch phase: bitmap texel = physical texel − bounds origin. A
-      // whole-layer stage fetches the shared white texture at (0,0).
+      // Mask fetch phase: the fetch is NORMALIZED against the bounds rect
+      // (offset / bounds size → floor(offset × bitmap dims / bounds size)),
+      // so the bitmap's own dims may deviate from the bounds — density only
+      // sets sharpness. A whole-layer stage fetches the shared white texture
+      // at (0,0) with the bounds covering the whole fetch area.
       maskX: maskBounds ? maskBounds.x : 0,
       maskY: maskBounds ? maskBounds.y : 0,
       maskW: maskTexture ? maskTexture.width : Math.max(1, base.width + params.texOriginX),
       maskH: maskTexture ? maskTexture.height : Math.max(1, base.height + params.texOriginY),
+      maskBoundsW: maskBounds ? maskBounds.w : Math.max(1, base.width + params.texOriginX),
+      maskBoundsH: maskBounds ? maskBounds.h : Math.max(1, base.height + params.texOriginY),
       blockSize: stage.category === 'mosaic'
         ? (stage.params as { readonly blockSize?: number }).blockSize ?? 0
         : 0,
@@ -783,11 +791,14 @@ export class MaskedFilterPass {
       texW: base.width,
       texH: base.height,
       // Displaced past every possible fetch: for every stage texel,
-      // mask_xy.x = stage_x − base.width − 1 < 0 → weight 0.
+      // mask offset x = stage_x − base.width − 1 < 0 → weight 0 (the
+      // normalized fetch's inside-bounds gate, same semantics as before).
       maskX: params.texOriginX + base.width + 1,
       maskY: params.texOriginY,
       maskW: 1,
       maskH: 1,
+      maskBoundsW: 1,
+      maskBoundsH: 1,
       blockSize: 2,
       strength: 0,
       mode: MASKED_FILTER_COMPOSE_MODE_MOSAIC,

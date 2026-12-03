@@ -34,19 +34,23 @@ import {
   resolveRetouchConfig,
   type LegacyRetouchFields,
 } from '../panel/useRetouchPanel';
-import { createBlurSharpenSession } from './blurSharpen';
+import { createMaskedFilterSession } from './maskedFilter';
 import { createCloneSession } from './clone';
 import { createHealSession } from './heal';
-import { createMosaicSession } from './mosaic';
 import type { RetouchToolContext } from './shared/context';
 import { normalizeRetouchMode, type RetouchMode, type StrokeSession } from './types';
 
+/**
+ * blur / sharpen / mosaic share ONE session: they all paint the same filter
+ * coverage mask and the instance's category decides the filter — the mask
+ * painting itself is mode-agnostic.
+ */
 const MODE_FACTORIES: Record<RetouchMode, (ctx: RetouchToolContext) => StrokeSession | null> = {
-  blur: createBlurSharpenSession,
-  sharpen: createBlurSharpenSession,
+  blur: createMaskedFilterSession,
+  sharpen: createMaskedFilterSession,
   heal: createHealSession,
   clone: createCloneSession,
-  mosaic: createMosaicSession,
+  mosaic: createMaskedFilterSession,
 };
 
 /**
@@ -101,6 +105,8 @@ export function createRetouchSession(e: InteractionEvent): StrokeSession | null 
       ? LayerUtils.getLayersBelow(frame, targetLayerId)
       : LayerUtils.getLayerOrGroupMembers(frame, targetLayerId);
 
+  const maskAction = retouchConfig.retouchMaskAction === 'remove' ? 'remove' : 'add';
+
   const confinement =
     frame.confinement && frame.confinement.rect.w > 0 && frame.confinement.rect.h > 0
       ? e.geometry.polygon.translatePolygon(frame.confinement, 0, 0)
@@ -115,6 +121,7 @@ export function createRetouchSession(e: InteractionEvent): StrokeSession | null 
     sigma,
     strength,
     hardness,
+    maskAction,
     captureLayers,
     activeDef,
     confinement,

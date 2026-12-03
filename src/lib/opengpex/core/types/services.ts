@@ -17,7 +17,15 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-import type { CompositeRequest, CompositedImage, ResampledImage, SampledPixels, GpuInfo } from '../engine/types';
+import type {
+  CompositeRequest,
+  CompositedImage,
+  LinearCompositeRequest,
+  LinearCompositeResult,
+  ResampledImage,
+  SampledPixels,
+  GpuInfo,
+} from '../engine/types';
 import type { PaintBakeJob } from '../engine/protocol/jobs';
 import type { PaintBakeResult } from '../engine/protocol/results';
 import type { LayerHistogramData } from '../engine/color/histograms';
@@ -353,155 +361,6 @@ export interface WorkerProxy {
 }
 
 /**
- * RetouchStampDesc — one blur/sharpen stamp handed to
- * `RetouchStampSessionHandle.stamp()`. Geometry is CANVAS texel space
- * (texel centers at integer+0.5); the session derives the Gaussian ROI from
- * the stamp box automatically.
- */
-export interface RetouchStampDesc {
-  /** Stamp center, canvas texels (the session rounds to the texel lattice). */
-  readonly cx: number;
-  readonly cy: number;
-  /** Tight stamp box in canvas texels (the ROI is `box` expanded by ceil(3σ), canvas-clamped). */
-  readonly box: { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
-  /** Brush radius in canvas texels. */
-  readonly radius: number;
-  /** Blur Gaussian sigma in canvas texels. Ignored by 'sharpen' (fixed internal sigma). */
-  readonly sigma: number;
-  /** Stamp mode. */
-  readonly mode: 'blur' | 'sharpen';
-  /** Effect strength in [0, 1]. */
-  readonly strength: number;
-  /** Feather plateau fraction in [0,1] (default 0.75, aligned with the CPU kernel). */
-  readonly hardness?: number;
-  /** Scalar footprint multiply in [0,1] (default 1; ignored when `footprintGrid` is active). */
-  readonly footprint?: number;
-  /**
-   * Texture-tip footprint grid: a `side x side` normalized density map (0..1,
-   * row-major) sampled at the stamp patch resolution, mirroring the CPU
-   * convKernel contract exactly. The grid REPLACES the scalar footprint when
-   * (and only when) {@link resolveStampFootprintGrid} accepts it; a shape
-   * mismatch degrades to the legacy radial falloff on both tracks.
-   */
-  readonly footprintGrid?: StampFootprintGrid;
-}
-
-/**
- * Texture-stamp brush footprint grid shared by the GPU stamp descriptor and
- * the CPU convKernel: `side x side` normalized density values (0..1,
- * row-major), with `side` pinned to the stamp patch resolution.
- */
-export interface StampFootprintGrid {
-  readonly data: Float32Array;
-  readonly side: number;
-}
-
-/**
- * The patch side the footprint grid MUST have for a stamp of `radius`:
- * `ceil(radius) * 2` — the CPU convKernel's patch resolution contract, shared
- * verbatim by the GPU track so both tracks accept or reject a grid identically.
- */
-export function retouchStampFootprintSide(radius: number): number {
-  return Math.ceil(Math.max(0, radius)) * 2;
-}
-
-/**
- * Shared shape guard for footprint grids (single authority for CPU kernel and
- * GPU batch): the grid is honored only when its side matches the stamp patch
- * resolution exactly; anything else (stale session state, decode race) is
- * rejected and the caller falls back to the legacy radial falloff — never a
- * misaligned multiply.
- */
-export function resolveStampFootprintGrid(
-  grid: StampFootprintGrid | undefined,
-  radius: number,
-): StampFootprintGrid | undefined {
-  if (!grid) return undefined;
-  return grid.side === retouchStampFootprintSide(radius) ? grid : undefined;
-}
-
-/**
- * RetouchStampSessionHandle — a live GPU blur/sharpen stroke session
- * (`pixels.render.createRetouchStampSession`). All textures are internal and
- * premultiplied linear; the only domain conversion happens at `readbackBox`.
- */
-export interface RetouchStampSessionHandle {
-  /**
-   * Queue one stamp. Stamps are coalesced: every stamp queued since the last
-   * readback is encoded and submitted in ONE GPU submission.
-   */
-  stamp(desc: RetouchStampDesc): void;
-  /**
-   * Flush pending stamps, then read back the accumulated STROKE ONLY over
-   * `box` (canvas texels, clamped): an 8-bit sRGB straight-alpha display
-   * bitmap plus, when the document depth baseline is 16-bit, the straight
-   * linear rgba16float master. Zero-accumulation areas are transparent.
-   */
-  readbackBox(box: { readonly x: number; readonly y: number; readonly w: number; readonly h: number }):
-    Promise<{ bitmap: ImageBitmap; highDepthSource?: import('../engine/sources/HighDepthCache').HighDepthSource }>;
-  /** Destroy every session texture immediately. Idempotent. */
-  dispose(): void;
-}
-
-/**
- * LinearCompositeRequest — internal premultiplied-linear composite for the
- * retouch commit chain. Same shape vocabulary as `CompositeRequest`, but the
- * product is UN-premultiplied dual-track output (display bitmap + optional
- * 16-bit master), not a persisted `CompositedImage`.
- */
-export interface LinearCompositeRequest {
-  /** Layer subset to composite. */
-  readonly layers: Layer[];
-  /** World-space ROI (branded `WorldShape`). */
-  readonly roi: WorldShape;
-  /** Source frame (supplies DPI + the document-anchored gamut/depth arbitration). */
-  readonly frame: Frame;
-  /**
-   * Stroke overlay composited ON TOP of the layer subset, in the premultiplied
-   * linear domain (the stroke's 8-bit sRGB-TRC raster is decoded back to
-   * linear working-gamut before the blend — the exact inverse of the session
-   * readback's encode). `offset` is the stroke bitmap's top-left in CANVAS
-   * texels. Omitted = pure layer composite (capture parity).
-   */
-  readonly stroke?: {
-    /** 8-bit sRGB-TRC straight-alpha stroke raster. Consumed by the composite; NOT closed. */
-    readonly bitmap: ImageBitmap;
-    /** Canvas-space top-left of `bitmap`. */
-    readonly offset: { readonly x: number; readonly y: number };
-  };
-  /**
-   * Also produce the WebP display blob (`displayBlob` on the result). The
-   * paint-commit overwrite track sets this: the encode runs engine-side on
-   * the already-composed canvas, keeping the Worker round trip to a pure
-   * verbatim re-encode of a finished product.
-   */
-  readonly wantDisplayBlob?: boolean;
-}
-
-/**
- * LinearCompositeResult — un-premultiplied dual-track product of
- * `compositeLinear`, mirroring the dab bake's commit shape.
- */
-export interface LinearCompositeResult {
-  /** 8-bit sRGB (display-track gamut) straight-alpha bitmap. */
-  readonly bitmap: ImageBitmap;
-  /**
-   * Straight linear rgba16float master — present ONLY when the document's
-   * own depth baseline is > 8 (the depth gate; 8-bit docs fall 8-bit only).
-   */
-  readonly highDepthSource?: import('../engine/sources/HighDepthCache').HighDepthSource;
-  readonly width: number;
-  readonly height: number;
-  /** World-space coverage actually rendered (integral pixel lattice). */
-  readonly bounds: Rect;
-  /**
-   * WebP display blob of the composed product — present only when the
-   * request set `wantDisplayBlob`.
-   */
-  readonly displayBlob?: Blob;
-}
-
-/**
  * PixelService: Pixel facade service
  * Exposure of inspection (Eyes) and processing (Hands) capabilities.
  */
@@ -747,17 +606,6 @@ export interface PixelService {
      * Worker 2D track).
      */
     compositeLinear: (request: LinearCompositeRequest) => Promise<LinearCompositeResult | null>;
-    /**
-     * createRetouchStampSession — open a GPU blur/sharpen stamp session over
-     * a premultiplied-linear capture base. Returns null when WebGPU is
-     * unavailable; the caller then runs its CPU kernel track silently.
-     */
-    createRetouchStampSession: (options: {
-      readonly canvas: { readonly w: number; readonly h: number };
-      readonly base: { readonly data: Float32Array; readonly width: number; readonly height: number };
-      /** Source frame — supplies `assetId` for the depth-baseline gate + gamut arbitration. */
-      readonly frame: Frame;
-    }) => RetouchStampSessionHandle | null;
   };
 
   utils: {

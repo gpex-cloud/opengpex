@@ -45,6 +45,7 @@ export function createResampleOperations(
    *   dimensions × scale (NOT bounding × scale), and every
    *   geometric attribute (visibleShape rect + pathData, vectorMasks rect +
    *   pathData + feather, bitmapMasks bounds + feather + grayscale src,
+   *   filter masks bounds + grayscale src at the layer's NEW raster density,
    *   adjustments.blur, textData fontSize/box) is mapped from the old coordinate
    *   system to the new one.
    *   Zero-copy sharing, visibleShape offset semantics and the full mask list are
@@ -137,6 +138,9 @@ export function createResampleOperations(
 
       let assetId = layer.assetId;
       let url = layer.src;
+      // The resampled raster's width in texels (undefined when the layer has
+      // no pixel content) — the basis for the filter-mask bitmap density.
+      let newRasterWidth: number | undefined;
 
       if (hasContent) {
         // Resample by the source's TRUE dimensions × scale.
@@ -176,6 +180,7 @@ export function createResampleOperations(
         }
 
         let resampled = await pixels.image.resample(layer.src, { scale: scaleX, sourceGamut: lightRecord?.gamut });
+        newRasterWidth = resampled.dimensions.w;
 
         if (hdSource) {
           // PR-4.1a: a resized 16-bit layer resamples the STRAIGHT high-depth naked
@@ -322,7 +327,24 @@ export function createResampleOperations(
               };
             }
 
-            const targetSize = { w: Math.max(1, scaledBounds.w), h: Math.max(1, scaledBounds.h) };
+            // The mask bitmap must keep the layer's NEW raster density: the
+            // masked-filter compose fetches the mask through the layer-local
+            // PHYSICAL frame (logical × texelsPerLogical), so the stored
+            // bitmap's dims are expected to equal bounds × that density — a
+            // 1x resample would shrink a dpr>1 layer's painted stroke into a
+            // corner of its bounds. A uniform resize scales the raster and
+            // the logical extent equally, so the density to match is the
+            // resampled raster width over the scaled logical extent
+            // (bounding). Falls back to 1 when it cannot be derived (no
+            // raster content was resampled this run).
+            const rawDensity = newRasterWidth !== undefined
+              ? newRasterWidth / boundingW
+              : 1;
+            const maskDensity = Number.isFinite(rawDensity) && rawDensity >= 1e-6 ? rawDensity : 1;
+            const targetSize = {
+              w: Math.max(1, Math.ceil(scaledBounds.w * maskDensity)),
+              h: Math.max(1, Math.ceil(scaledBounds.h * maskDensity)),
+            };
             const maskResampled = await pixels.image.resample(maskSrc, { targetSize });
             const { assetId: maskAssetId, url: maskUrl } = await assets.storeBundle(maskResampled);
             return {

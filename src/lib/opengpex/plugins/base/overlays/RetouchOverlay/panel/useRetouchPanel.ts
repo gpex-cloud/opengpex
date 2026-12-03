@@ -79,7 +79,7 @@ export function migrateBlurRadiusToSigma(value: number): number {
   return Math.max(1, Math.min(20, Math.round(value / 2)));
 }
 
-/** Exhaustive list of the 10 retouch config keys owned by RetouchOverlay. */
+/** Exhaustive list of the 11 retouch config keys owned by RetouchOverlay. */
 export const RETOUCH_CONFIG_KEYS: readonly (keyof RetouchOverlayConfig)[] = [
   'retouchSizePreset',
   'retouchToolMode',
@@ -91,6 +91,7 @@ export const RETOUCH_CONFIG_KEYS: readonly (keyof RetouchOverlayConfig)[] = [
   'retouchStampDiameter',
   'retouchCloneSources',
   'retouchSampleScope',
+  'retouchMaskAction',
 ] as const;
 
 function readWithLegacyAlias<K extends keyof RetouchOverlayConfig>(

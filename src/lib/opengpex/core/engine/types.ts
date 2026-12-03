@@ -28,9 +28,11 @@
  */
 
 import type { ImageAssetPayload } from '../storage/asset/AssetStore';
-import type { Rect, GamutId } from '../types/primitives';
+import type { HighDepthSource } from './sources/HighDepthCache';
+import type { Rect, GamutId, WorldShape } from '../types/primitives';
+import type { Frame, Layer } from '../types/models';
+import type { LayerPoseOverride } from '../types/geometry';
 
-export type { CompositeRequest } from './dispatch/CompositeDispatcher';
 export type { PixelResultData } from './protocol/results';
 export type { GpuInfo } from './gpu/GpuInfo';
 
@@ -84,6 +86,36 @@ export interface SampledPixels {
   readonly gamut: GamutId;
 }
 
+// ─── Composite payload contracts ─────────────────────────────────────────────
+
+export interface CompositeRequest {
+  layers: Layer[];
+  /** ROI must be in world-space (branded WorldShape). Use geometry.shape.localToWorldShape() to convert. */
+  roi: WorldShape;
+  /**
+   * Full source frame context. Supplies the document's DPI (inherited by the
+   * synthetic ROI sub-frame) and its base asset id (resolves the
+   * document-anchored bake gamut) — the caller no longer pre-computes
+   * either and passes them in separately.
+   */
+  frame: Frame;
+  /** When specified, the composite is scaled (post-encode canvas scale) to exactly this size. */
+  outputSize?: { w: number; h: number };
+  /**
+   * Explicit GESTURE-TIME pose overrides keyed by layer id — today only the
+   * scale slots (`LayerPoseOverride.scale/scaleY`), consumed by
+   * `computeWorldMatrix` about the layer's bounding center. This is how the
+   * fragment-transform bake renders a magnification that is NOT a persistent
+   * layer field (`Layer.scale` stays deprecated and constantly 1.0): the
+   * caller passes the final gesture scale here, the composite samples the
+   * full-resolution shared source texture through it, and the caller swaps
+   * the baked result in as a new asset with the pose reset. Deliberately
+   * per-request (never stored on the layer) so the same seam that drives the
+   * live preview drives the bake — bake pixels ≡ preview pixels.
+   */
+  poseOverrides?: Record<string, LayerPoseOverride>;
+}
+
 /**
  * CompositedImage — the plain-data product of `CompositeDispatcher.composite()`.
  * Replaces the OOP `CompositeResult` wrapper: callers pass this straight
@@ -93,6 +125,66 @@ export interface SampledPixels {
 export interface CompositedImage extends ImageAssetPayload {
   readonly bounds: Rect;
 }
+
+/**
+ * LinearCompositeRequest — internal premultiplied-linear composite for the
+ * retouch commit chain (composite payload contract family alongside
+ * `CompositeRequest` / `CompositedImage`). Same shape vocabulary as
+ * `CompositeRequest`, but the product is UN-premultiplied dual-track output
+ * (display bitmap + optional 16-bit master), not a persisted `CompositedImage`.
+ */
+export interface LinearCompositeRequest {
+  /** Layer subset to composite. */
+  readonly layers: Layer[];
+  /** World-space ROI (branded `WorldShape`). */
+  readonly roi: WorldShape;
+  /** Source frame (supplies DPI + the document-anchored gamut/depth arbitration). */
+  readonly frame: Frame;
+  /**
+   * Stroke overlay composited ON TOP of the layer subset, in the premultiplied
+   * linear domain (the stroke's 8-bit sRGB-TRC raster is decoded back to
+   * linear working-gamut before the blend — the exact inverse of the session
+   * readback's encode). `offset` is the stroke bitmap's top-left in CANVAS
+   * texels. Omitted = pure layer composite (capture parity).
+   */
+  readonly stroke?: {
+    /** 8-bit sRGB-TRC straight-alpha stroke raster. Consumed by the composite; NOT closed. */
+    readonly bitmap: ImageBitmap;
+    /** Canvas-space top-left of `bitmap`. */
+    readonly offset: { readonly x: number; readonly y: number };
+  };
+}
+
+/**
+ * LinearCompositeResult — un-premultiplied dual-track product of
+ * `compositeLinear` (composite payload contract family), mirroring the dab
+ * bake's commit shape.
+ *
+ * Deliberately NOT an `ImageAssetPayload`: this is a dual-track hand-off
+ * carrying a transferable primary `ImageBitmap` and an optional 16-bit linear
+ * master (an identity-less display product plus a differently-identified
+ * high-depth product) whose `ColorIdentity` is adjudicated by the caller's
+ * registration step rather than carried on the payload itself.
+ *
+ * Contract: if a display `Blob` is ever reintroduced onto this result, it MUST
+ * be encoded from the `OffscreenCanvas` BEFORE calling `transferToImageBitmap()`,
+ * which detaches and clears the canvas backing store.
+ */
+export interface LinearCompositeResult {
+  /** 8-bit sRGB (display-track gamut) straight-alpha bitmap. */
+  readonly bitmap: ImageBitmap;
+  /**
+   * Straight linear rgba16float master — present ONLY when the document's
+   * own depth baseline is > 8 (the depth gate; 8-bit docs fall 8-bit only).
+   */
+  readonly highDepthSource?: HighDepthSource;
+  readonly width: number;
+  readonly height: number;
+  /** World-space coverage actually rendered (integral pixel lattice). */
+  readonly bounds: Rect;
+}
+
+// ─── Resample payload contracts ──────────────────────────────────────────────
 
 /**
  * ResampledImage — the plain-data product of `ImageDispatcher.resample()`.

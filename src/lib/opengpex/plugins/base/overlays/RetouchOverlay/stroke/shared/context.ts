@@ -37,6 +37,12 @@ export interface RetouchToolContext {
   readonly sigma: number;
   readonly strength: number;
   readonly hardness: number;
+  /**
+   * Filter-mask stroke op for the blur / sharpen / mosaic modes: 'add'
+   * paints coverage (local max), 'remove' erases it (destination-out).
+   * Ignored by the clone/heal stamp sessions.
+   */
+  readonly maskAction?: 'add' | 'remove';
   readonly captureLayers: Layer[];
   readonly activeDef: BrushDefinition | null;
   readonly confinement: LocalPolygon | null;

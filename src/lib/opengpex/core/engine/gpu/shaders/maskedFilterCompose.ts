@@ -125,11 +125,16 @@
  *
  * MASK
  * ----
- * The mask texture is the painted grayscale weight (r channel, 1:1 with the
- * mask bounds rect in LAYER-LOCAL texels). It is fetched pointwise at
- * (stage_texel + tex_origin - mask_origin); texels outside the mask bounds
- * contribute weight 0 (explicit bounds check — the unpainted rest of the
- * layer composes as pure passthrough).
+ * The mask texture is the painted grayscale weight (r channel). It is fetched
+ * through NORMALIZED bounds coordinates: the texel's offset inside the mask
+ * bounds rect is divided by the bounds size (uv in [0,1]) and scaled by the
+ * bitmap dims (nearest-neighbour floor). Because the fetch keys on the BOUNDS
+ * rect rather than a raw 1:1 texel index, the mask BITMAP's own texel density
+ * affects only SHARPNESS, never coverage: any bitmap density covers exactly
+ * its bounds rect (a density-matched 1:1 bitmap — the paint-session quality
+ * guideline — is merely the crispest case). Offsets outside the bounds rect
+ * contribute weight 0 (explicit check — the unpainted rest of the layer
+ * composes as pure passthrough).
  *
  * COORDINATES
  * -----------
@@ -196,11 +201,11 @@ export const FILTER_SHARPEN_GAIN = 2.0;
 export const FILTER_SHARPEN_LUMA_WEIGHTS = [0.2126, 0.7152, 0.0722] as const;
 
 /**
- * `MaskedFilterComposeUniforms` size in bytes: seven vec2 members (7 x 8 = 56)
- * + block_size / strength / mode / flags scalars (4 x 4 = 16) + 8 B tail pad
- * to the 16-B uniform alignment = 80.
+ * `MaskedFilterComposeUniforms` size in bytes: ten vec2 members (10 x 8 = 80)
+ * + block_size / strength / mode / flags scalars (4 x 4 = 16) = 96 — already
+ * 16-B aligned, no tail pad.
  */
-export const MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE = 80;
+export const MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE = 96;
 
 /** Number of 4-byte slots in `MaskedFilterComposeUniforms`. */
 export const MASKED_FILTER_COMPOSE_UNIFORM_FLOATS = MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE / 4;
@@ -214,10 +219,11 @@ export const MASKED_FILTER_COMPOSE_UNIFORM_SLOTS = {
   texDims: 8,
   maskOrigin: 10,
   maskDims: 12,
-  blockSize: 14,
-  strength: 15,
-  mode: 16,
-  flags: 17,
+  maskBoundsDims: 14,
+  blockSize: 16,
+  strength: 17,
+  mode: 18,
+  flags: 19,
 } as const;
 
 export interface MaskedFilterComposeUniformParams {
@@ -242,6 +248,14 @@ export interface MaskedFilterComposeUniformParams {
   /** Mask texture size in texels. */
   readonly maskW: number;
   readonly maskH: number;
+  /**
+   * Mask bounds rect size in the SAME LAYER-LOCAL texel frame as the mask
+   * origin — the NORMALIZED fetch's denominator. The mask bitmap dims
+   * (`maskW`/`maskH`) may differ from it: bitmap texel density only sets
+   * sharpness, coverage is bounds-driven.
+   */
+  readonly maskBoundsW: number;
+  readonly maskBoundsH: number;
   /** Mosaic block size in px, >= 2 (unused by the other modes). */
   readonly blockSize: number;
   /** Sharpen amount in [0,1] (unused by the other modes). */
@@ -277,6 +291,8 @@ export function packMaskedFilterComposeUniform(p: MaskedFilterComposeUniformPara
   uints[s.maskOrigin + 1] = p.maskY >>> 0;
   uints[s.maskDims] = Math.max(1, p.maskW | 0) >>> 0;
   uints[s.maskDims + 1] = Math.max(1, p.maskH | 0) >>> 0;
+  out[s.maskBoundsDims] = Math.max(1, p.maskBoundsW);
+  out[s.maskBoundsDims + 1] = Math.max(1, p.maskBoundsH);
   out[s.blockSize] = Math.max(2, p.blockSize);
   out[s.strength] = Math.min(1, Math.max(0, p.strength));
   uints[s.mode] = p.mode >>> 0;
@@ -378,6 +394,38 @@ export function sharpenRgb(
     baseRgb[1] + k * d[1],
     baseRgb[2] + k * d[2],
   ];
+}
+
+/**
+ * The mask fetch for one stage texel, the TS mirror of the WGSL normalized
+ * bounds fetch: `offset = physical_texel - mask_origin` locates the texel
+ * inside the bounds rect; dividing by the bounds size normalizes it to [0,1)
+ * and scaling by the bitmap dims picks the nearest bitmap texel. The scaling
+ * is factored as `(offset * dims) / bounds` — the same normalized mapping
+ * written so an exact integer quotient stays exact in floating point: a
+ * density-matched bitmap (dims == bounds) still fetches texel k at offset k,
+ * bit-exactly. The bitmap's own texel density therefore only sets sharpness;
+ * ANY density covers the full bounds rect, and offsets outside it fetch
+ * nothing (`inside: false` → weight 0, the passthrough contract).
+ */
+export function maskTexelForBoundsOffset(
+  offsetX: number,
+  offsetY: number,
+  boundsW: number,
+  boundsH: number,
+  dimsW: number,
+  dimsH: number,
+): { readonly inside: boolean; readonly x: number; readonly y: number } {
+  const boundsX = Math.max(1, boundsW);
+  const boundsY = Math.max(1, boundsH);
+  if (offsetX < 0 || offsetY < 0 || offsetX >= boundsX || offsetY >= boundsY) {
+    return { inside: false, x: 0, y: 0 };
+  }
+  const dimsX = Math.max(1, dimsW);
+  const dimsY = Math.max(1, dimsH);
+  const x = Math.min(dimsX - 1, Math.max(0, Math.floor((offsetX * dimsX) / boundsX)));
+  const y = Math.min(dimsY - 1, Math.max(0, Math.floor((offsetY * dimsY) / boundsY)));
+  return { inside: true, x, y };
 }
 
 export interface MaskedFilterTexelInput {
@@ -489,6 +537,7 @@ struct MaskedFilterComposeUniforms {
   tex_dims    : vec2<u32>,  // stage texture size (mosaic anchor clamping)
   mask_origin : vec2<i32>,  // mask bounds top-left, layer-local texels
   mask_dims   : vec2<u32>,  // mask texture size
+  mask_bounds_dims : vec2<f32>, // mask bounds rect size, same frame as mask_origin
   block_size  : f32,        // mosaic block size (>= 2)
   strength    : f32,        // sharpen amount in [0,1]
   mode        : u32,        // 0 blur, 1 sharpen, 2 mosaic
@@ -589,12 +638,23 @@ fn cs_masked_filter_compose(@builtin(global_invocation_id) gid : vec3<u32>) {
     target = mosaic_rgb(stage_xy);
   }
 
-  // Mask bounds: the painted weight lives in LAYER-LOCAL texels; fetch the
-  // r channel 1:1 and treat outside-bounds texels as unpainted.
-  let mask_xy = stage_xy + u.tex_origin - u.mask_origin;
+  // Mask bounds: the painted weight is fetched through NORMALIZED bounds
+  // coordinates. mask_off locates the stage texel inside the bounds rect;
+  // scaling it by dims / bounds_size picks the nearest bitmap texel (the
+  // factored form keeps an exact integer quotient exact in f32, so a
+  // density-matched bitmap still fetches texel k at offset k). The BITMAP's
+  // texel density only sets sharpness — any density covers the full bounds
+  // rect — and offsets outside the bounds rect are weight 0, exactly as
+  // before (the unpainted rest of the layer composes as pure passthrough).
+  let mask_off = stage_xy + u.tex_origin - u.mask_origin;
   var mask_w = 0.0;
-  if (mask_xy.x >= 0 && mask_xy.y >= 0
-    && mask_xy.x < i32(u.mask_dims.x) && mask_xy.y < i32(u.mask_dims.y)) {
+  if (mask_off.x >= 0 && mask_off.y >= 0
+    && f32(mask_off.x) < u.mask_bounds_dims.x && f32(mask_off.y) < u.mask_bounds_dims.y) {
+    let mask_xy = vec2<i32>(clamp(
+      floor(vec2<f32>(mask_off) * vec2<f32>(u.mask_dims) / max(u.mask_bounds_dims, vec2<f32>(1e-6))),
+      vec2<f32>(0.0),
+      vec2<f32>(f32(u.mask_dims.x) - 1.0, f32(u.mask_dims.y) - 1.0),
+    ));
     mask_w = textureLoad(mask_tex, mask_xy, 0).r;
   }
 
