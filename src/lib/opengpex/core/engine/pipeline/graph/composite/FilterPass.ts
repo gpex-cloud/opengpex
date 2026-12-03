@@ -69,12 +69,10 @@ import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTe
 import { snapToPowerOfTwo } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
 import { isOversizedTransient } from '@opengpex/editor/core/engine/gpu/resources/oversizedTransient';
 import type { ResidentTransientDesc } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
-import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import {
   packGaussianUniform,
   gaussianKernelRadius,
   GAUSS_UNIFORM_BUFFER_SIZE,
-  GAUSS_WORKGROUP_SIZE,
   GAUSS_AXIS_HORIZONTAL,
   GAUSS_AXIS_VERTICAL,
   GAUSS_FLAG_PREMULTIPLY_ON_LOAD,
@@ -83,10 +81,50 @@ import {
   GAUSS_FLAG_SRC_ZERO_OOB,
   FEATHER_COMBINE_WORKGROUP,
 } from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
+// Shared filter-family primitives (transient acquisition, the windowed
+// Gaussian dispatch) from the neutral sibling module. The context TYPE lives
+// here — every Pass owns its own context interface — but the dispatch
+// primitives are CONSUMED, not owned: the MASKED pixel-filter executor
+// (`MaskedFilterPass.ts`) consumes the same primitives from the same neutral
+// module, so the two executors stay orthogonal: neither imports the other, and
+// the legacy executor can be deleted at unification without touching the
+// masked one.
+import {
+  acquireFilterTransient,
+  dispatchGaussian,
+  FILTER_TRANSIENT_USAGE,
+} from './filterDispatch';
 
-/** Usage every FilterPass transient needs: sampled, compute-written, copyable. */
-export const FILTER_TRANSIENT_USAGE =
-  GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC;
+/**
+ * The render-facilities context THIS Pass reads — owned by this file, satisfied
+ * structurally by the caller's context object. Its field set is exactly what
+ * the `run` / `gaussianBlur` chain and the shared effect-output tail
+ * (`acquireEffectOutputTransient`) touch: the four GPU facilities, the
+ * negotiated working format, the post-submit release scratch, and the optional
+ * engine-owned resident-transient provider for oversized transients. Callers
+ * that also drive `MaskedFilterPass` / the effect passes forward the same
+ * object — those passes declare their own (same-shaped) interfaces.
+ */
+export interface FilterPassContext {
+  readonly device: GPUDevice;
+  readonly pipelineCache: PipelineCache;
+  readonly bufferRing: BufferRing;
+  readonly texturePool: TexturePool;
+  /** Storage format for the transients — the negotiated working format. */
+  readonly workingFormat: 'rgba16float' | 'rgba32float';
+  /** Transients are appended here; the caller releases them after submit. */
+  readonly scratch: GPUTexture[];
+  /**
+   * Engine-owned resident-transient provider (render path only; undefined on
+   * export). Oversized transients that bypass the POT pool reuse resident slots
+   * through it instead of churning `createTexture` every frame — the SAME
+   * bypass the full-canvas ping-pong buffers already take in RenderGraph.
+   */
+  readonly acquireResidentTransient?: (
+    key: string,
+    desc: ResidentTransientDesc,
+  ) => GPUTexture;
+}
 
 /**
  * Acquire a window-sized effect-output transient (the EffectStrokePass /
@@ -139,27 +177,6 @@ export function acquireEffectOutputTransient(
     allocatedHeight: snapToPowerOfTwo(height),
     format: ctx.workingFormat,
   });
-}
-
-export interface FilterPassContext {
-  readonly device: GPUDevice;
-  readonly pipelineCache: PipelineCache;
-  readonly bufferRing: BufferRing;
-  readonly texturePool: TexturePool;
-  /** Storage format for the transients — the negotiated working format. */
-  readonly workingFormat: 'rgba16float' | 'rgba32float';
-  /** Transients are appended here; the caller releases them after submit. */
-  readonly scratch: GPUTexture[];
-  /**
-   * Engine-owned resident-transient provider (render path only; undefined on
-   * export). Oversized transients that bypass the POT pool reuse resident slots
-   * through it instead of churning `createTexture` every frame — the SAME
-   * bypass the full-canvas ping-pong buffers already take in RenderGraph.
-   */
-  readonly acquireResidentTransient?: (
-    key: string,
-    desc: ResidentTransientDesc,
-  ) => GPUTexture;
 }
 
 /**
@@ -397,15 +414,15 @@ export class FilterPass {
     /** Extra first-dispatch flag bits (transparent-zero OOB when beyondSource). */
     srcFlagBits = 0,
   ): LayerTexture {
-    const ping = FilterPass.acquireTransient(ctx, layer.id, 'h', win ? { width: win.w, height: win.h } : source);
-    const pong = FilterPass.acquireTransient(ctx, layer.id, 'v', win ? { width: win.w, height: win.h } : source);
+    const ping = acquireFilterTransient(ctx, layer.id, 'h', win ? { width: win.w, height: win.h } : source);
+    const pong = acquireFilterTransient(ctx, layer.id, 'v', win ? { width: win.w, height: win.h } : source);
 
 
     // Pass H: source → ping (decode to linear if needed, then premultiply on load;
     // result stays linear + premultiplied). When windowed, the SOURCE is the full
     // texture with the window at srcOrigin — halo taps read real texels beyond
     // the window.
-    FilterPass.dispatchGaussian(encoder, ctx, layer, {
+    dispatchGaussian(encoder, ctx, layer, {
       src: source,
       dst: ping,
       sigma,
@@ -421,7 +438,7 @@ export class FilterPass {
 
     // Pass V: ping → pong (input is already LINEAR and premultiplied — never decode
     // twice; restore straight alpha on store). ping is window-sized, origin (0,0).
-    FilterPass.dispatchGaussian(encoder, ctx, layer, {
+    dispatchGaussian(encoder, ctx, layer, {
       src: ping,
       dst: pong,
       sigma,
@@ -476,12 +493,12 @@ export class FilterPass {
     /** Extra first-dispatch flag bits (transparent-zero OOB when beyondSource). */
     srcFlagBits = 0,
   ): LayerTexture {
-    const ping = FilterPass.acquireTransient(ctx, layer.id, 'h', win ? { width: win.w, height: win.h } : source);
-    const pong = FilterPass.acquireTransient(ctx, layer.id, 'v', win ? { width: win.w, height: win.h } : source);
+    const ping = acquireFilterTransient(ctx, layer.id, 'h', win ? { width: win.w, height: win.h } : source);
+    const pong = acquireFilterTransient(ctx, layer.id, 'v', win ? { width: win.w, height: win.h } : source);
 
     // ①② The blur pipeline verbatim — H premultiplies on load, V un-premultiplies
     // on store (→ normalized-convolution bleed + feathered alpha).
-    FilterPass.dispatchGaussian(encoder, ctx, layer, {
+    dispatchGaussian(encoder, ctx, layer, {
       src: source,
       dst: ping,
       sigma,
@@ -494,7 +511,7 @@ export class FilterPass {
       win,
       srcOrigin,
     });
-    FilterPass.dispatchGaussian(encoder, ctx, layer, {
+    dispatchGaussian(encoder, ctx, layer, {
       src: ping,
       dst: pong,
       sigma,
@@ -585,140 +602,6 @@ export class FilterPass {
       Math.ceil(height / FEATHER_COMBINE_WORKGROUP),
       1,
     );
-    pass.end();
-  }
-
-  /**
-   * Acquire a transient matching `like`'s content size, registering it in `scratch`
-   * for post-submit release. The pooled texture may be LARGER (power-of-two bucket),
-   * so the wrapper carries both the content and allocated dimensions.
-   *
-   * OVERSIZED BYPASS: a transient whose POT-snapped extent exceeds the pool ladder
-   * ceiling (4096) must not enter the pool — a single rgba16float block at that size
-   * is ≥128 MiB, so a blur's ping+pong release pair trips `evictOldest` EVERY frame
-   * and the next frame re-runs `createTexture` (the exact churn the pool exists to
-   * prevent; see oversizedTransient.ts). Mirrors RenderGraph's ping-pong routing:
-   *   • render path (resident provider present) → engine-owned exact-size slot,
-     *   reused in place across frames; NOT pushed to `scratch` (releasing it would
-     *   destroy the resident slot).
-   *   • export path (no provider) → one-shot EXACT-size texture, pushed to
-   *     `scratch` (post-submit `release` destroys the untracked texture; exact
-   *     size also avoids the POT ladder's up-to-4× area waste).
-   */
-  private static acquireTransient(
-    ctx: FilterPassContext,
-    layerId: string,
-    slot: string,
-    content: { readonly width: number; readonly height: number },
-  ): LayerTexture {
-    if (isOversizedTransient(content.width, content.height)) {
-      const desc: ResidentTransientDesc = {
-        width: content.width,
-        height: content.height,
-        format: ctx.workingFormat,
-        usage: FILTER_TRANSIENT_USAGE,
-        label: `FilterPass Oversized Transient (${layerId} ${slot})`,
-      };
-      const texture = ctx.acquireResidentTransient
-        ? ctx.acquireResidentTransient(`filter:${layerId}:${slot}`, desc)
-        : ctx.device.createTexture({ size: [content.width, content.height, 1], format: ctx.workingFormat, usage: FILTER_TRANSIENT_USAGE, label: desc.label });
-      if (!ctx.acquireResidentTransient) ctx.scratch.push(texture);
-      // Exact-size ⇒ allocated == content.
-      return new LayerTexture({
-        texture,
-        width: content.width,
-        height: content.height,
-        allocatedWidth: content.width,
-        allocatedHeight: content.height,
-        format: ctx.workingFormat,
-      });
-    }
-    const texture = ctx.texturePool.acquire({
-      width: content.width,
-      height: content.height,
-      format: ctx.workingFormat,
-      // MUST be explicit: the pool default lacks STORAGE_BINDING (and would land in
-      // the render-attachment bucket) — see the module header.
-      usage: FILTER_TRANSIENT_USAGE,
-      label: 'FilterPass Transient',
-    });
-    ctx.scratch.push(texture);
-    return new LayerTexture({
-      texture,
-      width: content.width,
-      height: content.height,
-      allocatedWidth: snapToPowerOfTwo(content.width),
-      allocatedHeight: snapToPowerOfTwo(content.height),
-      format: ctx.workingFormat,
-    });
-  }
-
-  /** Record ONE 1D Gaussian pass. */
-  private static dispatchGaussian(
-    encoder: GPUCommandEncoder,
-    ctx: FilterPassContext,
-    layer: Pick<LayerNode, 'id'>,
-    p: {
-      src: LayerTexture;
-      dst: LayerTexture;
-      sigma: number;
-      axis: number;
-      flags: number;
-      label: string;
-      /** WINDOWED convolution: output rect (src texel space). Undefined → full. */
-      win?: FilterWindow;
-      /** The source is the FULL texture with the window at this offset inside it. */
-      srcOrigin?: { readonly x: number; readonly y: number };
-    },
-  ): void {
-    const { device, pipelineCache, bufferRing } = ctx;
-    // Output (window) dims; `dims` un-windowed == src dims (historical behaviour).
-    const width = p.win?.w ?? p.src.width;
-    const height = p.win?.h ?? p.src.height;
-
-    // Windowed: the source may be the FULL texture with the window at srcOrigin.
-    const uniform = packGaussianUniform(
-      p.sigma,
-      width,
-      height,
-      p.axis,
-      p.flags,
-      p.win
-        ? {
-            width: p.src.width,
-            height: p.src.height,
-            originX: p.srcOrigin?.x ?? 0,
-            originY: p.srcOrigin?.y ?? 0,
-          }
-        : undefined,
-    );
-    const slot = bufferRing.writeSlot(uniform);
-
-    const bindGroup = device.createBindGroup({
-      layout: pipelineCache.getFilterBindGroupLayout(ctx.workingFormat),
-      label: `Gaussian ${p.label} BindGroup (${layer.id})`,
-      entries: [
-        {
-          binding: 0,
-          resource: {
-            buffer: bufferRing.getBuffer(),
-            offset: 0,
-            size: GAUSS_UNIFORM_BUFFER_SIZE,
-          },
-        },
-        { binding: 1, resource: p.src.view },
-        { binding: 2, resource: p.dst.view },
-      ],
-    });
-
-    const pass = encoder.beginComputePass({ label: `Gaussian ${p.label} (${layer.id})` });
-    pass.setPipeline(pipelineCache.getGaussianPipeline(ctx.workingFormat));
-    pass.setBindGroup(0, bindGroup, [slot.offset]);
-    // One workgroup covers GAUSS_WORKGROUP_SIZE pixels along the FILTERED axis; the
-    // y dimension enumerates the lines perpendicular to it (workgroup tiling).
-    const axisLen = p.axis === GAUSS_AXIS_HORIZONTAL ? width : height;
-    const lineCount = p.axis === GAUSS_AXIS_HORIZONTAL ? height : width;
-    pass.dispatchWorkgroups(Math.ceil(axisLen / GAUSS_WORKGROUP_SIZE), lineCount, 1);
     pass.end();
   }
 }

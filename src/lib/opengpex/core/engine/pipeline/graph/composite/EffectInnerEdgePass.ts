@@ -45,8 +45,12 @@
  * @module core/gpu/graph/composite/EffectInnerEdgePass
  */
 
+import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
+import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
+import type { TexturePool } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
+import type { ResidentTransientDesc } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
-import { acquireEffectOutputTransient, FilterPass, type FilterPassContext } from './FilterPass';
+import { acquireEffectOutputTransient, FilterPass } from './FilterPass';
 import { EffectStrokePass } from './EffectStrokePass';
 import {
   packEffectInnerInvertUniform,
@@ -70,10 +74,40 @@ interface TexelRect {
   readonly h: number;
 }
 
+/**
+ * The render-facilities context THIS Pass reads — owned by this file,
+ * satisfied structurally by the caller's context object. Same seven-field
+ * shape as the sibling effect passes' own context interfaces (locality over
+ * abstraction): the invert/spread/compose dispatches need device /
+ * pipelineCache / bufferRing / workingFormat directly, the blurred band routes
+ * through `FilterPass.gaussianBlur` and the spread through
+ * `EffectStrokePass.computeEdt`, and the effect-output transients need the
+ * pool, scratch and resident provider.
+ */
+export interface EffectInnerEdgePassContext {
+  readonly device: GPUDevice;
+  readonly pipelineCache: PipelineCache;
+  readonly bufferRing: BufferRing;
+  readonly texturePool: TexturePool;
+  /** Storage format for the transients — the negotiated working format. */
+  readonly workingFormat: 'rgba16float' | 'rgba32float';
+  /** Transients are appended here; the caller releases them after submit. */
+  readonly scratch: GPUTexture[];
+  /**
+   * Engine-owned resident-transient provider (render path only; undefined on
+   * export). Oversized transients that bypass the POT pool reuse resident slots
+   * through it instead of churning `createTexture` every frame.
+   */
+  readonly acquireResidentTransient?: (
+    key: string,
+    desc: ResidentTransientDesc,
+  ) => GPUTexture;
+}
+
 export class EffectInnerEdgePass {
   static run(
     encoder: GPUCommandEncoder,
-    ctx: FilterPassContext,
+    ctx: EffectInnerEdgePassContext,
     p: {
       readonly layerId: string;
       /** The effect kind — owns the EDT cache slot suffix and transient labels. */

@@ -1,0 +1,906 @@
+/**
+ * OpenGPEX - An Open-source, Web-based Graphics and Photo editor.
+ * Copyright (C) 2026 The OpenGPEX Authors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+/**
+ * MaskedFilterPass.ts — The MASKED pixel-filter stage runner (`layer.filters`
+ * blur / sharpen / mosaic), one stage at a time, with a per-stage cross-frame
+ * output cache. A Pass class over the SHARED dispatch primitives of
+ * `filterDispatch.ts` (context type, windowed transient acquisition, the
+ * windowed Gaussian dispatch) — deliberately ORTHOGONAL to the legacy
+ * whole-layer executor `FilterPass.ts`: zero imports between the two, so the
+ * legacy executor can be deleted at unification without touching this file.
+ *
+ * LIFETIME: the cross-frame cache is INSTANCE state. Production uses the
+ * module singleton `maskedFilterPass` (the builder holds one per process, the
+ * same cross-frame discipline as the confinement bake cache); the constructor
+ * registers the teardown hook with `engineContentCache`, so engine destroy
+ * clears it like every other cross-frame pass cache. Tests construct fresh
+ * instances instead.
+ *
+ * STAGE PIPELINE (per stage, on frames where its cache cannot serve it)
+ * ---------------------------------------------------------------------
+ *   base (upstream output) ──▶ ① windowed Gaussian (blur σ / sharpen's fixed
+ *                                 band; mosaic has none) ──▶ ② pointwise
+ *   compose through the painted mask into an ROI-sized storage output
+ *   ──▶ ③ copyTextureToTexture into the cache slot at the ROI offset.
+ *
+ * The Gaussian stage records the SHARED windowed H-then-V dispatch
+ * (`dispatchGaussian` from `./filterDispatch` — the exact primitive the
+ * whole-layer chain records), so the masked blur's premultiply/un-premultiply
+ * and domain decode cannot drift from the whole-layer filter chain. Sharpen
+ * runs the SAME Gaussian at the fixed `FILTER_SHARPEN_SIGMA` band and the
+ * compose applies the unsharp; mosaic has no convolution stage — the compose
+ * derives the block value from the base directly (layer-local anchored, see
+ * `maskedFilterCompose.ts`).
+ *
+ * ⚠️ WEBGPU READ/WRITE DISCIPLINE — every dispatch reads one texture set and
+ * writes a DISJOINT target; no texture is ever both read and written inside
+ * one dispatch (unbindable same-texture read/write, and rgba16float has no
+ * read-write storage format):
+ *   • seed        reads `base`                     writes cache slot (full surface)
+ *   • gaussian H  reads `base`                     writes `ping`
+ *   • gaussian V  reads `ping`                     writes `pong`
+ *   • compose     reads `base` + `pong` + `mask`   writes ROI-sized `dst`
+ *   • copy        reads `dst` (COPY_SRC)           writes cache slot (COPY_DST)
+ * The compose reads the UPSTREAM base (never the cache slot) precisely so the
+ * slot can be its copy target — this also keeps mosaic's block-centre read on
+ * the TRUE base texel (the compose contract), never an already-composed one.
+ *
+ * FIRST-MISS / INVALIDATION DISCIPLINE (deliberately NOT the legacy quirk)
+ * ------------------------------------------------------------------------
+ * The legacy whole-layer chain pre-cleared its `isFirst` flag BEFORE the
+ * dispatch switch, so its flag-guarded first-dispatch arguments could never
+ * fire. This pass's analogous decision — FULL path (cold seed + compose the
+ * stage's write rect) vs INCREMENTAL path (compose the union rect) — is a
+ * `const` decided ONCE from cache state BEFORE any bookkeeping mutates, and
+ * both paths derive their rects from that decision independently. There is no
+ * mutable flag reused across the branch, and the first-miss handling is
+ * pinned by dedicated tests.
+ *
+ *   • FULL path (no cache entry, upstream `sourceKey` changed, or dims
+ *     changed): the slot is re-seeded with the base — a full-surface pointwise
+ *     compose dispatch whose mask fetch is displaced out of bounds, so the
+ *     blend weight is exactly 0 everywhere and the store is the decoded base
+ *     (`mix(c_src, target, 0) === c_src`). This IS the "copy the full base"
+ *     step: resident asset textures carry no COPY_SRC (they are
+ *     TEXTURE_BINDING | COPY_DST | RENDER_ATTACHMENT), so copyTextureToTexture
+ *     FROM the base would fail validation — the weight-0 compose is the
+ *     sanctioned full-surface copy. The compose then runs on the stage's
+ *     `writeRoi`; the seed is skipped when that rect already covers the whole
+ *     slot (the ROI copy would rewrite every texel anyway).
+ *   • INCREMENTAL path (upstream unchanged, only the stage's mask moved or
+ *     re-baked): no seed; the compose runs on `union(lastWriteRoi, writeRoi)`
+ *     — the union makes erasures truthful (texels the mask vacated recompose
+ *     back to the base through their weight-0 fetch) and growth correct. The
+ *     Gaussian re-runs over the union's read window so every composed texel
+ *     keeps full kernel support. `lastWriteRoi` then tracks the union.
+ *
+ * CACHE KEY AXES
+ * --------------
+ * Slot key: `${layerId}:mfilter:${instanceId}#${stageIndex}`.
+ * `sourceKey` (upstream identity — a change forces the FULL path): the
+ * caller-composed upstream key (raster epoch, TRC/gamut domain flags,
+ * adjustStages presence, the legacy whole-layer blur/edgeFeather values, base
+ * dims) PLUS this stage's own category+params PLUS the PREVIOUS stage's
+ * output identity — chained invalidation, so `blur#1 → mosaic#1 → blur#2`
+ * re-runs every downstream stage whenever an upstream stage re-ran at all.
+ * `maskKey` (mask freshness — a change alone takes the INCREMENTAL path): the
+ * resident mask key, its live `version` / committed asset epoch, and its
+ * bounds (placement affects both the ROI and the mask fetch phase).
+ *
+ * COORDINATES: the stage texture is the upstream base; its texels map into
+ * the LAYER-LOCAL PHYSICAL frame (logical × texelsPerLogical) through the
+ * pure translation `texOrigin = contentWindowOffset − cropOffset`. Mask
+ * bounds arrive in layer-LOCAL LOGICAL px and are scaled into that frame
+ * before the ROI maths; a painted mask bitmap must cover its transformed
+ * bounds rect 1:1 with base texels (the paint-session contract — the shader
+ * fetches mask texel = physical texel − bounds origin). A stage WITHOUT a
+ * mask is a whole-layer stage: its blend weight is 1 everywhere, served by a
+ * shared lazily-created white weight texture (the compose shader always
+ * fetches a mask — there is no weight-1 uniform path).
+ *
+ * CACHE LIFETIME: owned exact-size textures (never pooled — the pool does not
+ * preserve content across frames), swept once per frame by the builder for
+ * slots the frame did not touch, registered with `engineContentCache` so
+ * engine teardown destroys everything.
+ *
+ * @module core/engine/pipeline/graph/composite/MaskedFilterPass
+ */
+
+import type { MaskedFilterStageDesc } from '../../scene/Scene';
+import { isFilterMaskLiveKey } from '../../scene/translators/filters';
+import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
+import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
+import type { TexturePool } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
+import type { ResidentTransientDesc } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
+import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
+import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
+import { engineContentCache } from '@opengpex/editor/core/engine/gpu/resources/EngineContentCache';
+import {
+  GAUSS_AXIS_HORIZONTAL,
+  GAUSS_AXIS_VERTICAL,
+  GAUSS_FLAG_PREMULTIPLY_ON_LOAD,
+  GAUSS_FLAG_SRC_LINEAR,
+  GAUSS_FLAG_UNPREMULTIPLY_ON_STORE,
+} from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
+import {
+  MASKED_FILTER_COMPOSE_MODE_BLUR,
+  MASKED_FILTER_COMPOSE_MODE_MOSAIC,
+  MASKED_FILTER_COMPOSE_MODE_SHARPEN,
+  MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE,
+  MASKED_FILTER_COMPOSE_WORKGROUP,
+  FILTER_SHARPEN_SIGMA,
+  packMaskedFilterComposeUniform,
+} from '@opengpex/editor/core/engine/gpu/shaders/maskedFilterCompose';
+import {
+  computeMaskedFilterRoi,
+  expandTexelRectClamped,
+  filterStageReachTexels,
+  unionTexelRect,
+  type TexelRect,
+} from '../build/support/maskedFilterRoi';
+// Neutral shared primitives — NEVER `./FilterPass` (the orthogonality
+// invariant; pinned by a source-analysis test). The context type lives HERE:
+// this Pass declares the render facilities it reads in its own interface and
+// satisfies the dispatch primitives' parameter shapes by structural typing.
+import {
+  acquireFilterTransient,
+  dispatchGaussian,
+} from './filterDispatch';
+
+/**
+ * The render-facilities context THIS Pass reads — owned by this file, satisfied
+ * structurally by the caller's context object (never by an import from
+ * `FilterPass.ts`: the two executors must stay orthogonal). The field set is
+ * exactly what the stage chain touches: the four GPU facilities (device and
+ * pipeline cache directly, buffer ring for uniforms, the texture pool for the
+ * windowed stage transients), the negotiated working format, the post-submit
+ * release scratch, and the optional engine-owned resident-transient provider
+ * that oversized stage transients reuse. Callers that also drive
+ * `FilterPass` / the effect passes forward the same object — those passes
+ * declare their own (same-shaped) interfaces.
+ */
+export interface MaskedFilterPassContext {
+  readonly device: GPUDevice;
+  readonly pipelineCache: PipelineCache;
+  readonly bufferRing: BufferRing;
+  readonly texturePool: TexturePool;
+  /** Storage format for the transients — the negotiated working format. */
+  readonly workingFormat: 'rgba16float' | 'rgba32float';
+  /** Transients are appended here; the caller releases them after submit. */
+  readonly scratch: GPUTexture[];
+  /**
+   * Engine-owned resident-transient provider (render path only; undefined on
+   * export). Oversized transients that bypass the POT pool reuse resident slots
+   * through it instead of churning `createTexture` every frame.
+   */
+  readonly acquireResidentTransient?: (
+    key: string,
+    desc: ResidentTransientDesc,
+  ) => GPUTexture;
+}
+
+/** Usage of one per-stage cache slot: sampled downstream, compose-written, copy-target. */
+const MASKED_FILTER_CACHE_USAGE =
+  GPUTextureUsage.TEXTURE_BINDING |
+  GPUTextureUsage.STORAGE_BINDING |
+  GPUTextureUsage.COPY_DST;
+
+/** Usage of the ROI-sized compose output transient. */
+const MASKED_FILTER_ROI_USAGE =
+  GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC;
+
+/**
+ * The cache slot key of one masked filter stage — exported so tests and the
+ * sweep guard agree on the namespace byte-for-byte.
+ */
+export function maskedFilterStageCacheKey(
+  layerId: string,
+  instanceId: string,
+  stageIndex: number,
+): string {
+  return `${layerId}:mfilter:${instanceId}#${stageIndex}`;
+}
+
+/** One cross-frame cache slot: the stage's composed output + its validity keys. */
+interface MaskedFilterCacheEntry {
+  /** Full validity key (`sourceKey` + `maskKey`) recorded at last compose. */
+  key: string;
+  /** Upstream identity part alone (decides FULL vs INCREMENTAL). */
+  sourceKey: string;
+  width: number;
+  height: number;
+  /** The composed output — straight LINEAR, full base extent. */
+  output: GPUTexture;
+  /** Cached view of {@link output} (one view per slot, never per dispatch). */
+  view: GPUTextureView;
+  /** Rect the slot currently holds composed pixels in (slot texels). */
+  lastWriteRoi: TexelRect;
+}
+
+/** The per-pass cross-frame cache: slots + the shared whole-layer white mask. */
+class MaskedFilterCache {
+  private device: GPUDevice | null = null;
+  private readonly entries = new Map<string, MaskedFilterCacheEntry>();
+  /** Shared full-weight mask for whole-layer stages, grown on demand. */
+  private whiteMask: { texture: GPUTexture; view: GPUTextureView; width: number; height: number } | null = null;
+
+  private disposeAll(): void {
+    for (const entry of this.entries.values()) entry.output.destroy();
+    this.entries.clear();
+    this.whiteMask?.texture.destroy();
+    this.whiteMask = null;
+  }
+
+  /** Device-aware entry lookup (a device change invalidates every texture). */
+  get(slotKey: string, device: GPUDevice): MaskedFilterCacheEntry | undefined {
+    if (this.device !== device) this.disposeAll();
+    this.device = device;
+    return this.entries.get(slotKey);
+  }
+
+  set(slotKey: string, entry: MaskedFilterCacheEntry): void {
+    const prev = this.entries.get(slotKey);
+    if (prev && prev !== entry) prev.output.destroy();
+    this.entries.set(slotKey, entry);
+  }
+
+  /**
+   * A fully-white weight texture covering at least `minW × minH` — the
+   * whole-layer stage's mask (the compose shader has no weight-1 uniform
+   * path, so weight 1 is materialized once and shared). r8unorm 255 = weight
+   * 1.0 in the shader's `.r` fetch.
+   */
+  whiteMaskView(device: GPUDevice, minW: number, minH: number): GPUTextureView {
+    if (this.device !== device) this.disposeAll();
+    this.device = device;
+    if (!this.whiteMask || this.whiteMask.width < minW || this.whiteMask.height < minH) {
+      this.whiteMask?.texture.destroy();
+      const width = Math.max(1, minW);
+      const height = Math.max(1, minH);
+      const texture = device.createTexture({
+        size: [width, height, 1],
+        format: 'r8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        label: 'Masked Filter Whole-Layer White Mask',
+      });
+      device.queue.writeTexture(
+        { texture },
+        new Uint8Array(width * height).fill(255),
+        { bytesPerRow: width, rowsPerImage: height },
+        [width, height, 1],
+      );
+      this.whiteMask = { texture, view: texture.createView(), width, height };
+    }
+    return this.whiteMask.view;
+  }
+
+  /** Destroy every entry whose slot key is not in `seen` this frame. */
+  sweep(seen: ReadonlySet<string>): void {
+    for (const [slotKey, entry] of this.entries) {
+      if (!seen.has(slotKey)) {
+        entry.output.destroy();
+        this.entries.delete(slotKey);
+      }
+    }
+  }
+
+  /** Teardown seam (engine destroy / device change). */
+  clear(): void {
+    this.disposeAll();
+    this.device = null;
+  }
+}
+
+/** Result of running one layer's masked-filter stage chain. */
+export interface MaskedFilterChainResult {
+  /** The final stage texture (a cache slot, or `base` when nothing ran). */
+  readonly texture: LayerTexture;
+  /** True when the output holds LINEAR light (any cache slot is linear). */
+  readonly outputIsLinear: boolean;
+  /**
+   * Identity of the chain's output — the builder folds it into the composite
+   * signature axis and any downstream consumer's validity key, so a re-run
+   * anywhere in the chain invalidates everything downstream.
+   */
+  readonly chainOutputKey: string;
+}
+
+/** Parameters of one layer's masked-filter chain run (see the module header). */
+export interface MaskedFilterChainParams {
+  /** The host layer (slot keys are namespaced by its id). */
+  readonly layerId: string;
+  readonly stages: readonly MaskedFilterStageDesc[];
+  /** The upstream prepared texture this chain reads from. */
+  readonly base: LayerTexture;
+  /** Does `base` already hold LINEAR light? */
+  readonly baseIsLinear: boolean;
+  /** Visible content rect in BASE texels (ROI clip). Absent = full texture. */
+  readonly contentRectInBase?: TexelRect;
+  /** Base texel (0,0) in the LAYER-LOCAL PHYSICAL frame (translation only). */
+  readonly texOriginX: number;
+  readonly texOriginY: number;
+  /** Base texels per layer-LOGICAL px (dpr for raster; transient density for vector). */
+  readonly texelsPerLogical: number;
+  /**
+   * Upstream validity key — raster epoch, TRC/gamut domain flags,
+   * adjustStages presence, the legacy whole-layer blur/edgeFeather values and
+   * the base dims. Composed by the caller (it owns the prepared-source
+   * identity); the runner appends per-stage params and chains stage outputs.
+   */
+  readonly upstreamSourceKey: string;
+  /** Resident texture registry (mask bitmaps uploaded by the assembler). */
+  readonly assets: ReadonlyMap<string, LayerTexture>;
+  /** Committed-mask freshness (live overrides carry their own `version`). */
+  readonly getAssetEpoch?: (assetId: string) => number;
+  /**
+   * Set the builder accumulates across the frame for the final sweep. The
+   * runner adds every slot key it consulted; absent → no tracking (tests).
+   */
+  readonly touchedSlots?: Set<string>;
+}
+
+/** The mask freshness + placement part of a stage's validity key. */
+function stageMaskKey(stage: MaskedFilterStageDesc, epoch: number): string {
+  const mask = stage.mask;
+  if (!mask) return 'whole';
+  const b = mask.bounds;
+  const freshness = mask.version !== undefined ? `v${mask.version}` : `e${epoch}`;
+  return `${mask.assetId}:${freshness}:${b.x},${b.y},${b.w},${b.h}`;
+}
+
+/** The stage's own parameters part of its `sourceKey`. */
+function stageParamsKey(stage: MaskedFilterStageDesc): string {
+  return `${stage.category}:${JSON.stringify(stage.params)}`;
+}
+
+/** The compose `mode` selector for one stage category. */
+function stageCategoryMode(stage: MaskedFilterStageDesc): number {
+  if (stage.category === 'sharpen') return MASKED_FILTER_COMPOSE_MODE_SHARPEN;
+  if (stage.category === 'mosaic') return MASKED_FILTER_COMPOSE_MODE_MOSAIC;
+  return MASKED_FILTER_COMPOSE_MODE_BLUR;
+}
+
+/** Per-stage outcome (`undefined` = the stage passed through untouched). */
+interface StageOutcome {
+  readonly texture: LayerTexture;
+  /** `sourceKey + maskKey` — everything that decides the stage's pixels. */
+  readonly validityKey: string;
+}
+
+/**
+ * Does this layer need the MASKED pixel-filter channel at all?
+ *
+ * This channel's gate, mirroring the legacy `hasEffectiveFilters` in
+ * `FilterPass.ts` for the whole-layer chain: false when the translated stage
+ * list is absent or empty, otherwise true when at least one stage is enabled.
+ * The painted-ness the business-side twin checks has already been resolved
+ * away by the translator (`translators/filters` emits a stage only for an
+ * enabled instance whose effective mask — live override or committed — is
+ * painted), so the remaining check is the stages' own enabled flags. Typed
+ * structurally so any scene node carrying `maskedFilters` qualifies without
+ * importing the scene node type here.
+ */
+export function hasMaskedFilters(layer: {
+  readonly maskedFilters?: readonly MaskedFilterStageDesc[];
+}): boolean {
+  const stages = layer.maskedFilters;
+  if (!stages || stages.length === 0) return false;
+  return stages.some((stage) => stage.enabled);
+}
+
+/**
+ * The MASKED pixel-filter Pass: one instance owns one cross-frame stage
+ * cache. `run` walks a layer's stage chain over its prepared base, serving
+ * every stage it can from its cache slot and dispatching only the rest.
+ */
+export class MaskedFilterPass {
+  private readonly cache = new MaskedFilterCache();
+
+  constructor() {
+    // Engine teardown seam — the same wiring every cross-frame pass cache
+    // takes (`engineContentCache.clear()` destroys every registered cache).
+    // Re-registration (fresh test instances) simply replaces the hook.
+    engineContentCache.register('masked-filter', () => this.clear());
+  }
+
+  /**
+   * Run the layer's masked-filter stage chain over `base`, dispatching only
+   * what the per-stage caches cannot already serve, and return the final
+   * texture with its domain flags. See the module header for the path
+   * discipline and the cache key axes.
+   */
+  run(
+    encoder: GPUCommandEncoder,
+    ctx: MaskedFilterPassContext,
+    params: MaskedFilterChainParams,
+  ): MaskedFilterChainResult {
+    let current = params.base;
+    let currentIsLinear = params.baseIsLinear;
+    // Chained invalidation: stage k's upstream key = the caller's upstream key
+    // plus every earlier stage's output identity. An empty chain inherits the
+    // caller's key verbatim (pure passthrough).
+    let chainedSourceKey = params.upstreamSourceKey;
+
+    for (let stageIndex = 0; stageIndex < params.stages.length; stageIndex++) {
+      const stage = params.stages[stageIndex];
+      if (!stage.enabled) continue;
+
+      const slotKey = maskedFilterStageCacheKey(params.layerId, stage.instanceId, stageIndex);
+      const result = this.runStage(
+        encoder, ctx, params, stage, stageIndex, slotKey, chainedSourceKey, current, currentIsLinear,
+      );
+      params.touchedSlots?.add(slotKey);
+      if (result) {
+        current = result.texture;
+        currentIsLinear = true;
+        // The chained key binds the slot AND the stage's full validity: any
+        // re-run of this stage (params, upstream, or mask) changes it, so
+        // downstream stages take their FULL path next frame — conservative and
+        // truthful, since a recomposed upstream rect may feed this stage's
+        // kernel window.
+        chainedSourceKey = `${chainedSourceKey}|${slotKey}@${result.validityKey}`;
+      }
+    }
+
+    return {
+      texture: current,
+      outputIsLinear: currentIsLinear,
+      chainOutputKey: chainedSourceKey,
+    };
+  }
+
+  /**
+   * Sweep every cache slot the current frame did not touch. Called ONCE per
+   * frame by the builder (a per-layer sweep would evict other layers' fresh
+   * entries — same discipline as the confinement bake sweep).
+   */
+  sweep(seen: ReadonlySet<string>): void {
+    this.cache.sweep(seen);
+  }
+
+  /** Teardown seam for engine destroy (wired through `engineContentCache`). */
+  clear(): void {
+    this.cache.clear();
+  }
+
+  /**
+   * Run ONE masked filter stage against `base` (the previous stage's output or
+   * the chain base), serving it from its cache slot when both validity axes are
+   * unchanged.
+   */
+  private runStage(
+    encoder: GPUCommandEncoder,
+    ctx: MaskedFilterPassContext,
+    params: MaskedFilterChainParams,
+    stage: MaskedFilterStageDesc,
+    stageIndex: number,
+    slotKey: string,
+    upstreamStageKey: string,
+    base: LayerTexture,
+    baseIsLinear: boolean,
+  ): StageOutcome | undefined {
+    const { device, workingFormat } = ctx;
+
+    // ── Mask resolution ─────────────────────────────────────────────────
+    // An unresolvable mask (not resident yet) skips the stage this frame — the
+    // same posture as an unresolved bmask record. A stage without a mask is a
+    // whole-layer stage (weight 1, served by the shared white texture).
+    const isLive = !!stage.mask && isFilterMaskLiveKey(stage.mask.assetId);
+    const epoch = stage.mask && !isLive
+      ? (params.getAssetEpoch?.(stage.mask.assetId) ?? 0)
+      : 0;
+    const maskTexture = stage.mask ? params.assets.get(stage.mask.assetId) : undefined;
+    if (stage.mask && !maskTexture) return undefined;
+
+    // ── Validity keys + the FULL-vs-INCREMENTAL decision ────────────────
+    // Decided ONCE from cache state, before any bookkeeping mutates. There is
+    // deliberately NO mutable flag reused across the branch (the legacy chain's
+    // pre-cleared `isFirst` made its guarded first-dispatch arguments dead —
+    // this pass's first-miss handling must stay live and is pinned by tests).
+    const existing = this.cache.get(slotKey, device);
+    const sourceKey = `${upstreamStageKey}|${stageParamsKey(stage)}`;
+    const maskKey = stageMaskKey(stage, epoch);
+    const dimsChanged =
+      !!existing && (existing.width !== base.width || existing.height !== base.height);
+    const fullRun = !existing || dimsChanged || existing.sourceKey !== sourceKey;
+
+    // Both validity axes unchanged — the slot's pixels already ARE this stage's
+    // output: serve it with ZERO dispatches (a static frame never re-filters).
+    // The slot's recorded key binds sourceKey AND maskKey, so any mask move,
+    // re-bake, or upstream change misses this branch and takes a compose path.
+    if (existing && !dimsChanged && existing.key === `${sourceKey}|${maskKey}`) {
+      return { texture: wrapCacheEntry(existing, workingFormat), validityKey: existing.key };
+    }
+
+    // ── ROI maths (base texels) ─────────────────────────────────────────
+    // Mask bounds arrive layer-local LOGICAL; scale them into the physical
+    // frame the base texels live in (rounded outward so no painted texel is
+    // clipped by the rect maths). A whole-layer stage paints the content rect.
+    const scale = params.texelsPerLogical;
+    const maskBounds: TexelRect | undefined = stage.mask
+      ? {
+        x: Math.floor(stage.mask.bounds.x * scale),
+        y: Math.floor(stage.mask.bounds.y * scale),
+        w: Math.max(1, Math.ceil(stage.mask.bounds.w * scale)),
+        h: Math.max(1, Math.ceil(stage.mask.bounds.h * scale)),
+      }
+      : undefined;
+    const roi = computeMaskedFilterRoi({
+      stage,
+      maskBounds,
+      contentWindow: params.contentRectInBase,
+      texOriginX: params.texOriginX,
+      texOriginY: params.texOriginY,
+      texWidth: base.width,
+      texHeight: base.height,
+    });
+
+    // Compose rect per path: FULL runs the stage's own write rect (the seed
+    // already restored everything outside it); INCREMENTAL runs the union with
+    // what the slot currently holds composed, so erasures restore the base and
+    // growth gets its new weight.
+    const composeRoi = fullRun
+      ? roi?.writeRoi
+      : unionTexelRect(existing?.lastWriteRoi, roi?.writeRoi);
+
+    if (!composeRoi || composeRoi.w <= 0 || composeRoi.h <= 0) {
+      // Nothing to compose. Without a slot the stage's output IS the base — do
+      // not materialize a cache slot for it (a later mask change takes the FULL
+      // path because no entry exists).
+      if (!existing || dimsChanged) return undefined;
+      // A live slot exists: on the FULL path re-seed it (upstream changed — its
+      // composed pixels are stale); on the INCREMENTAL path the slot holds
+      // nothing composed (empty lastWriteRoi), so the record update suffices.
+      if (fullRun) this.seedCache(encoder, ctx, params, base, baseIsLinear, existing);
+      existing.key = `${sourceKey}|${maskKey}`;
+      existing.sourceKey = sourceKey;
+      if (fullRun) existing.lastWriteRoi = { x: 0, y: 0, w: 0, h: 0 };
+      return { texture: wrapCacheEntry(existing, workingFormat), validityKey: existing.key };
+    }
+
+    // ── Slot acquisition (re-created on dims change) ────────────────────
+    const entry = (!existing || dimsChanged)
+      ? this.ensureSlot(slotKey, device, ctx, base, params.layerId, stage.instanceId, stageIndex)
+      : existing;
+
+    // FULL path only: re-seed the whole slot with the base (the weight-0
+    // full-surface compose; see the module header). Skipped when the compose
+    // rect already covers the slot — the ROI copy rewrites every texel.
+    const composeCoversSlot =
+      composeRoi.x === 0 && composeRoi.y === 0 &&
+      composeRoi.w === base.width && composeRoi.h === base.height;
+    if (fullRun && !composeCoversSlot) {
+      this.seedCache(encoder, ctx, params, base, baseIsLinear, entry);
+    }
+
+    // ── ① Filtered stage (windowed Gaussian) over the compose read window ──
+    const mode = stageCategoryMode(stage);
+    const reach = filterStageReachTexels(stage);
+    const readRoi = expandTexelRectClamped(composeRoi, reach, base.width, base.height);
+    let filteredView: GPUTextureView;
+    if (mode === MASKED_FILTER_COMPOSE_MODE_MOSAIC) {
+      // Mosaic never samples the filtered texture; bind the base view as the
+      // (unread) placeholder so the three-input layout is satisfied without a
+      // dummy texture.
+      filteredView = base.view;
+    } else {
+      // Blur σ comes normalized from the translator; a defensive guard keeps a
+      // degenerate payload an identity instead of NaN weights.
+      const rawSigma = stage.category === 'sharpen'
+        ? FILTER_SHARPEN_SIGMA
+        : (stage.params as { readonly sigma?: number }).sigma;
+      const sigma = typeof rawSigma === 'number' && Number.isFinite(rawSigma) && rawSigma > 0
+        ? rawSigma
+        : 0;
+      const pong = this.runWindowedGaussian(
+        encoder, ctx, params, base, baseIsLinear, readRoi, sigma, stageIndex, slotKey,
+      );
+      filteredView = pong.view;
+    }
+
+    // ── ② Compose into an ROI-sized storage output ──────────────────────
+    const dstRaw = device.createTexture({
+      size: [composeRoi.w, composeRoi.h, 1],
+      format: workingFormat,
+      usage: MASKED_FILTER_ROI_USAGE,
+      label: `Masked Filter Compose ROI (${params.layerId} #${stageIndex})`,
+    });
+    const dst = new LayerTexture({
+      texture: dstRaw,
+      width: composeRoi.w,
+      height: composeRoi.h,
+      allocatedWidth: composeRoi.w,
+      allocatedHeight: composeRoi.h,
+      format: workingFormat,
+    });
+
+    const uniform = packMaskedFilterComposeUniform({
+      roiX: composeRoi.x,
+      roiY: composeRoi.y,
+      roiW: composeRoi.w,
+      roiH: composeRoi.h,
+      readX: readRoi.x,
+      readY: readRoi.y,
+      texOriginX: params.texOriginX,
+      texOriginY: params.texOriginY,
+      texW: base.width,
+      texH: base.height,
+      // Mask fetch phase: bitmap texel = physical texel − bounds origin. A
+      // whole-layer stage fetches the shared white texture at (0,0).
+      maskX: maskBounds ? maskBounds.x : 0,
+      maskY: maskBounds ? maskBounds.y : 0,
+      maskW: maskTexture ? maskTexture.width : Math.max(1, base.width + params.texOriginX),
+      maskH: maskTexture ? maskTexture.height : Math.max(1, base.height + params.texOriginY),
+      blockSize: stage.category === 'mosaic'
+        ? (stage.params as { readonly blockSize?: number }).blockSize ?? 0
+        : 0,
+      strength: stage.category === 'sharpen'
+        ? (stage.params as { readonly strength?: number }).strength ?? 0
+        : 0,
+      mode,
+      // The compose reads the UPSTREAM base (never the slot), so the decode
+      // gate follows the base's actual domain.
+      baseIsLinear,
+    });
+    const uniformSlot = ctx.bufferRing.writeSlot(uniform);
+
+    // Whole-layer stages fetch the shared white weight texture (weight 1).
+    const maskView = maskTexture
+      ? maskTexture.view
+      : this.cache.whiteMaskView(
+        device,
+        base.width + Math.max(0, params.texOriginX),
+        base.height + Math.max(0, params.texOriginY),
+      );
+
+    const bindGroup = device.createBindGroup({
+      layout: ctx.pipelineCache.getMaskedFilterBindGroupLayout(workingFormat),
+      label: `Masked Filter Compose BindGroup (${params.layerId} #${stageIndex})`,
+      entries: [
+        {
+          binding: 0,
+          resource: {
+            buffer: ctx.bufferRing.getBuffer(),
+            offset: 0,
+            size: MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE,
+          },
+        },
+        { binding: 1, resource: base.view }, // base — READ
+        { binding: 2, resource: filteredView }, // filtered window — READ (unread by mosaic)
+        { binding: 3, resource: maskView }, // mask — READ
+        { binding: 4, resource: dst.view }, // ROI output — WRITE (disjoint from every read)
+      ],
+    });
+
+    const pass = encoder.beginComputePass({
+      label: `Masked Filter Compose (${params.layerId} #${stageIndex}${fullRun ? ' full' : ' incr'})`,
+    });
+    pass.setPipeline(ctx.pipelineCache.getMaskedFilterPipeline(workingFormat));
+    pass.setBindGroup(0, bindGroup, [uniformSlot.offset]);
+    pass.dispatchWorkgroups(
+      Math.ceil(composeRoi.w / MASKED_FILTER_COMPOSE_WORKGROUP),
+      Math.ceil(composeRoi.h / MASKED_FILTER_COMPOSE_WORKGROUP),
+      1,
+    );
+    pass.end();
+
+    // ── ③ Blit the composed ROI into the cache slot ─────────────────────
+    // `dst` is ours (COPY_SRC), the slot carries COPY_DST; the copy is
+    // encoder-ordered after the compose pass that wrote `dst`.
+    encoder.copyTextureToTexture(
+      { texture: dstRaw },
+      { texture: entry.output, origin: [composeRoi.x, composeRoi.y, 0] },
+      [composeRoi.w, composeRoi.h, 1],
+    );
+
+    // ── Bookkeeping ─────────────────────────────────────────────────────
+    entry.key = `${sourceKey}|${maskKey}`;
+    entry.sourceKey = sourceKey;
+    entry.lastWriteRoi = composeRoi;
+    return { texture: wrapCacheEntry(entry, workingFormat), validityKey: entry.key };
+  }
+
+  /**
+   * Get (or create) the cache slot texture at the base's full extent. A dims
+   * mismatch destroys and re-creates the slot — its pixels are meaningless for
+   * a different extent.
+   */
+  private ensureSlot(
+    slotKey: string,
+    device: GPUDevice,
+    ctx: MaskedFilterPassContext,
+    base: LayerTexture,
+    layerId: string,
+    instanceId: string,
+    stageIndex: number,
+  ): MaskedFilterCacheEntry {
+    const existing = this.cache.get(slotKey, device);
+    if (existing && existing.width === base.width && existing.height === base.height) {
+      return existing;
+    }
+    const output = device.createTexture({
+      size: [base.width, base.height, 1],
+      format: ctx.workingFormat,
+      usage: MASKED_FILTER_CACHE_USAGE,
+      label: `Masked Filter Cache (${layerId} ${instanceId} #${stageIndex})`,
+    });
+    const entry: MaskedFilterCacheEntry = {
+      key: '',
+      sourceKey: '',
+      width: base.width,
+      height: base.height,
+      output,
+      view: output.createView(),
+      lastWriteRoi: { x: 0, y: 0, w: 0, h: 0 },
+    };
+    this.cache.set(slotKey, entry);
+    return entry;
+  }
+
+  /**
+   * Seed a slot with the base's FULL extent: a weight-0 full-surface compose
+   * whose store is the decoded base (see the module header — resident textures
+   * carry no COPY_SRC, so the sanctioned full copy is the weight-0 compose).
+   * Reads `base`, writes the slot; disjoint by construction.
+   */
+  private seedCache(
+    encoder: GPUCommandEncoder,
+    ctx: MaskedFilterPassContext,
+    params: MaskedFilterChainParams,
+    base: LayerTexture,
+    baseIsLinear: boolean,
+    entry: MaskedFilterCacheEntry,
+  ): void {
+    const { device, workingFormat } = ctx;
+    // Mosaic mode never samples the filtered texture; the displaced mask origin
+    // below drives the blend weight to exactly 0 for every dispatched texel.
+    const uniform = packMaskedFilterComposeUniform({
+      roiX: 0,
+      roiY: 0,
+      roiW: base.width,
+      roiH: base.height,
+      readX: 0,
+      readY: 0,
+      texOriginX: params.texOriginX,
+      texOriginY: params.texOriginY,
+      texW: base.width,
+      texH: base.height,
+      // Displaced past every possible fetch: for every stage texel,
+      // mask_xy.x = stage_x − base.width − 1 < 0 → weight 0.
+      maskX: params.texOriginX + base.width + 1,
+      maskY: params.texOriginY,
+      maskW: 1,
+      maskH: 1,
+      blockSize: 2,
+      strength: 0,
+      mode: MASKED_FILTER_COMPOSE_MODE_MOSAIC,
+      baseIsLinear,
+    });
+    const uniformSlot = ctx.bufferRing.writeSlot(uniform);
+
+    // The seed dispatch's dst IS the slot: the full-surface ROI maps 1:1 onto
+    // the slot's texels (roi_origin (0,0), stores land where they belong), so
+    // no intermediate texture or copy is needed.
+    const bindGroup = device.createBindGroup({
+      layout: ctx.pipelineCache.getMaskedFilterBindGroupLayout(workingFormat),
+      label: `Masked Filter Seed BindGroup (${params.layerId})`,
+      entries: [
+        {
+          binding: 0,
+          resource: {
+            buffer: ctx.bufferRing.getBuffer(),
+            offset: 0,
+            size: MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE,
+          },
+        },
+        { binding: 1, resource: base.view }, // base — READ
+        { binding: 2, resource: base.view }, // filtered slot — unread by mosaic mode
+        { binding: 3, resource: base.view }, // mask slot — fetch misses bounds
+        { binding: 4, resource: entry.view }, // slot — WRITE (disjoint from the reads)
+      ],
+    });
+
+    const pass = encoder.beginComputePass({ label: `Masked Filter Seed (${params.layerId})` });
+    pass.setPipeline(ctx.pipelineCache.getMaskedFilterPipeline(workingFormat));
+    pass.setBindGroup(0, bindGroup, [uniformSlot.offset]);
+    pass.dispatchWorkgroups(
+      Math.ceil(base.width / MASKED_FILTER_COMPOSE_WORKGROUP),
+      Math.ceil(base.height / MASKED_FILTER_COMPOSE_WORKGROUP),
+      1,
+    );
+    pass.end();
+  }
+
+  /**
+   * The windowed separable Gaussian of one stage: H then V over `readRoi`
+   * inside `base`, through the SHARED `dispatchGaussian` primitive from
+   * `./filterDispatch` (identical premultiply/decode contract as the
+   * whole-layer chain). Returns the read window sized result the compose
+   * samples at `stage_xy − read_origin`.
+   */
+  private runWindowedGaussian(
+    encoder: GPUCommandEncoder,
+    ctx: MaskedFilterPassContext,
+    params: MaskedFilterChainParams,
+    base: LayerTexture,
+    baseIsLinear: boolean,
+    readRoi: TexelRect,
+    sigma: number,
+    stageIndex: number,
+    slotKey: string,
+  ): LayerTexture {
+    const win = { x: readRoi.x, y: readRoi.y, w: readRoi.w, h: readRoi.h };
+    const layerRef = { id: params.layerId };
+    // Per-stage transient slots: two stages in one frame must not share one
+    // resident slot's identity even though encoder order would keep the
+    // records correct.
+    const ping = acquireFilterTransient(ctx, params.layerId, `${slotKey}:h`, { width: win.w, height: win.h });
+    const pong = acquireFilterTransient(ctx, params.layerId, `${slotKey}:v`, { width: win.w, height: win.h });
+
+    // H: the source is the FULL base with the read window at win.xy; taps read
+    // real texels beyond the window (full kernel support — the same windowed
+    // contract as the whole-layer chain).
+    dispatchGaussian(encoder, ctx, layerRef, {
+      src: base,
+      dst: ping,
+      sigma,
+      axis: GAUSS_AXIS_HORIZONTAL,
+      flags: GAUSS_FLAG_PREMULTIPLY_ON_LOAD | (baseIsLinear ? GAUSS_FLAG_SRC_LINEAR : 0),
+      label: `Masked Gaussian H #${stageIndex}`,
+      win,
+      srcOrigin: { x: win.x, y: win.y },
+    });
+
+    // V: input is ping (window-sized, linear premultiplied) — never decode
+    // twice; restore straight alpha on store.
+    dispatchGaussian(encoder, ctx, layerRef, {
+      src: ping,
+      dst: pong,
+      sigma,
+      axis: GAUSS_AXIS_VERTICAL,
+      flags: GAUSS_FLAG_UNPREMULTIPLY_ON_STORE | GAUSS_FLAG_SRC_LINEAR,
+      label: `Masked Gaussian V #${stageIndex}`,
+      win,
+    });
+
+    return pong;
+  }
+}
+
+/** Wrap a slot's raw output as the LayerTexture the rest of the frame samples. */
+function wrapCacheEntry(entry: MaskedFilterCacheEntry, format: GPUTextureFormat): LayerTexture {
+  // Exact-size owned texture ⇒ allocated == content ⇒ maxU = maxV = 1.
+  return new LayerTexture({
+    texture: entry.output,
+    width: entry.width,
+    height: entry.height,
+    allocatedWidth: entry.width,
+    allocatedHeight: entry.height,
+    format,
+  });
+}
+
+/**
+ * The production instance — the cross-frame stage cache is per-instance state,
+ * and the render pipeline runs through a single long-lived one (the same
+ * module-singleton discipline the cache carried before this became a Pass
+ * class). The builder imports THIS; tests construct their own instances.
+ */
+export const maskedFilterPass = new MaskedFilterPass();

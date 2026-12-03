@@ -1,0 +1,275 @@
+/**
+ * OpenGPEX - An Open-source, Web-based Graphics and Photo editor.
+ * Copyright (C) 2026 The OpenGPEX Authors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+/**
+ * prepareMaskedFilterSources.ts — The MASKED pixel-filter spine
+ * (`LayerNode.maskedFilters`, the non-destructive `layer.filters` chain).
+ *
+ * POSITION IN THE BUILD PHASE: it runs AFTER prepareFilteredSources /
+ * prepareVectorSources / prepareVmaskSources / prepareBmaskCombineSources and
+ * BEFORE prepareEffectSources. It consumes `sources.get(layer.id)` — the
+ * upstream filtered source with its `contentWindow` (the whole-layer
+ * blur/edgeFeather chain has already landed) — so the per-layer evaluation
+ * order is strictly: adjustments → whole-layer filters → MASKED filters → fx
+ * styles. Because it runs before the effect prepass, a stroke still rings the
+ * masked-filtered silhouette, and because it re-registers the SAME
+ * `sources` entry the effect prepass reads, fx decorates the filtered result.
+ *
+ * WHY A PREPASS (the filter/vector spines' sibling): the masked chain records
+ * compute passes (Gaussian + pointwise compose), and WebGPU forbids compute
+ * inside an open render pass.
+ *
+ * ADJUSTMENT BAKE GATE (identical to prepareEffectSources' raster arm): a
+ * layer with `adjustStages` that did NOT get baked upstream (an unfiltered
+ * layer — the composite would otherwise apply the grade inline AFTER the
+ * filter, violating the adjustments-before-filters order) runs AdjustPrePass
+ * FIRST, with the layer's grade-coverage binding, so the masked filters
+ * sample graded pixels and the output declares `suppressAdjust: true`.
+ *
+ * COLOUR / GAMUT CONTRACT (matches prepareFilteredSources + FilterPass): the
+ * chain input is decoded to LINEAR light only (`isSourceLinear` decides; a
+ * bake is always linear). NO gamut alignment and NO render-intent tone-map
+ * happen here — those pass through untouched so the compositor/fx finish
+ * them, exactly like the whole-layer filter chain's contract.
+ *
+ * MASK BAKING: deliberately NONE. The output's `maskFree` stays `false` —
+ * prepareEffectSources multiplies `bmask`/`vmask` into the content alpha
+ * UNCONDITIONALLY downstream, so baking them here would double-mask (the
+ * plan-1 ruling: only content pixels are filtered here; bitmap/vector masks
+ * are applied once, downstream).
+ *
+ * SOLID LAYERS: skipped. A declarative solid has no pixels to filter (its
+ * colour rides the compositor's uniform tail); materializing the fill for a
+ * masked filter is out of scope for this step and a solid keeps rendering
+ * unfiltered rather than sampling a nonsense 1×1 chain.
+ *
+ * COORDINATES: the chain runs over the prepared texture's texels. Its origin
+ * inside the LAYER-LOCAL PHYSICAL frame is the pure translation
+ * `contentWindowOffset − cropOffset`, and texels-per-logical is the layer's
+ * `dprScale` for raster/solid sources and the transient's own density for
+ * vector sources — the same derivation prepareEffectSources uses.
+ *
+ * @module core/gpu/graph/build/prepareMaskedFilterSources
+ */
+
+import type { CompiledScene } from '../SceneCompiler';
+import { snapToPowerOfTwo } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
+import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
+import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
+import { AdjustPrePass } from '../composite/AdjustPrePass';
+import { isSourceLinear } from '../support/sourceDomain';
+import {
+  maskedFilterPass,
+  type MaskedFilterChainParams,
+} from '../composite/MaskedFilterPass';
+import type { AdjustCoverageBinding } from '../support/adjustBindGroup';
+import type { BuildContext, PreparedSource } from './types';
+
+const CLEAR_COLOR: GPUColor = { r: 0, g: 0, b: 0, a: 0 };
+
+/** A LayerNode as this builder consumes it (structural, for helper typing). */
+type FilteredLayerNode = CompiledScene['scene']['layers'][number];
+
+/**
+ * The upstream identity half of every stage's cache `sourceKey`: raster
+ * epoch, TRC/gamut domain flags, adjustStages presence, the legacy
+ * whole-layer blur/edgeFeather values, the base dims and the declared
+ * content window. Any change forces the chain's FULL path (cold re-seed),
+ * while mask-only changes take the INCREMENTAL path — see MaskedFilterPass.ts.
+ */
+function upstreamSourceKey(
+  layer: FilteredLayerNode,
+  prepared: PreparedSource,
+  epochOf: (assetId: string) => number,
+): string {
+  const rasterAssetId = layer.source.kind === 'raster' ? layer.source.assetId : '';
+  const rasterEpoch = rasterAssetId ? epochOf(rasterAssetId) : 0;
+  const legacyBlur = (layer.filters ?? []).find((f) => f.kind === 'gaussianBlur');
+  const legacyFeather = (layer.filters ?? []).find((f) => f.kind === 'alphaFeather');
+  return [
+    `dim:${prepared.texture.width}x${prepared.texture.height}`,
+    `epoch:${rasterAssetId}:${rasterEpoch}`,
+    `lin:${prepared.sourceIsLinear ? 1 : 0}`,
+    `gamut:${prepared.sourceIsWorkingGamut ? 1 : 0}`,
+    `intent:${prepared.sourceIntentApplied ? 1 : 0}`,
+    `adj:${layer.adjustStages?.length ?? 0}`,
+    `b:${legacyBlur ? legacyBlur.radius : 0}`,
+    `f:${legacyFeather ? legacyFeather.radius : 0}`,
+    `win:${prepared.contentWindow
+      ? `${prepared.contentWindow.x},${prepared.contentWindow.y},${prepared.contentWindow.w},${prepared.contentWindow.h}`
+      : '-'}`,
+  ].join('|');
+}
+
+/**
+ * Run every masked-filter stage chain and re-register the result under the
+ * SAME `sources` key, so the downstream effect prepass and the composite
+ * passes consume the masked-filtered pixels. Layers without masked filters
+ * pass through untouched; layers whose resident base or mask is missing this
+ * frame skip (their composite draw skips or renders the un-filtered source).
+ */
+export function prepareMaskedFilterSources(
+  encoder: GPUCommandEncoder,
+  compiled: CompiledScene,
+  ctx: BuildContext,
+  sources: Map<string, PreparedSource>,
+  adjustCoverageSources: Map<string, AdjustCoverageBinding>,
+): void {
+  const { workingFormat, scratch } = ctx;
+  const epochOf = (assetId: string): number => ctx.getAssetEpoch?.(assetId) ?? 0;
+  const touchedSlots = new Set<string>();
+
+  for (const layer of compiled.scene.layers) {
+    const stages = layer.maskedFilters;
+    if (!stages || stages.length === 0) continue;
+    if (layer.source.kind === 'solid') continue; // no pixels to filter (see module header)
+    const prepared = sources.get(layer.id);
+    if (!prepared) continue; // asset not resident yet — the layer skips this frame anyway
+
+    // ── ① Adjustment bake (grade BEFORE the filter) ────────────────────
+    // Identical gate to prepareEffectSources: only a layer whose grade is
+    // still UN-baked (the composite would apply it inline after the filter —
+    // the wrong order) bakes here. The bake consumes the layer's grade
+    // coverage array like prepareFilteredSources' bake does.
+    let base = prepared.texture;
+    let baseIsLinear = prepared.sourceIsLinear;
+    let suppressAdjust = prepared.suppressAdjust;
+    let sourceIsWorkingGamut = prepared.sourceIsWorkingGamut;
+    let sourceIntentApplied = prepared.sourceIntentApplied;
+    let baked = false;
+    if (!prepared.suppressAdjust && layer.adjustStages && layer.adjustStages.length > 0) {
+      const assetIsLinear = baseIsLinear || isSourceLinear(layer);
+      const raw = ctx.texturePool.acquire({
+        width: base.width,
+        height: base.height,
+        format: workingFormat,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        label: `Masked Filter Adjust Bake (${layer.id})`,
+      });
+      scratch.push(raw);
+      const bake = new LayerTexture({
+        texture: raw,
+        width: base.width,
+        height: base.height,
+        allocatedWidth: snapToPowerOfTwo(base.width),
+        allocatedHeight: snapToPowerOfTwo(base.height),
+        format: workingFormat,
+      });
+      const bakePass = encoder.beginRenderPass({
+        label: `Masked Filter Adjust Bake Pass (${layer.id})`,
+        colorAttachments: [
+          { view: bake.texture.createView(), clearValue: CLEAR_COLOR, loadOp: 'clear', storeOp: 'store' },
+        ],
+      });
+      bakePass.setViewport(0, 0, base.width, base.height, 0, 1);
+      // Coverage mapping: identical to prepareFilteredSources' bake — the
+      // coverage array is baked over the layer's content rect (logical px),
+      // this pass samples the raw texture (physical px), so a cropped
+      // fragment re-bases the rect through dprScale.
+      const coverage = adjustCoverageSources.get(layer.id);
+      let adjRect: { cropX: number; cropY: number; contentW: number; contentH: number } | undefined;
+      if (coverage && layer.crop) {
+        const dpr = layer.dprScale ?? 1;
+        adjRect = {
+          cropX: layer.crop.x * dpr,
+          cropY: layer.crop.y * dpr,
+          contentW: (layer.width ?? base.width) * dpr,
+          contentH: (layer.height ?? base.height) * dpr,
+        };
+      }
+      AdjustPrePass.draw(bakePass, {
+        device: ctx.device,
+        pipelineCache: ctx.pipelineCache,
+        bufferRing: ctx.bufferRing,
+        targetFormat: workingFormat,
+        resolveLutView: ctx.resolveLutView,
+        resolveLut3dView: ctx.resolveLut3dView,
+      }, { layer, source: base, sourceIsLinear: assetIsLinear, adjustCoverage: coverage, adjRect });
+      bakePass.end();
+
+      base = bake;
+      // The bake wrote linear light, aligned the gamut, applied the intent —
+      // and the grade is now IN the pixels, so the compositor must not
+      // re-apply it.
+      baseIsLinear = true;
+      sourceIsWorkingGamut = true;
+      sourceIntentApplied = true;
+      suppressAdjust = true;
+      baked = true;
+    }
+
+    // ── ② Stage-chain placement (see the module header) ────────────────
+    const contentOffset = prepared.contentWindow
+      ? { x: prepared.contentWindow.x, y: prepared.contentWindow.y }
+      : { x: 0, y: 0 };
+    const dpr = layer.dprScale && layer.dprScale > 0 ? layer.dprScale : 1;
+    // Vector transients render at the composite density (their dpr is 1 but
+    // their texels-per-logical is the transient's own density — the same
+    // derivation prepareEffectSources uses).
+    const texelsPerLogical = prepared.vectorTransient
+      ? base.width / Math.max(1, layer.width ?? base.width)
+      : dpr;
+    const cropOffset = layer.crop
+      ? { x: layer.crop.x * texelsPerLogical, y: layer.crop.y * texelsPerLogical }
+      : { x: 0, y: 0 };
+
+    const chainParams: MaskedFilterChainParams = {
+      layerId: layer.id,
+      stages,
+      base,
+      baseIsLinear,
+      contentRectInBase: prepared.contentRectInTexture,
+      texOriginX: contentOffset.x - cropOffset.x,
+      texOriginY: contentOffset.y - cropOffset.y,
+      texelsPerLogical,
+      upstreamSourceKey: upstreamSourceKey(layer, prepared, epochOf),
+      assets: ctx.assets,
+      getAssetEpoch: ctx.getAssetEpoch,
+      touchedSlots,
+    };
+    const result = maskedFilterPass.run(encoder, ctx, chainParams);
+
+    // ── ③ Re-register the SAME sources entry ───────────────────────────
+    // The window/geometry declaration is INHERITED: the chain output is
+    // full-base-extent (texel (0,0) aligned with the input), so the upstream
+    // contentWindow / expandQuadToWindow mapping stays exact. `maskFree`
+    // stays FALSE — bmask/vmask are applied ONCE, downstream (module header).
+    if (!baked && result.texture === base) {
+      // Nothing materialized (unresolved masks everywhere): keep the upstream
+      // declaration verbatim.
+      continue;
+    }
+    sources.set(layer.id, {
+      texture: result.texture,
+      suppressAdjust,
+      vectorTransient: prepared.vectorTransient,
+      sourceIsLinear: result.outputIsLinear,
+      sourceIsWorkingGamut,
+      sourceIntentApplied,
+      contentRectInTexture: prepared.contentRectInTexture,
+      contentWindow: prepared.contentWindow,
+      expandQuadToWindow: prepared.expandQuadToWindow,
+      maskFree: false,
+    });
+  }
+
+  // One sweep per FRAME (never per layer — a per-layer sweep would evict the
+  // other layers' fresh slots this very frame).
+  maskedFilterPass.sweep(touchedSlots);
+}

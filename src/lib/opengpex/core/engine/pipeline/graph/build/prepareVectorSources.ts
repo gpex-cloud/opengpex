@@ -66,6 +66,7 @@ import { isOversizedTransient, isCanvasSpanningTransient } from '@opengpex/edito
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import { hasEffectiveFilters } from '../composite/FilterPass';
+import { hasMaskedFilters } from '../composite/MaskedFilterPass';
 import type { VectorRenderContext } from './vectorRenderers/VectorRenderer';
 import { resolveVectorRenderer } from './vectorRenderers';
 import { strokeRenderer } from './vectorRenderers/StrokeRenderer';
@@ -113,7 +114,11 @@ export function prepareVectorSources(
 
     // A filtered source convolves at COMPOSITE density (blur radius is a logical-pixel
     // quantity); a plain one supersamples to the export density. See the header.
-    const filtered = hasEffectiveFilters(layer);
+    // The masked pixel-filter channel (`layer.filters` stages) counts the same
+    // way: its Gaussian runs at logical density and upscales on export, so a
+    // masked-filtered vector layer rasterizes 1:1 like a whole-layer-filtered
+    // one (the spine below re-registers the source through its own builder).
+    const filtered = hasEffectiveFilters(layer) || hasMaskedFilters(layer);
     const scale: readonly [number, number] = filtered ? [1, 1] : exportScale;
     // maxTextureDimension2D clamp: a full-canvas vector layer at export
     // superscale (or the interactive composite density) can exceed the device

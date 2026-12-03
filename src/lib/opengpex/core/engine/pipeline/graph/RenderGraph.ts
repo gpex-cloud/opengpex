@@ -59,6 +59,7 @@ import { prepareVmaskSources, type VmaskBake } from './build/prepareVmaskSources
 import { prepareAdjustCoverage } from './build/prepareAdjustCoverage';
 import type { AdjustCoverageBinding } from './support/adjustBindGroup';
 import { prepareBmaskCombineSources } from './build/prepareBmaskCombine';
+import { prepareMaskedFilterSources } from './build/prepareMaskedFilterSources';
 import type { BuildContext, PreparedSource } from './build/types';
 import { resolveDrawSourceParams, resolveLayerDrawGeometry } from './build/support/resolveDrawSource';
 import {
@@ -428,6 +429,16 @@ export class RenderGraph {
     // the effect prepass consumes the combined mask directly.
     const bmaskSources = new Map<string, LayerTexture>();
     prepareBmaskCombineSources(commandEncoder, compiled, buildCtx, bmaskSources);
+
+    // Masked pixel-filter chain (layer.filters): filter the content pixels
+    // through each stage's painted mask AFTER the whole-layer filter chain and
+    // BEFORE the effect prepass — the per-layer evaluation order is
+    // adjustments → whole-layer filters → masked filters → fx styles. It
+    // re-registers the SAME `sources` entries, so the effect prepass below
+    // decorates the MASKED-FILTERED result. Deliberately NO bmask/vmask baking
+    // here: prepareEffectSources multiplies those masks downstream, and baking
+    // them here would double-mask.
+    prepareMaskedFilterSources(commandEncoder, compiled, buildCtx, sources, adjustCoverageSources);
 
     // Effect prepass (A8): compose every effect-bearing layer into ONE
     // "effects beneath content" transient, LAST in the build phase because it

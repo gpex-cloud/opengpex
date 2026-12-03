@@ -30,6 +30,10 @@
  * @module core/gpu/graph/composite/EffectStrokePass
  */
 
+import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
+import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
+import type { TexturePool } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
+import type { ResidentTransientDesc } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import {
@@ -47,13 +51,43 @@ import {
 } from '@opengpex/editor/core/engine/gpu/shaders/effectStrokeCompose';
 import type { StrokePosition } from '@opengpex/editor/core/types/models';
 import { engineContentCache } from '@opengpex/editor/core/engine/gpu/resources/EngineContentCache';
-import { acquireEffectOutputTransient, type FilterPassContext } from './FilterPass';
+import { acquireEffectOutputTransient } from './FilterPass';
 
 interface TexelRect {
   readonly x: number;
   readonly y: number;
   readonly w: number;
   readonly h: number;
+}
+
+/**
+ * The render-facilities context THIS Pass reads — owned by this file,
+ * satisfied structurally by the caller's context object. Same seven-field
+ * shape as the sibling effect passes' own context interfaces (locality over
+ * abstraction): the four GPU facilities, the working format, the release
+ * scratch, and the optional resident-transient provider the effect-output
+ * transients reuse. Exported because `computeEdt` is a shared consumer seam —
+ * the shadow-spread and inner-edge callers forward their OWN context objects,
+ * which qualify by structural typing.
+ */
+export interface EffectStrokePassContext {
+  readonly device: GPUDevice;
+  readonly pipelineCache: PipelineCache;
+  readonly bufferRing: BufferRing;
+  readonly texturePool: TexturePool;
+  /** Storage format for the transients — the negotiated working format. */
+  readonly workingFormat: 'rgba16float' | 'rgba32float';
+  /** Transients are appended here; the caller releases them after submit. */
+  readonly scratch: GPUTexture[];
+  /**
+   * Engine-owned resident-transient provider (render path only; undefined on
+   * export). Oversized transients that bypass the POT pool reuse resident slots
+   * through it instead of churning `createTexture` every frame.
+   */
+  readonly acquireResidentTransient?: (
+    key: string,
+    desc: ResidentTransientDesc,
+  ) => GPUTexture;
 }
 
 const EDT_TRANSIENT_USAGE =
@@ -82,7 +116,7 @@ export class EffectStrokePass {
    */
   static computeEdt(
     encoder: GPUCommandEncoder,
-    ctx: FilterPassContext,
+    ctx: EffectStrokePassContext,
     p: {
       readonly layerId: string;
       /** Cache slot id (per consumer — stroke instances and shadow spreads differ). */
@@ -219,7 +253,7 @@ export class EffectStrokePass {
 
   static run(
     encoder: GPUCommandEncoder,
-    ctx: FilterPassContext,
+    ctx: EffectStrokePassContext,
     p: {
       readonly layerId: string;
       readonly instanceIndex: number;

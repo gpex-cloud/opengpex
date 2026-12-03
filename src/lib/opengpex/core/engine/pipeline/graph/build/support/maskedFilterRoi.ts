@@ -105,8 +105,14 @@ export function unionTexelRect(
  * [0,0,maxW,maxH] bounds. Rounded outward per edge so a fractional reach
  * never under-pads the kernel halo (floor on the min side, ceil on the max
  * side). An empty `rect` yields an empty result (no halo around nothing).
+ *
+ * Exported (additive) for the dispatcher's incremental path: the union compose
+ * rect `union(lastWriteRoi, writeRoi)` needs its OWN read window
+ * (`expandTexelRectClamped(union, reach, …)`), which is not expressible as a
+ * union of the two stages' individual read rects when the rects are adjacent
+ * (the expansion must bridge them so the Gaussian sees one continuous window).
  */
-function expandAndClamp(
+export function expandTexelRectClamped(
   rect: TexelRect,
   reach: number,
   maxW: number,
@@ -239,7 +245,7 @@ export function computeMaskedFilterRoi(input: MaskedFilterRoiInput): MaskedFilte
   // READ rect: write + stage reach, clamped to the texture. Kept SEPARATE
   // from the write rect on purpose — the dispatcher composes only the write
   // rect while the filtered pass renders this larger window.
-  const readRoi = expandAndClamp(writeRoi, filterStageReachTexels(input.stage), texWidth, texHeight);
+  const readRoi = expandTexelRectClamped(writeRoi, filterStageReachTexels(input.stage), texWidth, texHeight);
   return { writeRoi, readRoi };
 }
 

@@ -44,8 +44,12 @@
  * @module core/gpu/graph/composite/EffectOverlayPass
  */
 
+import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
+import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
+import type { TexturePool } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
+import type { ResidentTransientDesc } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
-import { acquireEffectOutputTransient, type FilterPassContext } from './FilterPass';
+import { acquireEffectOutputTransient } from './FilterPass';
 import {
   packEffectOverlayComposeUniform,
   EFFECT_OVERLAY_UNIFORM_BUFFER_SIZE,
@@ -60,10 +64,38 @@ interface TexelRect {
   readonly h: number;
 }
 
+/**
+ * The render-facilities context THIS Pass reads — owned by this file,
+ * satisfied structurally by the caller's context object. Same seven-field
+ * shape as the sibling effect passes' own context interfaces (locality over
+ * abstraction): the compose dispatch needs device / pipelineCache / bufferRing
+ * / workingFormat directly, the effect-output transient needs the pool,
+ * scratch and resident provider.
+ */
+export interface EffectOverlayPassContext {
+  readonly device: GPUDevice;
+  readonly pipelineCache: PipelineCache;
+  readonly bufferRing: BufferRing;
+  readonly texturePool: TexturePool;
+  /** Storage format for the transients — the negotiated working format. */
+  readonly workingFormat: 'rgba16float' | 'rgba32float';
+  /** Transients are appended here; the caller releases them after submit. */
+  readonly scratch: GPUTexture[];
+  /**
+   * Engine-owned resident-transient provider (render path only; undefined on
+   * export). Oversized transients that bypass the POT pool reuse resident slots
+   * through it instead of churning `createTexture` every frame.
+   */
+  readonly acquireResidentTransient?: (
+    key: string,
+    desc: ResidentTransientDesc,
+  ) => GPUTexture;
+}
+
 export class EffectOverlayPass {
   static run(
     encoder: GPUCommandEncoder,
-    ctx: FilterPassContext,
+    ctx: EffectOverlayPassContext,
     p: {
       readonly layerId: string;
       /** The mask-baked content this overlay re-colours (and its geometry). */
