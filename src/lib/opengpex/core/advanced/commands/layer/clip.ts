@@ -313,6 +313,10 @@ export const LayerClipCommands = {
             birthCenter: { cx: pose.cx, cy: pose.cy },
             groupId: targetGroupId,
             name: smartName,
+            vectorMasks: ctx.layers.factory.cleanInheritedVectorMasks(layerWithoutId.vectorMasks),
+            bitmapMasks: ctx.layers.factory.cleanInheritedBitmapMasks(layerWithoutId.bitmapMasks),
+            filters: ctx.layers.factory.cleanInheritedFilters(layerWithoutId.filters),
+            effects: ctx.layers.factory.cleanInheritedEffects(layerWithoutId.effects),
           });
           ctx.layers.factory.addLayer(activeFrame.id, newLayer, insertIndex);
         } else if (blob) {

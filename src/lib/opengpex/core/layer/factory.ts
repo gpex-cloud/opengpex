@@ -22,9 +22,13 @@ import { computeFragmentCenter, getOrientationMatrix } from '@opengpex/editor/co
 import { layerHitLocal } from '@opengpex/editor/core/geometry/operators/space';
 import { hitVoidOfLayerAtPoint } from '@opengpex/editor/core/engine/utils/sample-utils';
 import { assertPayload, getLayerKind, newLayerRecordId, TRANSPARENT_PIXEL } from './kinds';
+import { cleanInheritedEffects as cleanLayerEffects } from './effects';
+import { cleanInheritedFilters as cleanLayerFilters } from './filters';
+import { createVectorMask, cleanInheritedVectorMasks as cleanLayerVectorMasks } from './vmask';
+import { createBitmapMask, cleanInheritedBitmapMasks as cleanLayerBitmapMasks } from './bmask';
 import { LAYER_ROLE_CONFIGS, HOST_LAYER_ORDER } from '@opengpex/editor/core/helpers/config';
 import {
-  Layer, Frame, VectorMask, BitmapMask, LayerRole,
+  Layer, Frame, VectorMask, BitmapMask, EffectInstance, LayerFilterInstance, LayerRole,
   LocalShape, LocalRect, asLocalShape, asLocalRect,
   WorldPoint, NormalizedState
 } from '@opengpex/editor/core/types';
@@ -180,17 +184,7 @@ export const LayerFactory = {
    * @param options.feather - Feather radius in px (default 0)
    */
   getNewVectorMask(shape: LocalShape, options?: { maskId?: string; assocLayerId?: string; inverted?: boolean; feather?: number }): VectorMask {
-    const mask: VectorMask = {
-      id: options?.maskId || `mask-${shape.type}-${Date.now()}`,
-      shape: { ...shape } as LocalShape,
-      inverted: options?.inverted ?? false,
-      feather: options?.feather ?? 0,
-      enabled: true
-    };
-    if (options?.assocLayerId) {
-      mask.assocLayerId = options.assocLayerId;
-    }
-    return mask;
+    return createVectorMask(shape, options);
   },
 
   /**
@@ -204,49 +198,45 @@ export const LayerFactory = {
    * family (`1 − α` into the combine max — the restore eraser's records).
    */
   getNewBitmapMask(src: string, assetId: string, bounds: LocalRect, hard?: boolean, inverted?: boolean): BitmapMask {
-    return {
-      id: `bmask-${Date.now()}`,
-      src,
-      assetId,
-      bounds,
-      inverted: inverted === true,
-      enabled: true,
-      feather: 0,
-      ...(hard ? { hard: true } : {})
-    };
+    return createBitmapMask(src, assetId, bounds, hard, inverted);
   },
 
   /**
-   * cleanInheritedMasks: Sanitizes masks (VectorMask or BitmapMask) when deriving or duplicating layers.
-   *
-   * 1. Filters out reserved masks.
-   * 2. Strips `assocLayerId` from hole masks so that derived/duplicate layers do not mistakenly
-   *    claim ownership of cut fragments (which belong to the original source layer).
-   * 3. Assigns fresh unique IDs to inherited masks to avoid cross-layer mask ID collisions.
+   * cleanInheritedVectorMasks: Sanitizes vector masks when deriving, pasting, or
+   * duplicating layers — filters out reserved masks, strips `assocLayerId` so
+   * derived layers never claim source cut-link ownership, and mints fresh unique
+   * `mask-inherited-...` IDs.
    */
-  cleanInheritedMasks<T extends VectorMask | BitmapMask>(masks?: T[]): T[] {
-    if (!masks || masks.length === 0) return [];
-    return masks
-      .filter(m => !('reserved' in m && m.reserved))
-      .map(m => {
-        // VectorMask must have shape (LocalShape), while BitmapMask has bounds/assetId/src
-        const isBitmap = !('shape' in m) || 'assetId' in m || 'bounds' in m;
-        const prefix = isBitmap ? 'bmask' : 'mask';
-        const cleanId = `${prefix}-inherited-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  cleanInheritedVectorMasks(masks?: VectorMask[]): VectorMask[] {
+    return cleanLayerVectorMasks(masks);
+  },
 
-        if ('assocLayerId' in m && m.assocLayerId) {
-          const { assocLayerId: _, ...cleanMask } = m;
-          return {
-            ...cleanMask,
-            id: cleanId,
-          } as unknown as T;
-        }
+  /**
+   * cleanInheritedBitmapMasks: Sanitizes bitmap masks when deriving, pasting, or
+   * duplicating layers — filters out reserved masks, strips any `assocLayerId`,
+   * and mints fresh unique `bmask-inherited-...` IDs while keeping shared
+   * content-addressed mask assets intact.
+   */
+  cleanInheritedBitmapMasks(masks?: BitmapMask[]): BitmapMask[] {
+    return cleanLayerBitmapMasks(masks);
+  },
 
-        return {
-          ...m,
-          id: cleanId,
-        };
-      });
+  /**
+   * cleanInheritedFilters: Deep-clones a layer's pixel filter chain when deriving
+   * or duplicating layers, minting fresh unique instance IDs and cloning mutable
+   * parameters and mask bounds while keeping content-addressed mask assets shared.
+   */
+  cleanInheritedFilters(filters?: LayerFilterInstance[]): LayerFilterInstance[] | undefined {
+    return cleanLayerFilters(filters);
+  },
+
+  /**
+   * cleanInheritedEffects: Clones a layer's effect chain when deriving, pasting,
+   * or duplicating layers, minting fresh unique instance IDs while preserving
+   * every instance (including disabled ones), chain order, and parameters.
+   */
+  cleanInheritedEffects(effects?: EffectInstance[]): EffectInstance[] | undefined {
+    return cleanLayerEffects(effects);
   },
 
   /**
@@ -543,6 +533,31 @@ export const LayerFactory = {
     if (!layer) return null;
     if (layer.hostId) return frame.layers.byId[layer.hostId] ?? null;
     return layer;
+  },
+
+  /**
+   * findHostLayerInFrames: Locate the owning frame and resolved host layer for
+   * `layerId` across all frames in order.
+   *
+   * Scans `frames.order` for the frame whose `layers.byId` contains `layerId`,
+   * then redirects hosted sub-layers (exchange/frag triplet children carrying
+   * `hostId`) to their host layer (`hostId ?? id`). Returns `null` when
+   * `layerId` is absent or its declared host does not resolve in that frame.
+   */
+  findHostLayerInFrames(
+    frames: NormalizedState<Frame>,
+    layerId: string,
+  ): { frame: Frame; layer: Layer } | null {
+    for (const frameId of frames.order) {
+      const frame = frames.byId[frameId];
+      const rawLayer = frame?.layers.byId[layerId];
+      if (!rawLayer) continue;
+
+      const targetId = rawLayer.hostId ?? rawLayer.id;
+      const hostLayer = frame.layers.byId[targetId];
+      return hostLayer ? { frame, layer: hostLayer } : null;
+    }
+    return null;
   },
 
 

@@ -30,6 +30,7 @@ import { trimTransparentMargins } from '@opengpex/editor/core/engine/utils/pixel
 import { LayerFactory, computeFragmentFeathering } from '../../factory';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { getLayerKind } from '@opengpex/editor/core/layer/kinds';
+import { hasActiveMaskedFilters } from '@opengpex/editor/core/layer/filters';
 
 /**
  * createFragmentOperations: Factory that creates all fragment-related operations
@@ -103,6 +104,10 @@ export function createFragmentOperations(
     if (layer.nature === 'logical' && (layer.visibleShape?.featherPx ?? 0) > 0) return 'physical';
     if ((layer.bitmapMasks ?? []).some(m => m.enabled)) return 'physical';
     if ((layer.vectorMasks ?? []).some(m => m.enabled && (m.feather ?? 0) > 0)) return 'physical';
+    // Enabled pixel filters with painted coverage masks produce spatial pixel
+    // transformations that cannot be folded into hard crop geometry — bake them
+    // into the physical product so the cut edge reflects the filtered pixels.
+    if (hasActiveMaskedFilters(layer)) return 'physical';
     // The type half of the gate lives in the LayerKind table's `clippable`
     // column: 'bake' types (text/vector) have no croppable bitmap — any partial
     // cut bakes; 'none' types (group) have no pixels — nothing to cut;
@@ -213,6 +218,8 @@ export function createFragmentOperations(
         // fragment's — turning the fragment transparent.
         vectorMasks: [],
         bitmapMasks: [],
+        filters: LayerFactory.cleanInheritedFilters(layerData.filters),
+        effects: LayerFactory.cleanInheritedEffects(layerData.effects),
         name: LayerFactory.getNewLayerNameFor(frame, `${layer.name} Copy`),
         hostId: undefined
       });
@@ -247,10 +254,12 @@ export function createFragmentOperations(
         ...layerData,
         name: LayerFactory.getNewLayerNameFor(frame, `${layer.name} Copy`),
         vectorMasks: [
-          ...LayerFactory.cleanInheritedMasks(layerData.vectorMasks),
+          ...LayerFactory.cleanInheritedVectorMasks(layerData.vectorMasks),
           LayerFactory.getNewVectorMask(localShape, { inverted: true }),
         ],
         bitmapMasks: [],
+        filters: LayerFactory.cleanInheritedFilters(layerData.filters),
+        effects: LayerFactory.cleanInheritedEffects(layerData.effects),
       });
     }
     newLayer.birthCenter = { cx: newLayer.cx, cy: newLayer.cy };
@@ -511,6 +520,7 @@ export function createFragmentOperations(
       rotation: 0,
       flip: { h: false, v: false },
       adjustMasks: undefined,
+      filters: undefined,
       // Physical-layer declaration (see services/baking.ts): this export always
       // bakes a fresh asset the layer owns.
       nature: 'physical',
@@ -609,6 +619,7 @@ export function createFragmentOperations(
         opacity: 1,
         visible: true,
         adjustMasks: undefined,
+        filters: undefined,
       };
       return { updatedLayer, localShape: baked.localShape, physical: true };
     };
@@ -661,6 +672,7 @@ export function createFragmentOperations(
         // The grade chain follows the pixels: the core re-based the shapes by
         // the plane offset (the padded rect origin when feathered).
         adjustMasks: p.adjustMasks,
+        filters: p.filters,
         // The core's mask set is authoritative for the form it took (a tight
         // crop carries none — the edges live in geometry alone; an inverted
         // regular window carries the inverted selection mask). It also

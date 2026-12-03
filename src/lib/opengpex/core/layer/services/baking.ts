@@ -189,6 +189,7 @@ export function createBakeOperations(
       ...(opts?.flip ? { flip: opts.flip } : {}),
       ...(opts?.birthCenter ? { birthCenter: opts.birthCenter } : {}),
       adjustMasks: undefined,
+      filters: undefined,
     };
   }
 

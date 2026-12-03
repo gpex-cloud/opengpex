@@ -32,6 +32,7 @@ import { LayerMaskCommands } from './commands/layer/vmask';
 import { LayerBitmapMaskCommands } from './commands/layer/bmask';
 import { LayerAdjustMaskCommands } from './commands/layer/amask';
 import { LayerEffectCommands } from './commands/layer/effects';
+import { LayerFilterCommands } from './commands/layer/filters';
 import { ViewportTranslateCommands } from './commands/viewport/translate';
 import { SystemAssetCommands } from './commands/system/assets';
 import { ViewportTransformCommands } from './commands/viewport/transform';
@@ -59,6 +60,7 @@ export * from './commands/layer/vmask';
 export * from './commands/layer/bmask';
 export * from './commands/layer/amask';
 export * from './commands/layer/effects';
+export * from './commands/layer/filters';
 export * from './commands/viewport/translate';
 export * from './commands/system/assets';
 export * from './commands/viewport/transform';
@@ -83,6 +85,7 @@ export function registerAdvancedCommands(ctx: EditorContextValue['actions']) {
     LayerBitmapMaskCommands,
     LayerAdjustMaskCommands,
     LayerEffectCommands,
+    LayerFilterCommands,
     ViewportTranslateCommands,
     SystemAssetCommands,
     ViewportTransformCommands,

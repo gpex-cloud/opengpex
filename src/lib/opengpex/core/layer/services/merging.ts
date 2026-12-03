@@ -298,6 +298,7 @@ export async function physicalMerge(
       ...craftPayloadStrip(),
       bitmapMasks: [],
       adjustMasks: undefined,
+      filters: undefined,
     } as Partial<Layer>);
 
     // Must batch-remove all non-target participants in a single call: the

@@ -153,6 +153,33 @@ export function normalizeFilterParams(
   };
 }
 
+/**
+ * Scale resolution-dependent filter parameters by a uniform spatial `scale`
+ * factor and clamp them back into the category's valid range.
+ *
+ * - Pixel-unit parameters (`blur.sigma` in layer-logical px, `mosaic.blockSize`
+ *   rounded to integer px) scale proportionally with `scale`.
+ * - Unitless parameters (such as `sharpen.strength`) are preserved as-is and
+ *   passed through normalization.
+ * - Non-positive scales drive pixel-unit parameters toward or below zero, where
+ *   `normalizeFilterParams` clamps them safely to each category's minimum bound.
+ */
+export function scaleFilterParams(
+  category: FilterCategory,
+  params: LayerFilterInstance['params'],
+  scale: number,
+): LayerFilterInstance['params'] {
+  if (category === 'blur') {
+    const sigma = (params as BlurFilterParams).sigma;
+    return normalizeFilterParams('blur', { sigma: sigma * scale });
+  }
+  if (category === 'mosaic') {
+    const blockSize = (params as MosaicFilterParams).blockSize;
+    return normalizeFilterParams('mosaic', { blockSize: Math.round(blockSize * scale) });
+  }
+  return normalizeFilterParams(category, params);
+}
+
 // ─── Identity & creation ─────────────────────────────────────────────────────
 
 /**

@@ -22,10 +22,11 @@ import {
   EditorData, EditorState, EditorAction, Layer, Frame, CameraState, UIConfig,
   BuiltPlugin, EditorShortcut, BuiltCommand, Dimensions, NormalizedState,
   EditorActions, EditorContextValue, GlobalHistoryState, LocalShape,
-  InteractionSignalValue, ClipboardLayerMetadata, BitmapMask,
+  InteractionSignalValue, ClipboardLayerMetadata, BitmapMask, BitmapMaskBatchOp,
   FrameExportResult, FrameUnpackPayload,
   FrameExportEncodePayload, FrameExportEncodeResult,
   ChoiceSwitchConfig, ChoiceResult,
+  FilterCategory, FilterMask, LayerFilterParams,
 } from '@opengpex/editor/core/types';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { initialState, editorReducer } from './reducer';
@@ -620,7 +621,7 @@ export function useEditorStore() {
           bitmapMask: {
             add: advRef(P.ADV_LAYER_BITMAP_MASK_ADD, (payload: { frameId?: string; layerId: string; src: string; assetId: string; bounds: LocalShape['rect']; hard?: boolean; inverted?: boolean; painted?: boolean }) => executeCommand(P.ADV_LAYER_BITMAP_MASK_ADD, payload)),
             update: advRef(P.ADV_LAYER_BITMAP_MASK_UPDATE, (payload: { frameId?: string; layerId: string; maskId: string; patch: Partial<BitmapMask> }) => executeCommand(P.ADV_LAYER_BITMAP_MASK_UPDATE, payload)),
-            applyBatch: advRef(P.ADV_LAYER_BITMAP_MASK_APPLY_BATCH, (payload: { frameId?: string; layerId: string; ops: { kind: 'apply'; maskId?: string; src: string; assetId: string; bounds: LocalShape['rect']; hard?: boolean; inverted?: boolean; painted?: boolean }[] }) => executeCommand(P.ADV_LAYER_BITMAP_MASK_APPLY_BATCH, payload)),
+            applyBatch: advRef(P.ADV_LAYER_BITMAP_MASK_APPLY_BATCH, (payload: { frameId?: string; layerId: string; ops: BitmapMaskBatchOp[] }) => executeCommand(P.ADV_LAYER_BITMAP_MASK_APPLY_BATCH, payload)),
             toggle: advRef(P.ADV_LAYER_BITMAP_MASK_TOGGLE, (payload: { frameId?: string; layerId: string; maskId: string }) => executeCommand(P.ADV_LAYER_BITMAP_MASK_TOGGLE, payload)),
             remove: advRef(P.ADV_LAYER_BITMAP_MASK_REMOVE, (payload: { frameId?: string; layerId: string; maskId: string }) => executeCommand(P.ADV_LAYER_BITMAP_MASK_REMOVE, payload)),
             clearAll: advRef(P.ADV_LAYER_BITMAP_MASK_CLEAR, (payload: { frameId?: string; layerId: string }) => executeCommand(P.ADV_LAYER_BITMAP_MASK_CLEAR, payload)),
@@ -631,6 +632,12 @@ export function useEditorStore() {
           },
           effect: {
             toggle: advRef(P.ADV_LAYER_EFFECT_TOGGLE, (payload: { frameId?: string; layerId: string; instanceId: string; enabled: boolean }) => executeCommand(P.ADV_LAYER_EFFECT_TOGGLE, payload)),
+          },
+          filter: {
+            setMask: advRef(P.ADV_LAYER_FILTER_SET_MASK, (payload: { layerId: string; instanceId?: string; mask: FilterMask; category?: FilterCategory; params?: Partial<LayerFilterParams>; enabled?: boolean }) => executeCommand(P.ADV_LAYER_FILTER_SET_MASK, payload)),
+            updateParams: advRef(P.ADV_LAYER_FILTER_UPDATE_PARAMS, (payload: { layerId: string; instanceId: string; params: Partial<LayerFilterParams> }) => executeCommand(P.ADV_LAYER_FILTER_UPDATE_PARAMS, payload)),
+            toggle: advRef(P.ADV_LAYER_FILTER_TOGGLE, (payload: { layerId: string; instanceId: string; enabled?: boolean }) => executeCommand(P.ADV_LAYER_FILTER_TOGGLE, payload)),
+            remove: advRef(P.ADV_LAYER_FILTER_REMOVE, (payload: { layerId: string; instanceId: string }) => executeCommand(P.ADV_LAYER_FILTER_REMOVE, payload)),
           },
           merge: {
             down: advRef(P.ADV_LAYER_MERGE_DOWN, () => executeCommand(P.ADV_LAYER_MERGE_DOWN)),

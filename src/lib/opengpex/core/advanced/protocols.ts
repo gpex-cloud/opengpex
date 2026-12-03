@@ -100,6 +100,12 @@ export const ADV_LAYER_ADJUST_MASK_REMOVE = 'adv.layer.adjustMask.remove';
 // command; those dispatch by protocol id through actions.executeCommand.
 export const ADV_LAYER_EFFECT_TOGGLE = 'adv.layer.effect.toggle';
 
+// Non-destructive pixel filters (Layer.filters) — mask commit, param update, toggle, remove.
+export const ADV_LAYER_FILTER_SET_MASK = 'adv.layer.filter.setMask';
+export const ADV_LAYER_FILTER_UPDATE_PARAMS = 'adv.layer.filter.updateParams';
+export const ADV_LAYER_FILTER_TOGGLE = 'adv.layer.filter.toggle';
+export const ADV_LAYER_FILTER_REMOVE = 'adv.layer.filter.remove';
+
 // 5. Irregular Selection (lasso / wand / AI matting → polygon → bitmap mask)
 //
 // Note: there is intentionally NO `set` / `clear` adv command

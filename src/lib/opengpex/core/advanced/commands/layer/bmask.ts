@@ -19,37 +19,9 @@
 
 'use client';
 
-import { EditorContextValue, EditorCommand, BitmapMask, LocalRect } from '@opengpex/editor/core/types';
+import { EditorContextValue, EditorCommand, BitmapMask, BitmapMaskBatchOp, LocalRect } from '@opengpex/editor/core/types';
 import { LayerFactory } from '@opengpex/editor/core/layer';
 import * as P from '@opengpex/editor/core/advanced/protocols';
-
-/**
- * ONE record write inside an {@link LayerBitmapMaskCommands.applyBitmapMaskBatch}
- * payload. Every op carries APPLY semantics: it lands on the record `maskId`
- * points at, or creates that record when the id is absent (adopting it).
- * A record's family (`inverted`) is fixed at birth — the create route writes
- * it, the rewrite route never touches it.
- */
-export interface BitmapMaskBatchOp {
-  /** APPLY semantics — the membership lookup at execute time decides the route. */
-  kind: 'apply';
-  /**
-   * Target record id. The session's transient id (`mask-*-erase` /
-   * `mask-*-restore`) for a brand-new record is guaranteed absent from the
-   * model until the bake adopts it, so "id present → rewrite in place, id
-   * absent → create + adopt" is unambiguous.
-   */
-  maskId?: string;
-  src: string;
-  assetId: string;
-  bounds: LocalRect;
-  /** HARD mask edge; `false`/omitted clears a stale `hard: true` (patch spread). */
-  hard?: boolean;
-  /** Family (erase family when omitted); only written when the op creates the record. */
-  inverted?: boolean;
-  /** Marks the record as having received stamps (see `BitmapMask.painted`). */
-  painted?: boolean;
-}
 
 /**
  * BITMAP_MASK_COMMANDS: Bitmap mask management command set.

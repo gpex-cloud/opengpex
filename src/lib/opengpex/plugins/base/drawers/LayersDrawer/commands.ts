@@ -288,8 +288,10 @@ export const LAYERS_COMMANDS = {
                 ...layerData,
                 metadata,
                 name: newName,
-                vectorMasks: LayerFactory.cleanInheritedMasks(layerData.vectorMasks),
-                bitmapMasks: LayerFactory.cleanInheritedMasks(layerData.bitmapMasks),
+                vectorMasks: LayerFactory.cleanInheritedVectorMasks(layerData.vectorMasks),
+                bitmapMasks: LayerFactory.cleanInheritedBitmapMasks(layerData.bitmapMasks),
+                filters: LayerFactory.cleanInheritedFilters(layerData.filters),
+                effects: LayerFactory.cleanInheritedEffects(layerData.effects),
                 locked: false, // Duplicated layer is always unlocked
             });
 

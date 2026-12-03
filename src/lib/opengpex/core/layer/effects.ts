@@ -554,3 +554,52 @@ export function disableAllEffectInstances(layer: Layer): Partial<Layer> | null {
   if (chain.length === 0 || chain.every((e) => !e.enabled)) return null;
   return { effects: chain.map((e) => ({ ...e, enabled: false })) };
 }
+
+function cloneEffectParams(params: EffectInstance['params']): EffectInstance['params'] {
+  const cloned: Record<string, unknown> = { ...params };
+  if ('color' in params && params.color && typeof params.color === 'object') {
+    cloned.color = { ...params.color, coords: { ...params.color.coords } };
+  }
+  if ('start' in params && params.start && typeof params.start === 'object') {
+    cloned.start = { ...params.start, coords: { ...params.start.coords } };
+  }
+  if ('end' in params && params.end && typeof params.end === 'object') {
+    cloned.end = { ...params.end, coords: { ...params.end.coords } };
+  }
+  return cloned as unknown as EffectInstance['params'];
+}
+
+/**
+ * Clone a layer's effect chain when duplicating, pasting, or deriving layers:
+ * preserves every instance (including disabled instances), chain order, and all
+ * parameters and optional fields verbatim while minting a fresh unique
+ * `EffectInstance.id` for each entry so sibling layers never collide on effect
+ * identity. Returns `undefined` for absent or empty input.
+ */
+export function cleanInheritedEffects(
+  effects?: readonly EffectInstance[],
+): EffectInstance[] | undefined {
+  if (!effects || effects.length === 0) return undefined;
+
+  const usedIds = new Set<string>(effects.map((item) => item.id));
+  return effects.map((item) => {
+    let nextId = newEffectInstanceId();
+    while (usedIds.has(nextId)) {
+      nextId = newEffectInstanceId();
+    }
+    usedIds.add(nextId);
+
+    const cloned: EffectInstance = {
+      ...item,
+      id: nextId,
+      params: cloneEffectParams(item.params),
+    };
+    if (item.shape) {
+      cloned.shape = {
+        ...item.shape,
+        rings: item.shape.rings.map((ring) => ring.map((pt) => ({ ...pt }))),
+      };
+    }
+    return cloned;
+  });
+}

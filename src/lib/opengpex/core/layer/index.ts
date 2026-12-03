@@ -67,6 +67,7 @@ export function createLayerService(
   const factory: LayerService['factory'] = {
     ...LayerFactory,
     bakedLayerPatch: bakeOps.bakedLayerPatch,
+    findHostOfLayer: (layerId) => LayerFactory.findHostLayerInFrames(getState().frames, layerId),
     getTriplet: (frameId, layerId) => {
       const state = getState();
       const frame = state.frames.byId[frameId];
@@ -423,4 +424,7 @@ export function createLayerService(
 
 export * from './factory';
 export * from './amask';
+export * from './vmask';
+export * from './bmask';
 export * from './effects';
+export * from './filters';

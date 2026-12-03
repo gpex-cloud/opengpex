@@ -23,6 +23,7 @@ import {
   asLocalShape, asLocalRect
 } from '@opengpex/editor/core/types';
 import { LayerFactory } from '../factory';
+import { scaleFilterParams } from '../filters';
 import { scalePolygon } from '@opengpex/editor/core/geometry/operators/polygon';
 import { highDepthCache, type HighDepthSource } from '../../engine/sources/HighDepthCache';
 import { resampleBilinear } from '@opengpex/editor/core/engine/color';
@@ -94,6 +95,7 @@ export function createResampleOperations(
         scale: 1, rotation: 0, flip: { h: false, v: false },
         visibleShape: asLocalShape({ x: 0, y: 0, w: targetW, h: targetH }),
         vectorMasks: [],
+        filters: undefined,
       };
 
       return { newUrl: url, newAssetId: assetId || '', patch };
@@ -295,6 +297,49 @@ export function createResampleOperations(
         };
       }
 
+      // filters: scale spatial mask bounds + resample grayscale mask bitmap, and scale
+      // resolution-dependent parameters via the filter domain helper.
+      let filtersPatch: Partial<Layer> = {};
+      if (layer.filters && layer.filters.length > 0) {
+        const nextFilters = await Promise.all(
+          layer.filters.map(async (filter) => {
+            const nextParams = scaleFilterParams(filter.category, filter.params, featherScale);
+
+            if (!filter.mask) {
+              return { ...filter, params: nextParams };
+            }
+
+            const scaledBounds = scaleRectSnap(filter.mask.bounds);
+            const maskSrc = filter.mask.src ?? assets.getURL(filter.mask.assetId);
+            if (!maskSrc) {
+              return {
+                ...filter,
+                params: nextParams,
+                mask: {
+                  ...filter.mask,
+                  bounds: scaledBounds,
+                },
+              };
+            }
+
+            const targetSize = { w: Math.max(1, scaledBounds.w), h: Math.max(1, scaledBounds.h) };
+            const maskResampled = await pixels.image.resample(maskSrc, { targetSize });
+            const { assetId: maskAssetId, url: maskUrl } = await assets.storeBundle(maskResampled);
+            return {
+              ...filter,
+              params: nextParams,
+              mask: {
+                ...filter.mask,
+                bounds: scaledBounds,
+                src: maskUrl,
+                assetId: maskAssetId,
+              },
+            };
+          }),
+        );
+        filtersPatch = { filters: nextFilters };
+      }
+
       // textData: text layers render LIVE from textData via fillText (their src is the
       // transparent pixel), so bounding/visibleShape scaling alone leaves the glyphs at
       // the old size. Scale the px-quantity fields (fontSize + fixed-box dims) by the
@@ -324,6 +369,7 @@ export function createResampleOperations(
         ...vectorMasksPatch,
         ...bitmapMasksPatch,
         ...adjustmentsPatch,
+        ...filtersPatch,
         ...textDataPatch,
       };
 

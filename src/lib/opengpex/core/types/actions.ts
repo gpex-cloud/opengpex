@@ -19,6 +19,7 @@
 
 import { Frame, Layer, CameraState, NormalizedState, BitmapMask } from './models';
 import { Dimensions, LocalShape, LocalRect } from './primitives';
+import { FilterCategory, FilterMask, LayerFilterParams } from './filters';
 import { VolatileState, InteractionState, UIConfig, GlobalHistoryState, InteractionSignalValue, BitmapMaskOverrideMap, FilterMaskOverrideMap } from './state';
 import { BuiltCommand, EditorShortcut, BuiltPlugin, SpringChannel } from './plugins';
 import {
@@ -63,17 +64,22 @@ export interface ChoiceResult {
 /**
  * ONE record write inside an `adv.layer.bitmapMask.applyBatch` payload —
  * the single-undoable-unit multi-record bake of an eraser/restore stroke
- * (the erase record + every hole-filled restore record). Mirrors the
- * command's `BitmapMaskBatchOp` (declared beside the command to keep the
- * types layer free of command imports).
+ * (the erase record + every hole-filled restore record).
+ *
+ * Every op carries APPLY semantics: it lands on the record `maskId` points at,
+ * or creates that record when the id is absent (adopting the caller's id).
+ * A record's family (`inverted`) is fixed at birth — the create route writes
+ * it, the rewrite route never touches it.
  */
-export interface BitmapMaskBatchOpPayload {
-  /** APPLY semantics: land on the record `maskId` points at; create + adopt when absent. */
+export interface BitmapMaskBatchOp {
+  /** APPLY semantics — membership lookup at execute time decides rewrite vs. create + adopt. */
   kind: 'apply';
   /**
-   * Target record id — the session's transient id for a brand-new record
-   * (adopted as the record's permanent id when free) or an existing record's
-   * id (rewritten in place). Membership at execute time decides which.
+   * Target record id — either an existing record's id (rewritten in place) or
+   * the session's transient id (`mask-*-erase` / `mask-*-restore`) for a
+   * brand-new record (guaranteed absent from the model until the bake adopts
+   * it as the permanent id, keeping "present → rewrite, absent → create + adopt"
+   * unambiguous).
    */
   maskId?: string;
   src: string;
@@ -81,7 +87,7 @@ export interface BitmapMaskBatchOpPayload {
   bounds: LocalRect;
   /** HARD mask edge; `false`/omitted clears a stale `hard: true` (patch spread). */
   hard?: boolean;
-  /** Family (erase family when omitted); only written when the op creates a record. */
+  /** Family (erase family when omitted); only written when the op creates the record. */
   inverted?: boolean;
   /** Marks the record as having received stamps (see `BitmapMask.painted`). */
   painted?: boolean;
@@ -257,7 +263,7 @@ export interface EditorActions {
       bitmapMask: {
         add: AdvCommandRef<{ frameId?: string; layerId: string; src: string; assetId: string; bounds: LocalRect; hard?: boolean; inverted?: boolean; painted?: boolean }>;
         update: AdvCommandRef<{ frameId?: string; layerId: string; maskId: string; patch: Partial<BitmapMask> }>;
-        applyBatch: AdvCommandRef<{ frameId?: string; layerId: string; ops: BitmapMaskBatchOpPayload[] }>;
+        applyBatch: AdvCommandRef<{ frameId?: string; layerId: string; ops: BitmapMaskBatchOp[] }>;
         toggle: AdvCommandRef<{ frameId?: string; layerId: string; maskId: string }>;
         remove: AdvCommandRef<{ frameId?: string; layerId: string; maskId: string }>;
         clearAll: AdvCommandRef<{ frameId?: string; layerId: string }>;
@@ -273,6 +279,12 @@ export interface EditorActions {
       // actions.executeCommand (see ADV_LAYER_EFFECT_TOGGLE's note).
       effect: {
         toggle: AdvCommandRef<{ frameId?: string; layerId: string; instanceId: string; enabled: boolean }>;
+      };
+      filter: {
+        setMask: AdvCommandRef<{ layerId: string; instanceId?: string; mask: FilterMask; category?: FilterCategory; params?: Partial<LayerFilterParams>; enabled?: boolean }>;
+        updateParams: AdvCommandRef<{ layerId: string; instanceId: string; params: Partial<LayerFilterParams> }>;
+        toggle: AdvCommandRef<{ layerId: string; instanceId: string; enabled?: boolean }>;
+        remove: AdvCommandRef<{ layerId: string; instanceId: string }>;
       };
       merge: {
         down: AdvCommandRef;

@@ -182,8 +182,10 @@ export function createClipRoutingOperations(
       name: intoFrame
         ? LayerFactory.getNewLayerNameFor(frame, `${layer.name} Copy`)
         : layer.name,
-      vectorMasks: LayerFactory.cleanInheritedMasks(layerData.vectorMasks),
-      bitmapMasks: LayerFactory.cleanInheritedMasks(layerData.bitmapMasks),
+      vectorMasks: LayerFactory.cleanInheritedVectorMasks(layerData.vectorMasks),
+      bitmapMasks: LayerFactory.cleanInheritedBitmapMasks(layerData.bitmapMasks),
+      filters: LayerFactory.cleanInheritedFilters(layerData.filters),
+      effects: LayerFactory.cleanInheritedEffects(layerData.effects),
     }));
 
     let sourceMask: VectorMask | undefined;

@@ -19,7 +19,7 @@
 
 import { Frame, Layer, VectorMask, BitmapMask } from '@opengpex/editor/core/types/models';
 import { LocalShape, LocalPolygon, LocalRect, WorldRect, Dimensions, Point2D } from '@opengpex/editor/core/types/primitives';
-import type { WorldPoint, NormalizedState } from '@opengpex/editor/core/types';
+import type { WorldPoint, NormalizedState, EffectInstance, LayerFilterInstance } from '@opengpex/editor/core/types';
 import type { BakeToAssetOptions, BakeToAssetResult, BuildPhysicalPatchOptions } from './services/baking';
 import type { ClipMode, ClipFragmentResult } from './services/clipping/route';
 import type { MergeStrategyOp, MergeOptions } from './services/merging';
@@ -68,9 +68,14 @@ export interface LayerFactoryNamespace {
   createLayerFromBlob: (blob: Blob, frame: Frame, screenPoint?: { x: number, y: number }) => Promise<Layer>;
   getNewVectorMask: (shape: LocalShape, options?: { maskId?: string; assocLayerId?: string; inverted?: boolean; feather?: number }) => VectorMask;
   getNewBitmapMask: (src: string, assetId: string, bounds: LocalRect) => BitmapMask;
-  cleanInheritedMasks: <T extends VectorMask | BitmapMask>(masks?: T[]) => T[];
+  cleanInheritedVectorMasks: (masks?: VectorMask[]) => VectorMask[];
+  cleanInheritedBitmapMasks: (masks?: BitmapMask[]) => BitmapMask[];
+  cleanInheritedFilters: (filters?: LayerFilterInstance[]) => LayerFilterInstance[] | undefined;
+  cleanInheritedEffects: (effects?: EffectInstance[]) => EffectInstance[] | undefined;
   getInsertIndexAbove: (frame: Frame, targetLayerId?: string | null) => number | undefined;
   resolveActiveHostLayer: (frame: Frame) => Layer | null;
+  /** Locate the owning frame and resolved host layer (`hostId ?? id`) for `layerId` across all frames. */
+  findHostOfLayer: (layerId: string) => { frame: Frame; layer: Layer } | null;
   /**
    * Layer picking under a world point, with the layer-domain content policy
    * baked in (engine content resolver by default). Topmost-first hits array,

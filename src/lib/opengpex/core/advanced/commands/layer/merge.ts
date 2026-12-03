@@ -118,6 +118,7 @@ async function rasterizeSingleLayer(
     bitmapMasks: [],
     vectorMasks: [],
     adjustMasks: undefined,
+    filters: undefined,
   });
 }
 
