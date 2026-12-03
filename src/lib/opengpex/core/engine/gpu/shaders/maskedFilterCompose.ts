@@ -1,0 +1,615 @@
+/**
+ * OpenGPEX - An Open-source, Web-based Graphics and Photo editor.
+ * Copyright (C) 2026 The OpenGPEX Authors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+/**
+ * maskedFilterCompose.ts — Pointwise MASKED FILTER COMPOSE compute pass (the
+ * final dispatch of one masked pixel-filter stage: `blur` / `sharpen` /
+ * `mosaic` from the non-destructive `layer.filters` chain; the Gaussian
+ * stages reuse `shaders/gaussian` verbatim).
+ *
+ * PASS SHAPE
+ * ----------
+ * A masked filter stage runs: ① an optional filtered-stage pass (the
+ * separable Gaussian for blur and for sharpen's fixed-sigma unsharp input;
+ * mosaic has NO convolution stage — see MOSAIC below), then ② THIS compose,
+ * which blends the filtered result back into the un-filtered base under the
+ * painted mask weight. The compose reads all three textures POINTWISE (one
+ * `textureLoad` per texel per texture) and writes a separate storage output,
+ * so a working texture is never both sampled and written in the same
+ * dispatch (WebGPU validation forbids that pairing, and rgba16float has no
+ * read-write storage format — the same reasoning as the ping-pong stamp
+ * compose).
+ *
+ * COLOUR / GAMUT CONTRACT (hard, matches the windowed FilterPass chain)
+ * --------------------------------------------------------------------
+ * - The BASE texture arrives in whatever domain the upstream prepared source
+ *   holds: sRGB-encoded resident pixels, or linear light when it came from
+ *   AdjustPrePass / an earlier linear stage. Uniform `flags` bit 0
+ *   (FLAG_BASE_LINEAR) gates the decode: ONLY that bit decides whether the
+ *   sampled base RGB passes through srgb_to_linear. NO gamut conversion and
+ *   NO render-intent tone-map happen here — the upstream gamut and intent
+ *   pass through untouched, so the composed texel stays in the SAME domain
+ *   the downstream fx/composite passes expect.
+ * - The FILTERED texture arrives PREMULTIPLIED LINEAR (the Gaussian kernel
+ *   premultiplies on load and hands premultiplied output to its windowed
+ *   consumer — no black fringes by construction). The compose UN-premultiplies
+ *   it back to straight linear before blending:
+ *       f_rgb = f.rgb / max(f.a, EPS)
+ *   with an f.a <= EPS fallback to base_rgb (a fully transparent convolved
+ *   texel carries no colour worth restoring; the base texel is the truthful
+ *   content there).
+ * - The OUTPUT is STRAIGHT LINEAR — the scene-texture contract shared by
+ *   FilterPass / CompositePass / the effect prepass. Alpha is copied from the
+ *   base VERBATIM: the filter never moves coverage.
+ *
+ * COMPOSE ALGEBRA (no semi-transparent haze, no double-zero fog)
+ * -------------------------------------------------------------
+ *   base_rgb = decode(base.rgb)               (straight linear)
+ *   if base.a <= EPS: output vec4(0.0)        (transparent double-zero guard:
+ *                                             never write convolved colour or
+ *                                             residual rgb into empty space)
+ *   out = vec4(mix(base_rgb, target_rgb, mask_w), base.a)
+ *
+ * THE ONLY BLEND FACTOR IS mask_w — NEVER multiply by base.a. The base is a
+ * straight-alpha scene texture; its alpha must survive untouched, and
+ * multiplying the colour mix by base.a would fade the filter on soft edges
+ * (the historical haze/ghost bug family). Where the mask is unpainted
+ * (mask_w = 0) the output is exactly the decoded base, which is what makes
+ * the first-miss full-copy fallback and partial-ROI writes truthful.
+ *
+ * MODES (uniform `mode`; constants mirror the TS exports)
+ * ------------------------------------------------------
+ * - BLUR: target_rgb is the Gaussian output un-premultiplied. NO strength
+ *   knob — blur amount is sigma alone; a `mix < 1` remnant would ghost the
+ *   sharp original through (the thin-fog bug), so the mix factor is always
+ *   exactly the mask weight.
+ * - SHARPEN: unsharp-mask in ONE pass. The filtered texture is a Gaussian at
+ *   the FIXED sigma FILTER_SHARPEN_SIGMA (no user radius — the sharpened
+ *   frequency band must not fork per setting). The unsharp uses the
+ *   relational soft-limit limiter (see sharpenRgb / the WGSL sharpen_rgb):
+ *       d      = base_rgb - blurred_rgb
+ *       Y      = luma(base_rgb);  dY = luma(d)          (Rec.709 weights)
+ *       L      = L0 + K_REL * Y                         (brightness-aware budget)
+ *       sLimit = L / (L + |dY|)                          (soft limit in (0,1])
+ *       sNeg   = min over channels with d.ch < 0 of base_rgb.ch / (GAIN * |d.ch|)
+ *       s      = min(sLimit, sNeg, 1)                   (ONE scalar, all channels)
+ *       effect = base_rgb + strength * GAIN * s * d
+ *   Four invariants (pinned by the golden tests):
+ *     1. Luma overshoot is soft-bounded: the applied luma delta is
+ *        strength * GAIN * s * |dY| <= strength * GAIN * L * |dY| / (L + |dY|)
+ *        < strength * GAIN * L — the budget grows with brightness, so shadows
+ *        never sparkle and highlights never ring.
+ *     2. Channels stay non-negative: the sNeg term divides by GAIN so the
+ *        bound holds at the full amount (a descending channel can at most
+ *        reach zero).
+ *     3. Uniform regions are EXACTLY unchanged: d = 0 forces s = 1 and the
+ *        added term vanishes.
+ *     4. Hue is preserved: one scalar multiplies every channel of d equally,
+ *        so channel ratios survive.
+ *   The formula is ported from the adjudicated retouch unsharp kernel (the
+ *   legacy relational soft-limit design) with the SINGLE-PASS calibration
+ *   constants L0 / K_REL / GAIN. The legacy stamp route accumulated many
+ *   small per-stamp blends, which needed tiny per-stamp constants and
+ *   carried the hardness/strength defects; this route evaluates once per
+ *   frame per painted mask, so it takes the calibrated single-pass constants
+ *   and none of the stamp-blend defects.
+ * - MOSAIC: target_rgb is the BASE sampled at the centre texel of the
+ *   enclosing mosaic block. The block grid is anchored at LAYER-LOCAL (0,0):
+ *       layer_local = stage_texel + tex_origin
+ *       block       = floor(layer_local / block_size)
+ *       anchor      = block * block_size + floor(block_size / 2) - tex_origin
+ *   Accounting for tex_origin is what keeps the blocks glued to the layer's
+ *   pixels — when the layer translates, its stage texture's origin inside
+ *   the layer grid moves, and WITHOUT the compensation every block would
+ *   swim. The anchor clamps into the texture (edge blocks overhang it). NO
+ *   convolution reach: the block value derives deterministically from the
+ *   layer-local coordinate, so a write ROI covering part of a block still
+ *   produces the exact full-block result (the legacy pixelate path relied on
+ *   the same per-cell determinism).
+ *
+ * MASK
+ * ----
+ * The mask texture is the painted grayscale weight (r channel, 1:1 with the
+ * mask bounds rect in LAYER-LOCAL texels). It is fetched pointwise at
+ * (stage_texel + tex_origin - mask_origin); texels outside the mask bounds
+ * contribute weight 0 (explicit bounds check — the unpainted rest of the
+ * layer composes as pure passthrough).
+ *
+ * COORDINATES
+ * -----------
+ * All rects are in STAGE-texture texels (the working texture this pass
+ * writes). roi_origin/roi_dims describe the WRITE rect (the dispatch grid
+ * covers exactly it); read_origin is the top-left of the filtered stage's
+ * window inside the same texture (the Gaussian transient is window-sized, so
+ * its texel j maps to stage texel read_origin + j). tex_origin places the
+ * stage texture inside the layer's full pixel grid (layer-local = stage +
+ * tex_origin) — the frame every mask bound and mosaic block lives in;
+ * tex_dims is the stage texture's size (mosaic anchor clamping).
+ *
+ * @module core/engine/gpu/shaders/maskedFilterCompose
+ */
+
+import { COLORSPACE_WGSL } from './colorspace';
+
+/** Workgroup edge for the 2D-tiled compose dispatch (ceil(roi/8) per axis). */
+export const MASKED_FILTER_COMPOSE_WORKGROUP = 8;
+
+/** `mode` selector: blend toward the Gaussian output (un-premultiplied). */
+export const MASKED_FILTER_COMPOSE_MODE_BLUR = 0;
+/** `mode` selector: relational soft-limit unsharp against a fixed-sigma blur. */
+export const MASKED_FILTER_COMPOSE_MODE_SHARPEN = 1;
+/** `mode` selector: blend toward the base texel at the enclosing block centre. */
+export const MASKED_FILTER_COMPOSE_MODE_MOSAIC = 2;
+
+/** `flags` bit: the BASE texture already holds linear light — skip the decode. */
+export const MASKED_FILTER_COMPOSE_FLAG_BASE_LINEAR = 1 << 0;
+
+/**
+ * Straight-alpha guard below which a texel counts as fully transparent. The
+ * Gaussian store guard zeroes RGB below this alpha scale, so the
+ * un-premultiply divisor can never denormal, and the transparent double-zero
+ * protection keys on the same threshold.
+ */
+export const FILTER_MASK_ALPHA_EPS = 1e-6;
+
+/**
+ * Fixed sharpen Gaussian sigma — the unsharp's blurred input is ALWAYS this
+ * band, so the sharpened frequency never forks per setting and the reach
+ * maths reuse the ordinary sigma-to-radius convention.
+ */
+export const FILTER_SHARPEN_SIGMA = 2.5;
+
+/**
+ * Relational clamp floor of the sharpen soft limit (linear-light units) —
+ * the single-pass calibration's darkest-region budget.
+ */
+export const FILTER_SHARPEN_L0 = 0.05;
+/** Sharpen relational budget slope: the budget grows with local luminance. */
+export const FILTER_SHARPEN_K_REL = 0.35;
+/**
+ * Unsharp gain applied on top of the strength slider. The soft-limit and
+ * non-negative guards BOTH account for it, so the four sharpen invariants
+ * hold across the whole amount range.
+ */
+export const FILTER_SHARPEN_GAIN = 2.0;
+
+/**
+ * Rec.709 luma weights of the sharpen limiter. Fixed constants — hue
+ * preservation only needs consistent weights, not colorimetric accuracy.
+ */
+export const FILTER_SHARPEN_LUMA_WEIGHTS = [0.2126, 0.7152, 0.0722] as const;
+
+/**
+ * `MaskedFilterComposeUniforms` size in bytes: seven vec2 members (7 x 8 = 56)
+ * + block_size / strength / mode / flags scalars (4 x 4 = 16) + 8 B tail pad
+ * to the 16-B uniform alignment = 80.
+ */
+export const MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE = 80;
+
+/** Number of 4-byte slots in `MaskedFilterComposeUniforms`. */
+export const MASKED_FILTER_COMPOSE_UNIFORM_FLOATS = MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE / 4;
+
+/** Uniform slot indices (floats) — pinned by the layout unit test. */
+export const MASKED_FILTER_COMPOSE_UNIFORM_SLOTS = {
+  roiOrigin: 0,
+  roiDims: 2,
+  readOrigin: 4,
+  texOrigin: 6,
+  texDims: 8,
+  maskOrigin: 10,
+  maskDims: 12,
+  blockSize: 14,
+  strength: 15,
+  mode: 16,
+  flags: 17,
+} as const;
+
+export interface MaskedFilterComposeUniformParams {
+  /** WRITE-rect top-left, stage texels (integral; the dispatch grid covers this). */
+  readonly roiX: number;
+  readonly roiY: number;
+  /** WRITE-rect size in texels (integral, >= 1). */
+  readonly roiW: number;
+  readonly roiH: number;
+  /** Filtered-stage window top-left, stage texels (the Gaussian transient's origin). */
+  readonly readX: number;
+  readonly readY: number;
+  /** Stage texture top-left inside the layer pixel grid (layer-local = stage + origin). */
+  readonly texOriginX: number;
+  readonly texOriginY: number;
+  /** Stage texture size in texels (mosaic anchor clamping). */
+  readonly texW: number;
+  readonly texH: number;
+  /** Mask bounds top-left in LAYER-LOCAL texels. */
+  readonly maskX: number;
+  readonly maskY: number;
+  /** Mask texture size in texels. */
+  readonly maskW: number;
+  readonly maskH: number;
+  /** Mosaic block size in px, >= 2 (unused by the other modes). */
+  readonly blockSize: number;
+  /** Sharpen amount in [0,1] (unused by the other modes). */
+  readonly strength: number;
+  /** One of the MASKED_FILTER_COMPOSE_MODE_* selectors. */
+  readonly mode: number;
+  /** Bit 0 set = the base texture is already linear; skip the decode. */
+  readonly baseIsLinear: boolean;
+}
+
+/**
+ * Pack `MaskedFilterComposeUniforms` into a float array sized for one uniform
+ * buffer upload. Slot order MUST match the WGSL struct field order. Signed
+ * coordinates are packed BIT-exactly through a Uint32 view (two's complement)
+ * exactly like the Gaussian's windowed source origin — the WGSL side reads
+ * them back as i32.
+ */
+export function packMaskedFilterComposeUniform(p: MaskedFilterComposeUniformParams): Float32Array {
+  const out = new Float32Array(MASKED_FILTER_COMPOSE_UNIFORM_FLOATS);
+  const uints = new Uint32Array(out.buffer);
+  const s = MASKED_FILTER_COMPOSE_UNIFORM_SLOTS;
+  uints[s.roiOrigin] = p.roiX >>> 0;
+  uints[s.roiOrigin + 1] = p.roiY >>> 0;
+  uints[s.roiDims] = Math.max(1, p.roiW | 0) >>> 0;
+  uints[s.roiDims + 1] = Math.max(1, p.roiH | 0) >>> 0;
+  uints[s.readOrigin] = p.readX >>> 0;
+  uints[s.readOrigin + 1] = p.readY >>> 0;
+  uints[s.texOrigin] = p.texOriginX >>> 0;
+  uints[s.texOrigin + 1] = p.texOriginY >>> 0;
+  uints[s.texDims] = Math.max(1, p.texW | 0) >>> 0;
+  uints[s.texDims + 1] = Math.max(1, p.texH | 0) >>> 0;
+  uints[s.maskOrigin] = p.maskX >>> 0;
+  uints[s.maskOrigin + 1] = p.maskY >>> 0;
+  uints[s.maskDims] = Math.max(1, p.maskW | 0) >>> 0;
+  uints[s.maskDims + 1] = Math.max(1, p.maskH | 0) >>> 0;
+  out[s.blockSize] = Math.max(2, p.blockSize);
+  out[s.strength] = Math.min(1, Math.max(0, p.strength));
+  uints[s.mode] = p.mode >>> 0;
+  uints[s.flags] = p.baseIsLinear ? MASKED_FILTER_COMPOSE_FLAG_BASE_LINEAR : 0;
+  return out;
+}
+
+// ─── Pure TS mirror of the compose math (the golden-test authority) ─────────
+
+export type Texel = readonly [number, number, number, number];
+
+/**
+ * Decode one sRGB-encoded channel to linear light. Mirrors the WGSL
+ * srgb_to_linear (which is itself pinned to the IEC 61966-2-1 reference in
+ * the engine's TRC module by the colorspace golden test) so the TS mirror
+ * and the shader cannot drift.
+ */
+function srgbToLinearChannel(c: number): number {
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+/** Decode a straight RGB triple to linear light unless it is already linear. */
+function decodeBaseRgb(
+  rgb: readonly [number, number, number],
+  baseIsLinear: boolean,
+): [number, number, number] {
+  if (baseIsLinear) return [rgb[0], rgb[1], rgb[2]];
+  return [
+    srgbToLinearChannel(rgb[0]),
+    srgbToLinearChannel(rgb[1]),
+    srgbToLinearChannel(rgb[2]),
+  ];
+}
+
+/** Un-premultiply a premultiplied linear texel to straight RGB (EPS fallback). */
+function unpremultiplyRgb(
+  f: Texel,
+  fallbackRgb: readonly [number, number, number],
+): [number, number, number] {
+  if (f[3] <= FILTER_MASK_ALPHA_EPS) return [fallbackRgb[0], fallbackRgb[1], fallbackRgb[2]];
+  return [f[0] / f[3], f[1] / f[3], f[2] / f[3]];
+}
+
+/**
+ * The mosaic block's SAMPLE texel for one stage texel: the centre texel of
+ * the enclosing block, with the grid anchored at LAYER-LOCAL (0,0) and the
+ * stage texture origin compensated so blocks never swim when the layer
+ * translates. The result clamps into the stage texture (edge blocks
+ * overhang it).
+ */
+export function mosaicBlockAnchor(
+  stageX: number,
+  stageY: number,
+  texOriginX: number,
+  texOriginY: number,
+  blockSize: number,
+  texWidth: number,
+  texHeight: number,
+): { readonly x: number; readonly y: number } {
+  const size = Math.max(1, blockSize);
+  const anchorLocalX = Math.floor((stageX + texOriginX) / size) * size + Math.floor(size / 2);
+  const anchorLocalY = Math.floor((stageY + texOriginY) / size) * size + Math.floor(size / 2);
+  return {
+    x: Math.min(texWidth - 1, Math.max(0, anchorLocalX - texOriginX)),
+    y: Math.min(texHeight - 1, Math.max(0, anchorLocalY - texOriginY)),
+  };
+}
+
+/** Relational soft-limit unsharp on straight linear RGB (the sharpen inner math). */
+export function sharpenRgb(
+  baseRgb: readonly [number, number, number],
+  blurredRgb: readonly [number, number, number],
+  strength: number,
+): [number, number, number] {
+  const d = [
+    baseRgb[0] - blurredRgb[0],
+    baseRgb[1] - blurredRgb[1],
+    baseRgb[2] - blurredRgb[2],
+  ];
+  const w = FILTER_SHARPEN_LUMA_WEIGHTS;
+  const y = w[0] * baseRgb[0] + w[1] * baseRgb[1] + w[2] * baseRgb[2];
+  const dY = w[0] * d[0] + w[1] * d[1] + w[2] * d[2];
+  const l = FILTER_SHARPEN_L0 + FILTER_SHARPEN_K_REL * y;
+  const sLimit = l / (l + Math.abs(dY));
+  let sNeg = Infinity;
+  if (d[0] < 0 && d[0] < -FILTER_MASK_ALPHA_EPS) {
+    sNeg = Math.min(sNeg, baseRgb[0] / (FILTER_SHARPEN_GAIN * -d[0]));
+  }
+  if (d[1] < 0 && d[1] < -FILTER_MASK_ALPHA_EPS) {
+    sNeg = Math.min(sNeg, baseRgb[1] / (FILTER_SHARPEN_GAIN * -d[1]));
+  }
+  if (d[2] < 0 && d[2] < -FILTER_MASK_ALPHA_EPS) {
+    sNeg = Math.min(sNeg, baseRgb[2] / (FILTER_SHARPEN_GAIN * -d[2]));
+  }
+  const s = Math.min(sLimit, sNeg, 1);
+  const k = Math.min(1, Math.max(0, strength)) * FILTER_SHARPEN_GAIN * s;
+  return [
+    baseRgb[0] + k * d[0],
+    baseRgb[1] + k * d[1],
+    baseRgb[2] + k * d[2],
+  ];
+}
+
+export interface MaskedFilterTexelInput {
+  /** One of the MASKED_FILTER_COMPOSE_MODE_* selectors. */
+  readonly mode: number;
+  /**
+   * The base texel AS STORED at this texel: straight alpha, RGB either
+   * sRGB-encoded or linear per `baseIsLinear`.
+   */
+  readonly base: Texel;
+  /** True when the base texture already holds linear light (skip the decode). */
+  readonly baseIsLinear: boolean;
+  /** The filtered-stage texel at this texel: PREMULTIPLIED linear (blur/sharpen). */
+  readonly filtered: Texel;
+  /** Painted mask weight at this texel in [0,1] (0 outside the mask bounds). */
+  readonly maskWeight: number;
+  /** Stage-texture texel coordinate of this texel (mosaic anchoring input). */
+  readonly stageX: number;
+  readonly stageY: number;
+  /** Stage texture origin inside the layer pixel grid. */
+  readonly texOriginX: number;
+  readonly texOriginY: number;
+  /** Stage texture size in texels (mosaic anchor clamping). */
+  readonly texWidth: number;
+  readonly texHeight: number;
+  /**
+   * Lookup of the STORED base texel at any stage-texture coordinate. Required
+   * by mosaic mode (the block centre read); blur/sharpen never call it.
+   */
+  readonly sampleBase?: (x: number, y: number) => Texel;
+  /** Mosaic block size in px, >= 2 (mosaic mode only). */
+  readonly blockSize?: number;
+  /** Sharpen amount in [0,1] (sharpen mode only). */
+  readonly strength?: number;
+}
+
+/**
+ * TS mirror of the WGSL `cs_masked_filter_compose` body for ONE texel: the
+ * colour/gamut contract, the compose algebra, and all three modes
+ * byte-for-byte. The golden tests re-derive every output from the contract's
+ * definitions with independently written formulas.
+ */
+export function evaluateMaskedFilterTexel(input: MaskedFilterTexelInput): Texel {
+  const baseA = input.base[3];
+  // Transparent double-zero protection: an empty base texel stays EXACTLY
+  // zero in every channel, whatever the mask weight or filtered colour is.
+  if (baseA <= FILTER_MASK_ALPHA_EPS) return [0, 0, 0, 0];
+
+  const baseRgb = decodeBaseRgb([input.base[0], input.base[1], input.base[2]], input.baseIsLinear);
+  let targetRgb: readonly [number, number, number];
+  if (input.mode === MASKED_FILTER_COMPOSE_MODE_MOSAIC) {
+    // The base texel at the block centre, through the same decode gate.
+    const anchor = mosaicBlockAnchor(
+      input.stageX,
+      input.stageY,
+      input.texOriginX,
+      input.texOriginY,
+      input.blockSize ?? 0,
+      input.texWidth,
+      input.texHeight,
+    );
+    const anchorTexel = input.sampleBase
+      ? input.sampleBase(anchor.x, anchor.y)
+      : input.base;
+    targetRgb = decodeBaseRgb(
+      [anchorTexel[0], anchorTexel[1], anchorTexel[2]],
+      input.baseIsLinear,
+    );
+  } else {
+    const filteredRgb = unpremultiplyRgb(input.filtered, baseRgb);
+    targetRgb = input.mode === MASKED_FILTER_COMPOSE_MODE_SHARPEN
+      ? sharpenRgb(baseRgb, filteredRgb, input.strength ?? 0)
+      : filteredRgb;
+  }
+
+  const w = Math.min(1, Math.max(0, input.maskWeight));
+  return [
+    baseRgb[0] + (targetRgb[0] - baseRgb[0]) * w,
+    baseRgb[1] + (targetRgb[1] - baseRgb[1]) * w,
+    baseRgb[2] + (targetRgb[2] - baseRgb[2]) * w,
+    baseA,
+  ];
+}
+
+// ─── WGSL ───────────────────────────────────────────────────────────────────
+
+/**
+ * WGSL for the masked filter compose pass. Bindings (group 0):
+ *   0 — `MaskedFilterComposeUniforms`
+ *   1 — `base_tex`     : texture_2d of f32 (un-filtered stage base; POINTWISE)
+ *   2 — `filtered_tex` : texture_2d of f32 (Gaussian window, premultiplied
+ *                        linear; POINTWISE; unused by mosaic mode)
+ *   3 — `mask_tex`     : texture_2d of f32 (painted weight, r channel; POINTWISE)
+ *   4 — `dst_tex`      : write-only rgba storage (write-rect-sized output;
+ *                        the store lands at the ROI-local coordinate)
+ *
+ * Every read is a texel-exact pointwise fetch — no sampler, no neighborhood
+ * sampling in a compute pass (the Gaussian halo lives entirely in
+ * filtered_tex). DISPATCH CONTRACT: a plain 2D grid, ceil(roiW/8) x
+ * ceil(roiH/8) workgroups; every invocation guards against roi_dims.
+ */
+export function buildMaskedFilterComposeWgsl(format: 'rgba16float' | 'rgba32float'): string {
+  return COLORSPACE_WGSL + /* wgsl */ `
+struct MaskedFilterComposeUniforms {
+  roi_origin  : vec2<i32>,  // WRITE rect top-left, stage texels
+  roi_dims    : vec2<u32>,  // WRITE rect size
+  read_origin : vec2<i32>,  // filtered-stage window top-left, stage texels
+  tex_origin  : vec2<i32>,  // stage texture origin in the layer pixel grid
+  tex_dims    : vec2<u32>,  // stage texture size (mosaic anchor clamping)
+  mask_origin : vec2<i32>,  // mask bounds top-left, layer-local texels
+  mask_dims   : vec2<u32>,  // mask texture size
+  block_size  : f32,        // mosaic block size (>= 2)
+  strength    : f32,        // sharpen amount in [0,1]
+  mode        : u32,        // 0 blur, 1 sharpen, 2 mosaic
+  flags       : u32,        // bit0: base already linear (skip decode)
+};
+
+@group(0) @binding(0) var<uniform> u : MaskedFilterComposeUniforms;
+@group(0) @binding(1) var base_tex : texture_2d<f32>;
+@group(0) @binding(2) var filtered_tex : texture_2d<f32>;
+@group(0) @binding(3) var mask_tex : texture_2d<f32>;
+@group(0) @binding(4) var dst_tex : texture_storage_2d<${format}, write>;
+
+// Decode one sampled base texel to straight LINEAR rgb per the flags gate.
+// NO gamut conversion and NO tone-map here: the upstream gamut and intent
+// pass through untouched, exactly like the windowed FilterPass chain.
+fn base_rgb(t : vec4<f32>) -> vec3<f32> {
+  if ((u.flags & ${MASKED_FILTER_COMPOSE_FLAG_BASE_LINEAR}u) != 0u) {
+    return t.rgb;
+  }
+  return srgb_to_linear(t.rgb);
+}
+
+// Un-premultiply the filtered texel to straight rgb. A fully transparent
+// convolved texel carries no colour, so fall back to the base rgb there.
+fn filtered_rgb(f : vec4<f32>, fallback : vec3<f32>) -> vec3<f32> {
+  if (f.a <= ${FILTER_MASK_ALPHA_EPS}) {
+    return fallback;
+  }
+  return f.rgb / f.a;
+}
+
+// Relational soft-limit unsharp on straight linear rgb, hue-preserving via
+// ONE shared scalar. Constants are the single-pass calibration; the
+// non-negative guard divides by the gain so the bound holds at full amount.
+fn sharpen_rgb(c_src : vec3<f32>, c_blur : vec3<f32>) -> vec3<f32> {
+  let d = c_src - c_blur;
+  let w = vec3<f32>(${FILTER_SHARPEN_LUMA_WEIGHTS[0]}, ${FILTER_SHARPEN_LUMA_WEIGHTS[1]}, ${FILTER_SHARPEN_LUMA_WEIGHTS[2]});
+  let y = dot(c_src, w);
+  let d_y = dot(d, w);
+  let l = ${FILTER_SHARPEN_L0} + ${FILTER_SHARPEN_K_REL} * y;
+  let s_limit = l / (l + abs(d_y));
+  var s_neg = 3.4e38;
+  if (d.r < 0.0) { s_neg = min(s_neg, c_src.r / max(${FILTER_SHARPEN_GAIN} * -d.r, 1e-12)); }
+  if (d.g < 0.0) { s_neg = min(s_neg, c_src.g / max(${FILTER_SHARPEN_GAIN} * -d.g, 1e-12)); }
+  if (d.b < 0.0) { s_neg = min(s_neg, c_src.b / max(${FILTER_SHARPEN_GAIN} * -d.b, 1e-12)); }
+  let s = min(s_limit, min(s_neg, 1.0));
+  let amount = clamp(u.strength, 0.0, 1.0) * ${FILTER_SHARPEN_GAIN} * s;
+  return c_src + amount * d;
+}
+
+// Mosaic: the base texel at the centre of the enclosing block. The grid is
+// anchored at LAYER-LOCAL (0,0) — the tex_origin compensation is what keeps
+// blocks glued to the layer pixels across translations. The anchor clamps
+// into the full texture (edge blocks overhang it).
+fn mosaic_rgb(stage_xy : vec2<i32>) -> vec3<f32> {
+  let size = max(u.block_size, 1.0);
+  let local = vec2<f32>(stage_xy + u.tex_origin);
+  let half_block = floor(size * 0.5);
+  let anchor_local = floor(local / size) * size + half_block;
+  let anchor = vec2<i32>(clamp(
+    anchor_local - vec2<f32>(u.tex_origin),
+    vec2<f32>(0.0),
+    vec2<f32>(f32(u.tex_dims.x) - 1.0, f32(u.tex_dims.y) - 1.0),
+  ));
+  return base_rgb(textureLoad(base_tex, anchor, 0));
+}
+
+@compute @workgroup_size(${MASKED_FILTER_COMPOSE_WORKGROUP}, ${MASKED_FILTER_COMPOSE_WORKGROUP}, 1)
+fn cs_masked_filter_compose(@builtin(global_invocation_id) gid : vec3<u32>) {
+  if (gid.x >= u.roi_dims.x || gid.y >= u.roi_dims.y) {
+    return;
+  }
+  let roi_xy = vec2<i32>(gid.xy);
+  let stage_xy = u.roi_origin + roi_xy;
+
+  // POINTWISE reads only: each texture is loaded at exactly one texel per
+  // invocation, and no texture written here is ever re-read (the Gaussian
+  // halo lives entirely in filtered_tex).
+  let base = textureLoad(base_tex, stage_xy, 0);
+  // Transparent double-zero protection: empty base texels stay exactly zero —
+  // no convolved colour, no residual rgb, whatever the mask says.
+  if (base.a <= ${FILTER_MASK_ALPHA_EPS}) {
+    textureStore(dst_tex, roi_xy, vec4<f32>(0.0));
+    return;
+  }
+
+  let c_src = base_rgb(base);
+  var target = c_src;
+  if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_BLUR}u || u.mode == ${MASKED_FILTER_COMPOSE_MODE_SHARPEN}u) {
+    let f = textureLoad(filtered_tex, stage_xy - u.read_origin, 0);
+    let c_f = filtered_rgb(f, c_src);
+    if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_SHARPEN}u) {
+      target = sharpen_rgb(c_src, c_f);
+    } else {
+      target = c_f;
+    }
+  } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_MOSAIC}u) {
+    target = mosaic_rgb(stage_xy);
+  }
+
+  // Mask bounds: the painted weight lives in LAYER-LOCAL texels; fetch the
+  // r channel 1:1 and treat outside-bounds texels as unpainted.
+  let mask_xy = stage_xy + u.tex_origin - u.mask_origin;
+  var mask_w = 0.0;
+  if (mask_xy.x >= 0 && mask_xy.y >= 0
+    && mask_xy.x < i32(u.mask_dims.x) && mask_xy.y < i32(u.mask_dims.y)) {
+    mask_w = textureLoad(mask_tex, mask_xy, 0).r;
+  }
+
+  // THE ONLY blend factor is the mask weight — never the base alpha. The
+  // output is straight linear with the base alpha VERBATIM (the filter never
+  // moves coverage), matching the scene-texture contract downstream.
+  let out_rgb = mix(c_src, target, clamp(mask_w, 0.0, 1.0));
+  textureStore(dst_tex, roi_xy, vec4<f32>(out_rgb, base.a));
+}
+`;
+}
+
+/**
+ * Default-format module source (the `rgba16float` working format, which is
+ * unconditionally available). Exported as a stable string so the pure-Node
+ * structural guards can parse it, mirroring GAUSSIAN_WGSL.
+ */
+export const MASKED_FILTER_COMPOSE_WGSL = buildMaskedFilterComposeWgsl('rgba16float');

@@ -88,6 +88,10 @@ import {
 } from '../shaders/effectInnerCompose';
 import { VMASK_WGSL, VMASK_UNIFORM_SIZE } from '../shaders/vmask';
 import { BMASK_COMBINE_WGSL, BMASK_COMBINE_UNIFORM_SIZE } from '../shaders/bmaskCombine';
+import {
+  buildMaskedFilterComposeWgsl,
+  MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE,
+} from '../shaders/maskedFilterCompose';
 import { GPUBufferUsage, GPUTextureUsage, GPUShaderStage, GPUColorWrite } from '../constants';
 
 /** Unit quad vertices: 6 vertices, 2 triangles from (0,0) to (1,1). */
@@ -1106,6 +1110,51 @@ export class PipelineCache {
       entryPoint: 'cs_main',
       bindGroupLayout: this.getBmaskCombineBindGroupLayout(),
       pipelineLayout: this.getBmaskCombinePipelineLayout(),
+    });
+  }
+
+  /**
+   * Masked pixel-filter compose (layer.filters blur/sharpen/mosaic tail):
+   * dynamic uniform + three pointwise float inputs (base, filtered Gaussian
+   * window, painted mask) + one write-only storage output. The mask/base
+   * reads are texel-exact loads, so the input slots use the working-format
+   * sample type like every other compute compose.
+   */
+  getMaskedFilterBindGroupLayout(
+    storageFormat: 'rgba16float' | 'rgba32float' = 'rgba16float',
+  ): GPUBindGroupLayout {
+    return this.getOrCreateComputeLayout(
+      `masked-filter-compose:${storageFormat}`,
+      `Masked Filter Compose Bind Group Layout [${storageFormat}]`,
+      {
+        uniformSize: MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE,
+        storageFormat,
+        inputs: ['sample', 'sample', 'sample'],
+      },
+    );
+  }
+
+  getMaskedFilterPipelineLayout(
+    storageFormat: 'rgba16float' | 'rgba32float' = 'rgba16float',
+  ): GPUPipelineLayout {
+    return this.getOrCreatePipelineLayout(
+      `masked-filter-compose:${storageFormat}`,
+      `Masked Filter Compose Pipeline Layout [${storageFormat}]`,
+      [this.getMaskedFilterBindGroupLayout(storageFormat)],
+    );
+  }
+
+  getMaskedFilterPipeline(
+    storageFormat: 'rgba16float' | 'rgba32float' = 'rgba16float',
+  ): GPUComputePipeline {
+    return this.getOrCreateComputePipeline({
+      cacheKey: `masked-filter-compose:${storageFormat}`,
+      label: `Masked Filter Compose (${storageFormat})`,
+      moduleKey: `masked-filter-compose:${storageFormat}`,
+      wgsl: buildMaskedFilterComposeWgsl(storageFormat),
+      entryPoint: 'cs_masked_filter_compose',
+      bindGroupLayout: this.getMaskedFilterBindGroupLayout(storageFormat),
+      pipelineLayout: this.getMaskedFilterPipelineLayout(storageFormat),
     });
   }
 
