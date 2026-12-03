@@ -61,7 +61,7 @@
  * @module core/gpu/scene/compositeSignature
  */
 
-import type { Scene, LayerNode, BitmapMaskDesc, VectorMaskDesc, VectorParams } from './Scene';
+import type { Scene, LayerNode, BitmapMaskDesc, VectorMaskDesc, VectorParams, MaskedFilterStageDesc } from './Scene';
 import { dabSourceFingerprint, strokeSourceFingerprint } from './translators';
 
 export interface CompositeSignatureOptions {
@@ -153,6 +153,39 @@ function charXReplacer(_k: string, v: unknown): unknown {
   return _k === 'charX' ? undefined : v;
 }
 
+/**
+ * Serialize non-destructive masked pixel-filter stages (`LayerNode.maskedFilters`)
+ * as two appended tokens — `|mflt:` (stage parameters and bounds) and `|mfltm:`
+ * (mask texture asset epochs and live scratch versions).
+ *
+ * Returns an empty string when `stages` is absent or empty so layers without
+ * masked filters keep byte-identical legacy signatures. Uses `mflt:`/`mfltm:`
+ * instead of `flt:` because `flt:` is already emitted on every layer for the
+ * legacy whole-layer `LayerNode.filters` channel.
+ */
+function maskedFiltersSig(
+  stages: readonly MaskedFilterStageDesc[] | undefined,
+  opts: CompositeSignatureOptions,
+): string {
+  if (!stages || stages.length === 0) return '';
+  const stageSummary = stages.map((st) => ({
+    id: st.instanceId,
+    cat: st.category,
+    en: st.enabled ? 1 : 0,
+    params: st.params,
+    bounds: st.mask
+      ? [st.mask.bounds.x, st.mask.bounds.y, st.mask.bounds.w, st.mask.bounds.h]
+      : null,
+  }));
+  const maskVersions = stages.map((st) => {
+    if (!st.mask) return `${st.instanceId}:-`;
+    const epoch = opts.getAssetEpoch(st.mask.assetId);
+    const ver = st.mask.version !== undefined ? `:v${st.mask.version}` : '';
+    return `${st.instanceId}:${st.mask.assetId}:${epoch}${ver}`;
+  });
+  return `|mflt:${JSON.stringify(stageSummary)}|mfltm:${maskVersions.join('+')}`;
+}
+
 function layerSig(layer: LayerNode, opts: CompositeSignatureOptions): string {
   const t = layer.transform;
   const tSig = `${t.a},${t.b},${t.c},${t.d},${t.tx},${t.ty}`;
@@ -202,6 +235,7 @@ function layerSig(layer: LayerNode, opts: CompositeSignatureOptions): string {
   // re-composites. The token is APPENDED ONLY when effects exist, so every
   // pre-A8 signature string stays byte-identical (no cache-wide invalidation).
   const effSig = layer.effects && layer.effects.length ? `|eff:${JSON.stringify(layer.effects)}` : '';
+  const mfltSig = maskedFiltersSig(layer.maskedFilters, opts);
 
   return [
     `id:${layer.id}`,
@@ -224,7 +258,7 @@ function layerSig(layer: LayerNode, opts: CompositeSignatureOptions): string {
     `src:${srcSig}`,
     `adj:${adjSig}`,
     `flt:${fltSig}`,
-  ].join('|') + effSig;
+  ].join('|') + effSig + mfltSig;
 }
 
 /**

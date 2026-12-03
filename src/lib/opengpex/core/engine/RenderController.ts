@@ -66,7 +66,7 @@
  * @module core/engine/RenderController
  */
 
-import type { Frame, CameraState, Dimensions, TransformLayer, GeometryService, AssetService, BitmapMaskOverrideMap } from '@opengpex/editor/core/types';
+import type { Frame, CameraState, Dimensions, TransformLayer, GeometryService, AssetService, BitmapMaskOverrideMap, FilterMaskOverrideMap } from '@opengpex/editor/core/types';
 import { rotatePoseAboutPivot } from '@opengpex/editor/core/geometry/operators/transform';
 import { STRAIGHTEN_TRANSIENT_KEY, type StraightenPreviewPayload } from '@opengpex/editor/core/state/volatile/straighten';
 import {
@@ -93,7 +93,10 @@ import type { FileService } from '@opengpex/editor/core/files';
 export interface RenderTickVolatile {
   readonly activeState: { readonly interacting: boolean };
   readonly buffered: {
-    readonly layers: Record<string, { bmask?: BitmapMaskOverrideMap; useIncreComp?: boolean } | undefined>;
+    readonly layers: Record<
+      string,
+      { bmask?: BitmapMaskOverrideMap; fmask?: FilterMaskOverrideMap; useIncreComp?: boolean } | undefined
+    >;
   };
   readonly transient: Record<string, unknown>;
 }
@@ -388,6 +391,11 @@ export class RenderController {
             const compositeKey = `${input.frame.id}:${layerId}`;
             const draft = input.volatile.buffered.layers[compositeKey];
             return draft?.bmask || undefined;
+          },
+          getFilterMaskOverride: (layerId: string) => {
+            const compositeKey = `${input.frame.id}:${layerId}`;
+            const draft = input.volatile.buffered.layers[compositeKey];
+            return draft?.fmask || undefined;
           },
           // Live fragment-transform scale (LIVE-EDIT stamp discipline).
           getLayerPoseOverride: (layerId: string) => {

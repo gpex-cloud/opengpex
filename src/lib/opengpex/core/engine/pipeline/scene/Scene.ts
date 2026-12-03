@@ -43,7 +43,7 @@
  * @module core/gpu/scene/Scene
  */
 
-import type { Rect, WorkingColorSpace, LayerBlendMode, GamutId, StrokeTipShape } from '@opengpex/editor/core/types';
+import type { Rect, WorkingColorSpace, LayerBlendMode, GamutId, StrokeTipShape, FilterCategory, LayerFilterParams } from '@opengpex/editor/core/types';
 import type { TextLayout } from '@opengpex/editor/core/engine/text/textLayout';
 import type { SdfSolverOutline } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/sdfPolygonSolver';
 
@@ -719,6 +719,68 @@ export type FilterDesc =
   /** Pixelate / mosaic. */
   | { readonly kind: 'pixelate'; readonly blockSize: number };
 
+/**
+ * Spatial coverage mask of one {@link MaskedFilterStageDesc} — a pure SCENE
+ * reference to a resident grayscale coverage texture plus its layer-local
+ * placement. Unlike the business `FilterMask` it carries NO blob URL / painted
+ * bookkeeping: the scene layer stores only what the render side needs to
+ * sample the mask (the resident texture key and the coverage rectangle).
+ *
+ * `assetId` is the RESIDENT TEXTURE KEY, which is one of two things depending
+ * on where the stage's pixels came from at assembly time:
+ *   • a committed mask — the mask's content-addressed persistent asset id;
+ *   • a live mid-stroke scratch — the `fltmask-live:<layerId>:<instanceId>`
+ *     override key the assembler uploaded the mutating canvas under.
+ * `version` is present only for live scratches: the override entry's
+ * monotonic per-stroke stamp. It lets the composite signature detect every
+ * in-stroke mutation directly; committed masks have no version and fall to
+ * their texture's asset epoch instead.
+ */
+export interface MaskedFilterMaskDesc {
+  /** Resident mask-texture key (committed asset id or the live override key). */
+  readonly assetId: string;
+  /** Mask coverage rectangle in layer-local coordinates. */
+  readonly bounds: {
+    readonly x: number;
+    readonly y: number;
+    readonly w: number;
+    readonly h: number;
+  };
+  /** Monotonic live-scratch stamp (present only for live-overridden stages). */
+  readonly version?: number;
+}
+
+/**
+ * One MASKED pixel-filter stage of a layer's non-destructive filter chain
+ * (`Layer.filters`), produced by `translators/filters` from the committed
+ * chain overlaid with the volatile live mask scratch. This is a SEPARATE
+ * channel from the legacy {@link FilterDesc} `filters` array (the
+ * AdjustmentDrawer blur/edgeFeather path): those are whole-layer neighbourhood
+ * filters, while these stages each blend through their own painted coverage
+ * mask, evaluated sequentially (each stage reads the previous stage's output).
+ *
+ * One stage per ENABLED instance whose EFFECTIVE mask (live override when
+ * painted, else the committed mask) has been painted — an unpainted or
+ * disabled instance contributes no stage and no upload. Absent / empty on the
+ * node means no masked filters: zero signature contribution, zero uploads.
+ *
+ * Declaration-only for now: the composite signature consumes it (so every
+ * mask/param edit re-composites); the render-side execution lands when the
+ * FilterPass masked-filter stage is wired.
+ */
+export interface MaskedFilterStageDesc {
+  /** Stable unique identifier of the originating `LayerFilterInstance`. */
+  readonly instanceId: string;
+  /** Filter algorithm category determining how `params` are interpreted. */
+  readonly category: FilterCategory;
+  /** Resolved (clamped, schema-exact) category parameters — never Partial. */
+  readonly params: LayerFilterParams;
+  /** Whether this stage participates in rendering (always true as assembled). */
+  readonly enabled: boolean;
+  /** Painted coverage mask confining the filter; absent = whole-layer. */
+  readonly mask?: MaskedFilterMaskDesc;
+}
+
 // ────────────────────────────────────────────────────────────
 // Layer render effects (A8)
 // ────────────────────────────────────────────────────────────
@@ -981,6 +1043,14 @@ export interface LayerNode {
   readonly adjustLutAtlasId?: string;
   /** Applied in order, after `adjustStages`. */
   readonly filters?: readonly FilterDesc[];
+  /**
+   * Non-destructive masked pixel-filter chain (`Layer.filters`): one stage per
+   * enabled, painted filter instance in sequential evaluation order. Separate
+   * from the legacy whole-layer `filters` channel (AdjustmentDrawer
+   * blur/edgeFeather). Absent when no active masked filters exist, contributing
+   * zero tokens to the composite signature.
+   */
+  readonly maskedFilters?: readonly MaskedFilterStageDesc[];
   /**
    * The non-destructive effect chain (A8): one stage per enabled effect
    * instance, in render evaluation order (category precedence — shadow

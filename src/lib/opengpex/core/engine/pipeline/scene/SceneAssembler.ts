@@ -41,6 +41,7 @@ import type {
   VectorMask,
   LocalShape,
   BitmapMaskOverrideMap,
+  FilterMaskOverrideMap,
 } from '@opengpex/editor/core/types';
 import { snapCanvasRect } from '@opengpex/editor/core/geometry/operators/snapping';
 import { resolveLayerGeometry } from '@opengpex/editor/core/engine/pipeline/graph/support/layerGeometry';
@@ -52,6 +53,7 @@ import type { IEngine, UploadSource, LutUpload } from '@opengpex/editor/core/eng
 import type { HighDepthSource } from '@opengpex/editor/core/engine/sources/HighDepthCache';
 import { translateLayerAdjustments } from './adjustments';
 import { translateLayerEffects } from './translators/effects';
+import { translateLayerFilters, isFilterMaskLiveKey } from './translators/filters';
 import { translateLayer } from './translators';
 import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
 import { resolveCompositeDensity } from '@opengpex/editor/core/engine/pipeline/runtime/densityComposite';
@@ -214,6 +216,9 @@ export interface SceneContentOptions {
   readonly getBitmapMaskOverride?: (
     layerId: string,
   ) => BitmapMaskOverrideMap | undefined;
+  readonly getFilterMaskOverride?: (
+    layerId: string,
+  ) => FilterMaskOverrideMap | undefined;
   /**
    * Per-layer precision seam. Given a source `assetId`,
    * returns decoded high-bit-depth pixels when that asset is a 16/32-bit source,
@@ -436,6 +441,7 @@ export class SceneAssembler {
       geometry,
       assets,
       getBitmapMaskOverride,
+      getFilterMaskOverride,
       getBitmapSource,
       getHighDepthSource,
       getLayerPoseOverride,
@@ -855,6 +861,50 @@ export class SceneAssembler {
       // cached. Identity state → undefined (no signature contribution).
       const effectResult = translateLayerEffects(latestLayer, WORKING_GAMUT);
 
+      // ── (3c) Non-destructive pixel filters: translate `Layer.filters` + live
+      // `fmask` overrides into declarative masked filter stages and queue their
+      // single-channel (`r8unorm`) coverage mask uploads. Layers with no active
+      // masked filters trigger zero uploads and leave `LayerNode.maskedFilters`
+      // absent (zero composite-signature contribution).
+      const filterMaskOverrides = getFilterMaskOverride
+        ? getFilterMaskOverride(layer.id)
+        : undefined;
+      const maskedFilters = translateLayerFilters(latestLayer, filterMaskOverrides);
+      if (maskedFilters.length > 0) {
+        const committedById = new Map(
+          (latestLayer.filters ?? []).map((item) => [item.id, item]),
+        );
+        const uploadedFilterMaskIds = new Set<string>();
+        for (const stage of maskedFilters) {
+          const mask = stage.mask;
+          if (!mask || uploadedFilterMaskIds.has(mask.assetId)) continue;
+          if (isFilterMaskLiveKey(mask.assetId)) {
+            const entry = filterMaskOverrides?.[stage.instanceId];
+            if (!entry || !entry.source) continue;
+            uploadedFilterMaskIds.add(mask.assetId);
+            uploads.push({
+              assetId: mask.assetId,
+              source: { kind: 'bitmap', data: entry.source, channel: 'r' },
+              ...(entry.version !== undefined ? { version: entry.version } : {}),
+            });
+            continue;
+          }
+          const committedMask = committedById.get(stage.instanceId)?.mask;
+          if (!committedMask) continue;
+          const maskSrc = assets
+            ? assets.resolve(committedMask.assetId, committedMask.src)
+            : committedMask.src;
+          const maskImg = maskSrc && getBitmapSource ? getBitmapSource(maskSrc) : null;
+          if (maskImg && typeof (maskImg as ImageBitmap).close === 'function') {
+            uploadedFilterMaskIds.add(mask.assetId);
+            uploads.push({
+              assetId: mask.assetId,
+              source: { kind: 'bitmap', data: maskImg as ImageBitmap, channel: 'r' },
+            });
+          }
+        }
+      }
+
       // ═══ STAGE 5 · NODE ASSEMBLY ═══
       // In:  every prior stage's outputs (transform / source / crop / masks /
       //      grade chain / dims / blend / clip).
@@ -890,6 +940,7 @@ export class SceneAssembler {
         // stays clean.
         ...adjustmentResult,
         adjustStages,
+        ...(maskedFilters.length > 0 ? { maskedFilters } : {}),
         ...effectResult,
         // Effect-bearing layers ALWAYS carry an explicit full-extent crop: the
         // composite's expandQuadToWindow geometry branch keys on `layer.crop`
