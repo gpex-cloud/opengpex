@@ -203,7 +203,7 @@ export const Hydrating = {
     }
 
     // 3. Recursively process branches of specific containers
-    const containers = ['frames', 'past', 'future', 'checkpoint', 'layers', 'thumbnail', 'bitmapMasks', 'byId'];
+    const containers = ['frames', 'past', 'future', 'checkpoint', 'layers', 'thumbnail', 'bitmapMasks', 'filters', 'mask', 'byId'];
     for (const key of containers) {
       if (record[key]) {
         const processed = await this.dehydrate(record[key], assets, assetsPool, key === 'byId', probeHeavy);

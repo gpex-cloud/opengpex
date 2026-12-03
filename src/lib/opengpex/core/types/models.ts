@@ -21,6 +21,7 @@
  * Model Types: Editor core business model definitions
  */
 import { Dimensions, LocalShape, LocalRect, LocalPolygon, Point2D } from './primitives';
+import type { LayerFilterInstance } from './filters';
 import type { ImageMetadata } from '../files/types';
 import type { ColorValue } from '@opengpex/editor/core/engine/color';
 // LocalShape is used by VectorMask, canvasClipBox, etc.
@@ -956,6 +957,14 @@ export interface Layer {
    * existing consumer. See {@link EffectInstance} for the order/floor contract.
    */
   effects?: EffectInstance[];
+
+  /**
+   * Non-destructive pixel filters (blur, sharpen, mosaic) as an ordered chain
+   * evaluated sequentially. Each entry may carry a painted coverage mask to
+   * confine the filter spatially. Absent / empty means no filters, so older
+   * documents hydrate with zero migration.
+   */
+  filters?: LayerFilterInstance[];
 
   // State attributes
   visible: boolean;

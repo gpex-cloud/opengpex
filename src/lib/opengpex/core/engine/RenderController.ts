@@ -93,7 +93,7 @@ import type { FileService } from '@opengpex/editor/core/files';
 export interface RenderTickVolatile {
   readonly activeState: { readonly interacting: boolean };
   readonly buffered: {
-    readonly layers: Record<string, { mask?: BitmapMaskOverrideMap; useIncreComp?: boolean } | undefined>;
+    readonly layers: Record<string, { bmask?: BitmapMaskOverrideMap; useIncreComp?: boolean } | undefined>;
   };
   readonly transient: Record<string, unknown>;
 }
@@ -387,7 +387,7 @@ export class RenderController {
           getBitmapMaskOverride: (layerId: string) => {
             const compositeKey = `${input.frame.id}:${layerId}`;
             const draft = input.volatile.buffered.layers[compositeKey];
-            return draft?.mask || undefined;
+            return draft?.bmask || undefined;
           },
           // Live fragment-transform scale (LIVE-EDIT stamp discipline).
           getLayerPoseOverride: (layerId: string) => {

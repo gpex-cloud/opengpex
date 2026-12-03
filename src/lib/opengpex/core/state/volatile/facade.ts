@@ -23,8 +23,7 @@ import {
 } from '@opengpex/editor/core/types';
 import { getCompositeKey, mergeLayerDraft } from './merge';
 import { createCursorService } from './cursors';
-import type { SpringChannel } from '@opengpex/editor/core/types';
-import type { BitmapMaskOverrideMap } from '@opengpex/editor/core/types';
+import type { SpringChannel, BitmapMaskOverrideMap, FilterMaskOverrideMap } from '@opengpex/editor/core/types';
 
 /**
  * Dependencies injected into the fast-track facade factory.
@@ -127,7 +126,8 @@ export function createFastFacade(deps: FastFacadeDeps) {
         v.buffered.layers[compositeKey] = {
           patch: { ...draft?.patch, ...props },
           useIncreComp: decl?.useIncreComp || draft?.useIncreComp,
-          mask: draft?.mask,
+          bmask: draft?.bmask,
+          fmask: draft?.fmask,
         };
       });
     },
@@ -138,7 +138,7 @@ export function createFastFacade(deps: FastFacadeDeps) {
       });
     },
 
-    overrideMask: (frameId: string, id: string, map: BitmapMaskOverrideMap) => {
+    overrideBitmapMask: (frameId: string, id: string, map: BitmapMaskOverrideMap) => {
       mutateVolatile(v => {
         const compositeKey = getCompositeKey(frameId, id);
         const draft = v.buffered.layers[compositeKey];
@@ -146,7 +146,21 @@ export function createFastFacade(deps: FastFacadeDeps) {
         v.buffered.layers[compositeKey] = {
           patch: draft?.patch,
           useIncreComp: draft?.useIncreComp,
-          mask: map,
+          bmask: map,
+          fmask: draft?.fmask,
+        };
+      });
+    },
+
+    overrideFilterMask: (frameId: string, id: string, map: FilterMaskOverrideMap) => {
+      mutateVolatile(v => {
+        const compositeKey = getCompositeKey(frameId, id);
+        const draft = v.buffered.layers[compositeKey];
+        v.buffered.layers[compositeKey] = {
+          patch: draft?.patch,
+          useIncreComp: draft?.useIncreComp,
+          bmask: draft?.bmask,
+          fmask: map,
         };
       });
     },

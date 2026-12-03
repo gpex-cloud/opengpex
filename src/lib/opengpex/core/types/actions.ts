@@ -19,7 +19,7 @@
 
 import { Frame, Layer, CameraState, NormalizedState, BitmapMask } from './models';
 import { Dimensions, LocalShape, LocalRect } from './primitives';
-import { VolatileState, InteractionState, UIConfig, GlobalHistoryState, InteractionSignalValue, BitmapMaskOverrideMap } from './state';
+import { VolatileState, InteractionState, UIConfig, GlobalHistoryState, InteractionSignalValue, BitmapMaskOverrideMap, FilterMaskOverrideMap } from './state';
 import { BuiltCommand, EditorShortcut, BuiltPlugin, SpringChannel } from './plugins';
 import {
   ClipboardLayerMetadata,
@@ -299,8 +299,10 @@ export interface EditorActions {
      */
     overrideLayer: (frameId: string, id: string, props: Partial<Layer>, decl?: { useIncreComp?: boolean }) => void;
     overrideFrame: (frameId: string, props: Partial<Frame>) => void;
-    /** Fast-track the live eraser/restore MASK PREVIEW map (never landed via the draft merge). */
-    overrideMask: (frameId: string, id: string, map: BitmapMaskOverrideMap) => void;
+    /** Fast-track the live eraser/restore bitmap-mask preview map (never landed via the draft merge). */
+    overrideBitmapMask: (frameId: string, id: string, map: BitmapMaskOverrideMap) => void;
+    /** Fast-track the live pixel-filter mask preview map (never landed via the draft merge). */
+    overrideFilterMask: (frameId: string, id: string, map: FilterMaskOverrideMap) => void;
     latestLayer: (frameId: string, id: string) => Layer | null;
     latestFrame: (id: string) => Frame | null;
     latestCamera: (id: string) => CameraState;

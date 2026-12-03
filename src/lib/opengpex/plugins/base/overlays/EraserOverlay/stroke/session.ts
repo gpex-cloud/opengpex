@@ -519,7 +519,7 @@ export class MaskStrokeSession implements StrokeSession {
     const map = this.buildOverrideMap();
     if (Object.keys(map).length === 0) return;
     this._version++;
-    e.actions.fast.overrideMask(this.frameId, this.targetLayerId, map);
+    e.actions.fast.overrideBitmapMask(this.frameId, this.targetLayerId, map);
   }
 
   begin(point: Point2D, _pressure: number): void {

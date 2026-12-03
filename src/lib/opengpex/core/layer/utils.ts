@@ -88,9 +88,9 @@ export const LayerUtils = {
 
   /**
    * collectAssetIds: every content-addressed asset id each layer REFERENCES —
-   * the layer's own pixel asset plus each bitmap mask's grayscale asset.
-   * Vector masks are pure geometry and adjustment masks are pure parameters
-   * (no assets), so they contribute nothing.
+   * the layer's own pixel asset plus each bitmap mask's and pixel filter mask's
+   * grayscale asset. Vector masks are pure geometry and adjustment masks are
+   * pure parameters (no assets), so they contribute nothing.
    *
    * Grouped by layer id; deduped WITHIN a layer, deliberately NOT across
    * layers — per-layer independence is what per-layer adjudication and
@@ -104,6 +104,10 @@ export const LayerUtils = {
       if (layer.assetId && !ids.includes(layer.assetId)) ids.push(layer.assetId);
       for (const mask of layer.bitmapMasks ?? []) {
         if (mask.assetId && !ids.includes(mask.assetId)) ids.push(mask.assetId);
+      }
+      for (const filter of layer.filters ?? []) {
+        const maskAssetId = filter.mask?.assetId;
+        if (maskAssetId && !ids.includes(maskAssetId)) ids.push(maskAssetId);
       }
       byLayer[layer.id] = ids;
     }

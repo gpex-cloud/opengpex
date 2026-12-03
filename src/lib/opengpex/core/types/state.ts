@@ -22,7 +22,8 @@
  */
 import { Frame, Layer, CameraState, NormalizedState } from './models';
 import { Dimensions, SmartGuideData } from './geometry';
-import { LocalShape } from './primitives';
+import { LocalRect, LocalShape } from './primitives';
+import type { FilterCategory, LayerFilterParams } from './filters';
 import { SpringChannel } from './plugins';
 import { Patch } from 'immer';
 
@@ -255,17 +256,43 @@ export interface BitmapMaskOverrideEntry {
 export type BitmapMaskOverrideMap = Record<string, BitmapMaskOverrideEntry>;
 
 /**
+ * One live pixel-filter coverage mask preview entry — the mid-stroke scratch
+ * canvas that overrides an instance's persisted `FilterMask` while painting.
+ *
+ * `category` and `params` carry metadata for a cold first stroke whose filter
+ * instance has not yet been committed to `Layer.filters`.
+ */
+export interface FilterMaskOverrideEntry {
+  source: ImageBitmap | OffscreenCanvas;
+  bounds: LocalRect;
+  version: number;
+  painted: boolean;
+  category?: FilterCategory;
+  params?: LayerFilterParams;
+}
+
+/**
+ * Live pixel-filter mask preview entries for one layer, keyed by
+ * `LayerFilterInstance.id`. Never landed via the generic `LayerDraft.patch`
+ * merge; committed through the filter bake path instead.
+ */
+export type FilterMaskOverrideMap = Record<string, FilterMaskOverrideEntry>;
+
+/**
  * A per-gesture fast-track draft for one layer (keyed `frameId:layerId` in
  * `VolatileState.buffered.layers`). Split by LANDING semantics — the only
  * data-level distinction the bag has:
  *
- *   • `patch`  — Layer fields streamed by the live gesture, LANDED onto the
+ *   • `patch` — Layer fields streamed by the live gesture, LANDED onto the
  *     Layer when the transaction commits (pose during a move, `adjustments`
  *     during a slider drag, `strokeData`/`markerData` during vector drawing).
- *   • `mask`   — live eraser/restore mask preview, keyed by `maskId`; NEVER
- *     landed via the draft merge (the eraser bakes through its own commit
+ *   • `bmask` — live eraser/restore bitmap mask preview, keyed by `maskId`;
+ *     NEVER landed via the draft merge (the eraser bakes through its own commit
  *     path). See {@link BitmapMaskOverrideMap} / {@link BitmapMaskOverrideEntry}
  *     for the per-record "preview == landing" contracts.
+ *   • `fmask` — live pixel-filter mask preview, keyed by filter instance id;
+ *     NEVER landed via the draft merge (committed through its own filter mask
+ *     bake path).
  *
  * `useIncreComp` is a WRITER DECLARATION, not a layer property: the gesture
  * session that redefines a vector source (brush stroke / marker shape) opts in
@@ -274,7 +301,7 @@ export type BitmapMaskOverrideMap = Record<string, BitmapMaskOverrideEntry>;
  * is still gated (topmost layer, ≥2 layers, below-stack signature match). The
  * probe reads this declaration instead of sniffing payload field names, so the
  * engine never needs to know which tools exist. Gestures are exclusive and
- * drafts are cleared at commit/abort, so `patch` and `mask` never coexist on
+ * drafts are cleared at commit/abort, so `patch` and `bmask` never coexist on
  * one draft in practice.
  */
 export interface LayerDraft {
@@ -282,8 +309,10 @@ export interface LayerDraft {
   patch?: Partial<Layer>;
   /** Writer declaration: opt this gesture into Incremental Compositing. */
   useIncreComp?: boolean;
-  /** Live mask preview — see the interface doc. */
-  mask?: BitmapMaskOverrideMap;
+  /** Live bitmap mask preview — see the interface doc. */
+  bmask?: BitmapMaskOverrideMap;
+  /** Live pixel-filter mask preview — see the interface doc. */
+  fmask?: FilterMaskOverrideMap;
 }
 
 /**

@@ -23,6 +23,7 @@
 
 export * from './geometry';
 export * from './primitives';
+export * from './filters';
 export * from './models';
 export * from './state';
 export * from './plugins';
