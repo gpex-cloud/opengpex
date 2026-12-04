@@ -158,7 +158,8 @@ export class MaskStrokeSession implements StrokeSession {
   private maskOrigin: { x: number; y: number };
   private config: StrokeConfig;
 
-  private targetLayerId: string;
+  /** Public: the interaction handler reads it at gesture start to seed the below-cache declaration. */
+  readonly targetLayerId: string;
   private frameId: string;
   private maskW: number;
   private maskH: number;

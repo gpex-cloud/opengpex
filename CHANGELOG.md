@@ -2,6 +2,14 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.2.10
+
+- Eraser: hold Alt to temporarily restore erased areas — release (even mid-stroke) snaps right back to erasing; Tab no longer switches between erasing and restoring.
+- Eraser: start a stroke with Shift to erase into a brand-new mask record instead of adding to the existing one.
+- Performance: brush and eraser strokes no longer drop frames on layers that carry several masks.
+- Performance: erasing on the top layer of a multi-layer document now skips redrawing the layers underneath, keeping strokes smooth on complex files.
+- Layers: bitmap mask rows are now labeled "#N Eraser Mask" / "#N Restore Mask", and multi-mask group rows are tidier — family name and count only, with the count right-aligned.
+
 ## 2.2.9
 
 - New non-destructive pixel filters: Blur, Sharpen and Mosaic apply where you brush and stay fully editable — the original pixels are never changed.

@@ -24,11 +24,13 @@
  * - onStart: create session via factory, begin stroke
  * - onMove: forward point to session
  * - onEnd: finalize session, execute mask bake pipeline
+ * - onCancel: abort the gesture transaction, drop the session
  *
  * All drawing logic and bake computation live in the stroke/ module.
  */
 
 import type { InteractionHandler } from '@opengpex/editor/core/types';
+import { InteractionTransaction } from '@opengpex/editor/stage/interaction/Transaction';
 import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
 import { ERASER_OVERLAY_SIGNAL_IS_STROKING } from './protocols';
 import { createStrokeSession, findEraserTarget } from './stroke/factory';
@@ -41,6 +43,14 @@ const IS_STROKING_KEY = ERASER_OVERLAY_SIGNAL_IS_STROKING;
 
 /** Single module-level mutable state: the active stroke session */
 let session: StrokeSession | null = null;
+
+/**
+ * The stroke gesture's interaction transaction, opened silently at stroke
+ * start and committed at stroke end (aborted on cancel). It owns the
+ * fast-track flags for the gesture and carries the below-cache declaration —
+ * see the handler doc for the full contract.
+ */
+let tx: InteractionTransaction | null = null;
 
 /**
  * Tracks in-flight bake operation.
@@ -67,6 +77,18 @@ let previewHold: OffscreenCanvas | null = null;
  * complete stroke lifecycle. Holding Alt routes the stroke into the restore
  * family for as long as it stays held (momentary restore — the session
  * re-reads the channel on every move); releasing snaps back to erase.
+ *
+ * BELOW-CACHE CONTRACT: each stroke opens a SILENT InteractionTransaction (no
+ * undo checkpoint — the pointerup bake batch command is the stroke's single
+ * undoable step, the same rationale as the brush strokes) whose constructor
+ * declaration stamps `useIncreComp` onto the target layer's buffered draft via
+ * an empty-patch override. That declaration engages Incremental Compositing
+ * (the engine caches the composite of every layer BELOW the live one and
+ * re-composites only the live layer per frame) — but ONLY when the erased
+ * layer is the scene's topmost layer; for any other layer position the engine
+ * no-ops the declaration harmlessly. Render correctness never depends on the
+ * declaration: the engine's below-scene signature check invalidates the cache
+ * whenever the scene below actually changes.
  */
 export const createEraserStrokeHandler = (): InteractionHandler => ({
   id: 'eraser-stroke',
@@ -118,6 +140,23 @@ export const createEraserStrokeHandler = (): InteractionHandler => ({
     if (!session) return;
 
     session.begin(e.point.canvas, e.pointer.pressure || 0.5);
+
+    // Open the gesture's silent transaction, then seed the below-cache
+    // declaration onto the layer's buffered draft through the facade
+    // directly. The empty patch is deliberate: it writes ONLY the
+    // declaration into the buffered entry (empty patches never land on
+    // Redux — the facade commit guard skips them — while every subsequent
+    // `overrideBitmapMask` preview preserves the declaration). Routing the
+    // seed through tx.update() instead would mark the transaction as having
+    // layer updates and make its commit flush buffered patches globally
+    // mid-bake. Seeding AFTER createStrokeSession keeps the session's
+    // bootstrap preview intact: the facade merges the declaration alongside
+    // the already-buffered mask map. begin(true) opens the fast-track flags
+    // (interacting / isInteracting) without opening an undo window.
+    tx = new InteractionTransaction(e, { useIncreComp: true });
+    tx.begin(true);
+    e.actions.fast.overrideLayer(e.activeFrame.id, session.targetLayerId, {}, { useIncreComp: true });
+
     e.actions.setStateSignal(IS_STROKING_KEY, true);
   },
 
@@ -165,7 +204,30 @@ export const createEraserStrokeHandler = (): InteractionHandler => ({
     })();
 
     pendingBake = bakePromise;
+
+    // Commit the silent transaction now that the gesture's synchronous work
+    // is complete: session.end() has already dispatched the trailing live
+    // preview inside the bake promise's synchronous prefix, and the async
+    // bake owns the override clear (`fast.commit` in stroke/bake.ts). With
+    // no recorded layer/frame updates the commit touches no buffered patch
+    // and closes no undo window — it only closes the fast-track flags this
+    // gesture opened.
+    tx?.commit();
+    tx = null;
+
     return bakePromise;
+  },
+
+  onCancel: (e) => {
+    // Brush-handler parity: abort rolls the volatile track back (wiping the
+    // live mask preview buffered by overrideBitmapMask) and closes the
+    // fast-track flags the silent transaction opened. No bake is in flight
+    // here — `test` refuses new strokes while `pendingBake` is live — so
+    // dropping the session cannot orphan an in-progress bake.
+    tx?.abort();
+    tx = null;
+    session = null;
+    e.actions.setStateSignal(IS_STROKING_KEY, false);
   },
 });
 

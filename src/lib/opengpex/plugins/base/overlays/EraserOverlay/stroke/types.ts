@@ -148,6 +148,8 @@ export interface StrokeSession {
   readonly version: number;
   /** Whether this is a mask editing session */
   readonly isMaskEdit: boolean;
+  /** Layer id the session's mask edits target (the live-preview override key). */
+  readonly targetLayerId: string;
 
   /** Start a stroke at the given point */
   begin(point: Point2D, pressure: number): void;

@@ -39,11 +39,18 @@
  * bmaskSig) plus the output texel dims. A key hit skips the dispatch entirely;
  * a static frame never re-combines. A live fast-override stroke re-uploads its
  * record texture with a bumped epoch every frame, so the key changes and the
- * layer re-combines — live preview re-combining per frame is by design.
+ * layer re-combines — live preview re-combining per frame is by design. A key
+ * flip is NOT a reallocation signal: when the record count and output dims are
+ * unchanged the owned textures are reused as-is and only the folds re-encoded
+ * (safe because every fold fully overwrites its destination and the passes of
+ * one encoder are memory-ordered), so a mid-stroke preview pays dispatch cost
+ * only — no per-frame texture churn.
  *
- * The textures are OWNED (device.createTexture, EXACT-size), not pooled (the
- * pool does not preserve content across frames). Entries whose layer is gone
- * this frame are swept and destroyed; a device change clears everything.
+ * The texture set per entry is the final output plus exactly n−1 per-fold
+ * intermediate accumulators for n records. Textures are OWNED
+ * (device.createTexture, EXACT-size), not pooled (the pool does not preserve
+ * content across frames). Entries whose layer is gone this frame are swept and
+ * destroyed; a device change clears everything.
  * `clearBmaskCombineCache()` is the teardown seam, wired into
  * `WebGpuEngine.destroy()` beside `clearVmaskCache()`.
  *
@@ -102,9 +109,15 @@ interface BmaskCombineCacheEntry {
   height: number;
   /** Final combined coverage, red channel = vis. Sampled by the layer/blend shaders. */
   output: GPUTexture;
-  /** Ping-pong accumulators carrying (erase product, restore max) between folds. */
-  ping: GPUTexture;
-  pong: GPUTexture;
+  /**
+   * Per-fold accumulators carrying (erase product, restore max) between folds:
+   * exactly n−1 textures for n records, addressed per fold as a linear chain —
+   * fold i writes intermediates[i] (the final fold writes `output`) and reads
+   * intermediates[i-1], so a single hard/inverted record needs zero of them.
+   * Reallocated only when this count or the output dims change; contents never
+   * survive a key flip because every fold fully overwrites its destination.
+   */
+  intermediates: GPUTexture[];
 }
 
 /** One resolved record ready to fold: the scene record plus its resident texture. */
@@ -140,8 +153,7 @@ class BmaskCombineCache {
   private disposeTextures(): void {
     for (const e of this.entries.values()) {
       e.output.destroy();
-      e.ping.destroy();
-      e.pong.destroy();
+      for (const t of e.intermediates) t.destroy();
     }
     this.entries.clear();
   }
@@ -200,25 +212,63 @@ class BmaskCombineCache {
       return this.wrap(existing!);
     }
 
-    // Key/dims changed → the old texture set is stale. Destroy and re-bake.
-    if (existing) {
-      existing.output.destroy();
-      existing.ping.destroy();
-      existing.pong.destroy();
-    }
+    // Key/dims miss. Texture IDENTITY carries no cross-frame content contract:
+    // every fold fully overwrites every texel of its destination (the shader's
+    // bounds guard covers the ceil-dispatch overhang) and WebGPU orders storage
+    // writes against texture reads between the passes of one encoder, so
+    // reusing textures on a pure key flip is safe — the re-encoded folds below
+    // deterministically rewrite everything. Only SHAPE forces reallocation: a
+    // different output size, or a different record count, which changes how
+    // many n−1 intermediates the fold chain needs.
     const texUsage =
       GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
     const mkTex = (label: string) =>
       device.createTexture({ size: [outW, outH, 1], format: 'rgba8unorm', usage: texUsage, label });
-    const entry: BmaskCombineCacheEntry = {
-      key,
-      width: outW,
-      height: outH,
-      output: mkTex(`Bmask Combined (${layerId})`),
-      ping: mkTex(`Bmask Combine Ping (${layerId})`),
-      pong: mkTex(`Bmask Combine Pong (${layerId})`),
+    // A chain of n records runs n folds: folds 0..n-2 land in intermediates,
+    // fold n-1 lands in `output`. One hard/inverted record → zero intermediates.
+    const mkIntermediates = () => {
+      const list: GPUTexture[] = [];
+      for (let i = 0; i < resolved.length - 1; i++) {
+        list.push(mkTex(`Bmask Combine Intermediate ${i} (${layerId})`));
+      }
+      return list;
     };
-    this.entries.set(layerId, entry);
+
+    let entry: BmaskCombineCacheEntry;
+    if (existing) {
+      entry = existing;
+      const dimsChanged = entry.width !== outW || entry.height !== outH;
+      const countChanged = entry.intermediates.length !== resolved.length - 1;
+      if (dimsChanged) {
+        // Output dims changed: nothing is reusable — recreate the whole set.
+        entry.output.destroy();
+        for (const t of entry.intermediates) t.destroy();
+        entry.output = mkTex(`Bmask Combined (${layerId})`);
+        entry.intermediates = mkIntermediates();
+        entry.width = outW;
+        entry.height = outH;
+      } else if (countChanged) {
+        // Record count changed: `output` keeps its size, but the fold chain
+        // needs a different number of intermediates — replace them wholesale.
+        for (const t of entry.intermediates) t.destroy();
+        entry.intermediates = mkIntermediates();
+      }
+      // Pure re-encode reuse falls through with both fields untouched.
+      // ALWAYS adopt the new key: the folds re-encoded below bake the textures
+      // for the NEW record configuration, so the entry must say so. Leaving the
+      // old key would let a later frame whose key equals the old one hit this
+      // entry and consume content that was actually baked for the new one.
+      entry.key = key;
+    } else {
+      entry = {
+        key,
+        width: outW,
+        height: outH,
+        output: mkTex(`Bmask Combined (${layerId})`),
+        intermediates: mkIntermediates(),
+      };
+      this.entries.set(layerId, entry);
+    }
 
     this.encodeFolds(encoder, ctx, layerId, resolved, entry, outW, outH);
     return this.wrap(entry);
@@ -242,15 +292,18 @@ class BmaskCombineCache {
       const { record, texture } = resolved[i];
       const isFirst = i === 0;
       const isFinal = i === last;
-      // Intermediate folds alternate ping/pong; the final fold lands in `output`.
-      const dest = isFinal
-        ? entry.output
-        : (i % 2 === 0 ? entry.ping : entry.pong);
-      // The previous fold's output texture; inert (record texture placeholder)
-      // on the first fold, whose accumulator starts from the identity pair.
+      // Per-fold indexed addressing (linear chain): fold i writes
+      // intermediates[i] — the final fold writes `output` — and reads
+      // intermediates[i-1]. The first fold's accumulator starts from the
+      // identity pair, so its previous-accumulator binding is an inert
+      // placeholder (the record texture, never written by this pass). With
+      // exactly n−1 intermediates for n records, every fold reads a texture
+      // different from the one it writes: no same-texture read-write hazard
+      // within a dispatch.
+      const dest = isFinal ? entry.output : entry.intermediates[i];
       const prevAccView = isFirst
         ? texture.view
-        : ((i - 1) % 2 === 0 ? entry.ping : entry.pong).createView();
+        : entry.intermediates[i - 1].createView();
 
       let flags = 0;
       if (record.hard) flags |= BMASK_COMBINE_FLAG_HARD;
@@ -311,8 +364,7 @@ class BmaskCombineCache {
     for (const [id, entry] of this.entries) {
       if (!seen.has(id)) {
         entry.output.destroy();
-        entry.ping.destroy();
-        entry.pong.destroy();
+        for (const t of entry.intermediates) t.destroy();
         this.entries.delete(id);
       }
     }
