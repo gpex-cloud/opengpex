@@ -35,7 +35,8 @@
  *   • document dimensions (frame.width/height) — texture size + NDC mapping;
  *   • working format — the composite texture's pixel format;
  *   • per layer, in order: id, transform, width/height, crop, opacity, blendMode,
- *     clipMasked, mask (all fields), source (kind + assetId), adjustments, filters;
+ *     clipMasked, mask (all fields), source (kind + assetId), adjustments,
+ *     edge feathers, masked filter stages;
  *   • per raster layer: the asset EPOCH — bumps whenever the resident texture is
  *     actually re-transferred (erase/filter/redecode). This is the defence
  *     against "same assetId, new pixels".
@@ -159,9 +160,7 @@ function charXReplacer(_k: string, v: unknown): unknown {
  * (mask texture asset epochs and live scratch versions).
  *
  * Returns an empty string when `stages` is absent or empty so layers without
- * masked filters keep byte-identical legacy signatures. Uses `mflt:`/`mfltm:`
- * instead of `flt:` because `flt:` is already emitted on every layer for the
- * legacy whole-layer `LayerNode.filters` channel.
+ * masked filters keep byte-identical signatures (the token is append-only).
  */
 function maskedFiltersSig(
   stages: readonly MaskedFilterStageDesc[] | undefined,
@@ -223,12 +222,14 @@ function layerSig(layer: LayerNode, opts: CompositeSignatureOptions): string {
     srcSig = vectorSourceSig(layer.source);
   }
 
-  // adjustStages/filters are small declarative arrays; JSON is deterministic
+  // adjustStages are small declarative arrays; JSON is deterministic
   // for these plain-number descriptors and future-proofs the sig. A stage's
   // coverage rings (layer-local geometry, no asset epoch) ride inside it, so a
   // re-confined or re-ordered chain dirties the composite like any edit.
+  // `edgeFeathers` is the alpha-edge feather lane (plain σ numbers) — a comma
+  // join is deterministic and every feather edit flips the token.
   const adjSig = layer.adjustStages && layer.adjustStages.length ? JSON.stringify(layer.adjustStages) : '-';
-  const fltSig = layer.filters && layer.filters.length ? JSON.stringify(layer.filters) : '-';
+  const efSig = layer.edgeFeathers && layer.edgeFeathers.length ? layer.edgeFeathers.join(',') : '-';
   // Effect chain (A8): small declarative descriptors (working-LINEAR colour
   // tuples + a dilation radius), so plain JSON is deterministic. Any param
   // edit, enable/disable flip, or chain append/remove changes this token and
@@ -257,7 +258,7 @@ function layerSig(layer: LayerNode, opts: CompositeSignatureOptions): string {
     `vmask:${vmaskSig(layer.vmask)}`,
     `src:${srcSig}`,
     `adj:${adjSig}`,
-    `flt:${fltSig}`,
+    `ef:${efSig}`,
   ].join('|') + effSig + mfltSig;
 }
 

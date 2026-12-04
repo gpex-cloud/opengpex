@@ -42,15 +42,17 @@
  * bitmap. `contentWidth/Height` stay logical (the downstream `drawLayer` samples the
  * larger texture down), so the geometry is untouched — only the texel count grows.
  *
- * FILTER CHAIN: when the layer carries effective filters, the transient is fed
- * through the SAME `FilterPass` chain a raster layer uses (shared `runFilterChain`),
- * producing a filtered transient that the compositor samples. The input is flagged
- * linear + working-gamut + intent-applied (the strategy already resolved all three),
- * so no `AdjustPrePass` bake runs and `suppressAdjust` stays false — the compositor
- * still applies `layer.adjustStages` inline. A FILTERED source is NOT supersampled
- * (scale `[1,1]`): the gaussian radius is a logical-pixel quantity, so filtering at
- * logical density and upscaling on export matches how a filtered raster layer
- * behaves.
+ * FILTER LANE: when the layer declares EDGE FEATHERS, the transient is fed
+ * through `EdgeFeatherPass` — the same feather a raster layer uses, windowed
+ * to crop ∪ kernel reach by `resolveFeatherWindow`. The input is flagged
+ * linear + working-gamut + intent-applied (the strategy already resolved all
+ * three), so NO `AdjustPrePass` bake runs and `suppressAdjust` stays false —
+ * the compositor still applies `layer.adjustStages` inline. A FEATHERED source
+ * is NOT supersampled (scale `[1,1]`): the gaussian σ is a logical-pixel
+ * quantity, so filtering at logical density and upscaling on export matches
+ * how a feathered raster layer behaves. Maskless adjustment BLUR and the
+ * business `Layer.filters` stages do NOT run here — they ride the masked
+ * spine (prepareMaskedFilterSources) downstream.
  *
  * OUTPUT ENTRY: `{ sourceIsLinear/sourceIsWorkingGamut/sourceIntentApplied: true }`
  * so the downstream `drawLayer` packs flags that SKIP sRGB-decode / gamut-convert /
@@ -65,14 +67,13 @@ import { snapToPowerOfTwo } from '@opengpex/editor/core/engine/gpu/resources/Tex
 import { isOversizedTransient, isCanvasSpanningTransient } from '@opengpex/editor/core/engine/gpu/resources/oversizedTransient';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
-import { hasEffectiveFilters } from '../composite/FilterPass';
 import { hasMaskedFilters } from '../composite/MaskedFilterPass';
+import { EdgeFeatherPass, resolveFeatherWindow } from '../composite/EdgeFeatherPass';
 import type { VectorRenderContext } from './vectorRenderers/VectorRenderer';
 import { resolveVectorRenderer } from './vectorRenderers';
 import { strokeRenderer } from './vectorRenderers/StrokeRenderer';
 import { dabBrushRenderer } from './vectorRenderers/dabRenderers/DabBrushRenderer';
 import { vectorTransientSize } from '../support/vectorTransient';
-import { runFilterChain } from './runFilterChain';
 import {
   prepareConfinementCoverage,
   sweepFrozenSelectionNamespace,
@@ -114,11 +115,11 @@ export function prepareVectorSources(
 
     // A filtered source convolves at COMPOSITE density (blur radius is a logical-pixel
     // quantity); a plain one supersamples to the export density. See the header.
-    // The masked pixel-filter channel (`layer.filters` stages) counts the same
+    // The masked pixel-filter channel (`layer.maskedFilters` stages) counts the same
     // way: its Gaussian runs at logical density and upscales on export, so a
-    // masked-filtered vector layer rasterizes 1:1 like a whole-layer-filtered
-    // one (the spine below re-registers the source through its own builder).
-    const filtered = hasEffectiveFilters(layer) || hasMaskedFilters(layer);
+    // masked-filtered vector layer rasterizes 1:1 like a feathered
+    // one (the masked spine re-registers the source downstream).
+    const filtered = (layer.edgeFeathers?.length ?? 0) > 0 || hasMaskedFilters(layer);
     const scale: readonly [number, number] = filtered ? [1, 1] : exportScale;
     // maxTextureDimension2D clamp: a full-canvas vector layer at export
     // superscale (or the interactive composite density) can exceed the device
@@ -324,23 +325,49 @@ export function prepareVectorSources(
       continue;
     }
 
-    // Cascade the filters over the vector transient. The bake is deliberately skipped:
-    // the pixels are already linear/working-gamut/intent-applied, so running it would
-    // re-decode the grade. `runFilterChain` keeps `suppressAdjust` false — the
+    // Masked-filter-only layer (business stages or maskless adjustment blur):
+    // the masked spine owns that work downstream — keep the vector source
+    // verbatim (same pass-through shape an unfiltered raster takes).
+    const radii = layer.edgeFeathers;
+    if (!radii || radii.length === 0) {
+      out.set(layer.id, vectorSource);
+      continue;
+    }
+
+    // Feather the vector transient in place. The bake is deliberately skipped:
+    // the pixels are already linear/working-gamut/intent-applied, so running it
+    // would re-decode the grade, and `suppressAdjust` stays false — the
     // compositor applies `layer.adjustStages` inline like any raster.
-    out.set(
-      layer.id,
-      runFilterChain(
-        encoder,
-        ctx,
+    const window = resolveFeatherWindow(layer, radii, transient.width, transient.height) ?? undefined;
+    const feathered = EdgeFeatherPass.run(
+      encoder,
+      ctx,
+      {
         layer,
-        transient,
-        /* inputIsLinear */ true,
-        /* inputIsWorkingGamut */ true,
-        /* inputIntentApplied */ true,
-        /* suppressAdjust */ false,
-      ),
+        source: transient,
+        sourceIsLinear: true,
+        radii,
+        ...(window ? { window } : {}),
+      },
     );
+    out.set(layer.id, {
+      texture: feathered,
+      suppressAdjust: false,
+      vectorTransient: true,
+      sourceIsLinear: true,
+      sourceIsWorkingGamut: true,
+      sourceIntentApplied: true,
+      // The output holds ONLY the window's content — the compositor's UV map
+      // re-expresses layer.crop relative to it (asset-basis window origin).
+      contentWindow: window
+        ? { x: window.x, y: window.y, w: window.w, h: window.h, basis: 'asset' as const }
+        : undefined,
+      // The whole output texture is content (the window origin is texel (0,0)).
+      contentRectInTexture: { x: 0, y: 0, w: feathered.width, h: feathered.height },
+      // A beyondSource window (the unclamped feather ring of a cropped
+      // vector) is REAL visible content — expand the drawn quad to it.
+      expandQuadToWindow: window?.beyondSource === true,
+    });
   }
   sweepFrozenSelectionNamespace(seenConfinementKeys, 'stroke:');
   if (!ctx.exportViewport) {

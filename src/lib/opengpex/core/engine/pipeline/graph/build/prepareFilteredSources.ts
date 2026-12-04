@@ -23,15 +23,18 @@
  * map it returns is the COMPLETE "what texture does this layer draw from"
  * authority for the frame (vector sources merge their own transients into the
  * same map from `prepareVectorSources`). The chain metaphor: material passes
- * through; a layer declaring filters gets filtered (bake + convolution), a
- * layer without them passes through untouched (resident asset / the solid
- * white binding formality) — no separate fallback pass exists.
+ * through; a layer declaring EDGE FEATHERS gets baked (AdjustPrePass, only
+ * when a grade needs it) and feathered (EdgeFeatherPass), a layer without
+ * them passes through untouched (resident asset / the solid white binding
+ * formality) — no separate fallback pass exists. Maskless adjustment BLUR
+ * deliberately does NOT bake here: those stages ride `maskedFilters` and the
+ * masked spine (prepareMaskedFilterSources) owns their execution downstream.
  *
- * ⚠️ WHY A PRE-PASS AND NOT INLINE: `FilterPass` records COMPUTE passes, and WebGPU
+ * ⚠️ WHY A PRE-PASS AND NOT INLINE: the feather records COMPUTE passes, and WebGPU
  * forbids beginning a compute pass while a render pass is still open. `RenderGraph`'s
  * composite branches hold one long-lived render pass across their whole layer loop, so
- * all filter work must be recorded first. This also means the filtered textures are
- * ready for BOTH the pure-separable and the ping-pong branch with one code path.
+ * all filter-family work must be recorded first. This also means the feathered textures
+ * are ready for BOTH the pure-separable and the ping-pong branch with one code path.
  *
  * @module core/gpu/graph/build/prepareFilteredSources
  */
@@ -42,10 +45,8 @@ import { snapToPowerOfTwo } from '@opengpex/editor/core/engine/gpu/resources/Tex
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import { AdjustPrePass } from '../composite/AdjustPrePass';
-import { hasEffectiveFilters } from '../composite/FilterPass';
-import { resolveFilterWindow } from '../support/filterDispatch';
+import { EdgeFeatherPass, resolveFeatherWindow } from '../composite/EdgeFeatherPass';
 import { isSourceLinear } from '../support/sourceDomain';
-import { runFilterChain } from './runFilterChain';
 import type { AdjustCoverageBinding } from '../support/adjustBindGroup';
 import type { BuildContext, PreparedSource } from './types';
 
@@ -53,18 +54,22 @@ const CLEAR_COLOR: GPUColor = { r: 0, g: 0, b: 0, a: 0 };
 
 /**
  * Resolve the texture a layer should be COMPOSITED from, running the
- * pre-composite filter chain when the layer declares filters.
+ * edge-feather lane when the layer declares feathers.
  *
- * ORDER CONTRACT (`Scene.LayerNode`: adjustments apply BEFORE filters):
- *   • no filters  → return the resident asset unchanged; the compositing shader
- *     applies adjustments INLINE (bit-exact, zero cost).
- *   • has filters → ① bake adjustments into a transient (AdjustPrePass), so they
- *     land BEFORE the convolution, ② run FilterPass on that, ③ tell the caller to
- *     SUPPRESS the inline adjustment (`suppressAdjust`) so the grade is not applied
- *     a second time.
+ * ORDER CONTRACT (`Scene.LayerNode`: adjustments apply BEFORE the
+ * neighbourhood arms):
+ *   • no `edgeFeathers` → return the resident asset unchanged; the masked
+ *     spine applies any adjustment blur stages, and the compositing shader
+ *     applies the grade INLINE (bit-exact, zero cost).
+ *   • has `edgeFeathers` → ① bake adjustments into a transient (AdjustPrePass,
+ *     only when a grade exists), so the grade lands BEFORE the convolution,
+ *     ② run EdgeFeatherPass on that, ③ tell the caller to SUPPRESS the inline
+ *     adjustment (`suppressAdjust`) so the grade is not applied a second time.
+ *   • A pure-blur layer (masked blur stages, no feathers) passes through: the
+ *     masked spine's own bake gate handles its grade ordering.
  *
  * Every transient goes into `ctx.scratch` and is released by the caller after submit
- * (transient lifetime — see FilterPass's module header).
+ * (transient lifetime — see filterDispatch's module header).
  */
 function resolveLayerSourceTexture(
   encoder: GPUCommandEncoder,
@@ -77,13 +82,16 @@ function resolveLayerSourceTexture(
    * for `{kind:'solid'}` layers, which carry NO resident asset: the bound
    * texture is the shared 1×1 white formality and the AdjustPrePass bake
    * writes the uniform colour instead, producing the straight working-LINEAR
-   * constant a following FilterPass consumes (same 1×1 shape the retired
+   * constant the following feather consumes (same 1×1 shape the retired
    * solid-bytes path fed the convolution).
    */
   solidColor?: readonly [number, number, number, number],
 ): PreparedSource {
   const { workingFormat, scratch } = ctx;
-  if (!hasEffectiveFilters(layer)) {
+  // Feather lane gate: only a layer that declares feathers takes the baked
+  // path. Blur-only layers pass through to the masked spine untouched.
+  const radii = layer.edgeFeathers;
+  if (!radii || radii.length === 0) {
     // No pipeline-produced transient: the domain is whatever the ASSET declares.
     // (A solid layer never reaches the inline path with a colour-bearing asset —
     // the compositor reads the uniform; the texture arg is the white formality.)
@@ -116,16 +124,16 @@ function resolveLayerSourceTexture(
   // asset and inherits its domain.
   let filterInputIsLinear = assetIsLinear;
   // ONLY the AdjustPre bake performs the source→working gamut
-  // alignment (it is the first sample of the raw asset). Without a bake, the filter
+  // alignment (it is the first sample of the raw asset). Without a bake, the feather
   // input is still in the SOURCE gamut — the composite/blend does the conversion —
   // so this stays false. (A per-pixel linear matrix commutes with the convolution,
-  // so deferring it past FilterPass to the compositor is mathematically exact.)
+  // so deferring it past the feather to the compositor is mathematically exact.)
   let filterInputIsWorkingGamut = false;
   // ONLY the AdjustPre bake applies the render-intent tone-map (it
   // is the raw asset's first sample). Without a bake the intent is still un-applied,
   // so the composite/blend must apply it — mirrors filterInputIsWorkingGamut. (The
   // tone-map is non-linear so it does NOT commute with the convolution; running it
-  // in the bake, before FilterPass, matches how adjustments are baked pre-filter.)
+  // in the bake, before the feather, matches how adjustments are baked pre-filter.)
   let filterInputIntentApplied = false;
   if (layer.adjustStages && layer.adjustStages.length > 0) {
     const rawBake = texturePool.acquire({
@@ -196,21 +204,52 @@ function resolveLayerSourceTexture(
     filterInputIntentApplied = true;
   }
 
-  // ② Convolve + describe the output domain (shared with the vector path).
-  // Window the convolution to crop ∪ kernel reach so a cropped fragment
-  // never pays for its shared source asset's full extent.
-  const window = resolveFilterWindow(layer, asset.width, asset.height) ?? undefined;
-  return runFilterChain(
+  // ② Feather + describe the output domain. Window the feather to
+  // crop ∪ kernel reach (unclamped — the feather ring may extend past a
+  // cropped fragment's baked bbox) so a fragment never pays for its shared
+  // source asset's full extent.
+  const window = resolveFeatherWindow(layer, radii, asset.width, asset.height) ?? undefined;
+  const feathered = EdgeFeatherPass.run(
     encoder,
     ctx,
-    layer,
-    filterInput,
-    filterInputIsLinear,
-    filterInputIsWorkingGamut,
-    filterInputIntentApplied,
-    undefined,
-    window,
+    {
+      layer,
+      source: filterInput,
+      sourceIsLinear: filterInputIsLinear,
+      radii,
+      ...(window ? { window } : {}),
+    },
   );
+  // The grade is already in the pixels when the bake ran — do not let the
+  // composite re-apply it. Without a bake there is no grade to suppress, but
+  // the compositor's inline path is a no-op either way, so mirror the bake
+  // gate exactly.
+  return {
+    texture: feathered,
+    suppressAdjust: layer.adjustStages !== undefined && layer.adjustStages.length > 0,
+    // The raster/solid arm never produces a vector transient.
+    vectorTransient: false,
+    // The feather's rounds chain on linear output — the result holds LINEAR light.
+    sourceIsLinear: true,
+    // ⚠️ NOT unconditionally true: gamut alignment only happened if a bake ran.
+    sourceIsWorkingGamut: filterInputIsWorkingGamut,
+    // ⚠️ Same discipline: intent was applied only if a bake ran.
+    sourceIntentApplied: filterInputIntentApplied,
+    // The output holds ONLY the window's content — the compositor's UV map
+    // must re-express layer.crop relative to it (see resolveLayerGeometry).
+    // Window coordinates are the OUTPUT texture's own texels (the window
+    // origin landed at texel (0,0)), i.e. asset basis.
+    contentWindow: window
+      ? { x: window.x, y: window.y, w: window.w, h: window.h, basis: 'asset' as const }
+      : undefined,
+    // The whole output texture is content (the window origin is texel (0,0)),
+    // so the effect prepass rings the full texture.
+    contentRectInTexture: { x: 0, y: 0, w: feathered.width, h: feathered.height },
+    // A beyondSource window (the unclamped feather ring) is REAL visible
+    // content — the drawn quad must cover the whole window, not just the
+    // crop, or the feathered ring lands on no screen pixels.
+    expandQuadToWindow: window?.beyondSource === true,
+  };
 }
 
 export function prepareFilteredSources(

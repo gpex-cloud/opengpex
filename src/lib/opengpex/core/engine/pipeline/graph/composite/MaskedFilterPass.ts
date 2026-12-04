@@ -403,8 +403,8 @@ interface StageOutcome {
 /**
  * Does this layer need the MASKED pixel-filter channel at all?
  *
- * This channel's gate, mirroring the legacy `hasEffectiveFilters` in
- * `FilterPass.ts` for the whole-layer chain: false when the translated stage
+ * This channel's gate, mirroring the retired whole-layer chain's
+ * effectiveness gate: false when the translated stage
  * list is absent or empty, otherwise true when at least one stage is enabled.
  * The painted-ness the business-side twin checks has already been resolved
  * away by the translator (`translators/filters` emits a stage only for an
@@ -751,13 +751,12 @@ export class MaskedFilterPass {
    *     → dispatchGaussian(H) → dispatchGaussian(V)
    *     → copyTextureToTexture pong → cache slot at the window offset.
    *
-   * The window/ROI maths, transient acquisition and H/V flags are the SAME
-   * primitives and the SAME clamped-window contract the masked compose path
-   * uses (`computeMaskedFilterRoi` with no mask bounds + `runWindowedGaussian`),
-   * so the recorded dispatches are bit-identical to the legacy whole-layer
-   * `FilterPass` blur over the same window (pinned by the parity test). The
-   * copied rect is the READ window (not a write ROI): the whole blurred window
-   * lands in the slot, and pixels outside it keep the seeded base content.
+ * The window/ROI maths, transient acquisition and H/V flags are the SAME
+ * primitives and the SAME clamped-window contract the masked compose path
+ * uses (`computeMaskedFilterRoi` with no mask bounds + `runWindowedGaussian`),
+ * and the recorded H/V uniforms are pinned by the orchestration test. The
+ * copied rect is the READ window (not a write ROI): the whole blurred window
+ * lands in the slot, and pixels outside it keep the seeded base content.
    *
    * CACHE POSTURE — deliberately FULL-or-hit only: without a compose pass
    * there is no INCREMENTAL union blend, and the mask axis is the constant

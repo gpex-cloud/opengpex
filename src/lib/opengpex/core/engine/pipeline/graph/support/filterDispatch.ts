@@ -19,33 +19,33 @@
 
 /**
  * filterDispatch.ts — NEUTRAL dispatch primitives shared by the filter-family
- * Pass classes (`FilterPass`, `MaskedFilterPass`, `EdgeFeatherPass`).
+ * Pass classes (`MaskedFilterPass`, `EdgeFeatherPass`).
  *
- * WHY THIS MODULE EXISTS: the whole-layer filter executor and the masked
- * pixel-filter executor are deliberately ORTHOGONAL — neither imports the
- * other, so the legacy executor can be deleted at unification without touching
- * the masked one. What they genuinely share lives here as ownerless primitives
- * both Pass files import (the transient usage bits, the windowed-transient
- * acquisition and the windowed separable-Gaussian dispatch). Each function
- * declares its OWN minimal structural parameter shape — the exact render
- * facilities its body reads — instead of a shared context interface, so every
- * caller (each Pass owns its own context type) satisfies it by plain
- * structural typing. This module must never import from a Pass file: a shared
- * primitive that grows a Pass dependency has outgrown this module.
+ * WHY THIS MODULE EXISTS: the masked pixel-filter executor and the edge-feather
+ * executor are deliberately ORTHOGONAL — neither imports the other. What they
+ * genuinely share lives here as ownerless primitives both Pass files import
+ * (the transient usage bits, the windowed-transient acquisition, the windowed
+ * separable-Gaussian dispatch, the feather combine and the feather window
+ * resolver). Each function declares its OWN minimal structural parameter
+ * shape — the exact render facilities its body reads — instead of a shared
+ * context interface, so every caller (each Pass owns its own context type)
+ * satisfies it by plain structural typing. This module must never import from
+ * a Pass file: a shared primitive that grows a Pass dependency has outgrown
+ * this module.
  *
- * CONVENTIONS PRESERVED VERBATIM from the legacy executor (they are load-bearing,
- * not cosmetic):
+ * CONVENTIONS PRESERVED VERBATIM from the retired whole-layer executor (they
+ * are load-bearing, not cosmetic):
  *   • `FILTER_TRANSIENT_USAGE` — TexturePool buckets on usage, so every
  *     transient here lands in its own STORAGE_BINDING bucket;
  *   • the resident-slot key prefix `filter:` — engine-owned resident transients
- *     are keyed by it across frames (pinned by the legacy executor's tests);
+ *     are keyed by it across frames (pinned by the executor tests);
  *   • the dispatch labels `Gaussian ${label} (${layerId})` — the orchestration
  *     tests assert pass order through them.
  *
  * @module core/engine/pipeline/graph/support/filterDispatch
  */
 
-import type { FilterDesc, LayerNode } from '../../scene/Scene';
+import type { LayerNode } from '../../scene/Scene';
 import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
 import type { TexturePool } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
@@ -104,100 +104,66 @@ export interface FilterWindow {
   readonly beyondSource?: boolean;
 }
 
-/** Is a single descriptor a real (non-identity) operation? */
-export function isEffectiveFilter(desc: FilterDesc): boolean {
-  switch (desc.kind) {
-    case 'gaussianBlur':
-      return gaussianKernelRadius(desc.radius) > 0;
-    case 'alphaFeather':
-      // Same σ semantics as blur: radius ≤ 0 is an identity no-op.
-      return gaussianKernelRadius(desc.radius) > 0;
-    // convolve / pixelate have no state source yet (no UI writes them), so they
-    // are inert. The dispatch below throws if one ever arrives, rather than
-    // silently dropping it.
-    default:
-      return false;
-  }
-}
-
 /**
- * Derive the WINDOWED-CONVOLUTION rectangle for a filtered layer, or
- * `undefined` when the filter must run over the whole source (no crop →
- * un-windowed, the historical behaviour).
+ * Derive the FEATHER WINDOW for a cropped (fragment) layer, or `undefined`
+ * when the feather must run over the whole source (no crop → the historical
+ * full-asset behaviour).
  *
  * WHY A WINDOW AT ALL: fragments share their source ASSET with the origin layer
  * (`SceneAssembler` keys resident textures by assetId), and `layer.crop` is the
  * only thing that narrows what is VISIBLE. Without a window, a 100×100 fragment
- * of a 6000×4000 photo pays the full 24-megapixel convolution. The window is the
- * crop expanded by the kernel reach (`ceil(3σ)`, the largest radius across all
- * effective filters) and clamped to the source bounds — so every texel INSIDE
- * the crop still receives its full kernel support from real source texels and
- * the windowed result is BIT-IDENTICAL to the full-asset convolution there.
+ * of a 6000×4000 photo pays the full 24-megapixel convolution.
+ *
+ * UNCLAMPED BY CONTRACT: a feathered alpha ramp decays OUTWARD past the
+ * fragment's baked alpha extent, so the window keeps the kernel reach
+ * (`ceil(3σ)`, the largest radius in `radii`) on every side WITHOUT clamping
+ * to the source bounds — a clamp would leave the fade nowhere to land and
+ * hard-cut it at the fragment bbox (the tight-trim case, where crop == the
+ * baked texture exactly). Out-of-range source reads are handled downstream:
+ * the first dispatch samples with transparent-zero OOB semantics
+ * (`GAUSS_FLAG_SRC_ZERO_OOB`), and the window is marked `beyondSource` so the
+ * compositor expands the drawn quad to it.
  *
  * Units: `layer.crop` is logical px while the source texture is physical
  * (`dprScale` baked bitmaps), so the crop is scaled by `dpr` and the kernel
  * reach is divided back out, keeping the halo measured in real texels.
  */
-export function resolveFilterWindow(
+export function resolveFeatherWindow(
   layer: LayerNode,
+  radii: readonly number[],
   srcWidth: number,
   srcHeight: number,
 ): FilterWindow | undefined {
   if (!layer.crop) return undefined;
-  const filters = (layer.filters ?? []).filter(isEffectiveFilter);
-  if (filters.length === 0) return undefined;
+  // Zero-reach σ values (≤ 0) are identity no-ops — they neither open a window
+  // nor contribute to the reach, matching the pass's per-round guard.
+  const effective = radii.filter((sigma) => gaussianKernelRadius(sigma) > 0);
+  if (effective.length === 0) return undefined;
 
-  // Largest kernel reach across the chain, in LOGICAL px (σ is a logical-slider
+  // Largest kernel reach across the rounds, in LOGICAL px (σ is a logical-slider
   // value; the dispatch applies it to physical texels, so the halo in logical
   // units is reach / dpr).
   const dpr = layer.dprScale && layer.dprScale > 0 ? layer.dprScale : 1;
   let reachLogical = 0;
-  for (const f of filters) {
-    if (f.kind === 'gaussianBlur' || f.kind === 'alphaFeather') {
-      reachLogical = Math.max(reachLogical, gaussianKernelRadius(f.radius) / dpr);
-    }
+  for (const sigma of effective) {
+    reachLogical = Math.max(reachLogical, gaussianKernelRadius(sigma) / dpr);
   }
 
-  // alphaFeather on a cropped (fragment) layer: the feathered alpha ramp decays
-  // OUTWARD past the fragment's baked alpha extent, so the window must keep the
-  // kernel reach on every side WITHOUT clamping to the source bounds — a clamp
-  // would leave the fade nowhere to land and hard-cut it at the fragment bbox
-  // (the tight-trim case, where crop == the baked texture exactly). Out-of-range
-  // source reads are handled downstream: the first dispatch samples with
-  // transparent-zero OOB semantics (`GAUSS_FLAG_SRC_ZERO_OOB`), and the window
-  // is marked `beyondSource` so the compositor expands the drawn quad to it.
-  // Blur-only layers keep the clamped window: a blur never draws outside the
-  // crop, so its halo needs no visible ring and clamping preserves the
-  // historical bit-exact windowed contract.
-  const hasFeather = filters.some((f) => f.kind === 'alphaFeather');
-  if (hasFeather) {
-    const d = dpr;
-    const x0 = Math.floor(layer.crop.x * d - reachLogical);
-    const y0 = Math.floor(layer.crop.y * d - reachLogical);
-    const x1 = Math.ceil((layer.crop.x + layer.crop.w) * d + reachLogical);
-    const y1 = Math.ceil((layer.crop.y + layer.crop.h) * d + reachLogical);
-    const w = x1 - x0;
-    const h = y1 - y0;
-    if (w <= 0 || h <= 0) return undefined;
-    return {
-      x: x0,
-      y: y0,
-      w,
-      h,
-      beyondSource: x0 < 0 || y0 < 0 || x1 > srcWidth || y1 > srcHeight,
-    };
-  }
-
-  // Expand + clamp, in source texels. Rounded OUTWARD so the window always
-  // contains at least the full kernel support for every crop texel.
-  const x0 = Math.max(0, Math.floor(layer.crop.x - reachLogical));
-  const y0 = Math.max(0, Math.floor(layer.crop.y - reachLogical));
-  const x1 = Math.min(srcWidth, Math.ceil(layer.crop.x + layer.crop.w + reachLogical));
-  const y1 = Math.min(srcHeight, Math.ceil(layer.crop.y + layer.crop.h + reachLogical));
+  const d = dpr;
+  const x0 = Math.floor(layer.crop.x * d - reachLogical);
+  const y0 = Math.floor(layer.crop.y * d - reachLogical);
+  const x1 = Math.ceil((layer.crop.x + layer.crop.w) * d + reachLogical);
+  const y1 = Math.ceil((layer.crop.y + layer.crop.h) * d + reachLogical);
   const w = x1 - x0;
   const h = y1 - y0;
   if (w <= 0 || h <= 0) return undefined;
-  return { x: x0, y: y0, w, h };
+  return {
+    x: x0,
+    y: y0,
+    w,
+    h,
+    beyondSource: x0 < 0 || y0 < 0 || x1 > srcWidth || y1 > srcHeight,
+  };
 }
 
 /**
@@ -244,7 +210,7 @@ export function acquireFilterTransient(
       height: content.height,
       format: ctx.workingFormat,
       usage: FILTER_TRANSIENT_USAGE,
-      label: `FilterPass Oversized Transient (${layerId} ${slot})`,
+      label: `Filter Oversized Transient (${layerId} ${slot})`,
     };
     const texture = ctx.acquireResidentTransient
       ? ctx.acquireResidentTransient(`filter:${layerId}:${slot}`, desc)
@@ -267,8 +233,9 @@ export function acquireFilterTransient(
     // MUST be explicit: the pool default lacks STORAGE_BINDING (and would land in
     // the render-attachment bucket) — see the module header.
     usage: FILTER_TRANSIENT_USAGE,
-    // Historical pool label, kept stable for diagnostics continuity.
-    label: 'FilterPass Transient',
+    // Historical pool label (renamed with the retired whole-layer executor;
+    // the `Filter ` prefix is kept for diagnostics continuity).
+    label: 'Filter Transient',
   });
   ctx.scratch.push(texture);
   return new LayerTexture({

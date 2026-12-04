@@ -832,10 +832,12 @@ export class SceneAssembler {
       // crop-local, so the rings re-base exactly like the vmasks above. Unlike
       // a vmask this NEVER clips alpha — the grading shaders blend each stage's
       // grade by its own coverage.
-      // `adjustStages` / `adjustLutAtlasId` / `filters` spread into the node;
+      // `adjustStages` / `adjustLutAtlasId` spread into the node; the
+      // neighbourhood arms are routed separately (`blurStages` merge in front
+      // of the business masked stages, `edgeFeathers` onto its own lane);
       // `luts` is NOT a LayerNode field — it is the per-layer LUT ATLAS upload
       // plan, collected separately below and flushed via syncAssets.
-      const { luts: lutPlan, ...adjustmentResult } = translateLayerAdjustments(latestLayer);
+      const { luts: lutPlan, blurStages: adjBlurStages, edgeFeathers: adjEdgeFeathers, ...adjustmentResult } = translateLayerAdjustments(latestLayer);
       const adjVx = shape?.rect.x ?? 0;
       const adjVy = shape?.rect.y ?? 0;
       const adjustStages = (adjVx !== 0 || adjVy !== 0) && adjustmentResult.adjustStages
@@ -869,7 +871,15 @@ export class SceneAssembler {
       const filterMaskOverrides = getFilterMaskOverride
         ? getFilterMaskOverride(layer.id)
         : undefined;
-      const maskedFilters = translateLayerFilters(latestLayer, filterMaskOverrides);
+      // Adjustment blur stages ride the SAME masked-filter channel, assembled
+      // AHEAD of the business `Layer.filters` stages (the evaluation order is
+      // grade bake → edge feather → adjustment blur → business filters). The
+      // adjustment stages carry no mask, so the upload loop below skips them
+      // at zero cost.
+      const maskedFilters = [
+        ...(adjBlurStages ?? []),
+        ...translateLayerFilters(latestLayer, filterMaskOverrides),
+      ];
       if (maskedFilters.length > 0) {
         const committedById = new Map(
           (latestLayer.filters ?? []).map((item) => [item.id, item]),
@@ -932,15 +942,16 @@ export class SceneAssembler {
         blendMode: layer.blendMode || 'source-over',
         bmask: bmaskDesc,
         vmask: vmaskDesc,
-        // The grade chain / atlas id / filters. Identity state → undefined (no
-        // signature contribution). This is the single fill point the composite
-        // cache's dirty-detection depends on (stale-frame guard): the
-        // signature already serialises `adjustStages`/`filters`, so filling
-        // them here is what makes a slider drag re-composite while pan/zoom
-        // stays clean.
+        // The grade chain / atlas id / neighbourhood arms. Identity state →
+        // undefined or absent (no signature contribution). This is the single
+        // fill point the composite cache's dirty-detection depends on
+        // (stale-frame guard): the signature already serialises
+        // `adjustStages`/`edgeFeathers`/`maskedFilters`, so filling them here
+        // is what makes a slider drag re-composite while pan/zoom stays clean.
         ...adjustmentResult,
         adjustStages,
         ...(maskedFilters.length > 0 ? { maskedFilters } : {}),
+        ...(adjEdgeFeathers && adjEdgeFeathers.length > 0 ? { edgeFeathers: adjEdgeFeathers } : {}),
         ...effectResult,
         // Effect-bearing layers ALWAYS carry an explicit full-extent crop: the
         // composite's expandQuadToWindow geometry branch keys on `layer.crop`

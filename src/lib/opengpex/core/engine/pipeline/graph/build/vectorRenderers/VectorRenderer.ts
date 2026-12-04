@@ -24,8 +24,8 @@
  * business model) into coverage/colour inside a pre-cleared offscreen transient.
  * The RenderGraph owns the whole SPINE around it — transient allocation (incl.
  * exportScale supersampling), the architecture-B tail (the transient is consumed
- * downstream as an ordinary straight-alpha raster by `drawLayer`), the shared
- * `runFilterChain`, and the STRAIGHT-alpha / working-gamut-linear contract — and
+ * downstream as an ordinary straight-alpha raster by `drawLayer`), the edge
+ * feather lane, and the STRAIGHT-alpha / working-gamut-linear contract — and
  * dispatches to the strategy named by `source.renderer`.
  *
  * Two strategies are engine built-ins (static union, no runtime registry):

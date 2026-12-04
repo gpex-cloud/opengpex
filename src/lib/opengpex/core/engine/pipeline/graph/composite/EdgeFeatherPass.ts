@@ -85,9 +85,15 @@ import {
   acquireFilterTransient,
   dispatchFeatherCombine,
   dispatchGaussian,
-  resolveFilterWindow,
   type FilterWindow,
 } from '../support/filterDispatch';
+
+/**
+ * Re-exported from the neutral `filterDispatch` module (where the window
+ * primitives live beside the dispatches they serve) so callers keep resolving
+ * the feather window from this Pass's namespace.
+ */
+export { resolveFeatherWindow } from '../support/filterDispatch';
 
 export class EdgeFeatherPass {
   /**
@@ -204,34 +210,4 @@ export class EdgeFeatherPass {
     }
     return current;
   }
-}
-
-/**
- * Derive the feather WINDOW for a fragment layer, or `undefined` when the
- * feather must run over the whole source (no crop → the historical
- * full-asset behaviour).
- *
- * Zero-copy delegation: `resolveFilterWindow` already owns the hasFeather
- * branch — an unclamped window expanded by the kernel reach (`ceil(3σ)`) on
- * every side, marked `beyondSource` when it crosses the source bounds — and
- * its margin accumulation treats `gaussianBlur` and `alphaFeather` identically.
- * Synthesising one `alphaFeather` descriptor per radius and delegating lands
- * exactly on that branch (the largest radius drives the reach), so the feather
- * window can never drift from the filter-chain window it must stay compatible
- * with.
- */
-export function resolveFeatherWindow(
-  layer: LayerNode,
-  radii: readonly number[],
-  srcWidth: number,
-  srcHeight: number,
-): FilterWindow | undefined {
-  return resolveFilterWindow(
-    {
-      ...layer,
-      filters: radii.map((radius) => ({ kind: 'alphaFeather' as const, radius })),
-    },
-    srcWidth,
-    srcHeight,
-  );
 }

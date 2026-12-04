@@ -19,7 +19,8 @@
 
 /**
  * adjustments.ts — `Layer.adjustMasks` (the ordered grade chain) → declarative
- * `AdjustStageDesc[]` / `FilterDesc[]` / LUT-atlas upload translation.
+ * `AdjustStageDesc[]` / masked blur stages / edge-feather σ values /
+ * LUT-atlas upload translation.
  *
  * CONTRACT:
  *   • One STAGE per enabled mask whose grade carries at least one non-identity
@@ -31,10 +32,17 @@
  *     curves → channelMix → colorBalance` order the shader evaluates them in.
  *     A panel-written stage holds one arm; a migrated legacy stage may hold
  *     several and then reproduces the old single-pass result exactly.
- *   • The neighbourhood filters (`gaussianBlur` from `blur`, then
- *     `alphaFeather` from `edgeFeather`, per mask in chain order) ride in
- *     `filters` and run AFTER the whole grade chain — the blur of a mask is
- *     never interleaved between two grade stages.
+ *   • The NEIGHBOURHOOD arms ride two dedicated lanes, both in mask chain
+ *     order and never interleaved between grade stages:
+ *       - `blur` → one MASKLESS `MaskedFilterStageDesc` (`amask-<mask.id>`,
+ *         category `blur`, RAW σ) in `blurStages` — executed by
+ *         `MaskedFilterPass`'s whole-layer direct-out path AFTER the grade
+ *         bake;
+ *       - `edgeFeather` → one σ value pushed to `edgeFeathers` — executed by
+ *         `EdgeFeatherPass` (feather-all before blur-all).
+ *     The blur σ bypasses `normalizeFilterParams` (the business-filter
+ *     translator's 1..20 clamp) deliberately: the adjustment slider's raw
+ *     value IS the dispatched σ.
  *   • Every stage that samples a tone table gets rows in ONE per-layer LUT
  *     ATLAS (`texture_2d`, `LUT_ENTRIES` × `ADJUST_LUT_ATLAS_ROWS`): row
  *     `2·i` is stage i's levels table, row `2·i+1` its curves table. The atlas
@@ -54,7 +62,7 @@ import type {
   Layer,
   LevelsState,
 } from '@opengpex/editor/core/types';
-import type { AdjustmentDesc, AdjustStageDesc, FilterDesc } from './Scene';
+import type { AdjustmentDesc, AdjustStageDesc, MaskedFilterStageDesc } from './Scene';
 import type { LutUpload } from '@opengpex/editor/core/engine/pipeline/IEngine';
 import { buildLevelsLutData, buildCurvesLutData, LUT_ENTRIES } from './lutPlan';
 import { ADJUST_MAX_STAGES } from '@opengpex/editor/core/engine/gpu/shaders/adjust';
@@ -203,15 +211,26 @@ export type AdjustmentInputs = Pick<Layer, 'adjustMasks'>;
 export interface LayerAdjustmentTranslation {
   adjustStages?: AdjustStageDesc[];
   adjustLutAtlasId?: string;
-  filters?: FilterDesc[];
+  /**
+   * One MASKLESS blur stage per contributing mask, in mask chain order —
+   * executed by `MaskedFilterPass`'s whole-layer direct-out path. The σ is
+   * the RAW adjustment value (quantized only), never clamped.
+   */
+  blurStages?: MaskedFilterStageDesc[];
+  /**
+   * One alpha-edge feather σ per contributing mask, in mask chain order —
+   * executed by `EdgeFeatherPass` before the blur stages.
+   */
+  edgeFeathers?: number[];
   /** The per-layer LUT atlas upload (absent when no stage samples a table). */
   luts?: LutUpload[];
 }
 
 /**
  * Translate a layer's grade chain into the declarative `Scene` shapes.
- * Returns `undefined` for an empty arm so `LayerNode.adjustStages` / `.filters`
- * stay absent (identity → no signature contribution).
+ * Returns `undefined` for an empty arm so `LayerNode.adjustStages` /
+ * `.blurStages` / `.edgeFeathers` stay absent (identity → no signature
+ * contribution).
  *
  * Stages past `ADJUST_MAX_STAGES` are dropped from the RENDER only (the
  * document keeps them; the product cap stops the panel from creating them,
@@ -219,7 +238,8 @@ export interface LayerAdjustmentTranslation {
  */
 export function translateLayerAdjustments(layer: AdjustmentInputs): LayerAdjustmentTranslation {
   const stages: AdjustStageDesc[] = [];
-  const filters: FilterDesc[] = [];
+  const blurStages: MaskedFilterStageDesc[] = [];
+  const edgeFeathers: number[] = [];
   const rows: (TableRow | undefined)[] = new Array(ADJUST_LUT_ATLAS_ROWS).fill(undefined);
   let anyTable = false;
 
@@ -244,17 +264,25 @@ export function translateLayerAdjustments(layer: AdjustmentInputs): LayerAdjustm
       }
     }
 
-    // blur is a NEIGHBOURHOOD filter (not a colour adjustment) — rides in filters.
+    // blur is a NEIGHBOURHOOD operation (not a colour adjustment) — it rides
+    // the maskless blur-stage lane. The σ bypasses `normalizeFilterParams` on
+    // purpose: the adjustment slider's raw value is what MaskedFilterPass
+    // dispatches (no business-filter 1..20 clamp).
     const a = g.adjustments;
     if (a && (a.blur ?? 0) !== 0) {
-      filters.push({ kind: 'gaussianBlur', radius: q(a.blur) });
+      blurStages.push({
+        instanceId: `amask-${mask.id}`,
+        category: 'blur',
+        params: { sigma: q(a.blur) },
+        enabled: true,
+      });
     }
-    // edgeFeather is the alpha-edge feather — a neighbourhood filter too, emitted
-    // AFTER blur so a layered blur+feather blurs first and feathers the result's
-    // edge.
+    // edgeFeather is the alpha-edge feather — the feather lane's own value,
+    // one σ per mask in chain order (EdgeFeatherPass feathers the layer once
+    // per radius BEFORE any blur stage runs).
     const edgeFeather = a?.edgeFeather;
     if (edgeFeather !== undefined && edgeFeather !== 0) {
-      filters.push({ kind: 'alphaFeather', radius: q(edgeFeather) });
+      edgeFeathers.push(q(edgeFeather));
     }
   }
 
@@ -274,7 +302,8 @@ export function translateLayerAdjustments(layer: AdjustmentInputs): LayerAdjustm
   return {
     adjustStages: stages.length ? stages : undefined,
     adjustLutAtlasId,
-    filters: filters.length ? filters : undefined,
+    blurStages: blurStages.length ? blurStages : undefined,
+    edgeFeathers: edgeFeathers.length ? edgeFeathers : undefined,
     luts,
   };
 }

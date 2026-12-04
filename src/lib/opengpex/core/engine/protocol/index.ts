@@ -54,8 +54,9 @@ export type { PixelResultData } from './results';
 //
 // `IFilter.ts` described the CPU/Canvas2D filter runtime: a descriptor union with
 // per-op arms, the classification/colour-hint helpers, and the backend interface.
-// All of it is superseded by the declarative `AdjustmentDesc` / `FilterDesc` shapes
-// in `core/gpu/scene/Scene.ts`, evaluated by `adjust.wgsl` and `FilterPass`.
+// All of it is superseded by the declarative `AdjustmentDesc` / masked-filter-stage
+// shapes in `core/engine/pipeline/scene/Scene.ts`, evaluated by `adjust.wgsl` and
+// the GPU filter passes.
 // The DATA types it also held (curve points / levels config / channel
 // mixer matrix) live in `core/types/models.ts`, which is where the persisted
 // `Layer.curves` / `Layer.levels` / `Layer.channelMix` already pointed — so nothing

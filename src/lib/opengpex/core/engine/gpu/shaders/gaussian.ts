@@ -64,7 +64,7 @@
  * The output alpha convention therefore MATCHES the input, leaving the downstream
  * composite/blend passes unchanged.
  *
- * SIGMA SEMANTICS (v1 continuity): `FilterDesc.gaussianBlur.radius` is the
+ * SIGMA SEMANTICS (v1 continuity): the blur stage's `sigma` parameter is the
  * Gaussian STANDARD DEVIATION σ in pixels — the same quantity v1 passed to
  * `boxBlurRGBAInPlace(…, radius)` (whose parameter is `sigma` internally) and the
  * same quantity CSS `filter: blur(Npx)` takes. Kernel half-width is `ceil(3σ)`
@@ -109,10 +109,10 @@ export const GAUSS_FLAG_UNPREMULTIPLY_ON_STORE = 1 << 1;
 export const GAUSS_FLAG_SRC_LINEAR = 1 << 2;
 /**
  * `flags` bit: sample the source with TRANSPARENT-ZERO out-of-bounds semantics
- * instead of clamp-to-edge. Required by the alphaFeather windowed route, whose
+ * instead of clamp-to-edge. Required by the edge-feather windowed route, whose
  * window legitimately extends BEYOND the source texture (the feathered alpha
  * ramp must land on real output texels outside the baked fragment's tight
- * bbox — see `resolveFilterWindow`'s `beyondSource`). Clamping there would
+ * bbox — see `resolveFeatherWindow`'s `beyondSource`). Clamping there would
  * repeat the edge texel outward and inflate the feathered alpha; transparency
  * is what actually lives beyond the source. When the flag is clear the load
  * keeps its historical clamp-to-edge addressing (bit-identical windows).

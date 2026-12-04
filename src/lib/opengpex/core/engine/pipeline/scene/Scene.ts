@@ -695,31 +695,6 @@ export interface AdjustStageDesc {
 }
 
 /**
- * A neighbourhood filter, executed by `FilterPass` compute shaders.
- * Replaces v1's `shared/filter2d.ts` per-pixel TypedArray loops.
- */
-export type FilterDesc =
-  /** Separable Gaussian blur (`gaussian.wgsl`, two passes). */
-  | { readonly kind: 'gaussianBlur'; readonly radius: number }
-  /**
-   * Edge feather (`gaussian.wgsl` H/V + `cs_feather_combine`): soften the bitmap
-   * ALPHA edge without touching interior colour. `radius` is the Gaussian σ in
-   * pixels — same semantics as `gaussianBlur`. See `shaders/gaussian.ts`
-   * (`buildFeatherCombineWgsl`) for the interior-preservation contract.
-   */
-  | { readonly kind: 'alphaFeather'; readonly radius: number }
-  /** Generic convolution kernel (`convolve.wgsl`, tiled). */
-  | {
-    readonly kind: 'convolve';
-    readonly kernel: readonly number[];
-    readonly kernelSize: number;
-    readonly divisor: number;
-    readonly bias: number;
-  }
-  /** Pixelate / mosaic. */
-  | { readonly kind: 'pixelate'; readonly blockSize: number };
-
-/**
  * Spatial coverage mask of one {@link MaskedFilterStageDesc} — a pure SCENE
  * reference to a resident grayscale coverage texture plus its layer-local
  * placement. Unlike the business `FilterMask` it carries NO blob URL / painted
@@ -753,20 +728,19 @@ export interface MaskedFilterMaskDesc {
 /**
  * One MASKED pixel-filter stage of a layer's non-destructive filter chain
  * (`Layer.filters`), produced by `translators/filters` from the committed
- * chain overlaid with the volatile live mask scratch. This is a SEPARATE
- * channel from the legacy {@link FilterDesc} `filters` array (the
- * AdjustmentDrawer blur/edgeFeather path): those are whole-layer neighbourhood
- * filters, while these stages each blend through their own painted coverage
- * mask, evaluated sequentially (each stage reads the previous stage's output).
+ * chain overlaid with the volatile live mask scratch. This channel ALSO
+ * carries the adjustment-side blur: each adjustment mask whose grade sets a
+ * non-zero `blur` contributes one MASKLESS stage (whole-layer direct-out,
+ * assembled ahead of the business stages), while the adjustment `edgeFeather`
+ * arm rides the separate `edgeFeathers` lane. Stages evaluate sequentially
+ * (each stage reads the previous stage's output).
  *
  * One stage per ENABLED instance whose EFFECTIVE mask (live override when
  * painted, else the committed mask) has been painted — an unpainted or
  * disabled instance contributes no stage and no upload. Absent / empty on the
  * node means no masked filters: zero signature contribution, zero uploads.
- *
- * Declaration-only for now: the composite signature consumes it (so every
- * mask/param edit re-composites); the render-side execution lands when the
- * FilterPass masked-filter stage is wired.
+ * The render-side executor is `MaskedFilterPass` (its cross-frame stage cache
+ * is keyed on the stage's params, mask, and the upstream source identity).
  */
 export interface MaskedFilterStageDesc {
   /** Stable unique identifier of the originating `LayerFilterInstance`. */
@@ -1031,7 +1005,8 @@ export interface LayerNode {
    * commit order. The grading shaders evaluate `cs = mix(cs, stage_i(cs),
    * coverage_i)` stage by stage (`apply_adjust_chain` in `adjust.ts`), so the
    * chain order IS the user's commit order. Absent ⇒ no grade. Always applied
-   * before `filters`.
+   * before the neighbourhood arms (`edgeFeathers`, then the masked blur
+   * stages).
    */
   readonly adjustStages?: readonly AdjustStageDesc[];
   /**
@@ -1041,14 +1016,20 @@ export interface LayerNode {
    * stages' table ids so identical chains share one resident atlas.
    */
   readonly adjustLutAtlasId?: string;
-  /** Applied in order, after `adjustStages`. */
-  readonly filters?: readonly FilterDesc[];
   /**
-   * Non-destructive masked pixel-filter chain (`Layer.filters`): one stage per
-   * enabled, painted filter instance in sequential evaluation order. Separate
-   * from the legacy whole-layer `filters` channel (AdjustmentDrawer
-   * blur/edgeFeather). Absent when no active masked filters exist, contributing
-   * zero tokens to the composite signature.
+   * The alpha-edge FEATHER lane: one Gaussian σ per adjustment mask whose
+   * grade sets a non-zero `edgeFeather`, in mask chain order. Executed by
+   * `EdgeFeatherPass` ahead of the masked blur stages (feather-all before
+   * blur-all). Absent when no mask sets a feather: zero signature
+   * contribution, zero recorded passes.
+   */
+  readonly edgeFeathers?: readonly number[];
+  /**
+   * Non-destructive masked pixel-filter chain (`Layer.filters`, plus the
+   * adjustment-side maskless blur stages assembled in front of it): one stage
+   * per enabled, painted filter instance in sequential evaluation order.
+   * Absent when no active masked filters exist, contributing zero tokens to
+   * the composite signature.
    */
   readonly maskedFilters?: readonly MaskedFilterStageDesc[];
   /**

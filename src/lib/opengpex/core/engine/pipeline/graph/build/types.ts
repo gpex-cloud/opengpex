@@ -88,8 +88,8 @@ export type PreparedSource = {
    */
   contentWindow?: ContentWindow;
   /**
-   * The `contentWindow` extends BEYOND the source asset bounds (alphaFeather's
-   * unclamped feather ring — see `resolveFilterWindow`'s `beyondSource`), so the
+   * The `contentWindow` extends BEYOND the source asset bounds (the feather
+   * lane's unclamped ring — see `resolveFeatherWindow`'s `beyondSource`), so the
    * compositor must draw the quad over the WHOLE window (not just `layer.crop`):
    * the feathered ring outside the crop is real content that has to be visible.
    * `resolveLayerGeometry` then derives quad placement + full [0,1] UVs from the
@@ -118,8 +118,9 @@ export type PreparedSource = {
 /**
  * Bundles the build phase's repeatedly-destructured parameter group
  * (`device`/`pipelineCache`/`bufferRing`/`texturePool` + `workingFormat` + `scratch`)
- * into one context object, so `runFilterChain`/`prepareFilteredSources`/
- * `prepareVectorSources` take a single `ctx` instead of three separate params.
+ * into one context object, so `prepareFilteredSources`/`prepareVectorSources`/
+ * `prepareMaskedFilterSources` take a single `ctx` instead of three separate
+ * params.
  * Extends `CompositeContext` to inherit `resolveLutView`/`resolveLut3dView`/`assets`/
  * `exportViewport` for free, rather than duplicating those fields.
  */

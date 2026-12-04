@@ -24,9 +24,9 @@
  * POSITION IN THE BUILD PHASE: it runs AFTER prepareFilteredSources /
  * prepareVectorSources / prepareVmaskSources / prepareBmaskCombineSources and
  * BEFORE prepareEffectSources. It consumes `sources.get(layer.id)` — the
- * upstream filtered source with its `contentWindow` (the whole-layer
- * blur/edgeFeather chain has already landed) — so the per-layer evaluation
- * order is strictly: adjustments → whole-layer filters → MASKED filters → fx
+ * upstream source with its `contentWindow` (the edge-feather lane has already
+ * landed there) — so the per-layer evaluation order is strictly: adjustments →
+ * edge feather → MASKED filters (adjustment blur stages included) → fx
  * styles. Because it runs before the effect prepass, a stroke still rings the
  * masked-filtered silhouette, and because it re-registers the SAME
  * `sources` entry the effect prepass reads, fx decorates the filtered result.
@@ -42,7 +42,7 @@
  * FIRST, with the layer's grade-coverage binding, so the masked filters
  * sample graded pixels and the output declares `suppressAdjust: true`.
  *
- * COLOUR / GAMUT CONTRACT (matches prepareFilteredSources + FilterPass): the
+ * COLOUR / GAMUT CONTRACT (matches prepareFilteredSources + the feather lane): the
  * chain input is decoded to LINEAR light only (`isSourceLinear` decides; a
  * bake is always linear). NO gamut alignment and NO render-intent tone-map
  * happen here — those pass through untouched so the compositor/fx finish
@@ -88,15 +88,16 @@ type FilteredLayerNode = CompiledScene['scene']['layers'][number];
 
 /**
  * The upstream identity half of every stage's cache `sourceKey`: raster
- * epoch, TRC/gamut domain flags, adjustStages presence, the legacy
- * whole-layer blur/edgeFeather values, the base dims and the declared
- * content window. Any change forces the chain's FULL path (cold re-seed),
- * while mask-only changes take the INCREMENTAL path — see MaskedFilterPass.ts.
- * `lin` tracks the EFFECTIVE linearity (`isSourceLinear(layer, override)`):
- * the pipeline override alone only asserts an upstream pass already produced
- * linear temporaries, so warming the resident master (e.g. a high-depth
- * decode that flips `layer.source.trc` to `'linear'`) must still invalidate
- * in-flight cache slots.
+ * epoch, TRC/gamut domain flags, adjustStages presence, the edge-feather σ
+ * list (the feather lane has already modified the base this chain consumes),
+ * the base dims and the declared content window. Any change forces the
+ * chain's FULL path (cold re-seed), while mask-only changes take the
+ * INCREMENTAL path — see MaskedFilterPass.ts. `lin` tracks the EFFECTIVE
+ * linearity (`isSourceLinear(layer, override)`): the pipeline override alone
+ * only asserts an upstream pass already produced linear temporaries, so
+ * warming the resident master (e.g. a high-depth decode that flips
+ * `layer.source.trc` to `'linear'`) must still invalidate in-flight cache
+ * slots.
  */
 function upstreamSourceKey(
   layer: FilteredLayerNode,
@@ -105,8 +106,6 @@ function upstreamSourceKey(
 ): string {
   const rasterAssetId = layer.source.kind === 'raster' ? layer.source.assetId : '';
   const rasterEpoch = rasterAssetId ? epochOf(rasterAssetId) : 0;
-  const legacyBlur = (layer.filters ?? []).find((f) => f.kind === 'gaussianBlur');
-  const legacyFeather = (layer.filters ?? []).find((f) => f.kind === 'alphaFeather');
   return [
     `dim:${prepared.texture.width}x${prepared.texture.height}`,
     `epoch:${rasterAssetId}:${rasterEpoch}`,
@@ -114,8 +113,7 @@ function upstreamSourceKey(
     `gamut:${prepared.sourceIsWorkingGamut ? 1 : 0}`,
     `intent:${prepared.sourceIntentApplied ? 1 : 0}`,
     `adj:${layer.adjustStages?.length ?? 0}`,
-    `b:${legacyBlur ? legacyBlur.radius : 0}`,
-    `f:${legacyFeather ? legacyFeather.radius : 0}`,
+    `ef:${layer.edgeFeathers?.join(',') ?? ''}`,
     `win:${prepared.contentWindow
       ? `${prepared.contentWindow.x},${prepared.contentWindow.y},${prepared.contentWindow.w},${prepared.contentWindow.h}`
       : '-'}`,
