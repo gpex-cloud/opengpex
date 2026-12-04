@@ -37,7 +37,8 @@
 
 import type { LayerNode } from '../../scene/Scene';
 import type { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
-import { FilterPass, type FilterWindow } from '../composite/FilterPass';
+import { FilterPass } from '../composite/FilterPass';
+import type { FilterWindow } from '../support/filterDispatch';
 import type { BuildContext, PreparedSource } from './types';
 
 export function runFilterChain(

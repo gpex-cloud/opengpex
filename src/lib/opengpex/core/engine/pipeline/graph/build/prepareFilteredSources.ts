@@ -42,7 +42,8 @@ import { snapToPowerOfTwo } from '@opengpex/editor/core/engine/gpu/resources/Tex
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import { AdjustPrePass } from '../composite/AdjustPrePass';
-import { hasEffectiveFilters, resolveFilterWindow } from '../composite/FilterPass';
+import { hasEffectiveFilters } from '../composite/FilterPass';
+import { resolveFilterWindow } from '../support/filterDispatch';
 import { isSourceLinear } from '../support/sourceDomain';
 import { runFilterChain } from './runFilterChain';
 import type { AdjustCoverageBinding } from '../support/adjustBindGroup';

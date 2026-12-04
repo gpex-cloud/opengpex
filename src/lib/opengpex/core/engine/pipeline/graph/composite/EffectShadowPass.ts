@@ -19,7 +19,7 @@
 
 /**
  * EffectShadowPass.ts — The drop-shadow effect's pipeline (A8 P5): separable
- * Gaussian blur of the content silhouette (`FilterPass.gaussianBlur`, the
+ * Gaussian blur of the content silhouette (`gaussianBlur`, the
  * filter spine's own premultiply-correct kernel) followed by a pointwise
  * tint-and-offset compose (`shaders/effectShadowCompose`) that lands the
  * shadow BENEATH the accumulated foreground.
@@ -46,7 +46,7 @@ import type { TexturePool } from '@opengpex/editor/core/engine/gpu/resources/Tex
 import type { ResidentTransientDesc } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { GAUSS_FLAG_SRC_ZERO_OOB } from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
-import { FilterPass, acquireEffectOutputTransient } from './FilterPass';
+import { acquireEffectOutputTransient, gaussianBlur } from '../support/filterDispatch';
 import { EffectStrokePass } from './EffectStrokePass';
 import {
   packEffectShadowComposeUniform,
@@ -214,7 +214,7 @@ export class EffectShadowPass {
     // SRC_ZERO_OOB unconditionally: taps past the silhouette bounds must read
     // truthful transparency, never the clamped edge texel (a shadow that
     // smears the content's edge texel outward is the classic blur edge bug).
-    const blurred = FilterPass.gaussianBlur(
+    const blurred = gaussianBlur(
       encoder,
       ctx,
       { id: p.layerId },

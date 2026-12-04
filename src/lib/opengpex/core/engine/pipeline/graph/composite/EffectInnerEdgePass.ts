@@ -32,7 +32,7 @@
  *      invert temp's padding itself — ≥ spread by construction, the
  *      max-spread glow lesson applied at this pass's own temps rather than
  *      the (pad-0) output window.
- *   3. BLUR    — `FilterPass.gaussianBlur` over the padded rect (offset 0);
+ *   3. BLUR    — `gaussianBlur` over the padded rect (offset 0);
  *      no zero-OOB flag — the truthful 1.0 padding IS the boundary value.
  *   4. COMPOSE — pointwise blend of the band onto the final foreground,
  *      clipped by the silhouette alpha; output window-aligned at the same
@@ -50,7 +50,7 @@ import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/Buff
 import type { TexturePool } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
 import type { ResidentTransientDesc } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
-import { acquireEffectOutputTransient, FilterPass } from './FilterPass';
+import { acquireEffectOutputTransient, gaussianBlur } from '../support/filterDispatch';
 import { EffectStrokePass } from './EffectStrokePass';
 import {
   packEffectInnerInvertUniform,
@@ -80,7 +80,7 @@ interface TexelRect {
  * shape as the sibling effect passes' own context interfaces (locality over
  * abstraction): the invert/spread/compose dispatches need device /
  * pipelineCache / bufferRing / workingFormat directly, the blurred band routes
- * through `FilterPass.gaussianBlur` and the spread through
+ * through `gaussianBlur` and the spread through
  * `EffectStrokePass.computeEdt`, and the effect-output transients need the
  * pool, scratch and resident provider.
  */
@@ -253,7 +253,7 @@ export class EffectInnerEdgePass {
 
     // ── 3. Blur the padded band (offset 0, NO zero-OOB flag: the truthful
     // 1.0 padding IS the boundary value — the whole OOB fix).
-    const blurred = FilterPass.gaussianBlur(
+    const blurred = gaussianBlur(
       encoder,
       ctx,
       { id: `${p.layerId}:${p.effectKey}` },

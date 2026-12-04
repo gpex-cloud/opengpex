@@ -41,7 +41,7 @@
  *   ──▶ ③ copyTextureToTexture into the cache slot at the ROI offset.
  *
  * The Gaussian stage records the SHARED windowed H-then-V dispatch
- * (`dispatchGaussian` from `./filterDispatch` — the exact primitive the
+ * (`dispatchGaussian` from `../support/filterDispatch` — the exact primitive the
  * whole-layer chain records), so the masked blur's premultiply/un-premultiply
  * and domain decode cannot drift from the whole-layer filter chain. Sharpen
  * runs the SAME Gaussian at the fixed `FILTER_SHARPEN_SIGMA` band and the
@@ -165,7 +165,7 @@ import {
 import {
   acquireFilterTransient,
   dispatchGaussian,
-} from './filterDispatch';
+} from '../support/filterDispatch';
 
 /**
  * The render-facilities context THIS Pass reads — owned by this file, satisfied
@@ -842,7 +842,7 @@ export class MaskedFilterPass {
   /**
    * The windowed separable Gaussian of one stage: H then V over `readRoi`
    * inside `base`, through the SHARED `dispatchGaussian` primitive from
-   * `./filterDispatch` (identical premultiply/decode contract as the
+   * `../support/filterDispatch` (identical premultiply/decode contract as the
    * whole-layer chain). Returns the read window sized result the compose
    * samples at `stage_xy − read_origin`.
    */

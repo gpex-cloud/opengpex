@@ -51,7 +51,7 @@ import {
 } from '@opengpex/editor/core/engine/gpu/shaders/effectStrokeCompose';
 import type { StrokePosition } from '@opengpex/editor/core/types/models';
 import { engineContentCache } from '@opengpex/editor/core/engine/gpu/resources/EngineContentCache';
-import { acquireEffectOutputTransient } from './FilterPass';
+import { acquireEffectOutputTransient } from '../support/filterDispatch';
 
 interface TexelRect {
   readonly x: number;

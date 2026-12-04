@@ -49,7 +49,7 @@ import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/Buff
 import type { TexturePool } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
 import type { ResidentTransientDesc } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
-import { acquireEffectOutputTransient } from './FilterPass';
+import { acquireEffectOutputTransient } from '../support/filterDispatch';
 import {
   packEffectOverlayComposeUniform,
   EFFECT_OVERLAY_UNIFORM_BUFFER_SIZE,

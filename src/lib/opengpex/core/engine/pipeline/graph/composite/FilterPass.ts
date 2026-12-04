@@ -66,12 +66,9 @@ import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/P
 import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
 import type { TexturePool } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
-import { snapToPowerOfTwo } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
-import { isOversizedTransient } from '@opengpex/editor/core/engine/gpu/resources/oversizedTransient';
 import type { ResidentTransientDesc } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
 import {
   packGaussianUniform,
-  gaussianKernelRadius,
   GAUSS_UNIFORM_BUFFER_SIZE,
   GAUSS_AXIS_HORIZONTAL,
   GAUSS_AXIS_VERTICAL,
@@ -92,8 +89,10 @@ import {
 import {
   acquireFilterTransient,
   dispatchGaussian,
-  FILTER_TRANSIENT_USAGE,
-} from './filterDispatch';
+  gaussianBlur,
+  isEffectiveFilter,
+  type FilterWindow,
+} from '../support/filterDispatch';
 
 /**
  * The render-facilities context THIS Pass reads — owned by this file, satisfied
@@ -127,59 +126,6 @@ export interface FilterPassContext {
 }
 
 /**
- * Acquire a window-sized effect-output transient (the EffectStrokePass /
- * EffectShadowPass shared tail): oversized extents bypass the POT pool into an
- * engine-owned resident slot, everything else comes from the pool with
- * power-of-two allocation metadata. The two effect passes used to carry
- * byte-identical copies of this — one drift and their outputs diverge.
- */
-export function acquireEffectOutputTransient(
-  ctx: FilterPassContext,
-  layerId: string,
-  slotKey: string,
-  width: number,
-  height: number,
-): LayerTexture {
-  if (isOversizedTransient(width, height)) {
-    const desc: ResidentTransientDesc = {
-      width,
-      height,
-      format: ctx.workingFormat,
-      usage: FILTER_TRANSIENT_USAGE,
-      label: `Effect Output Oversized Transient (${layerId} ${slotKey})`,
-    };
-    const raw = ctx.acquireResidentTransient
-      ? ctx.acquireResidentTransient(`effect:${layerId}:${slotKey}`, desc)
-      : ctx.device.createTexture({ size: [width, height, 1], format: ctx.workingFormat, usage: FILTER_TRANSIENT_USAGE, label: desc.label });
-    if (!ctx.acquireResidentTransient) ctx.scratch.push(raw);
-    return new LayerTexture({
-      texture: raw,
-      width,
-      height,
-      allocatedWidth: width,
-      allocatedHeight: height,
-      format: ctx.workingFormat,
-    });
-  }
-  const raw = ctx.texturePool.acquire({
-    width,
-    height,
-    format: ctx.workingFormat,
-    usage: FILTER_TRANSIENT_USAGE,
-    label: `Effect Output (${layerId} ${slotKey})`,
-  });
-  ctx.scratch.push(raw);
-  return new LayerTexture({
-    texture: raw,
-    width,
-    height,
-    allocatedWidth: snapToPowerOfTwo(width),
-    allocatedHeight: snapToPowerOfTwo(height),
-    format: ctx.workingFormat,
-  });
-}
-
-/**
  * Does this layer need a FilterPass at all?
  *
  * `radius <= 0` is an identity blur, so a layer whose only filter is a zero-radius
@@ -189,121 +135,6 @@ export function hasEffectiveFilters(layer: LayerNode): boolean {
   const filters = layer.filters;
   if (!filters || filters.length === 0) return false;
   return filters.some((f) => isEffectiveFilter(f));
-}
-
-/** Is a single descriptor a real (non-identity) operation? */
-function isEffectiveFilter(desc: FilterDesc): boolean {
-  switch (desc.kind) {
-    case 'gaussianBlur':
-      return gaussianKernelRadius(desc.radius) > 0;
-    case 'alphaFeather':
-      // Same σ semantics as blur: radius ≤ 0 is an identity no-op.
-      return gaussianKernelRadius(desc.radius) > 0;
-    // convolve / pixelate have no state source yet (no UI writes them), so they
-    // are inert. The dispatch below throws if one ever arrives, rather than
-    // silently dropping it.
-    default:
-      return false;
-  }
-}
-
-/** A convolution window in SOURCE-TEXTURE texels (physical asset space). */
-export interface FilterWindow {
-  readonly x: number;
-  readonly y: number;
-  readonly w: number;
-  readonly h: number;
-  /**
-   * The window extends BEYOND the source texture bounds (negative origin
-   * and/or past the far edge). Only the alphaFeather route produces this: its
-   * feathered alpha ramp must land on real output texels OUTSIDE the baked
-   * fragment's tight bbox, so the window may not be clamped to the source.
-   * The first dispatch then samples the source with transparent-zero
-   * out-of-bounds semantics (`GAUSS_FLAG_SRC_ZERO_OOB`) instead of
-   * clamp-to-edge, and the compositor expands the drawn quad to the whole
-   * window (`expandQuadToWindow`) so the soft ring is actually visible.
-   */
-  readonly beyondSource?: boolean;
-}
-
-/**
- * Derive the WINDOWED-CONVOLUTION rectangle for a filtered layer, or
- * `undefined` when the filter must run over the whole source (no crop →
- * un-windowed, the historical behaviour).
- *
- * WHY A WINDOW AT ALL: fragments share their source ASSET with the origin layer
- * (`SceneAssembler` keys resident textures by assetId), and `layer.crop` is the
- * only thing that narrows what is VISIBLE. Without a window, a 100×100 fragment
- * of a 6000×4000 photo pays the full 24-megapixel convolution. The window is the
- * crop expanded by the kernel reach (`ceil(3σ)`, the largest radius across all
- * effective filters) and clamped to the source bounds — so every texel INSIDE
- * the crop still receives its full kernel support from real source texels and
- * the windowed result is BIT-IDENTICAL to the full-asset convolution there.
- *
- * Units: `layer.crop` is logical px while the source texture is physical
- * (`dprScale` baked bitmaps), so the crop is scaled by `dpr` and the kernel
- * reach is divided back out, keeping the halo measured in real texels.
- */
-export function resolveFilterWindow(
-  layer: LayerNode,
-  srcWidth: number,
-  srcHeight: number,
-): FilterWindow | undefined {
-  if (!layer.crop) return undefined;
-  const filters = (layer.filters ?? []).filter(isEffectiveFilter);
-  if (filters.length === 0) return undefined;
-
-  // Largest kernel reach across the chain, in LOGICAL px (σ is a logical-slider
-  // value; the dispatch applies it to physical texels, so the halo in logical
-  // units is reach / dpr).
-  const dpr = layer.dprScale && layer.dprScale > 0 ? layer.dprScale : 1;
-  let reachLogical = 0;
-  for (const f of filters) {
-    if (f.kind === 'gaussianBlur' || f.kind === 'alphaFeather') {
-      reachLogical = Math.max(reachLogical, gaussianKernelRadius(f.radius) / dpr);
-    }
-  }
-
-  // alphaFeather on a cropped (fragment) layer: the feathered alpha ramp decays
-  // OUTWARD past the fragment's baked alpha extent, so the window must keep the
-  // kernel reach on every side WITHOUT clamping to the source bounds — a clamp
-  // would leave the fade nowhere to land and hard-cut it at the fragment bbox
-  // (the tight-trim case, where crop == the baked texture exactly). Out-of-range
-  // source reads are handled downstream: the first dispatch samples with
-  // transparent-zero OOB semantics (`GAUSS_FLAG_SRC_ZERO_OOB`), and the window
-  // is marked `beyondSource` so the compositor expands the drawn quad to it.
-  // Blur-only layers keep the clamped window: a blur never draws outside the
-  // crop, so its halo needs no visible ring and clamping preserves the
-  // historical bit-exact windowed contract.
-  const hasFeather = filters.some((f) => f.kind === 'alphaFeather');
-  if (hasFeather) {
-    const d = dpr;
-    const x0 = Math.floor(layer.crop.x * d - reachLogical);
-    const y0 = Math.floor(layer.crop.y * d - reachLogical);
-    const x1 = Math.ceil((layer.crop.x + layer.crop.w) * d + reachLogical);
-    const y1 = Math.ceil((layer.crop.y + layer.crop.h) * d + reachLogical);
-    const w = x1 - x0;
-    const h = y1 - y0;
-    if (w <= 0 || h <= 0) return undefined;
-    return {
-      x: x0,
-      y: y0,
-      w,
-      h,
-      beyondSource: x0 < 0 || y0 < 0 || x1 > srcWidth || y1 > srcHeight,
-    };
-  }
-
-  // Expand + clamp, in source texels. Rounded OUTWARD so the window always
-  // contains at least the full kernel support for every crop texel.
-  const x0 = Math.max(0, Math.floor(layer.crop.x - reachLogical));
-  const y0 = Math.max(0, Math.floor(layer.crop.y - reachLogical));
-  const x1 = Math.min(srcWidth, Math.ceil(layer.crop.x + layer.crop.w + reachLogical));
-  const y1 = Math.min(srcHeight, Math.ceil(layer.crop.y + layer.crop.h + reachLogical));
-  const w = x1 - x0;
-  const h = y1 - y0;
-  if (w <= 0 || h <= 0) return undefined;
-  return { x: x0, y: y0, w, h };
 }
 
 export class FilterPass {
@@ -366,7 +197,7 @@ export class FilterPass {
       isFirst = false;
       switch (desc.kind) {
         case 'gaussianBlur':
-          current = FilterPass.gaussianBlur(encoder, ctx, layer, current, desc.radius, currentIsLinear, win, srcOrigin, isFirst ? srcOobFlag : 0);
+          current = gaussianBlur(encoder, ctx, layer, current, desc.radius, currentIsLinear, win, srcOrigin, isFirst ? srcOobFlag : 0);
           currentIsLinear = true;
           break;
         case 'alphaFeather':
@@ -384,72 +215,6 @@ export class FilterPass {
       }
     }
     return current;
-  }
-
-  /**
-   * Separable Gaussian: two compute dispatches (H then V) through one transient.
-   * Public (not `private`) because the SHADOW effect prepass (A8 P5) blurs the
-   * content silhouette through this exact premultiply pipeline before its
-   * compose dispatch — one blur implementation, two consumers.
-   *
-   * ALPHA: premultiply on the FIRST pass's load and un-premultiply on the LAST
-   * pass's store, so the convolution runs entirely in premultiplied space (no dark
-   * halo at alpha edges) while the input AND output stay STRAIGHT — matching the
-   * resident-texture convention every other pass assumes.
-   *
-   * COLOUR SPACE: pass H decodes sRGB→linear unless `sourceIsLinear`, so the
-   * convolution is physically correct. Pass V ALWAYS sets
-   * `GAUSS_FLAG_SRC_LINEAR` because its input is pass H's linear output — decoding
-   * twice would darken the result. The returned texture holds LINEAR light.
-   */
-  static gaussianBlur(
-    encoder: GPUCommandEncoder,
-    ctx: FilterPassContext,
-    layer: Pick<LayerNode, 'id'>,
-    source: LayerTexture,
-    sigma: number,
-    sourceIsLinear: boolean,
-    win?: FilterWindow,
-    srcOrigin?: { readonly x: number; readonly y: number },
-    /** Extra first-dispatch flag bits (transparent-zero OOB when beyondSource). */
-    srcFlagBits = 0,
-  ): LayerTexture {
-    const ping = acquireFilterTransient(ctx, layer.id, 'h', win ? { width: win.w, height: win.h } : source);
-    const pong = acquireFilterTransient(ctx, layer.id, 'v', win ? { width: win.w, height: win.h } : source);
-
-
-    // Pass H: source → ping (decode to linear if needed, then premultiply on load;
-    // result stays linear + premultiplied). When windowed, the SOURCE is the full
-    // texture with the window at srcOrigin — halo taps read real texels beyond
-    // the window.
-    dispatchGaussian(encoder, ctx, layer, {
-      src: source,
-      dst: ping,
-      sigma,
-      axis: GAUSS_AXIS_HORIZONTAL,
-      flags:
-        GAUSS_FLAG_PREMULTIPLY_ON_LOAD |
-        (sourceIsLinear ? GAUSS_FLAG_SRC_LINEAR : 0) |
-        srcFlagBits,
-      label: 'H',
-      win,
-      srcOrigin,
-    });
-
-    // Pass V: ping → pong (input is already LINEAR and premultiplied — never decode
-    // twice; restore straight alpha on store). ping is window-sized, origin (0,0).
-    dispatchGaussian(encoder, ctx, layer, {
-      src: ping,
-      dst: pong,
-      sigma,
-      axis: GAUSS_AXIS_VERTICAL,
-      flags: GAUSS_FLAG_UNPREMULTIPLY_ON_STORE | GAUSS_FLAG_SRC_LINEAR,
-      label: 'V',
-      win,
-    });
-
-
-    return pong;
   }
 
   /**
