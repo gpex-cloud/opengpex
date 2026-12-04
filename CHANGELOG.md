@@ -2,6 +2,15 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.2.9
+
+- New non-destructive pixel filters: Blur, Sharpen and Mosaic apply where you brush and stay fully editable — the original pixels are never changed.
+- The three retouch tools are rebuilt on this filter system: a stroke now paints an editable filter mask (with brush hardness, a Paint/Restore choice, and selection limits) instead of baking the effect into pixels, so results can be re-tuned or removed at any time.
+- New "Filters" group in the Layers panel: every filter instance stays listed (even when switched off), with show/hide, delete, and one-click jump back to its retouch tool.
+- Filter stacks survive layer copy, merge, resize and .gpex round trips.
+- Retouch: strokes no longer pick up content from layers above the one you are retouching; a new "Current & Below / Current Layer" choice controls how much of the stack feeds the fix.
+- Heal and clone: fix-up brushes now honor the set brush size and land centered under the crosshair instead of shrinking and offsetting on large documents.
+
 ## 2.2.8
 
 - Workspace: every craft tool — Brush, Marker, Pen, Text, and Retouch — now has its own self-contained panel inside a unified tool container, replacing the old shared craft drawer. Panels remember your settings and open straight onto the active tool, and sliders gain exact typed value entry next to them via a new shared parameter engine.
