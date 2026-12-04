@@ -125,7 +125,14 @@ function vmaskSig(mask: VectorMaskDesc | undefined): string {
  * all fields are plain numbers/arrays so JSON is deterministic, and any style/
  * geometry edit changes the token and re-composites.
  */
-function vectorSourceSig(src: VectorParams): string {
+/**
+ * Shared with the masked-filter chain's per-stage cache key
+ * (`prepareMaskedFilterSources`): a vector layer's slot cache needs the same
+ * pixel-content axis the composite sig uses, so the routing lives here as the
+ * single definition. Only the pixel-affecting fields may enter the token —
+ * see the routing notes per renderer below.
+ */
+export function vectorSourceSig(src: VectorParams): string {
   switch (src.renderer) {
     case 'stroke':
       return strokeSourceFingerprint(src.strokes);

@@ -57,8 +57,9 @@ import type { LayerNode } from '../../scene/Scene';
  * composite/blend passes.
  *
  * Returns undefined (SDR passthrough, no tone-map) when:
- *   1. `pipelineOverride` — the pixels come from a pipeline transient (an
- *      `AdjustPrePass` bake and/or `FilterPass` output). ⚠️ CONSTRAINT A: that
+ *   1. `pipelineOverride` — the pixels come from a filtered-source spine transient
+ *      (an `AdjustPrePass` bake and/or a prepareRasterSources/prepareMaskedFilterSources
+ *      filtered output). ⚠️ CONSTRAINT A: that
  *      transient has ALREADY been tone-mapped once during the bake; applying the
  *      curve again on re-entry into `CompositePass` would crush shadows to black
  *      and blow contrast. The override MUST win, mirroring `isSourceLinear` /

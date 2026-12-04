@@ -85,6 +85,7 @@ import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import { AdjustPrePass } from '../composite/AdjustPrePass';
 import { isSourceLinear } from '../support/sourceDomain';
 import { murmurHash3_x86_128 } from '@opengpex/editor/core/helpers/hash';
+import { vectorSourceSig } from '../../scene/compositeSignature';
 import {
   maskedFilterPass,
   type MaskedFilterChainParams,
@@ -104,9 +105,10 @@ type FilteredLayerNode = CompiledScene['scene']['layers'][number];
 
 /**
  * The upstream identity half of every stage's cache `sourceKey`: raster
- * epoch, TRC/gamut domain flags, the adjustStages CONTENT digest, the
- * edge-feather σ list (the feather lane has already modified the base this
- * chain consumes), the base dims and the declared content window. Any change
+ * epoch, the vector source's pixel CONTENT signature, TRC/gamut domain
+ * flags, the adjustStages CONTENT digest, the edge-feather σ list (the
+ * feather lane has already modified the base this chain consumes), the base
+ * dims and the declared content window. Any change
  * forces the chain's FULL path (cold re-seed), while mask-only changes take
  * the INCREMENTAL path — see MaskedFilterPass.ts. `lin` tracks the EFFECTIVE
  * linearity (`isSourceLinear(layer, override)`): the pipeline override alone
@@ -114,6 +116,18 @@ type FilteredLayerNode = CompiledScene['scene']['layers'][number];
  * warming the resident master (e.g. a high-depth decode that flips
  * `layer.source.trc` to `'linear'`) must still invalidate in-flight cache
  * slots.
+ *
+ * The `vsig` bit is the VECTOR source's pixel content — the same per-renderer
+ * serialization the composite signature uses (`vectorSourceSig`: stroke
+ * fingerprint, SDF params, face digest, text layout, dab stream head/tail). A
+ * vector layer has NO asset epoch (the declarative geometry/colour params ARE
+ * the pixels), so without this axis an in-place vector edit that leaves the
+ * base dims and the content window untouched — a fill-colour change, a
+ * moved interior vertex, a stroke-width tweak — keeps every other bit
+ * identical and the slot cache serves stale geometry/colour until some
+ * unrelated edit happens to flip one. Raster/solid sources take the stable
+ * `vsig:-` placeholder: raster content is covered by the `epoch:` axis and
+ * solid layers never reach this builder (no pixels to filter).
  *
  * The `adj` bit is the grade chain's FULL content, not a count: the slot
  * cache seeds from the ADJUST-BAKED base, so an in-place grade edit (same
@@ -138,9 +152,14 @@ function upstreamSourceKey(
   const rasterAssetId = layer.source.kind === 'raster' ? layer.source.assetId : '';
   const rasterEpoch = rasterAssetId ? epochOf(rasterAssetId) : 0;
   const stages = layer.adjustStages;
+  // Vector content axis: a vector layer has no asset epoch, so its
+  // declarative geometry/colour must enter the key directly; raster (epoch
+  // covered) and solid (skipped below) take a stable placeholder.
+  const vectorSig = layer.source.kind === 'vector' ? vectorSourceSig(layer.source) : '-';
   return [
     `dim:${prepared.texture.width}x${prepared.texture.height}`,
     `epoch:${rasterAssetId}:${rasterEpoch}`,
+    `vsig:${vectorSig}`,
     `lin:${isSourceLinear(layer, prepared.sourceIsLinear) ? 1 : 0}`,
     `gamut:${prepared.sourceIsWorkingGamut ? 1 : 0}`,
     `intent:${prepared.sourceIntentApplied ? 1 : 0}`,

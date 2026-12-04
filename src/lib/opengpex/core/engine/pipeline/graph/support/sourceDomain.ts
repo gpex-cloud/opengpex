@@ -37,8 +37,9 @@ import type { LayerNode } from '../../scene/Scene';
  * Does this layer's compositing input already hold LINEAR light?
  *
  * Two independent reasons it might:
- *   1. `pipelineOverride` — the pixels come from a transient the pipeline itself
- *      produced (an `AdjustPrePass` bake and/or a `FilterPass` output). Those always
+ *   1. `pipelineOverride` — the pixels come from a transient the filtered-source
+ *      spine itself produced (an `AdjustPrePass` bake and/or a
+ *      prepareRasterSources/prepareMaskedFilterSources filtered output). Those always
  *      write linear light regardless of what the original asset was, so this wins
  *      over the asset's own declaration.
  *   2. `layer.source.trc === 'linear'` — a genuinely linear source asset (linear

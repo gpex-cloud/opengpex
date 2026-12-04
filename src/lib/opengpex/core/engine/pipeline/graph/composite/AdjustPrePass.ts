@@ -18,8 +18,10 @@
  */
 
 /**
- * AdjustPrePass.ts — Bake a layer's `adjustments` into a transient texture so a
- * following FilterPass observes the declared `adjustments → filters` order.
+ * AdjustPrePass.ts — Bake a layer's `adjustments` into a transient texture so
+ * the filtered-source spine that draws it (prepareEffectSources /
+ * prepareMaskedFilterSources, after the edge-feather lane) observes the
+ * declared `adjustments → filters` order.
  *
  * ONLY used for layers that carry BOTH adjustments and filters. See
  * `shaders/adjustPre.ts` for the order-contract rationale and
@@ -94,8 +96,8 @@ export class AdjustPrePass {
        * DECLARATIVE SOLID colour (working-LINEAR straight alpha): when present
        * the bake ignores the bound texture (the shared 1×1 white formality) and
        * writes the uniform colour instead, with identity normalize flags —
-       * the bake output is then the correct straight working-LINEAR constant a
-       * following FilterPass consumes.
+       * the bake output is then the correct straight working-LINEAR constant
+       * the filtered-source spine's filter lanes (fx / masked chain) consume.
        */
       readonly solidColor?: readonly [number, number, number, number];
     },
