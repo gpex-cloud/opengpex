@@ -20,7 +20,8 @@
 import type { Frame, Layer } from '@opengpex/editor/core/types';
 import { LayerFactory } from '@opengpex/editor/core/layer';
 import type { LayerService } from '@opengpex/editor/core/layer/types';
-import { MODE_LAYER_NAME, MODE_SOURCE_TOOL, type RetouchMode } from '../types';
+import { RETOUCH_MODE_DESCRIPTORS } from '../modes';
+import type { RetouchMode } from '../types';
 
 /**
  * Finds an existing paint layer to write to, or creates a new one.
@@ -41,8 +42,8 @@ export function findOrCreateRetouchPaintLayer(
   const activeLayerId = frame.activeLayerId;
   const activeLayer = activeLayerId ? frame.layers.byId[activeLayerId] : null;
 
-  const expectedSourceTool = MODE_SOURCE_TOOL[mode];
-  const layerNameBase = MODE_LAYER_NAME[mode];
+  const expectedSourceTool = RETOUCH_MODE_DESCRIPTORS[mode].sourceTool;
+  const layerNameBase = RETOUCH_MODE_DESCRIPTORS[mode].layerName;
 
   const hasMasks = activeLayer?.bitmapMasks && activeLayer.bitmapMasks.length > 0;
   if (

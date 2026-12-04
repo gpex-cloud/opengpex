@@ -21,6 +21,7 @@ import { useRef } from 'react';
 import { useFastSync } from '@opengpex/editor/core/state/volatile';
 import { VolatileState, Frame, CameraState } from '@opengpex/editor/core/types';
 import { getStrokeBuffer, getStrokeVersion } from './interactions';
+import { RETOUCH_MODE_DESCRIPTORS } from './stroke/modes';
 import type { RetouchMode } from './stroke/types';
 
 export interface HardnessInnerRingLayout {
@@ -33,17 +34,17 @@ export interface HardnessInnerRingLayout {
 /**
  * Pure geometry helper for the masked-filter cursor hardness inner ring.
  *
- * Shown only in masked-filter modes (`blur`, `sharpen`, `mosaic`) as a dashed
- * inner circle scaled by `clamp(hardness / 100, 0, 1)` so it never exceeds the
- * outer brush ring. Clone and heal modes keep the single outer ring unchanged.
+ * Shown only in the filter-mask family (blur / sharpen / mosaic, per the
+ * mode descriptor table) as a dashed inner circle scaled by
+ * `clamp(hardness / 100, 0, 1)` so it never exceeds the outer brush ring.
+ * Pixel-stamp modes keep the single outer ring unchanged.
  */
 export function computeHardnessInnerRing(
   screenDiameter: number,
   mode: RetouchMode,
   hardness: number,
 ): HardnessInnerRingLayout {
-  const isMaskedMode = mode === 'blur' || mode === 'sharpen' || mode === 'mosaic';
-  if (!isMaskedMode) {
+  if (RETOUCH_MODE_DESCRIPTORS[mode].family !== 'filter-mask') {
     return { visible: false, radius: 0, diameter: 0, dashed: false };
   }
   const safeDiameter = Number.isFinite(screenDiameter) ? Math.max(0, screenDiameter) : 0;
@@ -227,6 +228,15 @@ export function useRetouchCursorFastSync(
       const badgeOffset = Math.max(screenDiameter - 1, halfSize + 2);
       cloneBadge.style.left = `${badgeOffset + 17}px`;
       cloneBadge.style.top = `${badgeOffset + 1}px`;
+    }
+
+    // Masked-filter Alt restore badge (right of tool badge; only rendered in
+    // the mosaic / blur / sharpen modes)
+    const maskRestoreBadge = el.querySelector('[data-badge="mask-restore"]') as HTMLElement;
+    if (maskRestoreBadge) {
+      const badgeOffset = Math.max(screenDiameter - 1, halfSize + 2);
+      maskRestoreBadge.style.left = `${badgeOffset + 17}px`;
+      maskRestoreBadge.style.top = `${badgeOffset + 1}px`;
     }
   }, { throttleHz: 60 });
 }

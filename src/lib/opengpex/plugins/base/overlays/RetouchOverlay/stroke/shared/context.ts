@@ -38,9 +38,12 @@ export interface RetouchToolContext {
   readonly strength: number;
   readonly hardness: number;
   /**
-   * Filter-mask stroke op for the blur / sharpen / mosaic modes: 'add'
-   * paints coverage (local max), 'remove' erases it (destination-out).
-   * Ignored by the clone/heal stamp sessions.
+   * Effective filter-mask op AT GESTURE START for the blur / sharpen /
+   * mosaic modes: 'add' paints coverage (local max), 'remove' erases it
+   * (destination-out). It decides the remove-path target resolution and
+   * seeds the session's initial op; the session itself re-reads the Alt
+   * spring channel per move, so this is not a sticky stroke mode. Ignored
+   * by the clone/heal stamp sessions.
    */
   readonly maskAction?: 'add' | 'remove';
   readonly captureLayers: Layer[];

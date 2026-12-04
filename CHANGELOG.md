@@ -2,6 +2,12 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.2.11
+
+- Retouch: hold Alt while using Blur, Sharpen or Mosaic to temporarily restore (erase) painted coverage — release, even mid-stroke, snaps right back to painting.
+- Retouch: the Paint/Restore choice for Blur, Sharpen and Mosaic is now a live indicator that follows Alt instead of a clickable toggle.
+- Retouch: clone sources now survive an app refresh.
+
 ## 2.2.10
 
 - Eraser: hold Alt to temporarily restore erased areas — release (even mid-stroke) snaps right back to erasing; Tab no longer switches between erasing and restoring.

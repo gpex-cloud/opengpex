@@ -35,7 +35,6 @@ import {
 } from '../paramSpecs';
 import {
   RetouchOverlayAPI,
-  type RetouchMaskAction,
   type RetouchOverlayConfig,
   type RetouchSampleScope,
   type RetouchSizePreset,
@@ -93,7 +92,7 @@ export function migrateBlurRadiusToSigma(value: number): number {
   return Math.max(1, Math.min(20, Math.round(value / 2)));
 }
 
-/** Exhaustive list of the 12 retouch config keys owned by RetouchOverlay. */
+/** Exhaustive list of the 11 retouch config keys owned by RetouchOverlay. */
 export const RETOUCH_CONFIG_KEYS: readonly (keyof RetouchOverlayConfig)[] = [
   'retouchSizePreset',
   'retouchToolMode',
@@ -106,7 +105,6 @@ export const RETOUCH_CONFIG_KEYS: readonly (keyof RetouchOverlayConfig)[] = [
   'retouchStampDiameter',
   'retouchCloneSources',
   'retouchSampleScope',
-  'retouchMaskAction',
 ] as const;
 
 function readWithLegacyAlias<K extends keyof RetouchOverlayConfig>(
@@ -286,9 +284,6 @@ export function useRetouchPanel() {
     : presetValues.blockSize;
   const toolMode = normalizeRetouchMode(effectiveConfig.retouchToolMode);
   const sampleScope = normalizeRetouchSampleScope(effectiveConfig.retouchSampleScope);
-  // Filter-mask stroke op: absent values normalize to 'add' (Paint Mask).
-  const maskAction: RetouchMaskAction =
-    effectiveConfig.retouchMaskAction === 'remove' ? 'remove' : 'add';
   const hardness = effectiveConfig.retouchHardness ?? 75;
   const dustSensitivity = effectiveConfig.retouchDustSensitivity ?? 25;
   // Mosaic block size: an explicit Block Size dial value wins; otherwise it
@@ -330,13 +325,6 @@ export function useRetouchPanel() {
   const setSampleScope = useCallback(
     (scope: RetouchSampleScope) => {
       setOwnConfig({ retouchSampleScope: normalizeRetouchSampleScope(scope) });
-    },
-    [setOwnConfig],
-  );
-
-  const setMaskAction = useCallback(
-    (action: RetouchMaskAction) => {
-      setOwnConfig({ retouchMaskAction: action === 'remove' ? 'remove' : 'add' });
     },
     [setOwnConfig],
   );
@@ -529,8 +517,6 @@ export function useRetouchPanel() {
     setStampDiameter,
     resetCurrentModeParams,
     // Masked-filter tool rows (blur / sharpen / mosaic)
-    maskAction,
-    setMaskAction,
     maskedCategory,
     maskedRowKey,
     maskedSpecs,

@@ -32,6 +32,14 @@
  * Every other target resolves to its HOST layer (`hostId ?? id`): painting
  * on a hosted fragment (adjustment/solid-hosted logical layers) targets the
  * physical layer that owns the pixels, exactly like the filter commands do.
+ *
+ * TWO CONSUMERS, ONE GATE: the decision core is the PURE
+ * `gateMaskedFilterTarget` — the interaction press-routing claim check runs
+ * it on EVERY qualifying press (including presses it ends up yielding to
+ * the global layer-move fallback), so it must stay side-effect free (no
+ * HUD, no logging). `resolveMaskedFilterTarget` is the thin verbose wrapper
+ * around that gate and is owned by the stroke factory, the only place that
+ * turns a failed target resolution into user-facing feedback.
  */
 
 import type { Frame, InteractionEvent, Layer } from '@opengpex/editor/core/types';
@@ -47,33 +55,59 @@ export interface MaskedFilterTarget {
 }
 
 /**
+ * Why the active layer cannot host a filter-mask stroke. `'ok'` means the
+ * stroke may proceed; every other value is a classification the callers
+ * render (HUD hint) or act on (yield the press) themselves.
+ */
+export type MaskedFilterGate = 'ok' | 'group' | 'color' | 'host-missing';
+
+/**
+ * Pure gate for whether `activeLayer` can host a filter-mask stroke — no
+ * side effects, safe to run on every press-routing evaluation. The failure
+ * gates and their order mirror `resolveMaskedFilterTarget`: group containers
+ * and declarative solid fills have nothing to filter, and a hosted fragment
+ * whose host record is missing has no owner layer to target.
+ */
+export function gateMaskedFilterTarget(frame: Frame, activeLayer: Layer): MaskedFilterGate {
+  if (activeLayer.type === 'group') return 'group';
+  if (activeLayer.type === 'color') return 'color';
+
+  const hostLayerId = activeLayer.hostId ?? activeLayer.id;
+  return frame.layers.byId[hostLayerId] ? 'ok' : 'host-missing';
+}
+
+/**
  * Resolves the stroke target for the active layer, or null (with a HUD
  * hint already shown) when the active layer cannot host a filter mask.
+ * Thin wrapper over the pure gate — the hints live here so the
+ * interaction layer's claim check can stay silent.
  */
 export function resolveMaskedFilterTarget(
   e: InteractionEvent,
   frame: Frame,
   activeLayer: Layer,
 ): MaskedFilterTarget | null {
-  if (activeLayer.type === 'group') {
-    e.actions.notifyHUD('Groups have no pixels to filter — select a content layer', 'error');
-    return null;
+  switch (gateMaskedFilterTarget(frame, activeLayer)) {
+    case 'group':
+      e.actions.notifyHUD('Groups have no pixels to filter — select a content layer', 'error');
+      return null;
+    case 'color':
+      e.actions.notifyHUD('Solid fill layers have no pixels to filter', 'error');
+      return null;
+    case 'host-missing':
+      e.actions.notifyHUD('Filter target layer not found', 'error');
+      return null;
+    case 'ok': {
+      const hostLayerId = activeLayer.hostId ?? activeLayer.id;
+      const hostLayer = frame.layers.byId[hostLayerId];
+      // The gate already ruled 'ok', so this guard only satisfies optional
+      // index typing — it is unreachable with a consistent layer table.
+      if (!hostLayer) return null;
+      return {
+        hostLayer,
+        hostLayerId,
+        isHostedFragment: hostLayerId !== activeLayer.id,
+      };
+    }
   }
-  if (activeLayer.type === 'color') {
-    e.actions.notifyHUD('Solid fill layers have no pixels to filter', 'error');
-    return null;
-  }
-
-  const hostLayerId = activeLayer.hostId ?? activeLayer.id;
-  const hostLayer = frame.layers.byId[hostLayerId];
-  if (!hostLayer) {
-    e.actions.notifyHUD('Filter target layer not found', 'error');
-    return null;
-  }
-
-  return {
-    hostLayer,
-    hostLayerId,
-    isHostedFragment: hostLayerId !== activeLayer.id,
-  };
 }

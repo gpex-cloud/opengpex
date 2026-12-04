@@ -24,7 +24,7 @@
  * data types for mosaic interaction.
  */
 
-import type { Frame, InteractionEvent, LayerSourceTool } from '@opengpex/editor/core/types';
+import type { Frame, InteractionEvent } from '@opengpex/editor/core/types';
 
 export interface Point2D {
   x: number;
@@ -62,23 +62,9 @@ export function normalizeRetouchMode(value: unknown): RetouchMode {
   return RETOUCH_SESSION_MODES.includes(value as RetouchMode) ? (value as RetouchMode) : DEFAULT_RETOUCH_MODE;
 }
 
-/** The paint-layer stamp each mode bakes into its layer's metadata. */
-export const MODE_SOURCE_TOOL: Record<RetouchMode, LayerSourceTool> = {
-  mosaic: 'mosaic',
-  heal: 'heal',
-  blur: 'blur',
-  sharpen: 'sharpen',
-  clone: 'clone',
-};
-
-/** Layer-family base name each mode owns for smart layer naming. */
-export const MODE_LAYER_NAME: Record<RetouchMode, string> = {
-  mosaic: 'Mosaic',
-  heal: 'Heal',
-  blur: 'Blur',
-  sharpen: 'Sharpen',
-  clone: 'Clone',
-};
+// Per-mode semantics (source tool, layer name, Alt affordance, panel
+// ownership) live in the pure descriptor table: `./modes`. This module owns
+// ONLY the mode union + normalization and must not import the table back.
 
 // ─── Shared Stamp-Path Parameters ──────────────────────────────────────────────
 

@@ -60,6 +60,7 @@ import type {
 } from '@opengpex/editor/core/types';
 import { asLocalRect } from '@opengpex/editor/core/types';
 import { ensureFilterCategoryInstance } from '@opengpex/editor/core/layer/filters';
+import { RETOUCH_MODE_DESCRIPTORS } from '../modes';
 import type { Point2D, StrokeSession } from '../types';
 import type { RetouchToolContext } from '../shared/context';
 import { resolveMaskedFilterTarget } from './target';
@@ -188,7 +189,13 @@ export interface MaskedFilterSessionConfig {
   readonly category: FilterCategory;
   /** Filter parameters committed alongside a cold instance. */
   readonly params: LayerFilterParams;
-  /** `'add'` paints weight (local max), `'remove'` erases (destination-out). */
+  /**
+   * Effective op AT GESTURE START only: `'add'` paints weight (local max),
+   * `'remove'` erases (destination-out). It seeds the session's initial op
+   * and the factory's remove-path target resolution; from the first move on,
+   * the live op is re-read from the Alt spring channel per point — the field
+   * is NOT a sticky stroke mode.
+   */
   readonly maskAction: 'add' | 'remove';
   /** Brush radius in LAYER-LOCAL LOGICAL px (pose scale already divided out). */
   readonly brushRadiusLogical: number;
@@ -240,8 +247,17 @@ export class MaskedFilterSession implements StrokeSession {
   private coverageDirty = true;
 
   private state: SessionState = 'loading';
-  private pendingPoints: Array<{ point: Point2D; weight: number }> = [];
+  private pendingPoints: Array<{ point: Point2D; weight: number; isRemove: boolean }> = [];
   private readyPromise: Promise<void>;
+
+  /**
+   * The op the NEXT applied point uses. Seeded from the gesture-start config
+   * and re-read from the Alt spring channel on every move — holding Alt
+   * routes points into Restore and releasing snaps back to Paint mid-stroke.
+   * Buffered points pin the op AT ENQUEUE TIME so a gate-window flip cannot
+   * rewrite the op of already-captured points at replay.
+   */
+  private currentIsRemove: boolean;
 
   /** True once any mutation actually painted or erased weight. */
   private painted = false;
@@ -257,6 +273,7 @@ export class MaskedFilterSession implements StrokeSession {
     },
   ) {
     this.config = config;
+    this.currentIsRemove = config.maskAction === 'remove';
     this.makeSurface = deps?.makeSurface ?? createCanvasMaskSurface;
     this.rasterizeCoverage = deps?.rasterizeCoverage ?? rasterizeCoverageWithCanvas;
     this.readCommittedPixels =
@@ -343,20 +360,31 @@ export class MaskedFilterSession implements StrokeSession {
   }
 
   begin(point: Point2D, pressure: number): void {
+    // No event is available on the gesture's first dab — the op seeded from
+    // the gesture-start config (Alt held at pointerdown = Restore) applies.
     if (this.state !== 'ready') {
-      if (this.state === 'loading') this.pendingPoints.push({ point, weight: this.resolveWeight(pressure) });
+      if (this.state === 'loading') {
+        this.pendingPoints.push({ point, weight: this.resolveWeight(pressure), isRemove: this.currentIsRemove });
+      }
       return;
     }
-    this.applyPoint(point, this.resolveWeight(pressure));
+    this.applyPoint(point, this.resolveWeight(pressure), this.currentIsRemove);
     this._version++;
   }
 
-  move(point: Point2D, pressure: number, _e: InteractionEvent): void {
+  move(point: Point2D, pressure: number, e: InteractionEvent): void {
+    // Per-move op re-read: Alt held routes this point into Restore, released
+    // snaps back to Paint — a flip mid-stroke takes effect from this point on
+    // (the eraser's same transient-restore contract). This runs before any
+    // buffering or application so gated points pin the op at enqueue time.
+    this.currentIsRemove = e.spring.alt === true;
     if (this.state !== 'ready') {
-      if (this.state === 'loading') this.pendingPoints.push({ point, weight: this.resolveWeight(pressure) });
+      if (this.state === 'loading') {
+        this.pendingPoints.push({ point, weight: this.resolveWeight(pressure), isRemove: this.currentIsRemove });
+      }
       return;
     }
-    this.applyPoint(point, this.resolveWeight(pressure));
+    this.applyPoint(point, this.resolveWeight(pressure), this.currentIsRemove);
     this._version++;
   }
 
@@ -437,13 +465,13 @@ export class MaskedFilterSession implements StrokeSession {
     if (this.pendingPoints.length === 0) return;
     const buffered = this.pendingPoints;
     this.pendingPoints = [];
-    for (const { point, weight } of buffered) {
-      this.applyPoint(point, weight);
+    for (const { point, weight, isRemove } of buffered) {
+      this.applyPoint(point, weight, isRemove);
     }
     this._version++;
   }
 
-  private applyPoint(point: Point2D, weight: number): void {
+  private applyPoint(point: Point2D, weight: number, isRemove: boolean): void {
     if (this.state !== 'ready') return;
     const tPL = this.config.texelsPerLogical;
     const local = this.config.canvasToLocal(point);
@@ -478,7 +506,9 @@ export class MaskedFilterSession implements StrokeSession {
     const cy = (local.y - this.bounds.y) * tPL;
     const scaled = this.scaleStampToWeight(weight);
 
-    const dirty = this.config.maskAction === 'remove'
+    // Per-point op: mid-stroke Alt flips (and op-pinned gate replays) mix
+    // both ops inside one stroke, so the branch reads the explicit argument.
+    const dirty = isRemove
       ? compositeStampErase(this.surface.pixels, this.surface.width, this.surface.height, scaled, cx, cy, coverage, this.surface.width)
       : compositeStampLocalMax(this.surface.pixels, this.surface.width, this.surface.height, scaled, cx, cy, coverage, this.surface.width);
 
@@ -664,9 +694,12 @@ function forceWhiteRgb(pixels: Uint8ClampedArray): Uint8ClampedArray {
 export function createMaskedFilterSession(ctx: RetouchToolContext): StrokeSession | null {
   const { e, frame, mode } = ctx;
 
-  // RetouchMode spans all five retouch tools; only the three filter modes
-  // paint a filter mask. This gate is the single mode-to-category whitelist.
-  const category = mode === 'blur' || mode === 'sharpen' || mode === 'mosaic' ? mode : null;
+  // RetouchMode spans all five retouch tools; only the filter-mask family
+  // paints a filter mask (descriptor table = the single family whitelist).
+  // For this family the category IS the mode name, so the narrowing cast is
+  // exact.
+  const category =
+    RETOUCH_MODE_DESCRIPTORS[mode].family === 'filter-mask' ? (mode as FilterCategory) : null;
   if (!category) return null;
 
   const activeLayerId = frame.activeLayerId;

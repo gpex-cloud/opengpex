@@ -50,7 +50,7 @@ import type { Frame, Layer, PixelService } from '@opengpex/editor/core/types';
 import type { LayerService } from '@opengpex/editor/core/layer/types';
 import { LayerFactory } from '@opengpex/editor/core/layer';
 import type { RgbaBuffer } from '../heal/healKernel';
-import { MODE_LAYER_NAME, MODE_SOURCE_TOOL } from '../types';
+import { RETOUCH_MODE_DESCRIPTORS } from '../modes';
 import type { PaintBakeRequest } from '../types';
 import { dustAndScratchesMedian, buildReplacementPatch, dustThresholdForSensitivity } from './medianDust';
 
@@ -194,20 +194,20 @@ function resolveHealTargetLayer(frame: Frame, layers: LayerService): { layer: La
     !hasMasks &&
     activeLayer &&
     activeLayer.type === 'image' &&
-    activeLayer.metadata?.sourceTool === MODE_SOURCE_TOOL.heal &&
+    activeLayer.metadata?.sourceTool === RETOUCH_MODE_DESCRIPTORS.heal.sourceTool &&
     !activeLayer.locked &&
     activeLayer.visible
   ) {
     return { layer: activeLayer, isNew: false };
   }
-  const smartName = layers.factory.getNewLayerNameFor(frame, MODE_LAYER_NAME.heal);
+  const smartName = layers.factory.getNewLayerNameFor(frame, RETOUCH_MODE_DESCRIPTORS.heal.layerName);
   const newLayer = LayerFactory.createLayer('blank', {
     name: smartName,
     cx: 0,
     cy: 0,
     bounding: { w: frame.canvas.w, h: frame.canvas.h },
     visible: true,
-    metadata: { sourceTool: MODE_SOURCE_TOOL.heal },
+    metadata: { sourceTool: RETOUCH_MODE_DESCRIPTORS.heal.sourceTool },
   });
   return { layer: newLayer, isNew: true };
 }

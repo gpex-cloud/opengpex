@@ -22,6 +22,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { useEditorState, useEditorServices, usePluginConfig, useVolatileInteraction } from '@opengpex/editor/core/context';
 import { useFastSync } from '@opengpex/editor/core/state/volatile';
+import { RETOUCH_MODE_DESCRIPTORS } from './stroke/modes';
 import { exportCloneSources, getCloneOriginFor, getCloneSourceFor, restoreCloneSource, subscribeCloneSource } from './stroke/clone/cloneSource';
 import { clearCloneSourceFor } from './stroke/clone/cloneSource';
 import { useRetouchCursorFastSync } from './useFastSync';
@@ -209,18 +210,32 @@ export function useRetouchCursorTracking(
     };
   }, [isActive, cursorRef]);
 
-  // Alt (spring `alt` channel) drives the clone pick-source badge: while the
-  // channel is engaged in clone mode the badge shows the crosshair target
-  // glyph ("Alt+Click = pick source"), otherwise it stays hidden. The channel
-  // state is read here — NEVER raw key listeners — so the SpringKeyManager's
-  // window-blur fallback covers system focus steals (spec §2.2).
+  // Alt (spring `alt` channel) drives the mode badge imperatively — the
+  // channel state is read here, NEVER from self-made key listeners, so the
+  // SpringKeyManager's window-blur fallback covers system focus steals. The
+  // active mode's descriptor picks the ONE badge it owns and its DOM
+  // selector (the DOM-id/glyph vocabulary stays in this UI layer):
+  //   - 'pick-source' (clone): the crosshair badge lights while Alt is held
+  //     ("Alt+Click = pick source");
+  //   - 'momentary-restore' (masked-filter modes): the undo-2 badge lights
+  //     while Alt is held (the stroke op IS Restore then);
+  //   - null: no badge exists in the DOM, nothing to drive.
+  // `badgeSelector` is a dependency: a mode swap re-runs this effect to
+  // apply the current channel state to the freshly rendered badge (otherwise
+  // it would stay hidden until the next Alt flip).
+  const badgeSelector =
+    RETOUCH_MODE_DESCRIPTORS[mode].altAffordance === 'pick-source'
+      ? '[data-badge="clone-source"]'
+      : RETOUCH_MODE_DESCRIPTORS[mode].altAffordance === 'momentary-restore'
+        ? '[data-badge="mask-restore"]'
+        : null;
   useLayoutEffect(() => {
     const el = cursorRef.current;
-    if (!el) return;
-    const badge = el.querySelector('[data-badge="clone-source"]') as HTMLElement | null;
+    if (!el || !badgeSelector) return;
+    const badge = el.querySelector(badgeSelector) as HTMLElement | null;
     if (!badge) return;
     badge.style.opacity = springChannels.alt ? '1' : '0';
-  }, [springChannels, isActive, cursorRef]);
+  }, [springChannels, isActive, cursorRef, badgeSelector]);
 }
 
 // ─── useRetouchParams ───────────────────────────────────────────────────────────
@@ -315,9 +330,11 @@ export function useCloneSourcePersistence(isRetouchMode: boolean): void {
  *   tick for camera-driven motion;
  * - `source`: the frame's clone source snapshot for rendering the solid
  *   anchor marker (null = nothing to render).
- * Visibility policy (ghost hidden until the first stroke establishes the
- * aligned offset, hidden while Alt picks, hidden off-canvas / non-clone)
- * lives HERE, not in the component.
+ * MOUNT CONTRACT: the parent gates this hook's owner (CloneSourceMarker) to
+ * the pick-source affordance, so non-clone modes never run these
+ * subscriptions at all. Visibility policy (ghost hidden until the first
+ * stroke establishes the aligned offset, hidden while Alt picks, hidden
+ * off-canvas) lives HERE, not in the component.
  */
 export function useCloneGhostTracking(): {
   containerRef: React.RefObject<HTMLDivElement | null>;
@@ -326,7 +343,6 @@ export function useCloneGhostTracking(): {
 } {
   const containerRef = useRef<HTMLDivElement>(null);
   const ghostRef = useRef<HTMLDivElement>(null);
-  const { mode } = useRetouchParams();
   const { activeFrame } = useEditorState();
   const { geometry } = useEditorServices();
   const springChannels = useVolatileInteraction('springChannels');
@@ -367,8 +383,6 @@ export function useCloneGhostTracking(): {
   useLayoutEffect(() => { altRef.current = springChannels.alt; }, [springChannels]);
   const frameRef = useRef(activeFrame);
   useLayoutEffect(() => { frameRef.current = activeFrame; }, [activeFrame]);
-  const modeRef = useRef(mode);
-  useLayoutEffect(() => { modeRef.current = mode; }, [mode]);
   const sourceRef = useRef(source);
   useLayoutEffect(() => { sourceRef.current = source; }, [source]);
   const frameIdRef = useRef(frameId);
@@ -384,7 +398,6 @@ export function useCloneGhostTracking(): {
   const writeGhost = useCallback((cam: { x: number; y: number; k: number }) => {
     const ghost = ghostRef.current;
     if (!ghost) return;
-    const m = modeRef.current;
     const src = sourceRef.current;
     const frame = frameRef.current;
     const p = pointerRef.current;
@@ -392,7 +405,9 @@ export function useCloneGhostTracking(): {
       if (ghost.style.opacity !== '0') ghost.style.opacity = '0';
       return;
     }
-    if (m !== 'clone' || !src || !frame || !p.inside || altRef.current) {
+    // Non-clone modes never reach here: the parent gates this hook's owner
+    // to the pick-source affordance (component unmount = subscriptions gone).
+    if (!src || !frame || !p.inside || altRef.current) {
       if (ghost.style.opacity !== '0') ghost.style.opacity = '0';
       return;
     }

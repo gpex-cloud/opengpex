@@ -20,10 +20,11 @@
 'use client';
 
 import React, { useEffect } from 'react';
-import { useEditorServices, useEditorState } from '@opengpex/editor/core/context';
+import { useEditorServices, useEditorState, useVolatileInteraction } from '@opengpex/editor/core/context';
 import { ParamSliderRow } from '@opengpex/editor/core/helpers/param-engine';
 import FunctionTabs from '@opengpex/editor/widgets/FunctionTabs';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
+import { RETOUCH_MODE_DESCRIPTORS } from '../stroke/modes';
 import { RETOUCH_MODE_ICONS } from '../icons';
 import { RETOUCH_SIZE_PRESETS, resolveRetouchSpecs } from '../paramSpecs';
 import type { RetouchSampleScope } from '../protocols';
@@ -75,7 +76,11 @@ const SAMPLE_SCOPE_OPTIONS: { value: RetouchSampleScope; label: string }[] = [
   { value: 'only', label: 'Current Layer' },
 ];
 
-/** Filter-mask stroke op for the blur / sharpen / mosaic modes. */
+/**
+ * Labels for the two masked-filter stroke ops. The switch itself is display-
+ * only: the live op is the Alt spring channel (hold = Restore, release =
+ * Paint), so these only name the state the indicator mirrors.
+ */
 const MASK_ACTION_OPTIONS: { value: 'add' | 'remove'; label: string }[] = [
   { value: 'add', label: 'Paint' },
   { value: 'remove', label: 'Restore' },
@@ -110,15 +115,17 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
     isCustomDiameter,
     setStampDiameter,
     resetCurrentModeParams,
-    maskAction,
-    setMaskAction,
-    maskedCategory,
     maskedRowKey,
     maskedSpecs,
     filterParamValue,
     filterParamChange,
     filterParamDragEnd,
   } = useRetouchPanel();
+
+  // Live Alt channel for the masked-filter Action indicator (hold Alt =
+  // transient Restore). Derived as a plain boolean so only actual channel
+  // flips re-render — other spring traffic costs nothing here.
+  const altHeld = useVolatileInteraction('springChannels', (c) => c.alt);
 
   // Header SplitButton "Reset to defaults" listener: restores the current
   // retouch mode's parameters and shared size preset back to factory defaults.
@@ -135,9 +142,15 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
     };
   }, [resetCurrentModeParams]);
 
-  const isMasked = maskedCategory != null;
-  const isClone = toolMode === 'clone';
-  const isHeal = toolMode === 'heal';
+  // Section gating reads the mode descriptor — the semantic single source of
+  // truth — instead of hand-rolled per-mode string compares. Layout and
+  // section order are unchanged; only the predicates moved to the table.
+  const descriptor = RETOUCH_MODE_DESCRIPTORS[toolMode];
+  const isMasked = descriptor.family === 'filter-mask';
+  const isClone = descriptor.usesPickSource;
+  const isHeal = descriptor.hasFullFrameAutomation;
+  const usesHardness = descriptor.usesHardness;
+  const samplesOtherLayers = descriptor.samplesOtherLayers;
   const { activeFrame } = useEditorState();
   const { actions, pixels, layers } = useEditorServices();
   const [dustRunning, setDustRunning] = React.useState(false);
@@ -206,19 +219,21 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
               ✕
             </button>
           </div>
-          <ParamSliderRow spec={RETOUCH_SPECS.retouchHardness} value={hardness} onChange={setHardness} />
+          {usesHardness && (
+            <ParamSliderRow spec={RETOUCH_SPECS.retouchHardness} value={hardness} onChange={setHardness} />
+          )}
         </>
       )}
 
       {/* Masked-filter modes (blur / sharpen / mosaic): the category's live
           tuning dial (Radius σ / Strength / Block Size), followed by the
-          Paint/Restore action switch. The dial's ownership is resolved by the
-          hook — an existing same-category instance on the host layer is edited
-          live through the volatile draft and committed as ONE undo step per
-          drag; without an instance the dial edits the tool config (a
-          preference, no undo step) and the next stroke materializes it. The
-          legacy blur Strength row is gone on purpose: blur degree is carried
-          entirely by sigma. */}
+          Action indicator. The dial's ownership is resolved by the hook — an
+          existing same-category instance on the host layer is edited live
+          through the volatile draft and committed as ONE undo step per drag;
+          without an instance the dial edits the tool config (a preference, no
+          undo step) and the next stroke materializes it. The legacy blur
+          Strength row is gone on purpose: blur degree is carried entirely by
+          sigma. */}
       {isMasked && maskedSpecs && maskedRowKey && (
         <>
           <ParamSliderRow
@@ -227,16 +242,23 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
             onChange={filterParamChange}
             onDragEnd={filterParamDragEnd}
           />
+          {/* Action indicator (display-only): the stroke op is switched live
+              by HOLDING Alt on the canvas (hold = Restore, release = Paint),
+              so this row only mirrors the channel's current state and must
+              not accept clicks — pointer events are disabled and the change
+              handler is a no-op. */}
           <div className="mt-0.5 flex flex-col gap-1.5">
             <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight px-1">
-              Action
+              Action (Hold Alt = Restore)
             </span>
-            <FunctionTabs
-              options={MASK_ACTION_OPTIONS}
-              value={maskAction}
-              onChange={(v) => setMaskAction(v as typeof maskAction)}
-              size="sm"
-            />
+            <div className="pointer-events-none">
+              <FunctionTabs
+                options={MASK_ACTION_OPTIONS}
+                value={altHeld ? 'remove' : 'add'}
+                onChange={() => {}}
+                size="sm"
+              />
+            </div>
           </div>
         </>
       )}
@@ -273,15 +295,16 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
         <div className="mt-0.5">
           <ParamSliderRow spec={RETOUCH_SPECS.retouchStampDiameter} value={stampDiameter} onChange={setStampDiameter} />
         </div>
-        {isMasked && (
+        {isMasked && usesHardness && (
           <ParamSliderRow spec={RETOUCH_SPECS.retouchHardness} value={hardness} onChange={setHardness} />
         )}
       </div>
 
-      {/* Sampling range: a paint-capture concern — clone/heal composite from
-          other layers, while the masked-filter modes always filter the host
-          layer's own content, so the control is hidden there. */}
-      {(isClone || isHeal) && (
+      {/* Sampling range: a paint-capture concern — modes that composite from
+          other layers (descriptor `samplesOtherLayers`) show the switch,
+          while the masked-filter modes always filter the host layer's own
+          content, so the control is hidden there. */}
+      {samplesOtherLayers && (
         <div className="flex flex-col gap-1.5 mt-1.5">
           <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight px-1">
             Sample

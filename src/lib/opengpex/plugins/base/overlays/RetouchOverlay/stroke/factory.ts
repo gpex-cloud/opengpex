@@ -118,7 +118,11 @@ export function createRetouchSession(e: InteractionEvent): StrokeSession | null 
       ? LayerUtils.getLayersBelow(frame, targetLayerId)
       : LayerUtils.getLayerOrGroupMembers(frame, targetLayerId);
 
-  const maskAction = retouchConfig.retouchMaskAction === 'remove' ? 'remove' : 'add';
+  // Effective filter-mask op AT GESTURE START: Alt held = transient Restore,
+  // plain press = Paint. The masked-filter session re-reads the Alt channel
+  // on every move, so this initial value only seeds the first dab (and the
+  // remove-path target resolution below) — it is not a sticky mode.
+  const maskAction = e.spring.alt === true ? 'remove' : 'add';
 
   const confinement =
     frame.confinement && frame.confinement.rect.w > 0 && frame.confinement.rect.h > 0

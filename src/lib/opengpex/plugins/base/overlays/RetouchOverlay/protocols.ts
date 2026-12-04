@@ -72,9 +72,11 @@ export interface RetouchCloneSourceEntry {
 }
 
 /**
- * Filter-mask stroke op for the blur / sharpen / mosaic modes: 'add' paints
- * coverage into the filter mask (Paint Mask), 'remove' erases it (Erase
- * Mask). Absent values normalize to 'add' at the stroke factory.
+ * Op vocabulary for the masked-filter strokes (blur / sharpen / mosaic):
+ * 'add' paints coverage into the filter mask (Paint), 'remove' erases it
+ * (Restore). Purely the transient Alt-driven op handed between the
+ * interaction handler, the stroke factory, and the session — NOT a persisted
+ * config value (holding Alt is the live switch; no stored field exists).
  */
 export type RetouchMaskAction = 'add' | 'remove';
 
@@ -122,8 +124,6 @@ export interface RetouchOverlayConfig {
   retouchCloneSources?: Record<string, RetouchCloneSourceEntry>;
   /** Layer sampling range for retouch capture ('up-to' = Current & Below, 'only' = Current Layer). */
   retouchSampleScope?: RetouchSampleScope;
-  /** Filter-mask stroke op for blur / sharpen / mosaic ('add' = Paint Mask, 'remove' = Erase Mask). */
-  retouchMaskAction?: RetouchMaskAction;
 }
 
 // ─── Cross-Plugin Constants ────────────────────────────────────────────────────

@@ -42,8 +42,10 @@ import {
   type LegacyRetouchFields,
 } from './panel/useRetouchPanel';
 import { createRetouchSession } from './stroke/factory';
-import { normalizeRetouchMode } from './stroke/types';
+import { RETOUCH_MODE_DESCRIPTORS } from './stroke/modes';
+import { normalizeRetouchMode, type RetouchMode } from './stroke/types';
 import { pickCloneSource } from './stroke/clone/cloneSource';
+import { gateMaskedFilterTarget } from './stroke/maskedFilter/target';
 import type { StrokeSession } from './stroke/types';
 
 /** Shared signal keys */
@@ -51,7 +53,7 @@ export const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
 const IS_STROKING_KEY = RETOUCH_OVERLAY_SIGNAL_IS_STROKING;
 
 /** Reads the persisted retouch mode from RetouchOverlay's scoped config with legacy fallback. */
-function currentMode(e: { state: { pluginConfig: Record<string, unknown> } }): string {
+function currentMode(e: { state: { pluginConfig: Record<string, unknown> } }): RetouchMode {
   const ownSlice = e.state.pluginConfig[RetouchOverlayAPI.configKey] as
     | RetouchOverlayConfig
     | undefined;
@@ -82,21 +84,32 @@ let previewHold: OffscreenCanvas | null = null;
 // ─── createRetouchStrokeHandler ─────────────────────────────────────────────────
 
 /**
- * MosaicStrokeHandler: Mosaic stroke interaction handler
+ * RetouchStrokeHandler: retouch stroke interaction handler
  *
- * In mosaic craft mode, handles pointerdown -> pointermove -> pointerup
- * complete stroke lifecycle.
+ * In retouch craft mode, handles pointerdown -> pointermove -> pointerup
+ * complete stroke lifecycle. Alt is the transient op switch for the masked
+ * filter modes (mosaic / blur / sharpen): holding it routes the stroke into
+ * Restore (mask erase) and releasing snaps back to Paint mid-stroke — the
+ * session re-reads the channel on every move, so no re-arm is needed. Cmd
+ * (meta) always takes precedence over any Alt semantics.
  */
 export const createRetouchStrokeHandler = (): InteractionHandler => ({
   id: 'retouch-stroke',
   priority: 150,
   // Alt is a ROUTING spring channel (the Dispatcher filters every handler
-  // that does not declare an override on an engaged channel). Clone needs
-  // Alt+Click for source picking, so this handler declares the override to
-  // stay consultable while Alt is held; the test below yields the press back
-  // to layer-move whenever Alt is engaged outside clone mode (the clip
-  // creation tools' declare-and-yield precedent). Non-clone modes keep the
-  // global temporary-move semantics on Alt.
+  // that does not declare an override on an engaged channel). This handler
+  // declares the override to stay consultable while Alt is held (declare-
+  // and-claim, the eraser precedent): clone uses Alt+Click for source
+  // picking, and the masked filter modes use held-Alt as the transient
+  // Restore op. The test below claims the Alt press only when the active
+  // mode's descriptor grants an Alt affordance — clone ('pick-source')
+  // always, masked modes ('momentary-restore') only over a valid filter
+  // target (decided through the SILENT gate, since this check runs on every
+  // Alt press, including the ones it yields) — and otherwise lets the press
+  // fall through to the global contracts: Cmd has precedence and yields to
+  // the global Cmd move-layer contract; an Alt-only yield falls through —
+  // layer-move's test requires Cmd, so the press is a silent no-op (the
+  // clip creation tools' declare-and-yield precedent).
   springOverride: ['alt'],
 
   test: (e) => {
@@ -105,9 +118,38 @@ export const createRetouchStrokeHandler = (): InteractionHandler => ({
     const craft = e.state.interaction.signals[ACTIVE_CRAFT_KEY];
     if (craft !== 'retouch') return false;
 
-    // Alt held outside clone mode: yield the press to the global layer-move
-    // spring (bare spring fallback, mirroring the clip tools' yield branch).
-    if (e.spring.alt && currentMode(e) !== 'clone') return false;
+    // Spring channels: while meta is engaged the press is the global Cmd
+    // move-layer contract — yield unconditionally, so a Cmd+Alt combo
+    // becomes a layer move and never a tool gesture. This handler outranks
+    // the layer-move fallback (150 vs 10), so without this guard Cmd could
+    // never win the press back.
+    if (e.spring.meta) return false;
+
+    // Alt routing, decided by the active mode's descriptor (per-move flips
+    // re-enter only through the session — the press was claimed at start):
+    //   - no Alt affordance (heal): the press falls through — layer-move's
+    //     test requires Cmd, so an Alt-only press is a silent no-op;
+    //   - 'pick-source' (clone): claim; onStart handles the Alt+Click pick;
+    //   - 'momentary-restore' (masked filter modes): claim only when the
+    //     PURE gate says the active layer can host a filter mask; a failed
+    //     gate yields, and the yield again falls through silently
+    //     (layer-move requires Cmd). The gate — NOT the HUD-bearing
+    //     resolver — runs here because this evaluation fires on every Alt
+    //     press, including the ones that end up yielded: a hint emitted at
+    //     claim time would fire on presses this handler never takes.
+    // The "no painted mask to erase" refusal is deliberately NOT part of
+    // this claim either: it stays in the session factory so the HUD hint
+    // fires on the gesture.
+    if (e.spring.alt) {
+      const affordance = RETOUCH_MODE_DESCRIPTORS[currentMode(e)].altAffordance;
+      if (!affordance) return false;
+      if (affordance === 'momentary-restore') {
+        const frame = e.activeFrame;
+        const activeLayerId = frame.activeLayerId;
+        const activeLayer = activeLayerId ? frame.layers.byId[activeLayerId] : null;
+        if (!activeLayer || gateMaskedFilterTarget(frame, activeLayer) !== 'ok') return false;
+      }
+    }
 
     // Block new strokes while a previous bake is in-flight.
     if (pendingBake) return false;
@@ -126,9 +168,10 @@ export const createRetouchStrokeHandler = (): InteractionHandler => ({
   },
 
   onStart: (e) => {
-    // Clone mode's Alt+Click is the explicit source pick: record the anchor
-    // and end the gesture without starting a stroke session.
-    if (currentMode(e) === 'clone' && e.keys.alt) {
+    // The pick-source affordance's Alt+Click is the explicit source pick:
+    // record the anchor and end the gesture without starting a stroke
+    // session. Safe against Cmd: the meta guard already yields those presses.
+    if (RETOUCH_MODE_DESCRIPTORS[currentMode(e)].altAffordance === 'pick-source' && e.keys.alt) {
       pickCloneSource(e.activeFrame.id, e.point.canvas);
       return;
     }

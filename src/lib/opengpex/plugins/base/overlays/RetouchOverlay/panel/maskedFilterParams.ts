@@ -64,13 +64,20 @@ import {
 } from '@opengpex/editor/core/layer/filters';
 import type { MaskedFilterRowKey } from '../paramSpecs';
 import type { RetouchOverlayConfig } from '../protocols';
+import { RETOUCH_MODE_DESCRIPTORS } from '../stroke/modes';
 import type { RetouchMode } from '../stroke/types';
 
 // ─── Mode & ownership resolution ──────────────────────────────────────────────
 
-/** Maps a retouch mode to its filter category; null for clone/heal. */
+/**
+ * Maps a retouch mode to its filter category via the descriptor table's
+ * family; null for the pixel-stamp modes (clone/heal). For the filter-mask
+ * family the category IS the mode name, so the narrowing cast is exact.
+ */
 export function maskedFilterCategoryForMode(mode: RetouchMode): FilterCategory | null {
-  return mode === 'blur' || mode === 'sharpen' || mode === 'mosaic' ? mode : null;
+  return RETOUCH_MODE_DESCRIPTORS[mode].family === 'filter-mask'
+    ? (mode as FilterCategory)
+    : null;
 }
 
 /** Resolved panel ownership for one masked-filter category on the host layer. */
