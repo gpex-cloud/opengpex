@@ -84,6 +84,7 @@ import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTe
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import { AdjustPrePass } from '../composite/AdjustPrePass';
 import { isSourceLinear } from '../support/sourceDomain';
+import { murmurHash3_x86_128 } from '@opengpex/editor/core/helpers/hash';
 import {
   maskedFilterPass,
   type MaskedFilterChainParams,
@@ -95,21 +96,39 @@ import type { BuildContext, PreparedSource } from './types';
 
 const CLEAR_COLOR: GPUColor = { r: 0, g: 0, b: 0, a: 0 };
 
+/** Reused UTF-8 encoder for the grade-chain digest (allocation-free per frame). */
+const KEY_TEXT_ENCODER = new TextEncoder();
+
 /** A LayerNode as this builder consumes it (structural, for helper typing). */
 type FilteredLayerNode = CompiledScene['scene']['layers'][number];
 
 /**
  * The upstream identity half of every stage's cache `sourceKey`: raster
- * epoch, TRC/gamut domain flags, adjustStages presence, the edge-feather σ
- * list (the feather lane has already modified the base this chain consumes),
- * the base dims and the declared content window. Any change forces the
- * chain's FULL path (cold re-seed), while mask-only changes take the
- * INCREMENTAL path — see MaskedFilterPass.ts. `lin` tracks the EFFECTIVE
+ * epoch, TRC/gamut domain flags, the adjustStages CONTENT digest, the
+ * edge-feather σ list (the feather lane has already modified the base this
+ * chain consumes), the base dims and the declared content window. Any change
+ * forces the chain's FULL path (cold re-seed), while mask-only changes take
+ * the INCREMENTAL path — see MaskedFilterPass.ts. `lin` tracks the EFFECTIVE
  * linearity (`isSourceLinear(layer, override)`): the pipeline override alone
  * only asserts an upstream pass already produced linear temporaries, so
  * warming the resident master (e.g. a high-depth decode that flips
  * `layer.source.trc` to `'linear'`) must still invalidate in-flight cache
  * slots.
+ *
+ * The `adj` bit is the grade chain's FULL content, not a count: the slot
+ * cache seeds from the ADJUST-BAKED base, so an in-place grade edit (same
+ * stage count — dragging a brightness slider under an adjustment blur, a
+ * coverage-ring move, a LUT-bearing arm re-authored, a chain re-order) must
+ * invalidate the slot or the chain keeps serving stale graded pixels until
+ * some unrelated edit happens to flip the old count. The stages are small
+ * declarative descriptors (plain numbers, strings, booleans, tuple arrays),
+ * so `JSON.stringify` over them is deterministic — the same precedent the
+ * composite signature uses — and curve/level arms carry their CONTENT-derived
+ * `lutId` (`curve-<hash>`/`levels-<hash>`), so a table edit flips the JSON
+ * without reading LUT bytes here. The digest is the repo's general-purpose
+ * MurmurHash3-128 so key drift from a hash collision is not a realistic
+ * staleness vector; `0` (the empty/absent chain) keeps the literal count
+ * form so layers without a grade never change their key.
  */
 function upstreamSourceKey(
   layer: FilteredLayerNode,
@@ -118,13 +137,16 @@ function upstreamSourceKey(
 ): string {
   const rasterAssetId = layer.source.kind === 'raster' ? layer.source.assetId : '';
   const rasterEpoch = rasterAssetId ? epochOf(rasterAssetId) : 0;
+  const stages = layer.adjustStages;
   return [
     `dim:${prepared.texture.width}x${prepared.texture.height}`,
     `epoch:${rasterAssetId}:${rasterEpoch}`,
     `lin:${isSourceLinear(layer, prepared.sourceIsLinear) ? 1 : 0}`,
     `gamut:${prepared.sourceIsWorkingGamut ? 1 : 0}`,
     `intent:${prepared.sourceIntentApplied ? 1 : 0}`,
-    `adj:${layer.adjustStages?.length ?? 0}`,
+    `adj:${stages && stages.length > 0
+      ? murmurHash3_x86_128(KEY_TEXT_ENCODER.encode(JSON.stringify(stages)))
+      : 0}`,
     `ef:${layer.edgeFeathers?.join(',') ?? ''}`,
     `win:${prepared.contentWindow
       ? `${prepared.contentWindow.x},${prepared.contentWindow.y},${prepared.contentWindow.w},${prepared.contentWindow.h}`

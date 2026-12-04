@@ -167,9 +167,9 @@
  * --------------
  * Slot key: `${layerId}:mfilter:${instanceId}#${stageIndex}`.
  * `sourceKey` (upstream identity — a change forces the FULL path): the
- * caller-composed upstream key (raster epoch, TRC/gamut domain flags,
- * adjustStages presence, the legacy whole-layer blur/edgeFeather values, base
- * dims) PLUS this stage's own category+params PLUS the PREVIOUS stage's
+ * caller-composed upstream key (raster epoch, TRC/gamut domain flags, the
+ * adjustStages CONTENT digest, the legacy whole-layer blur/edgeFeather values,
+ * base dims) PLUS this stage's own category+params PLUS the PREVIOUS stage's
  * output identity — chained invalidation, so `blur#1 → mosaic#1 → blur#2`
  * re-runs every downstream stage whenever an upstream stage re-ran at all.
  * `maskKey` (mask freshness — a change alone takes the INCREMENTAL path): the
@@ -388,10 +388,11 @@ export interface MaskedFilterChainParams {
   /** Base texels per layer-LOGICAL px (dpr for raster; transient density for vector). */
   readonly texelsPerLogical: number;
   /**
-   * Upstream validity key — raster epoch, TRC/gamut domain flags,
-   * adjustStages presence, the legacy whole-layer blur/edgeFeather values and
-   * the base dims. Composed by the caller (it owns the prepared-source
-   * identity); the runner appends per-stage params and chains stage outputs.
+   * Upstream validity key — raster epoch, TRC/gamut domain flags, the
+   * adjustStages CONTENT digest, the legacy whole-layer blur/edgeFeather
+   * values and the base dims. Composed by the caller (it owns the
+   * prepared-source identity); the runner appends per-stage params and chains
+   * stage outputs.
    */
   readonly upstreamSourceKey: string;
   /** Resident texture registry (mask bitmaps uploaded by the assembler). */
