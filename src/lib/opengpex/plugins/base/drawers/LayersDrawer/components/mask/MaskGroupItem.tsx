@@ -26,7 +26,6 @@ import type {
   BitmapMask,
   AdjustmentMask,
 } from "@opengpex/editor/core/types";
-import { summarizeAdjustMask } from "../../utils";
 import { useMaskEdit } from "../../hooks";
 import { MaskItem } from "./MaskItem";
 import { MaskGroupPanel } from "./MaskGroupPanel";
@@ -55,7 +54,7 @@ const FAMILY_ORDER: MaskFamily[] = ["vector", "bitmap", "adjust"];
 /** Plural family name shown on the collapsed group row. */
 const FAMILY_PLURAL: Record<MaskFamily, string> = {
   vector: "Vectors",
-  bitmap: "Bitmaps",
+  bitmap: "BitmapMasks",
   adjust: "Adjustments",
 };
 
@@ -88,22 +87,6 @@ export function planMaskGroups(
     plan.push({ family, mode: count >= 2 ? "group" : "flat" });
   }
   return plan;
-}
-
-/**
- * Summary of the newest mask (last array element) for the group row, using
- * the same label rules as the flat rows: "Mask #N" / "Inverted Mask #N" /
- * "Mask Cutouts" for vector and bitmap, and the adjustment parameter summary
- * for adjust masks.
- */
-export function newestMaskSummary(family: MaskFamily, masks: AnyLayerMask[]): string {
-  const newest = masks[masks.length - 1];
-  if (!newest) return "";
-  if (family === "adjust") return summarizeAdjustMask(newest as AdjustmentMask);
-  const m = newest as VectorMask | BitmapMask;
-  if ("tag" in m && m.tag?.toLowerCase() === "drilled") return "Mask Cutouts";
-  const invertedPrefix = "src" in m && m.inverted ? "Inverted " : "";
-  return `${invertedPrefix}Mask #${masks.length}`;
 }
 
 interface MaskGroupItemProps {
@@ -212,9 +195,7 @@ export const MaskGroupItem = ({ layerId, family, masks }: MaskGroupItemProps) =>
         <span className="text-[10px] font-bold text-[var(--text-main)] shrink-0 leading-none tracking-tight">
           {FAMILY_PLURAL[family]}
         </span>
-        <span className="flex-1 min-w-0 text-[10px] font-semibold text-[var(--text-muted)] truncate leading-none tracking-tight">
-          {newestMaskSummary(family, masks)}
-        </span>
+        <span className="flex-1 min-w-0" />
         <span className="text-[10px] font-bold text-[var(--text-muted)] shrink-0 leading-none tracking-tight">
           {`×${masks.length}`}
         </span>

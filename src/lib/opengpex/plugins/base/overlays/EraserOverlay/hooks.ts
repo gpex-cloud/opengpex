@@ -36,9 +36,8 @@ import { DEFAULT_BRUSH_SIZE } from './protocols';
 /**
  * useEraserOverlayState: Hook for EraserOverlay main component state.
  *
- * Manages cursor hiding (base cursor 'none') in eraser/restore mode,
- * Escape exit logic, and Tab toggling between eraser and restore.
- * Returns whether in active eraser/restore mode.
+ * Manages cursor hiding (base cursor 'none') in eraser/restore mode and
+ * Escape exit logic. Returns whether in active eraser/restore mode.
  */
 export function useEraserOverlayState() {
   const { state, activeFrame } = useEditorState();
@@ -74,23 +73,6 @@ export function useEraserOverlayState() {
     return () => document.removeEventListener('keydown', handleEscape);
   }, [isEraserMode, actions]);
 
-  // Tab key toggles eraser <-> restore
-  useEffect(() => {
-    if (!isEraserMode) return;
-
-    const handleTab = (e: KeyboardEvent) => {
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        e.stopPropagation();
-        const nextCraft = activeCraft === 'eraser' ? 'restore' : 'eraser';
-        actions.setStateSignal(CraftContainerAPI.signals.activeCraft, nextCraft);
-      }
-    };
-
-    document.addEventListener('keydown', handleTab);
-    return () => document.removeEventListener('keydown', handleTab);
-  }, [activeCraft, isEraserMode, actions]);
-
   return {
     isEraserMode,
     activeCraft,
@@ -106,33 +88,36 @@ export function useEraserOverlayState() {
  * Updates cursor DOM position in real time via pointermove event listener,
  * and synchronizes cursor size in real time via useFastSync Ticker (follows camera.k zoom).
  * Both directly manipulate the DOM (bypassing React) to achieve zero-redraw cursor following.
+ * Modifier badges follow the springChannels volatile state (no React re-render).
  *
  * @param cursorRef Cursor DOM element reference
  * @param isActive Whether tracking is active
  * @param brushSize Current brush size (pixels)
- * @param activeCraft Current craft ('eraser' | 'restore')
  */
 export function useBrushCursorTracking(
   cursorRef: React.RefObject<HTMLDivElement | null>,
   isActive: boolean,
   brushSize: number = DEFAULT_BRUSH_SIZE,
-  activeCraft: string = 'eraser',
 ) {
   // Store latest mouse screen coordinates (relative to viewport container)
   const pointerRef = useRef({ x: 0, y: 0 });
   const rafIdRef = useRef<number>(0);
   const isVisibleRef = useRef(false);
   const springMetaRef = useRef(false);
+  const springAltRef = useRef(false);
+  const springShiftRef = useRef(false);
   const springChannels = useVolatileInteraction('springChannels');
 
-  // Cmd spring key state, read by the tracking loop below: while held the
-  // press routes away from this tool, so the ring must not REVEAL itself.
-  // The hide half (muting a visible ring while Cmd is down, restoring on
-  // release) is infrastructure: SpringKeyManager mirrors the flag onto
-  // <html data-spring-meta> and one global CSS rule mutes every element
+  // Spring channel refs, read by the tracking loop and the badge effect below.
+  // While meta is held the press routes away from this tool, so the ring must
+  // not REVEAL itself. The hide half (muting a visible ring while Cmd is down,
+  // restoring on release) is infrastructure: SpringKeyManager mirrors the flag
+  // onto <html data-spring-meta> and one global CSS rule mutes every element
   // tagged `data-cursor-indicator` — no per-tool DOM write here.
   useLayoutEffect(() => {
     springMetaRef.current = springChannels.meta;
+    springAltRef.current = springChannels.alt;
+    springShiftRef.current = springChannels.shift;
   }, [springChannels]);
 
   // ─── Fast track: camera.k real-time synchronization of cursor size (extracted to useFastSync.ts)
@@ -199,58 +184,26 @@ export function useBrushCursorTracking(
     };
   }, [isActive, cursorRef]);
 
-  // Keep a ref to the latest activeCraft for use in event handlers (avoids stale closure)
-  const activeCraftRef = useRef(activeCraft);
+  // ─── Modifier badges: imperative visibility driven by the springChannels state ───────────────────────
+  // Modifiers are read from springChannels — SpringKeyManager is the sole
+  // keyboard writer and its window-blur fallback clears stuck states — NEVER
+  // from self-made keydown/keyup listeners (a self-made listener misses the
+  // blur path and leaves a badge lit after a system focus steal). Alt held
+  // shows the restore badge (the op IS restore while the channel is engaged);
+  // Shift held WITHOUT Alt shows the "+" new-mask badge (erase-side semantics);
+  // BOTH held shows the restore badge only — the op is restore then, and "+"
+  // never applies to restore strokes. Neither held hides both.
   useEffect(() => {
-    activeCraftRef.current = activeCraft;
-  }, [activeCraft]);
+    const el = cursorRef.current;
+    if (!el) return;
 
-  // ─── Alt modifier key listening: control visibility of "+" new mask badge ────────────────────────────
-  useEffect(() => {
-    if (!isActive) return;
-
-    const setBadgeVisibility = (visible: boolean) => {
-      const el = cursorRef.current;
-      if (!el) return;
-      const badge = el.querySelector('[data-badge="new-layer"]') as HTMLElement;
-      if (badge) {
-        badge.style.opacity = visible ? '1' : '0';
-      }
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Alt') {
-        // Restore mode: Alt has no effect (can't create new mask), badge stays as-is
-        if (activeCraftRef.current === 'restore') return;
-        setBadgeVisibility(true);
-      }
-    };
-
-    const handleKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'Alt') {
-        // Restore mode: badge is always visible (React controls it), don't hide
-        if (activeCraftRef.current === 'restore') return;
-        setBadgeVisibility(false);
-      }
-    };
-
-    // Also clear badge on window blur (prevents residual Alt key state after switching windows)
-    const handleBlur = () => {
-      // Restore mode: badge is permanently visible, don't hide on blur
-      if (activeCraftRef.current === 'restore') return;
-      setBadgeVisibility(false);
-    };
-
-    document.addEventListener('keydown', handleKeyDown);
-    document.addEventListener('keyup', handleKeyUp);
-    window.addEventListener('blur', handleBlur);
-
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-      document.removeEventListener('keyup', handleKeyUp);
-      window.removeEventListener('blur', handleBlur);
-    };
-  }, [isActive, cursorRef]);
+    const restoreBadge = el.querySelector('[data-badge="mode-restore"]') as HTMLElement | null;
+    const newMaskBadge = el.querySelector('[data-badge="new-mask"]') as HTMLElement | null;
+    const showRestore = springChannels.alt;
+    const showNewMask = !springChannels.alt && springChannels.shift;
+    if (restoreBadge) restoreBadge.style.opacity = showRestore ? '1' : '0';
+    if (newMaskBadge) newMaskBadge.style.opacity = showNewMask ? '1' : '0';
+  }, [springChannels, cursorRef]);
 }
 
 // ─── useBrushParams (read) ─────────────────────────────────────────────────────

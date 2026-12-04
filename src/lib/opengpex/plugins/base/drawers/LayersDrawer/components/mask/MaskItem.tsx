@@ -103,7 +103,9 @@ export const MaskItem = React.memo(
       ? `#${index + 1} ${summarizeAdjustMask(mask as AdjustmentMask)}`
       : "tag" in mask && mask.tag?.toLowerCase() === "drilled"
         ? "Mask Cutouts"
-        : (inverted && isBitmap ? "Inverted " : "") + `Mask #${index + 1}`;
+        : isBitmap
+          ? `#${index + 1} ${inverted ? "Restore" : "Eraser"} Mask`
+          : `Mask #${index + 1}`;
 
     const toggle = (maskId: string) => {
       const payload: MaskRowCommands = {

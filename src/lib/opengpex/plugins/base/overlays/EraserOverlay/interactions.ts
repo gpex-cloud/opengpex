@@ -31,7 +31,7 @@
 import type { InteractionHandler } from '@opengpex/editor/core/types';
 import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
 import { ERASER_OVERLAY_SIGNAL_IS_STROKING } from './protocols';
-import { createStrokeSession } from './stroke/factory';
+import { createStrokeSession, findEraserTarget } from './stroke/factory';
 import { executeBake } from './stroke/bake';
 import type { StrokeSession } from './stroke/types';
 
@@ -64,17 +64,36 @@ let previewHold: OffscreenCanvas | null = null;
  * EraserStrokeHandler: mask stroke interaction handler.
  *
  * In eraser/restore craft mode, handles pointerdown -> pointermove -> pointerup
- * complete stroke lifecycle.
+ * complete stroke lifecycle. Holding Alt routes the stroke into the restore
+ * family for as long as it stays held (momentary restore — the session
+ * re-reads the channel on every move); releasing snaps back to erase.
  */
 export const createEraserStrokeHandler = (): InteractionHandler => ({
   id: 'eraser-stroke',
   priority: 150,
+  // Alt is a ROUTING spring channel (the Dispatcher filters every handler that
+  // does not declare an override on an engaged channel). The eraser needs Alt
+  // for momentary restore, so this handler declares the override to stay
+  // consultable while Alt is held; the test below yields the press back when
+  // the channel is engaged without a usable eraser target (declare-and-yield
+  // precedent: Retouch mosaic-stroke, clip creation tools).
+  springOverride: 'alt' as const,
 
   test: (e) => {
     // Only active in craft mode when activeCraft === 'eraser' or 'restore'
     if (e.state.interaction.interactionMode !== 'craft') return false;
     const craft = e.state.interaction.signals[ACTIVE_CRAFT_KEY];
     if (craft !== 'eraser' && craft !== 'restore') return false;
+
+    // Spring channels: while meta is engaged the press is the global Cmd
+    // move-layer contract — yield unconditionally, so a Cmd+Alt combo becomes
+    // a layer move and never a restore stroke. While alt is engaged, claim the
+    // press only over a valid eraser target; with no target (locked/hidden
+    // layer, empty canvas) yield so the layer-move fallback receives the press
+    // and its own test silently rejects locked/hidden layers — the same silent
+    // no-op this handler had before joining the override roster.
+    if (e.spring.meta) return false;
+    if (e.spring.alt && !findEraserTarget(e.activeFrame)) return false;
 
     // Block new strokes while a previous bake is in-flight.
     // This prevents the race condition where a new mask stroke reads stale

@@ -92,7 +92,7 @@ export interface MaskSessionParams {
   maskW: number;
   maskH: number;
   /**
-   * The PINNED target-record set, fixed for the whole stroke (Tab may switch
+   * The PINNED target-record set, fixed for the whole stroke (Alt may flip
    * the op mid-stroke, but never the targets): the erase-family target, the
    * restore-family target, and every painted restore-family record (the erase
    * op's hole-fill set), deduped by maskId.
@@ -164,7 +164,7 @@ export class MaskStrokeSession implements StrokeSession {
   private maskH: number;
   private confinement: LocalPolygon | null;
 
-  /** Tracks the current eraser/restore op (may toggle via Tab during stroke) */
+  /** Tracks the current eraser/restore op (may flip via the alt spring channel during stroke) */
   private currentIsRestore: boolean;
 
   /** Set once end() has produced the bake request — async bootstrap loads must not re-dispatch after it. */
@@ -197,7 +197,7 @@ export class MaskStrokeSession implements StrokeSession {
       initialSnapshot: null,
     }));
     // Both family targets are ALWAYS pinned (the op may flip mid-stroke via
-    // Tab, so both routing targets must exist from the start — see factory).
+    // Alt, so both routing targets must exist from the start — see factory).
     // The factory pins each family target FIRST, so the first erase-family
     // record is the erase target and the first restore-family record is the
     // restore target; hole-fill extras follow in `records` order. A defensive
@@ -552,9 +552,12 @@ export class MaskStrokeSession implements StrokeSession {
     const dy = point.y - this.lastPoint.y;
     const dist = Math.sqrt(dx * dx + dy * dy);
 
-    // Determine erase vs restore from current craft signal (toggled via Tab key)
+    // Determine erase vs restore: the craft signal OR the alt spring channel.
+    // Alt held routes stamps into the restore family and releasing snaps back
+    // mid-stroke — the record set pinned at gesture start already covers both
+    // families, so the flip is a pure per-move re-route.
     const craft = e.state.interaction.signals[ACTIVE_CRAFT_KEY] as string;
-    this.currentIsRestore = craft === 'restore';
+    this.currentIsRestore = craft === 'restore' || e.spring.alt === true;
 
     // MICRO-MOVE TIP CAP — the pitfall this closes:
     // The `dist < 2` gate below exists to protect the SPACING path from
@@ -582,7 +585,7 @@ export class MaskStrokeSession implements StrokeSession {
     const smoothPoints = this.smoother.addPoint(point);
 
     // Lazy canvas creation for targets this op routes into that the session
-    // start did not materialize (e.g. Tab flipped to the other family, or an
+    // start did not materialize (e.g. Alt flipped to the other family, or an
     // erase op reaching restore records skipped at bootstrap).
     this.ensureOpContexts(this.currentIsRestore, e);
 

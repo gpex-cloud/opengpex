@@ -167,12 +167,18 @@ export function useBrushCursorFastSync(
       toolBadge.style.top = `${badgeOffset}px`;
     }
 
-    // Mode indicator badge (right of tool badge): "+" new mask / undo-2 restore
-    const modeBadge = el.querySelector('[data-badge="new-layer"]') as HTMLElement;
-    if (modeBadge) {
-      const badgeOffset = Math.max(screenDiameter - 1, halfSize + 2);
-      modeBadge.style.left = `${badgeOffset + 17}px`;
-      modeBadge.style.top = `${badgeOffset + 1}px`;
+    // Modifier badges (side by side, right of the tool badge): restore
+    // (undo-2 glyph, Alt held) then "+" new-mask (Shift held without Alt)
+    const badgeOffset = Math.max(screenDiameter - 1, halfSize + 2);
+    const restoreBadge = el.querySelector('[data-badge="mode-restore"]') as HTMLElement | null;
+    const newMaskBadge = el.querySelector('[data-badge="new-mask"]') as HTMLElement | null;
+    if (restoreBadge) {
+      restoreBadge.style.left = `${badgeOffset + 17}px`;
+      restoreBadge.style.top = `${badgeOffset + 1}px`;
+    }
+    if (newMaskBadge) {
+      newMaskBadge.style.left = `${badgeOffset + 34}px`;
+      newMaskBadge.style.top = `${badgeOffset + 1}px`;
     }
   }, { throttleHz: 60 });
 }

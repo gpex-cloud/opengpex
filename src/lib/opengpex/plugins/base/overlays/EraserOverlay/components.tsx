@@ -38,14 +38,14 @@ import { EraserIcon } from '@opengpex/editor/icons';
  * - StrokePreview: kept clear — mask preview is rendered by the engine via fast.override
  */
 export const EraserOverlayMain = React.memo(function EraserOverlayMain() {
-  const { isEraserMode, activeCraft } = useEraserOverlayState();
+  const { isEraserMode } = useEraserOverlayState();
 
   if (!isEraserMode) return null;
 
   return (
     <>
       <MaskFocusOverlay />
-      <BrushCursor activeCraft={activeCraft || 'eraser'} />
+      <BrushCursor />
       <StrokePreview />
     </>
   );
@@ -65,17 +65,13 @@ export const EraserOverlayMain = React.memo(function EraserOverlayMain() {
  * Diameter = brushSize * camera.k (automatically adjusts screen size with zoom)
  * Follows the mouse at 60fps via useBrushCursorTracking (zero React redraw).
  */
-interface BrushCursorProps {
-  activeCraft: string;
-}
-
-const BrushCursor = React.memo(function BrushCursor({ activeCraft }: BrushCursorProps) {
+const BrushCursor = React.memo(function BrushCursor() {
   const cursorRef = useRef<HTMLDivElement>(null);
   const { brushSize } = useBrushParams();
   const { activeFrame } = useEditorState();
 
-  // 60fps mouse position tracking + camera.k real-time sync size + Alt modifier key listening
-  useBrushCursorTracking(cursorRef, true, brushSize, activeCraft);
+  // 60fps mouse position tracking + camera.k real-time sync size + modifier badges driven by springChannels
+  useBrushCursorTracking(cursorRef, true, brushSize);
 
   // Calculate cursor diameter on screen (brushSize * camera zoom ratio)
   const cameraK = activeFrame?.camera.k || 1;
@@ -161,14 +157,40 @@ const BrushCursor = React.memo(function BrushCursor({ activeCraft }: BrushCursor
         <EraserIcon size={14} />
       </div>
 
-      {/* Mode indicator badge: "+" (eraser + Alt, controlled imperatively by hooks.ts) / undo-2 (restore, always visible) */}
+      {/* Modifier badges (bottom-right, side by side), both default-hidden:
+          "mode-restore" (undo-2 glyph) = restore op available while Alt is
+          held; "new-mask" ("+") = new-mask record available while Shift is
+          held without Alt. Visibility is driven imperatively by hooks.ts from
+          the springChannels volatile state — no React re-render on modifier
+          flips, and no CSS transition (imperative writes are already instant). */}
       <div
-        data-badge="new-layer"
+        data-badge="mode-restore"
         className="absolute"
         style={{
-          // restore: always visible; eraser: hidden by default, hooks.ts toggles on Alt press
-          opacity: activeCraft === 'restore' ? 1 : 0,
+          opacity: 0,
           left: `${Math.max(screenDiameter - 1, halfSize + 2) + 17}px`,
+          top: `${Math.max(screenDiameter - 1, halfSize + 2) + 1}px`,
+          width: '12px',
+          height: '12px',
+          borderRadius: '50%',
+          backgroundColor: 'var(--accent, #6366f1)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          boxShadow: '0 1px 3px rgba(0,0,0,0.5)',
+        }}
+      >
+        <svg width="8" height="8" viewBox="0 0 24 24" fill="none">
+          <path d="M9 14 4 9l5-5" stroke="#fff" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" stroke="#fff" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </div>
+      <div
+        data-badge="new-mask"
+        className="absolute"
+        style={{
+          opacity: 0,
+          left: `${Math.max(screenDiameter - 1, halfSize + 2) + 34}px`,
           top: `${Math.max(screenDiameter - 1, halfSize + 2) + 1}px`,
           width: '12px',
           height: '12px',
@@ -182,18 +204,9 @@ const BrushCursor = React.memo(function BrushCursor({ activeCraft }: BrushCursor
           color: '#fff',
           lineHeight: 1,
           boxShadow: '0 1px 3px rgba(0,0,0,0.5)',
-          // No CSS transition — prevents flash of "+" during restore→eraser switch.
-          // Imperative show/hide in hooks.ts is already instant.
         }}
       >
-        {activeCraft === 'restore' ? (
-          <svg width="8" height="8" viewBox="0 0 24 24" fill="none">
-            <path d="M9 14 4 9l5-5" stroke="#fff" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" stroke="#fff" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        ) : (
-          '+'
-        )}
+        +
       </div>
     </div>
   );

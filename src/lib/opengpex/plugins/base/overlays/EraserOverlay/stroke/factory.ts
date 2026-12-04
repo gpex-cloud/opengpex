@@ -55,16 +55,26 @@ let eraserDabSeedSeq = 0;
 export function createStrokeSession(e: InteractionEvent): StrokeSession | null {
   const frame = e.activeFrame;
   const craft = e.state.interaction.signals[ACTIVE_CRAFT_KEY] as string;
-  // Alt (Option) = force a NEW erase-mask record (since 2026-10-26; Cmd was
-  // reassigned to the global move-layer spring key).
-  const isAltPressed = e.keys.alt;
-
-  const isEraser = craft === 'eraser';
-  const isRestore = craft === 'restore';
+  // Gesture-start op: the craft signal OR the alt spring channel. Alt is a
+  // MOMENTARY restore: holding it routes the stroke into the restore family,
+  // releasing snaps back to erase — including mid-stroke, because the session
+  // re-reads the channel on every move. The bit comes from the event snapshot
+  // the viewport builds per event (physical key state ANDed with the modal
+  // suppression flag), never from a self-made key listener.
+  const isRestore = craft === 'restore' || e.spring.alt === true;
+  const isEraser = !isRestore;
 
   const config = readBrushConfig(e, frame);
 
-  return createMaskSession(e, frame, config, isEraser, isRestore, isAltPressed);
+  // Shift at stroke start forces the stroke to bake as a BRAND-NEW
+  // erase-family record (bypasses ERASE-family record matching). Shift is a
+  // pure in-gesture modifier — deliberately NOT a routing channel — so the raw
+  // event bit is read here with zero dispatcher cooperation. Erase-side only
+  // by design: a restore stroke never force-creates, so an Alt restore (with
+  // or without Shift) keeps the restore family's normal record matching.
+  const forceNewMask = isEraser && e.keys.shift === true;
+
+  return createMaskSession(e, frame, config, isRestore, forceNewMask);
 }
 
 // ─── Mask Session Creation ─────────────────────────────────────────────────────
@@ -73,15 +83,9 @@ function createMaskSession(
   e: InteractionEvent,
   frame: Frame,
   config: StrokeConfig,
-  isEraser: boolean,
   isRestore: boolean,
-  isAltPressed: boolean,
+  forceNewMask: boolean,
 ): StrokeSession | null {
-  // `forceNewMask` (Eraser + Alt) bypasses ERASE-family record matching — the
-  // erase stroke always bakes as a brand-new record. The restore family keeps
-  // its normal targeting: Alt is an erase-side gesture, and a Tab flip to
-  // restore mid-stroke must still resume the matching restore record.
-  const forceNewMask = isEraser && isAltPressed;
 
   // Find target layer for mask editing
   const targetLayerInfo = findEraserTarget(frame);
@@ -141,7 +145,7 @@ function createMaskSession(
   const restoreTarget = selectFamilyTarget(true, false);
 
   // ── PINNED RECORD SET (fixed for the whole stroke) ───────────────────────────
-  // Both family targets (a Tab flip mid-stroke must reuse them — existing
+  // Both family targets (an Alt flip mid-stroke must reuse them — existing
   // convention) plus every PAINTED restore-family record (the erase op's
   // hole-fill set). Pristine restore records (`painted === false`) are excluded:
   // hole-filling an all-white record is a visual no-op that would only waste an
@@ -219,7 +223,7 @@ function createMaskSession(
 
   // Materialize the session-start op's canvases, load existing record content
   // (with per-record async fallback) and dispatch the initial live preview.
-  // The session owns this because mid-stroke Tab flips use the same path to
+  // The session owns this because mid-stroke Alt flips use the same path to
   // materialize lazily.
   session.bootstrap(e);
 
