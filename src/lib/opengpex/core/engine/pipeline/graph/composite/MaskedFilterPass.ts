@@ -163,6 +163,28 @@
  *     Gaussian re-runs over the union's read window so every composed texel
  *     keeps full kernel support. `lastWriteRoi` then tracks the union.
  *
+ * STROKE DIRTY-RECT LOCAL PATH (batch 7a — a refinement of the INCREMENTAL
+ * path, never a replacement)
+ * ---------------------------------------------------------------------------
+ * While a retouch stroke paints the mask live, the session publishes a
+ * per-frame transient dirty rect (the stamps painted since the previous
+ * render consumed one) through a volatile side-channel registry — NEVER
+ * through the Scene, the slot key, or any signature. The builder consumes it
+ * once per frame and hands it in as `params.strokeDirtyRect`. When every
+ * safety gate holds — incremental frame, the stage's mask is a live override
+ * key, the record's `fromVersion` is exactly one past the version the slot
+ * last composed (`lastLiveVersion`), its `toVersion` equals this frame's mask
+ * version, and the stage is not mosaic — the compose rect is the scaled,
+ * outward-rounded, content-clamped dirty rect instead of the whole union, and
+ * the read window is `expandTexelRectClamped(composeRoi, reach)` as always.
+ * Pointwise compose + full-kernel read window ⇒ the local result is texel-
+ * identical to what the union path would have written inside the rect, and
+ * the slot's pixels outside it are already current. `lastWriteRoi` still
+ * tracks the full union coverage, so any frame whose gates fail falls back to
+ * the union path and stays exact. Mathematically paint and erase are the same
+ * delta (a weight change inside the touched rect), so erase strokes take the
+ * same local path.
+ *
  * CACHE KEY AXES
  * --------------
  * Slot key: `${layerId}:mfilter:${instanceId}#${stageIndex}`.
@@ -203,6 +225,9 @@
  * @module core/engine/pipeline/graph/composite/MaskedFilterPass
  */
 
+import type {
+  FilterMaskStrokeDirtyRect,
+} from '@opengpex/editor/core/types';
 import type {
   MaskedFilterStageDesc,
   MaskedFilterStageCoverage,
@@ -315,6 +340,14 @@ interface MaskedFilterCacheEntry {
   view: GPUTextureView;
   /** Rect the slot currently holds composed pixels in (slot texels). */
   lastWriteRoi: TexelRect;
+  /**
+   * The live override `version` the slot last composed (present only while a
+   * live-key mask drove the slot). The stroke dirty-rect local path checks its
+   * `fromVersion` against this to prove the rect is a COMPLETE delta of every
+   * stamp the slot has not yet seen; `undefined` (committed mask / fresh slot)
+   * disqualifies the local path.
+   */
+  lastLiveVersion?: number;
 }
 
 /** The per-pass cross-frame cache: one output slot per stage. */
@@ -421,6 +454,21 @@ export interface MaskedFilterChainParams {
     readonly dims: { readonly w: number; readonly h: number };
     readonly bakeKey: string;
   };
+  /**
+   * The live stroke's per-frame transient dirty rect (batch 7a), consumed
+   * from the volatile side-channel registry by the builder — the union of
+   * the stamps painted SINCE the last render consumed a record, in
+   * LAYER-LOCAL LOGICAL px, with the facade-issued `from`/`to` override
+   * versions it covers. Present only on a frame whose scene carries a live
+   * mid-stroke filter mask. NEVER part of the scene, the slot key, or any
+   * signature: it only steers WHICH rect this frame composes. The Pass uses
+   * it when every safety gate holds (incremental frame, live-key mask,
+   * version chain contiguous with the slot's last composed version,
+   * non-mosaic stage); any failed gate — or its absence — takes the existing
+   * `union(lastWriteRoi, writeRoi)` path unchanged. `bounds` is a per-frame
+   * snapshot: stale records are harmless (the version gates reject them).
+   */
+  readonly strokeDirtyRect?: FilterMaskStrokeDirtyRect;
 }
 
 /**
@@ -730,13 +778,78 @@ export class MaskedFilterPass {
       texHeight: base.height,
     });
 
+    // ── Local dirty-rect eligibility (batch 7a) ─────────────────────────
+    // The live stroke session publishes a per-frame transient dirty rect (the
+    // stamps painted since the previous render consumed one). When EVERY gate
+    // below holds, this frame composes ONLY that rect — per-frame work stays
+    // O(brush), independent of how far the stroke has grown — instead of the
+    // whole `union(lastWriteRoi, writeRoi)`. Every gate is pure safety: any
+    // miss (and the record's plain absence) leaves the union path untouched.
+    //
+    // WHY THE LOCAL RECT IS EXACT: the compose is a pointwise per-texel op
+    // (`filtered(t)` depends only on the base texels within ±reach of `t`,
+    // and the mask fetch on the stage texel itself), so composing exactly
+    // `dirtyRect` with a read window of `expandTexelRectClamped(dirtyRect,
+    // reach)` produces — texel for texel inside the rect — the same result
+    // the union compose would have written there. Texels OUTSIDE the rect are
+    // simply not rewritten: the slot's existing pixels there are already
+    // exactly this stage's output (that is the invariant `lastWriteRoi`
+    // tracks), and this frame's stamps cannot have changed their inputs (the
+    // rect is the complete delta, proven by the version chain below).
+    //
+    // VERSION CHAIN (the skip-frame defense): `fromVersion` must be exactly
+    // one past the version the slot last composed and `toVersion` must equal
+    // the version this frame's scene carries. The facade's version counter is
+    // GLOBAL, so a foreign override dispatch, a record the engine never
+    // consumed, or any other gap breaks the chain — the frame silently falls
+    // back to the union compose, costing performance, never correctness.
+    let localComposeRoi: TexelRect | undefined;
+    const dirty = params.strokeDirtyRect;
+    if (
+      !fullRun &&
+      existing !== undefined &&
+      dirty !== undefined &&
+      dirty.instanceId === stage.instanceId &&
+      stage.category !== 'mosaic' &&
+      stage.mask !== undefined &&
+      isFilterMaskLiveKey(stage.mask.assetId) &&
+      existing.lastLiveVersion !== undefined &&
+      dirty.fromVersion === existing.lastLiveVersion + 1 &&
+      dirty.toVersion === stage.mask.version
+    ) {
+      // Scale the logical rect into the physical frame exactly like the mask
+      // bounds above (outward floor/ceil so no painted texel is clipped),
+      // then run the SAME clipping pipeline as the mask write rect: dirty ∩
+      // texture ∩ content window, outward-rounded, translated into stage
+      // texels. Its read window is the reach expansion of the result — the
+      // same identity the union path's read window satisfies.
+      const scale = params.texelsPerLogical;
+      const dirtyBounds: TexelRect = {
+        x: Math.floor(dirty.bounds.x * scale),
+        y: Math.floor(dirty.bounds.y * scale),
+        w: Math.max(1, Math.ceil(dirty.bounds.w * scale)),
+        h: Math.max(1, Math.ceil(dirty.bounds.h * scale)),
+      };
+      const dirtyRoi = computeMaskedFilterRoi({
+        stage,
+        maskBounds: dirtyBounds,
+        contentWindow: params.contentRectInBase,
+        texOriginX: params.texOriginX,
+        texOriginY: params.texOriginY,
+        texWidth: base.width,
+        texHeight: base.height,
+      });
+      localComposeRoi = dirtyRoi?.writeRoi;
+    }
+
     // Compose rect per path: FULL runs the stage's own write rect (the seed
-    // already restored everything outside it); INCREMENTAL runs the union with
-    // what the slot currently holds composed, so erasures restore the base and
-    // growth gets its new weight.
+    // already restored everything outside it); INCREMENTAL runs the local
+    // dirty rect when eligible (above), else the union with what the slot
+    // currently holds composed, so erasures restore the base and growth gets
+    // its new weight.
     const composeRoi = fullRun
       ? roi?.writeRoi
-      : unionTexelRect(existing?.lastWriteRoi, roi?.writeRoi);
+      : (localComposeRoi ?? unionTexelRect(existing?.lastWriteRoi, roi?.writeRoi));
 
     if (!composeRoi || composeRoi.w <= 0 || composeRoi.h <= 0) {
       // Nothing to compose. Without a slot the stage's output IS the base — do
@@ -750,6 +863,12 @@ export class MaskedFilterPass {
       existing.key = `${sourceKey}|${maskKey}`;
       existing.sourceKey = sourceKey;
       if (fullRun) existing.lastWriteRoi = { x: 0, y: 0, w: 0, h: 0 };
+      // The slot now claims this mask version (its write rect was empty, so
+      // no pixel can have changed): record it so the NEXT frame's stroke
+      // dirty-rect version chain stays contiguous with the slot.
+      if (stage.mask !== undefined && stage.mask.version !== undefined && isFilterMaskLiveKey(stage.mask.assetId)) {
+        existing.lastLiveVersion = stage.mask.version;
+      }
       return { texture: wrapCacheEntry(existing, workingFormat), validityKey: existing.key };
     }
 
@@ -891,7 +1010,20 @@ export class MaskedFilterPass {
     // ── Bookkeeping ─────────────────────────────────────────────────────
     entry.key = `${sourceKey}|${maskKey}`;
     entry.sourceKey = sourceKey;
-    entry.lastWriteRoi = composeRoi;
+    // `lastWriteRoi` ALWAYS tracks the FULL composed coverage — the union of
+    // everything the slot has composed so far — even on a frame whose compose
+    // rect was the shrunk local dirty rect. The local path only reduces THIS
+    // frame's work, never the slot's remembered extent: any later frame that
+    // falls back to the union path (missing record, broken version chain)
+    // unions against the complete coverage and therefore stays exact.
+    entry.lastWriteRoi = fullRun
+      ? composeRoi
+      : unionTexelRect(existing?.lastWriteRoi, roi?.writeRoi) ?? composeRoi;
+    // The slot composed through this live version — record it so the NEXT
+    // frame's stroke dirty-rect version chain can be checked contiguously.
+    if (stage.mask !== undefined && stage.mask.version !== undefined && isFilterMaskLiveKey(stage.mask.assetId)) {
+      entry.lastLiveVersion = stage.mask.version;
+    }
     return { texture: wrapCacheEntry(entry, workingFormat), validityKey: entry.key };
   }
 

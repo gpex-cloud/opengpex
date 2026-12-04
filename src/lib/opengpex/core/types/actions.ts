@@ -313,8 +313,13 @@ export interface EditorActions {
     overrideFrame: (frameId: string, props: Partial<Frame>) => void;
     /** Fast-track the live eraser/restore bitmap-mask preview map (never landed via the draft merge). */
     overrideBitmapMask: (frameId: string, id: string, map: BitmapMaskOverrideMap) => void;
-    /** Fast-track the live pixel-filter mask preview map (never landed via the draft merge). */
-    overrideFilterMask: (frameId: string, id: string, map: FilterMaskOverrideMap) => void;
+    /**
+     * Fast-track the live pixel-filter mask preview map (never landed via the
+     * draft merge). Returns the facade-issued monotonic version per instance
+     * id so stroke sessions can stamp their dirty-rect records with the exact
+     * versions the engine will observe on the override entries.
+     */
+    overrideFilterMask: (frameId: string, id: string, map: FilterMaskOverrideMap) => Record<string, number>;
     latestLayer: (frameId: string, id: string) => Layer | null;
     latestFrame: (id: string) => Frame | null;
     latestCamera: (id: string) => CameraState;

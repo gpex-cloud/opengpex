@@ -168,6 +168,14 @@ export function createFastFacade(deps: FastFacadeDeps) {
     },
 
     overrideFilterMask: (frameId: string, id: string, map: FilterMaskOverrideMap) => {
+      // Versions are minted BEFORE the mutate so the return value is exact even
+      // though the mutator itself runs synchronously: stroke sessions stamp
+      // their volatile dirty-rect records with the same versions the engine
+      // will read back on the override entries.
+      const issued: Record<string, number> = {};
+      for (const instanceId of Object.keys(map)) {
+        issued[instanceId] = nextMaskOverrideVersion++;
+      }
       mutateVolatile(v => {
         const compositeKey = getCompositeKey(frameId, id);
         const draft = v.buffered.layers[compositeKey];
@@ -175,7 +183,7 @@ export function createFastFacade(deps: FastFacadeDeps) {
         // app lifetime); any caller-supplied version is ignored.
         const versionedMap: FilterMaskOverrideMap = {};
         for (const [instanceId, entry] of Object.entries(map)) {
-          versionedMap[instanceId] = { ...entry, version: nextMaskOverrideVersion++ };
+          versionedMap[instanceId] = { ...entry, version: issued[instanceId] };
         }
         v.buffered.layers[compositeKey] = {
           patch: draft?.patch,
@@ -184,6 +192,7 @@ export function createFastFacade(deps: FastFacadeDeps) {
           fmask: versionedMap,
         };
       });
+      return issued;
     },
 
     commit: (id?: string | null, type: 'layer' | 'layers' | 'frame' | 'frames' | 'project' = 'layer') => {

@@ -52,6 +52,7 @@
 import { flushSync } from 'react-dom';
 import type {
   FilterCategory,
+  FilterMaskStrokeDirtyRect,
   Frame,
   InteractionEvent,
   LayerFilterParams,
@@ -60,6 +61,10 @@ import type {
 } from '@opengpex/editor/core/types';
 import { asLocalRect } from '@opengpex/editor/core/types';
 import { ensureFilterCategoryInstance } from '@opengpex/editor/core/layer/filters';
+import {
+  filterMaskStrokeDirtyConsumedThrough,
+  publishFilterMaskStrokeDirtyRect,
+} from '@opengpex/editor/core/state/volatile/filterMaskStrokeDirtyRects';
 import { RETOUCH_MODE_DESCRIPTORS } from '../modes';
 import type { Point2D, StrokeSession } from '../types';
 import type { RetouchToolContext } from '../shared/context';
@@ -263,6 +268,20 @@ export class MaskedFilterSession implements StrokeSession {
   private painted = false;
   private _version = 0;
   private placeholderCanvas: OffscreenCanvas | null = null;
+
+  /**
+   * Stamp-accumulation window for the per-frame transient dirty rect (batch
+   * 7a): `bounds` unions every stamp footprint painted since the engine last
+   * CONSUMED a published record of this stroke (layer-local logical px),
+   * `fromVersion` pins the facade-issued override version the window started
+   * at. Published through the volatile side-channel registry on every
+   * dispatched preview and consumed once by the render graph's masked-filter
+   * builder, so the Pass can compose only the freshly painted region. The
+   * window restarts from the current stamp whenever the engine's
+   * consumed-through version reaches its start — that keeps the rect equal to
+   * "stamps since the last render", never "stamps since stroke start".
+   */
+  private dirtyAccum: { bounds: LocalRect; fromVersion: number } | null = null;
 
   constructor(
     config: MaskedFilterSessionConfig,
@@ -515,7 +534,8 @@ export class MaskedFilterSession implements StrokeSession {
     if (!dirty) return;
     this.painted = true;
     this.surface.sync(dirty);
-    this.dispatchPreview();
+    const issued = this.dispatchPreview();
+    this.recordStrokeDirtyRect(dirty, issued);
     this._version++;
   }
 
@@ -595,10 +615,12 @@ export class MaskedFilterSession implements StrokeSession {
    * Streams the FULL single-entry override map through the volatile channel.
    * `category`/`params` ride only on cold strokes (the committed instance
    * already owns its metadata on warm strokes). The persisted entry version is
-   * issued monotonically by `fast.overrideFilterMask`.
+   * issued monotonically by `fast.overrideFilterMask`, which hands the issued
+   * versions back so the dirty-rect record can carry the exact version the
+   * engine will observe on this frame's override entry.
    */
-  private dispatchPreview(): void {
-    if (!this.surface || !this.bounds || this.state === 'ended' || this.state === 'failed') return;
+  private dispatchPreview(): Record<string, number> | undefined {
+    if (!this.surface || !this.bounds || this.state === 'ended' || this.state === 'failed') return undefined;
     const { category, params, cold, instanceId, hostLayerId, frameId } = this.config;
     const entry = {
       source: this.surface.source,
@@ -606,9 +628,52 @@ export class MaskedFilterSession implements StrokeSession {
       painted: true,
       ...(cold ? { category, params } : {}),
     };
-    this.config.e.actions.fast.overrideFilterMask(frameId, hostLayerId, {
+    return this.config.e.actions.fast.overrideFilterMask(frameId, hostLayerId, {
       [instanceId]: entry,
     });
+  }
+
+  /**
+   * Unions one stamp's touched region (a mask-texel rect from the compositing
+   * op) into the accumulated dirty-rect window and publishes it on the
+   * transient side-channel registry for the masked-filter builder. Coordinates
+   * convert to LAYER-LOCAL LOGICAL px (bounds origin + texel/texelsPerLogical)
+   * — the same frame the override entry's `bounds` uses — so the engine-side
+   * consumer applies the identical logical→physical scaling it already applies
+   * to mask bounds. Paint and erase feed the same path: erase's restore is
+   * mathematically a weight change inside the touched rect, so the rect is the
+   * exact delta either way.
+   *
+   * Skipped entirely when the channel returned no issued version (a test
+   * double that ignores the return contract): without a version the record
+   * could never pass the Pass's continuity check, so accumulating it would be
+   * dead weight.
+   */
+  private recordStrokeDirtyRect(dirty: DirtyRect, issued: Record<string, number> | undefined): void {
+    const version = issued?.[this.config.instanceId];
+    if (version === undefined || !this.bounds) return;
+    const tPL = this.config.texelsPerLogical;
+    const stampRect = asLocalRect({
+      x: this.bounds.x + dirty.minX / tPL,
+      y: this.bounds.y + dirty.minY / tPL,
+      w: (dirty.maxX - dirty.minX + 1) / tPL,
+      h: (dirty.maxY - dirty.minY + 1) / tPL,
+    });
+    // Window restart: once the engine consumed through a version at or after
+    // this window's start, every stamp the window covered is already handed
+    // to the renderer — extend the old rect and it would grow to the whole
+    // stroke, degrading the local compose back to the union path.
+    const consumedThrough = filterMaskStrokeDirtyConsumedThrough(this.config.hostLayerId);
+    const window = this.dirtyAccum && this.dirtyAccum.fromVersion > consumedThrough
+      ? { bounds: asLocalRect(unionLogicalRect(this.dirtyAccum.bounds, stampRect)), fromVersion: this.dirtyAccum.fromVersion }
+      : { bounds: stampRect, fromVersion: version };
+    this.dirtyAccum = window;
+    publishFilterMaskStrokeDirtyRect(this.config.hostLayerId, {
+      instanceId: this.config.instanceId,
+      bounds: window.bounds,
+      fromVersion: window.fromVersion,
+      toVersion: version,
+    } satisfies FilterMaskStrokeDirtyRect);
   }
 }
 

@@ -86,6 +86,10 @@ import { AdjustPrePass } from '../composite/AdjustPrePass';
 import { isSourceLinear } from '../support/sourceDomain';
 import { murmurHash3_x86_128 } from '@opengpex/editor/core/helpers/hash';
 import { vectorSourceSig } from '../../scene/compositeSignature';
+import { isFilterMaskLiveKey } from '../../scene/translators/filters';
+import {
+  consumeFilterMaskStrokeDirtyRect,
+} from '@opengpex/editor/core/state/volatile/filterMaskStrokeDirtyRects';
 import {
   maskedFilterPass,
   type MaskedFilterChainParams,
@@ -241,6 +245,21 @@ export function prepareMaskedFilterSources(
     const prepared = sources.get(layer.id);
     if (!prepared) continue; // asset not resident yet — the layer skips this frame anyway
 
+    // ── ⓪ Live-stroke dirty rect (batch 7a's volatile side channel) ────
+    // A live mid-stroke filter-mask stage may carry a published transient
+    // dirty rect (the union of the stamps painted since the previous render
+    // consumed one). Consume it EXACTLY ONCE here — the consumption point of
+    // the per-frame record — and hand it to the Pass, which composes only
+    // that region when its version continuity check holds (otherwise it falls
+    // back to the union path on its own). The record never entered the Scene:
+    // this registry read is the only bridge between the volatile stroke
+    // channel and the graph build. A frame without a live stage (or without a
+    // published record) consumes nothing and behaves exactly as before.
+    const liveStage = stages.find((s) => s.mask !== undefined && isFilterMaskLiveKey(s.mask.assetId));
+    const strokeDirtyRect = liveStage
+      ? consumeFilterMaskStrokeDirtyRect(layer.id, liveStage.instanceId)
+      : undefined;
+
     // ── ① Adjustment bake (grade BEFORE the filter) ────────────────────
     // Identical gate to prepareEffectSources: only a layer whose grade is
     // still UN-baked (the composite would apply it inline after the filter —
@@ -372,6 +391,7 @@ export function prepareMaskedFilterSources(
       getAssetEpoch: ctx.getAssetEpoch,
       touchedSlots,
       coverageMask,
+      strokeDirtyRect,
     };
     const result = maskedFilterPass.run(encoder, ctx, chainParams);
 
