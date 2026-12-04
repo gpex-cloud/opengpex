@@ -226,8 +226,8 @@
  */
 
 import type {
-  FilterMaskStrokeDirtyRect,
-} from '@opengpex/editor/core/types';
+  StrokeDirtyRect,
+} from '@opengpex/editor/core/state/volatile/filter';
 import type {
   MaskedFilterStageDesc,
   MaskedFilterStageCoverage,
@@ -468,7 +468,7 @@ export interface MaskedFilterChainParams {
    * `union(lastWriteRoi, writeRoi)` path unchanged. `bounds` is a per-frame
    * snapshot: stale records are harmless (the version gates reject them).
    */
-  readonly strokeDirtyRect?: FilterMaskStrokeDirtyRect;
+  readonly strokeDirtyRect?: StrokeDirtyRect;
 }
 
 /**

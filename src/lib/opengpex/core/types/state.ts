@@ -256,44 +256,14 @@ export interface BitmapMaskOverrideEntry {
 export type BitmapMaskOverrideMap = Record<string, BitmapMaskOverrideEntry>;
 
 /**
- * The per-frame transient dirty region of one live filter-mask stroke — the
- * union of every stamp footprint painted SINCE THE ENGINE LAST CONSUMED a
- * record of this stroke, in LAYER-LOCAL LOGICAL px (the same frame the
- * entry's `bounds` uses).
- *
- * It rides the volatile override channel ONLY: it never lands in Redux (the
- * fmask draft is never merged), never enters the render `Scene` (the filter
- * translator must not copy it into a stage descriptor), and therefore never
- * contributes to any composite signature or stage summary. Its consumer is
- * the render graph's masked-filter builder, which hands it to
- * `MaskedFilterPass` so an in-stroke frame composes ONLY the freshly painted
- * region instead of the whole accumulated mask bounds.
- *
- * `fromVersion`/`toVersion` are the facade-issued monotonic override versions
- * of the FIRST and LAST stamp the rect covers, letting the Pass verify —
- * against the version its cache slot last composed — that no stamp was
- * missed between renders before trusting the rect as a complete delta. Any
- * discontinuity falls back to the conservative union path.
- */
-export interface FilterMaskStrokeDirtyRect {
-  /** Filter instance id the rect belongs to (the override map's key). */
-  readonly instanceId: string;
-  /** Accumulated stamp footprint, layer-local logical px. */
-  readonly bounds: LocalRect;
-  /** Facade-issued override version of the first accumulated stamp. */
-  readonly fromVersion: number;
-  /** Facade-issued override version of the last accumulated stamp. */
-  readonly toVersion: number;
-}
-
-/**
  * One live pixel-filter coverage mask preview entry — the mid-stroke scratch
  * canvas that overrides an instance's persisted `FilterMask` while painting.
  *
  * `category` and `params` carry metadata for a cold first stroke whose filter
  * instance has not yet been committed to `Layer.filters`. The stroke's
  * per-frame transient dirty region travels on a SEPARATE volatile side
- * channel ({@link FilterMaskStrokeDirtyRect}, consumed by the render graph's
+ * channel (`StrokeDirtyRect`, owned by the filter domain station in
+ * `core/state/volatile/filter` and consumed by the render graph's
  * masked-filter builder) — deliberately NOT on this entry, which the engine
  * reads only as pixels + bounds + version.
  */

@@ -52,7 +52,6 @@
 import { flushSync } from 'react-dom';
 import type {
   FilterCategory,
-  FilterMaskStrokeDirtyRect,
   Frame,
   InteractionEvent,
   LayerFilterParams,
@@ -62,9 +61,10 @@ import type {
 import { asLocalRect } from '@opengpex/editor/core/types';
 import { ensureFilterCategoryInstance } from '@opengpex/editor/core/layer/filters';
 import {
-  filterMaskStrokeDirtyConsumedThrough,
-  publishFilterMaskStrokeDirtyRect,
-} from '@opengpex/editor/core/state/volatile/filterMaskStrokeDirtyRects';
+  consumedThrough,
+  publishStrokeDirtyRect,
+  type StrokeDirtyRect,
+} from '@opengpex/editor/core/state/volatile/filter';
 import { RETOUCH_MODE_DESCRIPTORS } from '../modes';
 import type { Point2D, StrokeSession } from '../types';
 import type { RetouchToolContext } from '../shared/context';
@@ -663,17 +663,17 @@ export class MaskedFilterSession implements StrokeSession {
     // this window's start, every stamp the window covered is already handed
     // to the renderer — extend the old rect and it would grow to the whole
     // stroke, degrading the local compose back to the union path.
-    const consumedThrough = filterMaskStrokeDirtyConsumedThrough(this.config.hostLayerId);
-    const window = this.dirtyAccum && this.dirtyAccum.fromVersion > consumedThrough
+    const consumedThroughVersion = consumedThrough(this.config.hostLayerId);
+    const window = this.dirtyAccum && this.dirtyAccum.fromVersion > consumedThroughVersion
       ? { bounds: asLocalRect(unionLogicalRect(this.dirtyAccum.bounds, stampRect)), fromVersion: this.dirtyAccum.fromVersion }
       : { bounds: stampRect, fromVersion: version };
     this.dirtyAccum = window;
-    publishFilterMaskStrokeDirtyRect(this.config.hostLayerId, {
+    publishStrokeDirtyRect(this.config.hostLayerId, {
       instanceId: this.config.instanceId,
       bounds: window.bounds,
       fromVersion: window.fromVersion,
       toVersion: version,
-    } satisfies FilterMaskStrokeDirtyRect);
+    } satisfies StrokeDirtyRect);
   }
 }
 

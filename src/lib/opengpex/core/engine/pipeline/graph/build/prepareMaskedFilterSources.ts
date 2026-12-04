@@ -88,8 +88,8 @@ import { murmurHash3_x86_128 } from '@opengpex/editor/core/helpers/hash';
 import { vectorSourceSig } from '../../scene/compositeSignature';
 import { isFilterMaskLiveKey } from '../../scene/translators/filters';
 import {
-  consumeFilterMaskStrokeDirtyRect,
-} from '@opengpex/editor/core/state/volatile/filterMaskStrokeDirtyRects';
+  consumeStrokeDirtyRect,
+} from '@opengpex/editor/core/state/volatile/filter';
 import {
   maskedFilterPass,
   type MaskedFilterChainParams,
@@ -257,7 +257,7 @@ export function prepareMaskedFilterSources(
     // published record) consumes nothing and behaves exactly as before.
     const liveStage = stages.find((s) => s.mask !== undefined && isFilterMaskLiveKey(s.mask.assetId));
     const strokeDirtyRect = liveStage
-      ? consumeFilterMaskStrokeDirtyRect(layer.id, liveStage.instanceId)
+      ? consumeStrokeDirtyRect(layer.id, liveStage.instanceId)
       : undefined;
 
     // ── ① Adjustment bake (grade BEFORE the filter) ────────────────────
