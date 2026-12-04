@@ -76,9 +76,9 @@
  *
  * COVERAGE-BEARING BLUR — COMPOSE THROUGH THE BAKED ALPHA WEIGHT
  * -------------------------------------------------------------
- * An adjustment blur confined by a scene shape carries a `coverage` field (a
- * local structural extension of the stage desc until the scene type promotes
- * it). It composes like a painted-mask stage EXCEPT:
+ * An adjustment blur confined by a scene shape carries a `coverage` field on
+ * the scene stage descriptor (`MaskedFilterStageDesc.coverage` — the
+ * layer-local shape snapshot). It composes like a painted-mask stage EXCEPT:
  *   • the weight source is `params.coverageMask.views[ordinal]` — the bake's
  *     view for this stage's running ordinal among the chain's ENABLED
  *     coverage-bearing stages (the bake enumerates the same set, so the
@@ -203,7 +203,10 @@
  * @module core/engine/pipeline/graph/composite/MaskedFilterPass
  */
 
-import type { MaskedFilterStageDesc } from '../../scene/Scene';
+import type {
+  MaskedFilterStageDesc,
+  MaskedFilterStageCoverage,
+} from '../../scene/Scene';
 import { isFilterMaskLiveKey } from '../../scene/translators/filters';
 import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
@@ -420,26 +423,13 @@ export interface MaskedFilterChainParams {
 }
 
 /**
- * The spatial-coverage shape of an adjustment blur stage — the field the
- * scene stage descriptor will carry once the blur-coverage integration batch
- * (batch 5) promotes it onto `MaskedFilterStageDesc` in `Scene.ts`. Until
- * that promotion this local structural extension carries the shape: the Pass
- * reads the field structurally off the stage it is handed, the scene
- * assembler simply does not set it yet (so every stage today is
- * coverage-free and the painted paths are untouched), and tests cast stages
- * to the same shape.
+ * The spatial-coverage shape of an adjustment blur stage — defined on the
+ * scene stage descriptor (`MaskedFilterStageDesc.coverage` in `Scene.ts`)
+ * and re-exported here so the bake arm's structural typing
+ * (`prepareConfinedSources.ts`'s `CoverageBearingStage`) keeps one name for
+ * the shape.
  */
-export interface MaskedFilterStageCoverage {
-  readonly rings: readonly (readonly (readonly [number, number])[])[];
-  readonly antiAliased: boolean;
-  /** Coverage edge feather σ in px (0 = hard edge, AA only). */
-  readonly featherPx: number;
-}
-
-/** A stage desc that may carry the (not-yet-promoted) scene `coverage` field. */
-type StageWithCoverage = MaskedFilterStageDesc & {
-  readonly coverage?: MaskedFilterStageCoverage;
-};
+export type { MaskedFilterStageCoverage };
 
 /**
  * The SHARED confinement predicate for adjustment-mask blur coverage — the
@@ -448,28 +438,25 @@ type StageWithCoverage = MaskedFilterStageDesc & {
  * the SAME order:
  *   • this Pass (`coverageStageOrdinal` — the index into
  *     `coverageMask.views`);
- *   • the bake arm in `prepareAdjustCoverage.ts` (which array layer each
- *     stage's shape bakes into, and how many views the layer gets);
- *   • (batch 5) the business translator filling the scene `coverage` field.
+ *   • the bake arm in `prepareMaskedFilterCoverage.ts` (which array layer
+ *     each stage's shape bakes into, and how many views the layer gets);
+ *   • the scene translator (`adjustments.ts`) deciding which blur stage
+ *     carries the scene `coverage` field at all.
  * Sharing the predicate is what makes the indices cannot drift: a disabled
  * stage, a non-blur stage, or a blur whose shape carries no rings consumes no
  * view slot on the Pass side and no array layer on the bake side alike.
  *
  * The σ=0 exclusion the design doc mentions is unrepresentable here by
- * construction: the business translator clamps blur σ to `[1, 20]`
- * (`BLUR_SIGMA_MIN`), so every stage that reaches the scene is a real blur.
+ * construction: the adjustment translator only emits a blur stage when the
+ * grade's σ is non-zero, so every stage that reaches the scene is a real
+ * blur.
  */
 export function isConfinedBlurStage(
   stage: MaskedFilterStageDesc,
 ): stage is MaskedFilterStageDesc & { readonly coverage: MaskedFilterStageCoverage } {
   if (!stage.enabled || stage.category !== 'blur') return false;
-  const coverage = (stage as StageWithCoverage).coverage;
+  const coverage = stage.coverage;
   return coverage !== undefined && coverage.rings.length > 0;
-}
-
-/** Read the stage's optional coverage shape (structural — see above). */
-function stageCoverage(stage: MaskedFilterStageDesc): MaskedFilterStageCoverage | undefined {
-  return (stage as StageWithCoverage).coverage;
 }
 
 /**
@@ -636,7 +623,7 @@ export class MaskedFilterPass {
     baseIsLinear: boolean,
   ): StageOutcome | undefined {
     const { device, workingFormat } = ctx;
-    const coverage = stageCoverage(stage);
+    const coverage = stage.coverage;
 
     // ── Maskless blur: the direct whole-layer output path ────────────────
     // No painted mask AND no scene coverage → no compose pass. The blurred

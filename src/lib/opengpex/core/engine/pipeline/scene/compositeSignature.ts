@@ -156,8 +156,9 @@ function charXReplacer(_k: string, v: unknown): unknown {
 
 /**
  * Serialize non-destructive masked pixel-filter stages (`LayerNode.maskedFilters`)
- * as two appended tokens — `|mflt:` (stage parameters and bounds) and `|mfltm:`
- * (mask texture asset epochs and live scratch versions).
+ * as two appended tokens — `|mflt:` (stage parameters, bounds and coverage
+ * geometry) and `|mfltm:` (mask texture asset epochs and live scratch
+ * versions).
  *
  * Returns an empty string when `stages` is absent or empty so layers without
  * masked filters keep byte-identical signatures (the token is append-only).
@@ -174,6 +175,18 @@ function maskedFiltersSig(
     params: st.params,
     bounds: st.mask
       ? [st.mask.bounds.x, st.mask.bounds.y, st.mask.bounds.w, st.mask.bounds.h]
+      : null,
+    // A coverage-bearing adjustment blur's confinement shape (layer-local
+    // rings + feather + AA flag — plain numbers, deterministic JSON): a shape
+    // or feather edit flips the |mflt: token and re-composites. A coverage
+    // stage never carries a painted `mask`, so its bounds stay null and the
+    // |mfltm: `${id}:-` branch is untouched.
+    coverage: st.coverage
+      ? {
+        rings: st.coverage.rings,
+        antiAliased: st.coverage.antiAliased,
+        featherPx: st.coverage.featherPx,
+      }
       : null,
   }));
   const maskVersions = stages.map((st) => {

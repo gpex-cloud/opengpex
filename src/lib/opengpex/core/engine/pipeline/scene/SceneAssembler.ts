@@ -47,7 +47,7 @@ import { snapCanvasRect } from '@opengpex/editor/core/geometry/operators/snappin
 import { resolveLayerGeometry } from '@opengpex/editor/core/engine/pipeline/graph/support/layerGeometry';
 import { translatePathData } from '@opengpex/editor/core/geometry/operators/shape';
 import { shapeToPoint2D } from '@opengpex/editor/core/geometry/operators/point2d';
-import type { Scene, SceneContent, LayerNode, LayerSource, BitmapMaskDesc, BitmapMaskRecord, VectorMaskDesc, VectorSubMask, Mat3, SceneChannelMask } from './Scene';
+import type { Scene, SceneContent, LayerNode, LayerSource, BitmapMaskDesc, BitmapMaskRecord, VectorMaskDesc, VectorSubMask, Mat3, SceneChannelMask, MaskedFilterStageCoverage } from './Scene';
 import { CHANNEL_MASK_RGB } from './Scene';
 import type { IEngine, UploadSource, LutUpload } from '@opengpex/editor/core/engine/pipeline/IEngine';
 import type { HighDepthSource } from '@opengpex/editor/core/engine/sources/HighDepthCache';
@@ -840,19 +840,29 @@ export class SceneAssembler {
       const { luts: lutPlan, blurStages: adjBlurStages, edgeFeathers: adjEdgeFeathers, ...adjustmentResult } = translateLayerAdjustments(latestLayer);
       const adjVx = shape?.rect.x ?? 0;
       const adjVy = shape?.rect.y ?? 0;
-      const adjustStages = (adjVx !== 0 || adjVy !== 0) && adjustmentResult.adjustStages
-        ? adjustmentResult.adjustStages.map((st) =>
-          st.coverage
-            ? {
-              ...st,
-              coverage: {
-                ...st.coverage,
-                rings: st.coverage.rings.map((ring) => ring.map((p) => [p[0] - adjVx, p[1] - adjVy] as const)),
-              },
-            }
-            : st,
-        )
-        : adjustmentResult.adjustStages;
+      // Rings re-base shared by BOTH coverage lanes: the grade stages' and the
+      // blur stages' rings live in the layer-local frame where visibleShape
+      // rect lives, and the GPU mask space is crop-local, so an off-origin
+      // fragment shifts both identically (identity at vx=vy=0 — the array is
+      // passed through by reference, as before).
+      const rebaseCoverageRings = <T extends { readonly coverage?: MaskedFilterStageCoverage }>(
+        stages: T[] | undefined,
+      ): T[] | undefined =>
+        (adjVx !== 0 || adjVy !== 0) && stages
+          ? stages.map((st) =>
+            st.coverage
+              ? {
+                ...st,
+                coverage: {
+                  ...st.coverage,
+                  rings: st.coverage.rings.map((ring) => ring.map((p) => [p[0] - adjVx, p[1] - adjVy] as const)),
+                },
+              }
+              : st,
+          )
+          : stages;
+      const adjustStages = rebaseCoverageRings(adjustmentResult.adjustStages);
+      const adjBlurStagesRebased = rebaseCoverageRings(adjBlurStages);
 
       // ── (3b) Effect chain: translate the layer's render-effect instances
       // (A8) into the declarative stage list. Colours resolve to working-LINEAR
@@ -874,10 +884,11 @@ export class SceneAssembler {
       // Adjustment blur stages ride the SAME masked-filter channel, assembled
       // AHEAD of the business `Layer.filters` stages (the evaluation order is
       // grade bake → edge feather → adjustment blur → business filters). The
-      // adjustment stages carry no mask, so the upload loop below skips them
-      // at zero cost.
+      // adjustment stages carry no painted mask, so the upload loop below
+      // skips them at zero cost; a coverage-bearing one confines through its
+      // baked scene shape (rings re-based above, same as the grade lane).
       const maskedFilters = [
-        ...(adjBlurStages ?? []),
+        ...(adjBlurStagesRebased ?? []),
         ...translateLayerFilters(latestLayer, filterMaskOverrides),
       ];
       if (maskedFilters.length > 0) {

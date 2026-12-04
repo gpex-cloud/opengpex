@@ -21,7 +21,7 @@
  * prepareMaskedFilterCoverage.ts — the CANONICAL HOME for masked-filter
  * coverage baking: every coverage lane that serves the masked-filter chain
  * (`layer.maskedFilters`) bakes here, keyed under the independent
- * `adjust-blur:` namespace of the shared frozen-selection cache
+ * `masked-filter:` namespace of the shared frozen-selection cache
  * (`prepareConfinedSources.ts`). Future masked-filter coverage flavors join
  * this module rather than growing beside the grade arm.
  *
@@ -59,7 +59,7 @@ import type { BuildContext } from './types';
 import { vectorTransientSize } from '../support/vectorTransient';
 import { vmaskBakeTransform } from './prepareVmaskSources';
 import {
-  CONFINEMENT_SOURCE_ADJUST_BLUR,
+  CONFINEMENT_SOURCE_MASKED_FILTER,
   confinementContentToken,
   prepareFrozenSelectionBake,
   resolveCoverageBakeWindow,
@@ -112,14 +112,14 @@ export interface MaskedFilterCoverageBinding {
 
 /**
  * Per-layer BLUR coverage ARRAYS — the masked-filter arm's twin of the grade
- * arm's gather cache, over the independent `adjust-blur:` bake namespace so
+ * arm's gather cache, over the independent `masked-filter:` bake namespace so
  * neither arm's per-frame sweep can evict the other's bakes. An entry is
  * rebuilt (array re-allocated, bakes re-copied) only when its key — every
  * stage's geometry token, feather, AA flag, its ordinal position and the bake
  * dimensions — changes.
  */
 const maskedFilterCoverageArrays = engineContentCache.namespace<MaskedFilterCoverageEntry>(
-  'adjust-blur-coverage-arrays',
+  'masked-filter-coverage-arrays',
   { dispose: (entry) => entry.texture.destroy() },
 );
 
@@ -168,7 +168,7 @@ export function prepareMaskedFilterCoverage(
     const keyParts: string[] = [`${maskW}x${maskH}@${window.x},${window.y}`];
     covered.forEach((st, i) => {
       const cov = st.coverage;
-      const key = `${CONFINEMENT_SOURCE_ADJUST_BLUR}${layer.id}:${i}`;
+      const key = `${CONFINEMENT_SOURCE_MASKED_FILTER}${layer.id}:${i}`;
       const subMasks: VectorSubMask[] = [
         { rings: cov.rings, featherPx: cov.featherPx, inverted: false, antiAliased: cov.antiAliased, distBiasPx: 0 },
       ];
@@ -184,7 +184,7 @@ export function prepareMaskedFilterCoverage(
         size: [maskW, maskH, bakes.length],
         format: 'rgba8unorm',
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-        label: `Adjust Blur Coverage Array (${layer.id})`,
+        label: `Masked Filter Coverage Array (${layer.id})`,
       });
       // One 2d view per array layer: the masked-filter compose binds
       // `views[ordinal]` as a plain 2d weight texture and fetches the
@@ -194,7 +194,7 @@ export function prepareMaskedFilterCoverage(
           dimension: '2d',
           baseArrayLayer: i,
           arrayLayerCount: 1,
-          label: `Adjust Blur Coverage Layer ${i} (${layer.id})`,
+          label: `Masked Filter Coverage Layer ${i} (${layer.id})`,
         }),
       );
       bakes.forEach((bake, i) => {
@@ -220,6 +220,6 @@ export function prepareMaskedFilterCoverage(
     });
     seenLayers.add(layer.id);
   }
-  sweepFrozenSelectionNamespace(seen, CONFINEMENT_SOURCE_ADJUST_BLUR);
+  sweepFrozenSelectionNamespace(seen, CONFINEMENT_SOURCE_MASKED_FILTER);
   maskedFilterCoverageArrays.sweep(seenLayers);
 }

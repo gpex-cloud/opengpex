@@ -63,7 +63,17 @@
  * inside the LAYER-LOCAL PHYSICAL frame is the pure translation
  * `contentWindowOffset − cropOffset`, and texels-per-logical is the layer's
  * `dprScale` for raster/solid sources and the transient's own density for
- * vector sources — the same derivation prepareEffectSources uses.
+ * vector sources — the same derivation prepareEffectSources uses. The blur
+ * coverage binding's window is a fraction pair set of the layer's CONTENT
+ * rect (logical px), so its `coverageMask.bounds` is that fraction scaled by
+ * (logical dims × texelsPerLogical) — plain layer-local PHYSICAL texels, the
+ * same frame the compose's mask fetch reads (`stage_xy + tex_origin −
+ * mask_origin`), NO tex_origin term: the bake window never carries the
+ * content/crop offset because both the bake and the fetch normalize against
+ * this same layer-local grid. Edges round OUTWARD (floor min / ceil max) so
+ * the integral bounds rect the uniform pack needs never clips the baked
+ * window — the same outward treatment the painted mask bounds get in the
+ * Pass.
  *
  * @module core/gpu/graph/build/prepareMaskedFilterSources
  */
@@ -79,6 +89,8 @@ import {
   type MaskedFilterChainParams,
 } from '../composite/MaskedFilterPass';
 import type { AdjustCoverageBinding } from '../support/adjustBindGroup';
+import type { MaskedFilterCoverageBinding } from './prepareMaskedFilterCoverage';
+import type { TexelRect } from './support/maskedFilterRoi';
 import type { BuildContext, PreparedSource } from './types';
 
 const CLEAR_COLOR: GPUColor = { r: 0, g: 0, b: 0, a: 0 };
@@ -121,11 +133,53 @@ function upstreamSourceKey(
 }
 
 /**
+ * Convert a blur coverage binding's window — (x0, y0, w, h) fractions of the
+ * layer's CONTENT rect — into the layer-local PHYSICAL texel bounds the
+ * masked-filter compose's mask fetch reads:
+ * `win[k] × logicalDim × texelsPerLogical` per component, edges rounded
+ * OUTWARD (floor min / ceil max) so the integral rect never clips the baked
+ * window. The Pass consumes these bounds verbatim (it packs the origin as
+ * i32 and normalizes the fetch against the bounds rect), so the scaling and
+ * rounding happen exactly once, here.
+ *
+ * Coordinate frame: layer-local physical texels — the same grid the stage
+ * texture's `tex_origin = contentWindowOffset − cropOffset` is expressed in,
+ * WITHOUT that offset term (the compose's fetch is `stage_xy + tex_origin −
+ * mask_origin`, so `mask_origin` must live in the same layer-local grid, not
+ * the stage-texture grid).
+ */
+function coverageMaskBounds(
+  window: readonly [number, number, number, number],
+  logicalW: number,
+  logicalH: number,
+  texelsPerLogical: number,
+): TexelRect {
+  const x0 = window[0] * logicalW * texelsPerLogical;
+  const y0 = window[1] * logicalH * texelsPerLogical;
+  const x1 = x0 + window[2] * logicalW * texelsPerLogical;
+  const y1 = y0 + window[3] * logicalH * texelsPerLogical;
+  return {
+    x: Math.floor(x0),
+    y: Math.floor(y0),
+    w: Math.max(1, Math.ceil(x1) - Math.floor(x0)),
+    h: Math.max(1, Math.ceil(y1) - Math.floor(y0)),
+  };
+}
+
+/**
  * Run every masked-filter stage chain and re-register the result under the
  * SAME `sources` key, so the downstream effect prepass and the composite
  * passes consume the masked-filtered pixels. Layers without masked filters
  * pass through untouched; layers whose resident base or mask is missing this
  * frame skip (their composite draw skips or renders the un-filtered source).
+ *
+ * @param maskedFilterCoverageSources the baked BLUR coverage bindings from
+ *   `prepareMaskedFilterCoverage` (one per layer with at least one
+ *   coverage-bearing blur stage). A layer's binding becomes its chain's
+ *   `coverageMask` (window converted to physical texel bounds); an absent
+ *   binding leaves `coverageMask` unset, so every coverage-bearing blur of
+ *   that layer skips its frame (correct-but-unfiltered) — never a whole-layer
+ *   blur fallback.
  */
 export function prepareMaskedFilterSources(
   encoder: GPUCommandEncoder,
@@ -133,6 +187,7 @@ export function prepareMaskedFilterSources(
   ctx: BuildContext,
   sources: Map<string, PreparedSource>,
   adjustCoverageSources: Map<string, AdjustCoverageBinding>,
+  maskedFilterCoverageSources: Map<string, MaskedFilterCoverageBinding>,
 ): void {
   const { workingFormat, scratch } = ctx;
   const epochOf = (assetId: string): number => ctx.getAssetEpoch?.(assetId) ?? 0;
@@ -240,6 +295,28 @@ export function prepareMaskedFilterSources(
       ? { x: layer.crop.x * texelsPerLogical, y: layer.crop.y * texelsPerLogical }
       : { x: 0, y: 0 };
 
+    // ── Blur coverage weight source (the confinement lane's consumer end) ──
+    // A layer whose coverage-bearing blur stages were baked upstream gets its
+    // binding here: views/dims/bakeKey pass through verbatim, the window's
+    // content fractions scale into layer-local PHYSICAL texel bounds (the
+    // frame the compose's mask fetch normalizes against — see the module
+    // header's COORDINATES). Absent → no coverageMask → every coverage-bearing
+    // blur of the layer skips its frame (correct-but-unfiltered).
+    const blurCoverage = maskedFilterCoverageSources.get(layer.id);
+    const coverageMask = blurCoverage
+      ? {
+        views: blurCoverage.views,
+        bounds: coverageMaskBounds(
+          blurCoverage.window,
+          Math.max(1, layer.width ?? base.width),
+          Math.max(1, layer.height ?? base.height),
+          texelsPerLogical,
+        ),
+        dims: blurCoverage.dims,
+        bakeKey: blurCoverage.bakeKey,
+      }
+      : undefined;
+
     const chainParams: MaskedFilterChainParams = {
       layerId: layer.id,
       stages,
@@ -253,6 +330,7 @@ export function prepareMaskedFilterSources(
       assets: ctx.assets,
       getAssetEpoch: ctx.getAssetEpoch,
       touchedSlots,
+      coverageMask,
     };
     const result = maskedFilterPass.run(encoder, ctx, chainParams);
 

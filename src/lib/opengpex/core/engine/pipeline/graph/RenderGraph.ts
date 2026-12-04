@@ -403,11 +403,12 @@ export class RenderGraph {
     prepareAdjustCoverage(commandEncoder, compiled, buildCtx, adjustCoverageSources, vectorScale);
     // The masked-filter chain's BLUR coverage bakes (coverage-bearing
     // `maskedFilters` blur stages) — a parallel pre-spine call beside the
-    // grade coverage, over the independent `adjust-blur:` namespace.
-    // Consumed by prepareMaskedFilterSources in a later integration batch
-    // (batch 5), so it is intentionally NOT passed there yet.
-    const adjustBlurCoverageSources = new Map<string, MaskedFilterCoverageBinding>();
-    prepareMaskedFilterCoverage(commandEncoder, compiled, buildCtx, adjustBlurCoverageSources, vectorScale);
+    // grade coverage, over the independent `masked-filter:` namespace. Passed
+    // to prepareMaskedFilterSources, which converts each binding's
+    // content-fraction window into the layer-local physical texel bounds the
+    // masked-filter compose fetch expects.
+    const maskedFilterCoverageSources = new Map<string, MaskedFilterCoverageBinding>();
+    prepareMaskedFilterCoverage(commandEncoder, compiled, buildCtx, maskedFilterCoverageSources, vectorScale);
 
     const sources = prepareRasterSources(commandEncoder, compiled, buildCtx, adjustCoverageSources);
 
@@ -449,7 +450,7 @@ export class RenderGraph {
     // decorates the MASKED-FILTERED result. Deliberately NO bmask/vmask baking
     // here: prepareEffectSources multiplies those masks downstream, and baking
     // them here would double-mask.
-    prepareMaskedFilterSources(commandEncoder, compiled, buildCtx, sources, adjustCoverageSources);
+    prepareMaskedFilterSources(commandEncoder, compiled, buildCtx, sources, adjustCoverageSources, maskedFilterCoverageSources);
 
     // Effect prepass (A8): compose every effect-bearing layer into ONE
     // "effects beneath content" transient, LAST in the build phase because it

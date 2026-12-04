@@ -34,10 +34,14 @@
  *     several and then reproduces the old single-pass result exactly.
  *   • The NEIGHBOURHOOD arms ride two dedicated lanes, both in mask chain
  *     order and never interleaved between grade stages:
- *       - `blur` → one MASKLESS `MaskedFilterStageDesc` (`amask-<mask.id>`,
- *         category `blur`, RAW σ) in `blurStages` — executed by
- *         `MaskedFilterPass`'s whole-layer direct-out path AFTER the grade
- *         bake;
+ *       - `blur` → one `MaskedFilterStageDesc` (`amask-<mask.id>`, category
+ *         `blur`, RAW σ) in `blurStages` — executed by `MaskedFilterPass`
+ *         AFTER the grade bake. A mask WITHOUT a shape emits a MASKLESS stage
+ *         (the whole-layer direct-out path); a mask WITH a frozen selection
+ *         shape carries the scene `coverage` snapshot and composes through
+ *         the baked coverage weight instead (the shared
+ *         `isConfinedBlurStage` predicate enumerates exactly this set on the
+ *         bake arm and the Pass, so the two never drift);
  *       - `edgeFeather` → one σ value pushed to `edgeFeathers` — executed by
  *         `EdgeFeatherPass` (feather-all before blur-all).
  *     The blur σ bypasses `normalizeFilterParams` (the business-filter
@@ -62,7 +66,12 @@ import type {
   Layer,
   LevelsState,
 } from '@opengpex/editor/core/types';
-import type { AdjustmentDesc, AdjustStageDesc, MaskedFilterStageDesc } from './Scene';
+import type {
+  AdjustmentDesc,
+  AdjustStageDesc,
+  MaskedFilterStageCoverage,
+  MaskedFilterStageDesc,
+} from './Scene';
 import type { LutUpload } from '@opengpex/editor/core/engine/pipeline/IEngine';
 import { buildLevelsLutData, buildCurvesLutData, LUT_ENTRIES } from './lutPlan';
 import { ADJUST_MAX_STAGES } from '@opengpex/editor/core/engine/gpu/shaders/adjust';
@@ -201,6 +210,36 @@ function translateGradeArms(g: GradeState): ArmTranslation {
   return { adjustments, levelsRow, curvesRow };
 }
 
+/**
+ * The frozen selection snapshot a single adjustment mask may carry (`shape`).
+ */
+type MaskShape = NonNullable<Layer['adjustMasks']>[number]['shape'];
+
+/**
+ * Extract a stage coverage shape from an adjustment mask's frozen selection
+ * snapshot — the SINGLE shape→rings extraction BOTH the grade arm
+ * (`adjustStages`) and the blur arm (`blurStages`) run, so a shape / feather
+ * edit re-confines the two lanes identically. `undefined` when the mask is
+ * shapeless or its rings are empty: whole-layer semantics on the grade lane,
+ * the maskless direct-out lane on the blur lane. This condition is exactly
+ * the coverage term of the shared confinement predicate `isConfinedBlurStage`
+ * (`MaskedFilterPass.ts`); at the blur emit point the predicate's remaining
+ * terms hold by construction (`enabled` is always true there and the category
+ * is literal `'blur'` behind the σ≠0 gate), so a blur stage emitted with a
+ * coverage here is precisely a stage the bake arm and the Pass enumerate.
+ */
+function maskShapeCoverage(
+  shape: MaskShape,
+  feather: number | undefined,
+): MaskedFilterStageCoverage | undefined {
+  if (!shape || shape.rings.length === 0) return undefined;
+  return {
+    rings: shape.rings.map((ring) => ring.map((p) => [p.x, p.y] as const)),
+    antiAliased: shape.antiAliased !== false,
+    featherPx: q(feather ?? 0),
+  };
+}
+
 // ────────────────────────────────────────────────────────────
 // Public translation
 // ────────────────────────────────────────────────────────────
@@ -212,9 +251,10 @@ export interface LayerAdjustmentTranslation {
   adjustStages?: AdjustStageDesc[];
   adjustLutAtlasId?: string;
   /**
-   * One MASKLESS blur stage per contributing mask, in mask chain order —
-   * executed by `MaskedFilterPass`'s whole-layer direct-out path. The σ is
-   * the RAW adjustment value (quantized only), never clamped.
+   * One blur stage per contributing mask, in mask chain order — executed by
+   * `MaskedFilterPass` (the whole-layer direct-out path for a shapeless mask,
+   * the baked-coverage compose for a shaped one). The σ is the RAW
+   * adjustment value (quantized only), never clamped.
    */
   blurStages?: MaskedFilterStageDesc[];
   /**
@@ -246,6 +286,10 @@ export function translateLayerAdjustments(layer: AdjustmentInputs): LayerAdjustm
   for (const mask of layer.adjustMasks ?? []) {
     if (!mask.enabled) continue;
     const g = mask.grade;
+    // The frozen selection snapshot shared by BOTH neighbourhood lanes: the
+    // grade stage's confinement and the blur stage's confinement are the same
+    // shape (extracted once, identically).
+    const shapeCoverage = maskShapeCoverage(mask.shape, mask.feather);
 
     if (stages.length < ADJUST_MAX_STAGES) {
       const arms = translateGradeArms(g);
@@ -253,21 +297,21 @@ export function translateLayerAdjustments(layer: AdjustmentInputs): LayerAdjustm
         const i = stages.length;
         if (arms.levelsRow) { rows[2 * i] = arms.levelsRow; anyTable = true; }
         if (arms.curvesRow) { rows[2 * i + 1] = arms.curvesRow; anyTable = true; }
-        const coverage = mask.shape && mask.shape.rings.length > 0
-          ? {
-            rings: mask.shape.rings.map((ring) => ring.map((p) => [p.x, p.y] as const)),
-            antiAliased: mask.shape.antiAliased !== false,
-            featherPx: q(mask.feather ?? 0),
-          }
-          : undefined;
-        stages.push(coverage ? { adjustments: arms.adjustments, coverage } : { adjustments: arms.adjustments });
+        stages.push(
+          shapeCoverage
+            ? { adjustments: arms.adjustments, coverage: shapeCoverage }
+            : { adjustments: arms.adjustments },
+        );
       }
     }
 
     // blur is a NEIGHBOURHOOD operation (not a colour adjustment) — it rides
-    // the maskless blur-stage lane. The σ bypasses `normalizeFilterParams` on
-    // purpose: the adjustment slider's raw value is what MaskedFilterPass
-    // dispatches (no business-filter 1..20 clamp).
+    // the blur-stage lane. The σ bypasses `normalizeFilterParams` on purpose:
+    // the adjustment slider's raw value is what MaskedFilterPass dispatches
+    // (no business-filter 1..20 clamp). A mask with a frozen selection shape
+    // confines the blur through the scene `coverage` snapshot (composed
+    // through the baked coverage weight); a shapeless mask stays on the
+    // maskless whole-layer direct-out lane.
     const a = g.adjustments;
     if (a && (a.blur ?? 0) !== 0) {
       blurStages.push({
@@ -275,6 +319,7 @@ export function translateLayerAdjustments(layer: AdjustmentInputs): LayerAdjustm
         category: 'blur',
         params: { sigma: q(a.blur) },
         enabled: true,
+        ...(shapeCoverage ? { coverage: shapeCoverage } : {}),
       });
     }
     // edgeFeather is the alpha-edge feather — the feather lane's own value,

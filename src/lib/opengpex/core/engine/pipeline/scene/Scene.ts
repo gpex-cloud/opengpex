@@ -726,14 +726,35 @@ export interface MaskedFilterMaskDesc {
 }
 
 /**
+ * The spatial-coverage shape of an adjustment blur stage — the layer-local
+ * geometric snapshot of the adjustment mask's frozen selection (`shape`)
+ * confining the blur. Pure scene data: rings are crop-space logical px and
+ * there is NO GPU reference here — the sampleable weight texture is baked
+ * from this shape by `prepareMaskedFilterCoverage` and reaches the executor
+ * separately as the chain's `coverageMask` binding, so this field only
+ * DECLARES the confinement (which stages bake, in which order, over which
+ * geometry).
+ */
+export interface MaskedFilterStageCoverage {
+  /** Even-odd rings in layer-local crop-space logical px. */
+  readonly rings: readonly (readonly (readonly [number, number])[])[];
+  /** Anti-aliased edge sampling flag (frozen with the snapshot). */
+  readonly antiAliased: boolean;
+  /** Coverage edge feather σ in px (0 = hard edge, AA only). */
+  readonly featherPx: number;
+}
+
+/**
  * One MASKED pixel-filter stage of a layer's non-destructive filter chain
  * (`Layer.filters`), produced by `translators/filters` from the committed
  * chain overlaid with the volatile live mask scratch. This channel ALSO
  * carries the adjustment-side blur: each adjustment mask whose grade sets a
- * non-zero `blur` contributes one MASKLESS stage (whole-layer direct-out,
- * assembled ahead of the business stages), while the adjustment `edgeFeather`
- * arm rides the separate `edgeFeathers` lane. Stages evaluate sequentially
- * (each stage reads the previous stage's output).
+ * non-zero `blur` contributes one stage assembled ahead of the business
+ * stages — MASKLESS (whole-layer direct-out) when the mask carries no shape,
+ * or COVERAGE-bearing (composed through the baked coverage weight) when it
+ * does — while the adjustment `edgeFeather` arm rides the separate
+ * `edgeFeathers` lane. Stages evaluate sequentially (each stage reads the
+ * previous stage's output).
  *
  * One stage per ENABLED instance whose EFFECTIVE mask (live override when
  * painted, else the committed mask) has been painted — an unpainted or
@@ -753,6 +774,14 @@ export interface MaskedFilterStageDesc {
   readonly enabled: boolean;
   /** Painted coverage mask confining the filter; absent = whole-layer. */
   readonly mask?: MaskedFilterMaskDesc;
+  /**
+   * Layer-local geometric snapshot of the adjustment-mask shape confining
+   * this blur (adjustment blur stages only; never paired with `mask` — a
+   * coverage stage composes through the baked `coverageMask` weight, not a
+   * painted bitmap). Absent = no scene confinement: a blur falls to the
+   * maskless whole-layer direct-out lane.
+   */
+  readonly coverage?: MaskedFilterStageCoverage;
 }
 
 // ────────────────────────────────────────────────────────────

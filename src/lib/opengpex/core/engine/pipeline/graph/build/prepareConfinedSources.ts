@@ -35,12 +35,15 @@
  *     `mix(original, graded, coverage)` so the grade only applies inside the
  *     snapshot and alpha is never clipped.
  *
- * A THIRD consumer joins with the blur-coverage bake: the scene
- * `maskedFilters` blur stages that carry a coverage shape
- * (`adjust-blur:` namespace, baked by `prepareMaskedFilterCoverage.ts` into
+ * A THIRD consumer joins with the masked-filter coverage bake: the scene
+ * `maskedFilters` stages that carry a coverage shape
+ * (`masked-filter:` namespace, baked by `prepareMaskedFilterCoverage.ts` into
  * its own gathered array). Same coverage semantics, same array gathering —
  * isolated from the grade namespace by the key prefix alone, so neither
- * consumer's sweep can ever evict the other's bakes.
+ * consumer's sweep can ever evict the other's bakes. Like `adjust:` owning
+ * every grade stage, `masked-filter:` owns every masked-filter coverage lane
+ * (today the BLUR lane; future filter coverage flavors join the same
+ * namespace).
  *
  * The cache key is `${prefix}${layerId}` — position-free (rings are layer-local
  * crop-space px, so a pan/move never re-bakes) and collision-free between the
@@ -77,14 +80,17 @@ const confinementCache = new VmaskCache();
 export const CONFINEMENT_SOURCE_STROKE = 'stroke:';
 export const CONFINEMENT_SOURCE_ADJUST = 'adjust:';
 /**
- * BLUR-coverage namespace of the shared frozen-selection cache — the baked
- * coverage shapes of a layer's coverage-bearing masked-filter BLUR stages
- * (`maskedFilters` blur stages with a scene coverage shape; the shared
- * predicate `isConfinedBlurStage` in `MaskedFilterPass.ts` enumerates the
- * set). Distinct from `adjust:` so the grade arm's per-frame sweep can never
- * evict blur bakes and vice versa (prefix filtering in `VmaskCache.sweep`).
+ * Masked-filter coverage namespace of the shared frozen-selection cache — the
+ * baked coverage shapes of a layer's coverage-bearing masked-filter stages
+ * (today the BLUR lane: `maskedFilters` blur stages with a scene coverage
+ * shape; the shared predicate `isConfinedBlurStage` in `MaskedFilterPass.ts`
+ * enumerates the set). The consumer-view name mirrors `adjust:` owning the
+ * whole grade arm: `masked-filter:` owns every masked-filter coverage lane,
+ * so future filter coverage flavors join it without a new namespace. Distinct
+ * from `adjust:` so the grade arm's per-frame sweep can never evict
+ * masked-filter bakes and vice versa (prefix filtering in `VmaskCache.sweep`).
  */
-export const CONFINEMENT_SOURCE_ADJUST_BLUR = 'adjust-blur:';
+export const CONFINEMENT_SOURCE_MASKED_FILTER = 'masked-filter:';
 
 /**
  * Structural stage shape the union-window maths reads — any scene stage
