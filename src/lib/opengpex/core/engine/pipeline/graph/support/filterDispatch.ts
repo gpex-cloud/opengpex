@@ -19,7 +19,7 @@
 
 /**
  * filterDispatch.ts — NEUTRAL dispatch primitives shared by the filter-family
- * Pass classes (`FilterPass`, `MaskedFilterPass`).
+ * Pass classes (`FilterPass`, `MaskedFilterPass`, `EdgeFeatherPass`).
  *
  * WHY THIS MODULE EXISTS: the whole-layer filter executor and the masked
  * pixel-filter executor are deliberately ORTHOGONAL — neither imports the
@@ -64,6 +64,7 @@ import {
   GAUSS_FLAG_PREMULTIPLY_ON_LOAD,
   GAUSS_FLAG_UNPREMULTIPLY_ON_STORE,
   GAUSS_FLAG_SRC_LINEAR,
+  FEATHER_COMBINE_WORKGROUP,
 } from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
 
 /** Usage every filter-family transient needs: sampled, compute-written, copyable. */
@@ -512,4 +513,77 @@ export function gaussianBlur(
 
 
   return pong;
+}
+
+/** Record the pointwise alphaFeather COMBINE pass (2D-tiled, 8×8 workgroups). */
+export function dispatchFeatherCombine(
+  encoder: GPUCommandEncoder,
+  ctx: {
+    readonly device: GPUDevice;
+    readonly pipelineCache: PipelineCache;
+    readonly bufferRing: BufferRing;
+    readonly workingFormat: 'rgba16float' | 'rgba32float';
+  },
+  layer: LayerNode,
+  p: {
+    bleed: LayerTexture;
+    orig: LayerTexture;
+    dst: LayerTexture;
+    sigma: number;
+    sourceIsLinear: boolean;
+    win?: FilterWindow;
+    srcOrigin?: { readonly x: number; readonly y: number };
+  },
+): void {
+  const { device, pipelineCache, bufferRing } = ctx;
+  const width = p.bleed.width;
+  const height = p.bleed.height;
+
+  // Reuses the Gaussian uniform layout (dims + flags + the windowed source
+  // offset are read; weights are packed but ignored by cs_feather_combine).
+  // `orig` may be the FULL source with the window at srcOrigin inside it.
+  const uniform = packGaussianUniform(
+    p.sigma,
+    width,
+    height,
+    GAUSS_AXIS_HORIZONTAL,
+    p.sourceIsLinear ? GAUSS_FLAG_SRC_LINEAR : 0,
+    p.srcOrigin
+      ? {
+          width: p.orig.width,
+          height: p.orig.height,
+          originX: p.srcOrigin.x,
+          originY: p.srcOrigin.y,
+        }
+      : undefined,
+  );
+  const slot = bufferRing.writeSlot(uniform);
+
+  const bindGroup = device.createBindGroup({
+    layout: pipelineCache.getFeatherCombineBindGroupLayout(ctx.workingFormat),
+    label: `Feather Combine BindGroup (${layer.id})`,
+    entries: [
+      {
+        binding: 0,
+        resource: {
+          buffer: bufferRing.getBuffer(),
+          offset: 0,
+          size: GAUSS_UNIFORM_BUFFER_SIZE,
+        },
+      },
+      { binding: 1, resource: p.bleed.view },
+      { binding: 2, resource: p.orig.view },
+      { binding: 3, resource: p.dst.view },
+    ],
+  });
+
+  const pass = encoder.beginComputePass({ label: `Feather Combine (${layer.id})` });
+  pass.setPipeline(pipelineCache.getFeatherCombinePipeline(ctx.workingFormat));
+  pass.setBindGroup(0, bindGroup, [slot.offset]);
+  pass.dispatchWorkgroups(
+    Math.ceil(width / FEATHER_COMBINE_WORKGROUP),
+    Math.ceil(height / FEATHER_COMBINE_WORKGROUP),
+    1,
+  );
+  pass.end();
 }

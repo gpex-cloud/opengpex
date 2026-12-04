@@ -68,15 +68,12 @@ import type { TexturePool } from '@opengpex/editor/core/engine/gpu/resources/Tex
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import type { ResidentTransientDesc } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
 import {
-  packGaussianUniform,
-  GAUSS_UNIFORM_BUFFER_SIZE,
   GAUSS_AXIS_HORIZONTAL,
   GAUSS_AXIS_VERTICAL,
   GAUSS_FLAG_PREMULTIPLY_ON_LOAD,
   GAUSS_FLAG_UNPREMULTIPLY_ON_STORE,
   GAUSS_FLAG_SRC_LINEAR,
   GAUSS_FLAG_SRC_ZERO_OOB,
-  FEATHER_COMBINE_WORKGROUP,
 } from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
 // Shared filter-family primitives (transient acquisition, the windowed
 // Gaussian dispatch) from the neutral sibling module. The context TYPE lives
@@ -88,6 +85,7 @@ import {
 // masked one.
 import {
   acquireFilterTransient,
+  dispatchFeatherCombine,
   dispatchGaussian,
   gaussianBlur,
   isEffectiveFilter,
@@ -288,8 +286,10 @@ export class FilterPass {
 
     // ③ Combine: interior colour back from the original, alpha from the bleed.
     // The ORIG binding is the same full/window source pass ① read — its window
-    // offset is the one this chain was given.
-    FilterPass.dispatchFeatherCombine(encoder, ctx, layer, {
+    // offset is the one this chain was given. The dispatch primitive itself
+    // lives in the neutral `filterDispatch` module, shared with the standalone
+    // `EdgeFeatherPass`.
+    dispatchFeatherCombine(encoder, ctx, layer, {
       bleed: pong,
       orig: source,
       dst: ping,
@@ -300,73 +300,5 @@ export class FilterPass {
     });
 
     return ping;
-  }
-
-  /** Record the pointwise alphaFeather COMBINE pass (2D-tiled, 8×8 workgroups). */
-  private static dispatchFeatherCombine(
-    encoder: GPUCommandEncoder,
-    ctx: FilterPassContext,
-    layer: LayerNode,
-    p: {
-      bleed: LayerTexture;
-      orig: LayerTexture;
-      dst: LayerTexture;
-      sigma: number;
-      sourceIsLinear: boolean;
-      win?: FilterWindow;
-      srcOrigin?: { readonly x: number; readonly y: number };
-    },
-  ): void {
-    const { device, pipelineCache, bufferRing } = ctx;
-    const width = p.bleed.width;
-    const height = p.bleed.height;
-
-    // Reuses the Gaussian uniform layout (dims + flags + the windowed source
-    // offset are read; weights are packed but ignored by cs_feather_combine).
-    // `orig` may be the FULL source with the window at srcOrigin inside it.
-    const uniform = packGaussianUniform(
-      p.sigma,
-      width,
-      height,
-      GAUSS_AXIS_HORIZONTAL,
-      p.sourceIsLinear ? GAUSS_FLAG_SRC_LINEAR : 0,
-      p.srcOrigin
-        ? {
-            width: p.orig.width,
-            height: p.orig.height,
-            originX: p.srcOrigin.x,
-            originY: p.srcOrigin.y,
-          }
-        : undefined,
-    );
-    const slot = bufferRing.writeSlot(uniform);
-
-    const bindGroup = device.createBindGroup({
-      layout: pipelineCache.getFeatherCombineBindGroupLayout(ctx.workingFormat),
-      label: `Feather Combine BindGroup (${layer.id})`,
-      entries: [
-        {
-          binding: 0,
-          resource: {
-            buffer: bufferRing.getBuffer(),
-            offset: 0,
-            size: GAUSS_UNIFORM_BUFFER_SIZE,
-          },
-        },
-        { binding: 1, resource: p.bleed.view },
-        { binding: 2, resource: p.orig.view },
-        { binding: 3, resource: p.dst.view },
-      ],
-    });
-
-    const pass = encoder.beginComputePass({ label: `Feather Combine (${layer.id})` });
-    pass.setPipeline(pipelineCache.getFeatherCombinePipeline(ctx.workingFormat));
-    pass.setBindGroup(0, bindGroup, [slot.offset]);
-    pass.dispatchWorkgroups(
-      Math.ceil(width / FEATHER_COMBINE_WORKGROUP),
-      Math.ceil(height / FEATHER_COMBINE_WORKGROUP),
-      1,
-    );
-    pass.end();
   }
 }
