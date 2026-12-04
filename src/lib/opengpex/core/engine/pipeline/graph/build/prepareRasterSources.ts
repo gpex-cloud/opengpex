@@ -18,8 +18,9 @@
  */
 
 /**
- * prepareFilteredSources.ts — THE per-layer draw-source resolution: every
- * pixel-carrying layer (raster / solid) passes through this chain, and the
+ * prepareRasterSources.ts — THE raster/solid content spine: per-layer
+ * draw-source resolution for every pixel-carrying layer, and the host of the
+ * feather lane. Every pixel-carrying layer (raster / solid) passes through this chain, and the
  * map it returns is the COMPLETE "what texture does this layer draw from"
  * authority for the frame (vector sources merge their own transients into the
  * same map from `prepareVectorSources`). The chain metaphor: material passes
@@ -36,7 +37,7 @@
  * all filter-family work must be recorded first. This also means the feathered textures
  * are ready for BOTH the pure-separable and the ping-pong branch with one code path.
  *
- * @module core/gpu/graph/build/prepareFilteredSources
+ * @module core/gpu/graph/build/prepareRasterSources
  */
 
 import type { LayerNode } from '../../scene/Scene';
@@ -252,7 +253,7 @@ function resolveLayerSourceTexture(
   };
 }
 
-export function prepareFilteredSources(
+export function prepareRasterSources(
   encoder: GPUCommandEncoder,
   compiled: CompiledScene,
   ctx: BuildContext,

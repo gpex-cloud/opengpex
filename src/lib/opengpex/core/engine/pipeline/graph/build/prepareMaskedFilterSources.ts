@@ -21,7 +21,7 @@
  * prepareMaskedFilterSources.ts — The MASKED pixel-filter spine
  * (`LayerNode.maskedFilters`, the non-destructive `layer.filters` chain).
  *
- * POSITION IN THE BUILD PHASE: it runs AFTER prepareFilteredSources /
+ * POSITION IN THE BUILD PHASE: it runs AFTER prepareRasterSources /
  * prepareVectorSources / prepareVmaskSources / prepareBmaskCombineSources and
  * BEFORE prepareEffectSources. It consumes `sources.get(layer.id)` — the
  * upstream source with its `contentWindow` (the edge-feather lane has already
@@ -42,7 +42,7 @@
  * FIRST, with the layer's grade-coverage binding, so the masked filters
  * sample graded pixels and the output declares `suppressAdjust: true`.
  *
- * COLOUR / GAMUT CONTRACT (matches prepareFilteredSources + the feather lane): the
+ * COLOUR / GAMUT CONTRACT (matches prepareRasterSources + the feather lane): the
  * chain input is decoded to LINEAR light only (`isSourceLinear` decides; a
  * bake is always linear). NO gamut alignment and NO render-intent tone-map
  * happen here — those pass through untouched so the compositor/fx finish
@@ -149,7 +149,7 @@ export function prepareMaskedFilterSources(
     // Identical gate to prepareEffectSources: only a layer whose grade is
     // still UN-baked (the composite would apply it inline after the filter —
     // the wrong order) bakes here. The bake consumes the layer's grade
-    // coverage array like prepareFilteredSources' bake does.
+    // coverage array like prepareRasterSources' bake does.
     let base = prepared.texture;
     // Domain authority: `isSourceLinear(layer, pipelineOverride)` — the two-arg
     // form every other consumer uses. The override only asserts "an upstream
@@ -189,7 +189,7 @@ export function prepareMaskedFilterSources(
         ],
       });
       bakePass.setViewport(0, 0, base.width, base.height, 0, 1);
-      // Coverage mapping: identical to prepareFilteredSources' bake — the
+      // Coverage mapping: identical to prepareRasterSources' bake — the
       // coverage array is baked over the layer's content rect (logical px),
       // this pass samples the raw texture (physical px), so a cropped
       // fragment re-bases the rect through dprScale.

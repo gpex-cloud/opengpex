@@ -52,11 +52,15 @@ import type { PresentGainMap } from '../runtime/gainPresenter';
 import { vectorExportScale } from './support/vectorTransient';
 import { densityCompositeDims } from '../runtime/densityComposite';
 import { effectiveScale } from './support/layerGeometry';
-import { prepareFilteredSources } from './build/prepareFilteredSources';
+import { prepareRasterSources } from './build/prepareRasterSources';
 import { prepareVectorSources } from './build/prepareVectorSources';
 import { prepareEffectSources } from './build/prepareEffectSources';
 import { prepareVmaskSources, type VmaskBake } from './build/prepareVmaskSources';
 import { prepareAdjustCoverage } from './build/prepareAdjustCoverage';
+import {
+  prepareMaskedFilterCoverage,
+  type MaskedFilterCoverageBinding,
+} from './build/prepareMaskedFilterCoverage';
 import type { AdjustCoverageBinding } from './support/adjustBindGroup';
 import { prepareBmaskCombineSources } from './build/prepareBmaskCombine';
 import { prepareMaskedFilterSources } from './build/prepareMaskedFilterSources';
@@ -346,7 +350,7 @@ export class RenderGraph {
   static composite(compiled: CompiledScene, ctx: CompositeContext): CompositeResult {
     // (ctx.assets is no longer destructured: since the chain map became the
     // draw-source authority, resident-asset lookup happens in
-    // prepareFilteredSources, not in the composite loops.)
+    // prepareRasterSources, not in the composite loops.)
     const { device, pipelineCache, bufferRing, texturePool } = ctx;
     const workingFormat: GPUTextureFormat = ctx.workingFormat ?? 'rgba16float';
     const scene = compiled.scene;
@@ -391,14 +395,21 @@ export class RenderGraph {
       : (density ?? [1, 1]);
 
     // Bake every layer's grade-chain COVERAGE array (one array layer per
-    // confined stage) BEFORE prepareFilteredSources — the AdjustPrePass bake
+    // confined stage) BEFORE prepareRasterSources — the AdjustPrePass bake
     // samples it, so it must exist first. Compute phase, recorded before any
     // composite render pass opens. Keyed by layer id; absent ⇒ the layer
     // binds the default white array (every stage grades the whole layer).
     const adjustCoverageSources = new Map<string, AdjustCoverageBinding>();
     prepareAdjustCoverage(commandEncoder, compiled, buildCtx, adjustCoverageSources, vectorScale);
+    // The masked-filter chain's BLUR coverage bakes (coverage-bearing
+    // `maskedFilters` blur stages) — a parallel pre-spine call beside the
+    // grade coverage, over the independent `adjust-blur:` namespace.
+    // Consumed by prepareMaskedFilterSources in a later integration batch
+    // (batch 5), so it is intentionally NOT passed there yet.
+    const adjustBlurCoverageSources = new Map<string, MaskedFilterCoverageBinding>();
+    prepareMaskedFilterCoverage(commandEncoder, compiled, buildCtx, adjustBlurCoverageSources, vectorScale);
 
-    const sources = prepareFilteredSources(commandEncoder, compiled, buildCtx, adjustCoverageSources);
+    const sources = prepareRasterSources(commandEncoder, compiled, buildCtx, adjustCoverageSources);
 
 
     // The density-scaled interactive target expressed as a VIEWPORT: same world space (the
@@ -570,7 +581,7 @@ export class RenderGraph {
   ): CompositeResult {
     // (ctx.assets is no longer destructured: since the chain map became the
     // draw-source authority, resident-asset lookup happens in
-    // prepareFilteredSources, not in the composite loops.)
+    // prepareRasterSources, not in the composite loops.)
     const { device, pipelineCache, bufferRing, texturePool } = ctx;
 
     const mkTex = (texture: GPUTexture) =>

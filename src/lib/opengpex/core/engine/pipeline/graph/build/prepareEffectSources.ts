@@ -26,8 +26,8 @@
  * WHY A THIRD PREPASS (the filter/vector spines' sibling): the stroke needs
  * compute dispatches (dilation sweeps + pointwise compose), and WebGPU forbids
  * compute inside an open render pass — identical rationale to
- * prepareFilteredSources. It runs LAST in the build phase, AFTER
- * prepareFilteredSources / prepareVectorSources, because it consumes their
+ * prepareRasterSources. It runs LAST in the build phase, AFTER
+ * prepareRasterSources / prepareVectorSources, because it consumes their
  * output: effects decorate the outermost content (adjustments and filters have
  * already landed in the pixels by the time the ring is derived — the §5.4
  * ordering contract).
@@ -37,7 +37,7 @@
  *     filtered transient). An UNFILTERED layer with adjustStages arrives still
  *     un-baked (the composite applies the grade inline); because a stroke ring
  *     must NOT be graded, this prepass bakes the grade first (the same
- *     AdjustPrePass route prepareFilteredSources uses), so the output can
+ *     AdjustPrePass route prepareRasterSources uses), so the output can
  *     declare `suppressAdjust: true`.
  *   • solid   — no pixels exist. Materialize the fill rect into the window via
  *     the AdjustPrePass solid route (uniform colour, identity normalize) with a

@@ -107,7 +107,7 @@ export type PreparedSource = {
    * The source is an UNFILTERED DECLARATIVE SOLID — its colour rides the
    * layer uniform's tail vec4 and `texture` is the shared 1×1 white
    * binding formality (the shader discards the sample and reads the
-   * uniform). Stamped by `prepareFilteredSources` at the point where
+   * uniform). Stamped by `prepareRasterSources` at the point where
    * "materialized vs uniform" is decided; a FILTERED solid does NOT carry
    * it (its transient holds real pixels). The compositor also requires
    * `sourceIsLinear` alongside it, which the chain already sets.
@@ -118,7 +118,7 @@ export type PreparedSource = {
 /**
  * Bundles the build phase's repeatedly-destructured parameter group
  * (`device`/`pipelineCache`/`bufferRing`/`texturePool` + `workingFormat` + `scratch`)
- * into one context object, so `prepareFilteredSources`/`prepareVectorSources`/
+ * into one context object, so `prepareRasterSources`/`prepareVectorSources`/
  * `prepareMaskedFilterSources` take a single `ctx` instead of three separate
  * params.
  * Extends `CompositeContext` to inherit `resolveLutView`/`resolveLut3dView`/`assets`/

@@ -44,9 +44,10 @@
  *
  * UNMASKED BLUR — DIRECT WHOLE-LAYER OUTPUT (no compose pass)
  * ----------------------------------------------------------
- * A blur stage WITHOUT a painted mask is the adjustment-blur lane (Phase 1 of
- * the filter-lane retirement). There is no compose pass and no mask to blend
- * through, so the blurred window itself is the stage output:
+ * A blur stage WITHOUT a painted mask AND WITHOUT a scene coverage shape is
+ * the adjustment-blur lane (Phase 1 of the filter-lane retirement). There is
+ * no compose pass and no mask to blend through, so the blurred window itself
+ * is the stage output:
  *
  *   seedCache (FULL path only, when the window does not already cover the
  *     slot) → dispatchGaussian(HORIZONTAL, PREMULTIPLY_ON_LOAD |
@@ -66,6 +67,36 @@
  * keep the seeded base content while pixels INSIDE it carry the premultiplied
  * blur result — alpha is convolved open together with the colour, the legacy
  * whole-layer blur semantics.
+ *
+ * A blur stage that DOES carry a scene coverage shape is deliberately
+ * EXCLUDED from this direct path: its confinement lives in the baked coverage
+ * mask, so letting it fall through here would blur the WHOLE layer for one
+ * frame — the whole-frame-flash bug the trigger's `!coverage` narrowing
+ * exists to prevent.
+ *
+ * COVERAGE-BEARING BLUR — COMPOSE THROUGH THE BAKED ALPHA WEIGHT
+ * -------------------------------------------------------------
+ * An adjustment blur confined by a scene shape carries a `coverage` field (a
+ * local structural extension of the stage desc until the scene type promotes
+ * it). It composes like a painted-mask stage EXCEPT:
+ *   • the weight source is `params.coverageMask.views[ordinal]` — the bake's
+ *     view for this stage's running ordinal among the chain's ENABLED
+ *     coverage-bearing stages (the bake enumerates the same set, so the
+ *     indices cannot drift);
+ *   • the compose sets the MASK_ALPHA flag: the bake stores
+ *     `vec4(1, 1, 1, coverage)`, so the weight is fetched from the ALPHA
+ *     channel (the painted path keeps its untouched `.r` fetch);
+ *   • the ROI is the whole content window — the confinement is carried by
+ *     the WEIGHT (weight 0 outside the shape composes as pure passthrough),
+ *     not by the write rect — the same full-window derivation the maskless
+ *     blur uses, with the read window expanded by the kernel reach as ever;
+ *   • the mask validity axis appends `cov:${bakeKey}`: a re-bake (shape /
+ *     feather / geometry change) rides the SAME mask-only axis and takes the
+ *     INCREMENTAL union compose (erasures restore the base), while an
+ *     unchanged bake keeps hitting the warm slot with zero dispatches.
+ * If `coverageMask` is absent or its views do not cover this stage's ordinal,
+ * the stage SKIPS the frame (correct-but-unfiltered — the same posture as an
+ * unresolved painted mask), never a whole-layer blur fallback.
  *
  * CACHE POSTURE (unmasked blur): deliberately FULL-or-hit only. The mask axis
  * is the constant `stageMaskKey` value (`'whole'`), so the slot is either
@@ -143,7 +174,9 @@
  * re-runs every downstream stage whenever an upstream stage re-ran at all.
  * `maskKey` (mask freshness — a change alone takes the INCREMENTAL path): the
  * resident mask key, its live `version` / committed asset epoch, and its
- * bounds (placement affects both the ROI and the mask fetch phase).
+ * bounds (placement affects both the ROI and the mask fetch phase). A
+ * coverage-bearing stage appends `cov:${bakeKey}` to the constant `'whole'`
+ * axis, so a coverage re-bake is a mask-only (INCREMENTAL) invalidation.
  *
  * COORDINATES: the stage texture is the upstream base; its texels map into
  * the LAYER-LOCAL PHYSICAL frame (logical × texelsPerLogical) through the
@@ -155,10 +188,12 @@
  * any density covers exactly its bounds rect. A density-matched 1:1 bitmap
  * (dims == bounds × texelsPerLogical, the paint-session quality guideline)
  * is merely the crispest case, not a correctness requirement. A stage WITHOUT
- * a mask never reaches the compose: a maskless blur takes the direct
- * whole-layer output path (see the module header) and a maskless
- * sharpen/mosaic has no weight source at all (the compose shader always
- * fetches a mask — there is no weight-1 uniform path) and skips.
+ * a mask and WITHOUT a coverage shape never reaches the compose: a maskless
+ * blur takes the direct whole-layer output path (see the module header) and a
+ * maskless sharpen/mosaic has no weight source at all (the compose shader
+ * always fetches a mask — there is no weight-1 uniform path) and skips. A
+ * COVERAGE-bearing stage does reach the compose (through its baked alpha
+ * weight); see the coverage section in this header.
  *
  * CACHE LIFETIME: owned exact-size textures (never pooled — the pool does not
  * preserve content across frames), swept once per frame by the builder for
@@ -365,6 +400,94 @@ export interface MaskedFilterChainParams {
    * runner adds every slot key it consulted; absent → no tracking (tests).
    */
   readonly touchedSlots?: Set<string>;
+  /**
+   * Baked blur-coverage masks for the chain's coverage-bearing stages (the
+   * adjustment blurs confined by a scene shape), one view per coverage-bearing
+   * stage in RUNNING order (enabled stages, declaration order — the same
+   * enumeration the bake sweep uses, so the indices cannot drift; disabled or
+   * non-coverage stages consume no slot). Absent or short → the uncovered
+   * stage skips its frame (correct-but-unfiltered), never a whole-layer blur
+   * fallback. `bounds` is ALREADY in layer-local PHYSICAL texels (the caller
+   * has done the logical→physical scaling, so the Pass uses it verbatim);
+   * `dims` is the bake bitmap's texel size (the normalized fetch's density).
+   */
+  readonly coverageMask?: {
+    readonly views: readonly GPUTextureView[];
+    readonly bounds: TexelRect;
+    readonly dims: { readonly w: number; readonly h: number };
+    readonly bakeKey: string;
+  };
+}
+
+/**
+ * The spatial-coverage shape of an adjustment blur stage — the field the
+ * scene stage descriptor will carry once the blur-coverage integration batch
+ * (batch 5) promotes it onto `MaskedFilterStageDesc` in `Scene.ts`. Until
+ * that promotion this local structural extension carries the shape: the Pass
+ * reads the field structurally off the stage it is handed, the scene
+ * assembler simply does not set it yet (so every stage today is
+ * coverage-free and the painted paths are untouched), and tests cast stages
+ * to the same shape.
+ */
+export interface MaskedFilterStageCoverage {
+  readonly rings: readonly (readonly (readonly [number, number])[])[];
+  readonly antiAliased: boolean;
+  /** Coverage edge feather σ in px (0 = hard edge, AA only). */
+  readonly featherPx: number;
+}
+
+/** A stage desc that may carry the (not-yet-promoted) scene `coverage` field. */
+type StageWithCoverage = MaskedFilterStageDesc & {
+  readonly coverage?: MaskedFilterStageCoverage;
+};
+
+/**
+ * The SHARED confinement predicate for adjustment-mask blur coverage — the
+ * single source of truth for WHICH masked-filter stages carry a baked
+ * coverage shape, consumed by every side that must enumerate the SAME set in
+ * the SAME order:
+ *   • this Pass (`coverageStageOrdinal` — the index into
+ *     `coverageMask.views`);
+ *   • the bake arm in `prepareAdjustCoverage.ts` (which array layer each
+ *     stage's shape bakes into, and how many views the layer gets);
+ *   • (batch 5) the business translator filling the scene `coverage` field.
+ * Sharing the predicate is what makes the indices cannot drift: a disabled
+ * stage, a non-blur stage, or a blur whose shape carries no rings consumes no
+ * view slot on the Pass side and no array layer on the bake side alike.
+ *
+ * The σ=0 exclusion the design doc mentions is unrepresentable here by
+ * construction: the business translator clamps blur σ to `[1, 20]`
+ * (`BLUR_SIGMA_MIN`), so every stage that reaches the scene is a real blur.
+ */
+export function isConfinedBlurStage(
+  stage: MaskedFilterStageDesc,
+): stage is MaskedFilterStageDesc & { readonly coverage: MaskedFilterStageCoverage } {
+  if (!stage.enabled || stage.category !== 'blur') return false;
+  const coverage = (stage as StageWithCoverage).coverage;
+  return coverage !== undefined && coverage.rings.length > 0;
+}
+
+/** Read the stage's optional coverage shape (structural — see above). */
+function stageCoverage(stage: MaskedFilterStageDesc): MaskedFilterStageCoverage | undefined {
+  return (stage as StageWithCoverage).coverage;
+}
+
+/**
+ * The running ordinal of the stage at `stageIndex` among the chain's ENABLED
+ * coverage-bearing stages (declaration order) — the index into
+ * `coverageMask.views`. The bake enumerates the SAME shared predicate
+ * ({@link isConfinedBlurStage}), so a disabled or non-coverage stage between
+ * two coverage stages consumes no view slot and the indices stay aligned.
+ */
+function coverageStageOrdinal(
+  stages: readonly MaskedFilterStageDesc[],
+  stageIndex: number,
+): number {
+  let ordinal = 0;
+  for (let i = 0; i < stageIndex; i++) {
+    if (isConfinedBlurStage(stages[i])) ordinal++;
+  }
+  return ordinal;
 }
 
 /**
@@ -513,30 +636,74 @@ export class MaskedFilterPass {
     baseIsLinear: boolean,
   ): StageOutcome | undefined {
     const { device, workingFormat } = ctx;
+    const coverage = stageCoverage(stage);
 
     // ── Maskless blur: the direct whole-layer output path ────────────────
-    // No painted mask → no compose pass. The blurred window IS the stage
-    // output (see the module header); the cache is FULL-or-hit only.
-    if (stage.category === 'blur' && !stage.mask) {
+    // No painted mask AND no scene coverage → no compose pass. The blurred
+    // window IS the stage output (see the module header); the cache is
+    // FULL-or-hit only. A COVERAGE-bearing blur is deliberately EXCLUDED: its
+    // confinement lives in the baked coverage mask, so letting it fall
+    // through here would blur the whole layer for one frame (the flash bug
+    // the `!coverage` narrowing exists to prevent).
+    if (stage.category === 'blur' && !stage.mask && !coverage) {
       return this.runUnmaskedBlur(
         encoder, ctx, params, stage, stageIndex, slotKey, upstreamStageKey, base, baseIsLinear,
       );
     }
 
-    // ── Mask resolution ─────────────────────────────────────────────────
-    // Every COMPOSED stage needs a painted mask bitmap: the compose shader
-    // always fetches a mask and has no weight-1 uniform path, so a stage
-    // without one has no weight source and skips this frame
-    // (correct-but-unfiltered — the business translators never emit a maskless
-    // sharpen/mosaic today; this is the guarded fallback). A mask whose bitmap
-    // is not resident (yet) skips the same way, the same posture as an
-    // unresolved bmask record.
-    const mask = stage.mask;
-    if (!mask) return undefined;
-    const isLive = isFilterMaskLiveKey(mask.assetId);
-    const epoch = isLive ? 0 : (params.getAssetEpoch?.(mask.assetId) ?? 0);
-    const maskTexture = params.assets.get(mask.assetId);
-    if (!maskTexture) return undefined;
+    // ── Weight-source resolution ────────────────────────────────────────
+    // Every COMPOSED stage needs a weight source; two exist:
+    //   • a painted mask bitmap (`stage.mask`) — the compose fetches its
+    //     grayscale `.r` channel;
+    //   • a baked coverage mask (`stage.coverage` + `params.coverageMask`) —
+    //     the compose fetches the bake's `.a` channel (the MASK_ALPHA flag).
+    // A stage whose weight source is unavailable skips this frame
+    // (correct-but-unfiltered — the same posture as an unresolved bmask
+    // record; for a coverage blur it is NEVER a whole-layer blur fallback).
+    let maskKey: string;
+    let maskBounds: TexelRect;
+    let maskTexW: number;
+    let maskTexH: number;
+    let weightView: GPUTextureView;
+    let maskAlphaWeight = false;
+    if (coverage) {
+      const binding = params.coverageMask;
+      const view = binding?.views[coverageStageOrdinal(params.stages, stageIndex)];
+      if (!binding || !view) return undefined;
+      // The coverage bake key rides the mask freshness axis: a re-bake (shape
+      // / feather / geometry change) is a mask-only change and takes the
+      // INCREMENTAL union compose below, while an unchanged bake keeps
+      // hitting the warm slot.
+      maskKey = `${stageMaskKey(stage, 0)}|cov:${binding.bakeKey}`;
+      // Already layer-local PHYSICAL texels — the caller did the scaling.
+      maskBounds = binding.bounds;
+      maskTexW = binding.dims.w;
+      maskTexH = binding.dims.h;
+      weightView = view;
+      maskAlphaWeight = true;
+    } else {
+      const mask = stage.mask;
+      if (!mask) return undefined;
+      const isLive = isFilterMaskLiveKey(mask.assetId);
+      const epoch = isLive ? 0 : (params.getAssetEpoch?.(mask.assetId) ?? 0);
+      maskKey = stageMaskKey(stage, epoch);
+      // Painted bounds arrive layer-local LOGICAL; scale them into the
+      // physical frame the base texels live in (rounded outward so no painted
+      // texel is clipped by the rect maths). Pure maths — computed here with
+      // the rest of the weight-source resolution.
+      const scale = params.texelsPerLogical;
+      maskBounds = {
+        x: Math.floor(mask.bounds.x * scale),
+        y: Math.floor(mask.bounds.y * scale),
+        w: Math.max(1, Math.ceil(mask.bounds.w * scale)),
+        h: Math.max(1, Math.ceil(mask.bounds.h * scale)),
+      };
+      const maskTexture = params.assets.get(mask.assetId);
+      if (!maskTexture) return undefined;
+      maskTexW = maskTexture.width;
+      maskTexH = maskTexture.height;
+      weightView = maskTexture.view;
+    }
 
     // ── Validity keys + the FULL-vs-INCREMENTAL decision ────────────────
     // Decided ONCE from cache state, before any bookkeeping mutates. There is
@@ -545,7 +712,6 @@ export class MaskedFilterPass {
     // this pass's first-miss handling must stay live and is pinned by tests).
     const existing = this.cache.get(slotKey, device);
     const sourceKey = `${upstreamStageKey}|${stageParamsKey(stage)}`;
-    const maskKey = stageMaskKey(stage, epoch);
     const dimsChanged =
       !!existing && (existing.width !== base.width || existing.height !== base.height);
     const fullRun = !existing || dimsChanged || existing.sourceKey !== sourceKey;
@@ -559,19 +725,16 @@ export class MaskedFilterPass {
     }
 
     // ── ROI maths (base texels) ─────────────────────────────────────────
-    // Mask bounds arrive layer-local LOGICAL; scale them into the physical
-    // frame the base texels live in (rounded outward so no painted texel is
-    // clipped by the rect maths).
-    const scale = params.texelsPerLogical;
-    const maskBounds: TexelRect = {
-      x: Math.floor(mask.bounds.x * scale),
-      y: Math.floor(mask.bounds.y * scale),
-      w: Math.max(1, Math.ceil(mask.bounds.w * scale)),
-      h: Math.max(1, Math.ceil(mask.bounds.h * scale)),
-    };
+    // Painted stages confine through the ROI: the write rect is the mask
+    // bounds ∩ content window. Coverage stages confine through the WEIGHT
+    // instead (weight 0 outside the baked shape composes as pure
+    // passthrough), so their write rect is the whole content window — the
+    // same full-window derivation the maskless blur uses (`maskBounds:
+    // undefined`) — while the mask FETCH is still normalized against the
+    // coverage bounds rect.
     const roi = computeMaskedFilterRoi({
       stage,
-      maskBounds,
+      maskBounds: coverage ? undefined : maskBounds,
       contentWindow: params.contentRectInBase,
       texOriginX: params.texOriginX,
       texOriginY: params.texOriginY,
@@ -672,11 +835,12 @@ export class MaskedFilterPass {
       // Mask fetch phase: the fetch is NORMALIZED against the bounds rect
       // (offset / bounds size → floor(offset × bitmap dims / bounds size)),
       // so the bitmap's own dims may deviate from the bounds — density only
-      // sets sharpness.
+      // sets sharpness. For a coverage stage the bounds/dims come from the
+      // bake binding (already physical, density-free by construction).
       maskX: maskBounds.x,
       maskY: maskBounds.y,
-      maskW: maskTexture.width,
-      maskH: maskTexture.height,
+      maskW: maskTexW,
+      maskH: maskTexH,
       maskBoundsW: maskBounds.w,
       maskBoundsH: maskBounds.h,
       blockSize: stage.category === 'mosaic'
@@ -689,11 +853,12 @@ export class MaskedFilterPass {
       // The compose reads the UPSTREAM base (never the slot), so the decode
       // gate follows the base's actual domain.
       baseIsLinear,
+      // Coverage stages fetch their weight from the bake's ALPHA channel
+      // (vec4(1,1,1,coverage)); the painted path keeps its `.r` fetch and
+      // packs a byte-identical flags word.
+      maskAlphaWeight,
     });
     const uniformSlot = ctx.bufferRing.writeSlot(uniform);
-
-    // The painted mask bitmap (guaranteed resident by the guard above).
-    const maskView = maskTexture.view;
 
     const bindGroup = device.createBindGroup({
       layout: ctx.pipelineCache.getMaskedFilterBindGroupLayout(workingFormat),
@@ -709,7 +874,7 @@ export class MaskedFilterPass {
         },
         { binding: 1, resource: base.view }, // base — READ
         { binding: 2, resource: filteredView }, // filtered window — READ (unread by mosaic)
-        { binding: 3, resource: maskView }, // mask — READ
+        { binding: 3, resource: weightView }, // mask / coverage bake — READ
         { binding: 4, resource: dst.view }, // ROI output — WRITE (disjoint from every read)
       ],
     });
@@ -744,8 +909,11 @@ export class MaskedFilterPass {
 
   /**
    * The MASKLESS blur stage's direct whole-layer output — the adjustment-blur
-   * lane. There is no compose pass to blend through a mask, so the blurred
-   * window itself is the stage output:
+   * lane. Reached only by a blur with NEITHER a painted mask NOR a coverage
+   * shape (the trigger in `runStage` excludes coverage-bearing blurs: their
+   * confinement lives in the baked mask, and a direct-out here would flash
+   * the whole layer). There is no compose pass to blend through a mask, so
+   * the blurred window itself is the stage output:
    *
    *   seedCache (FULL path only, when the window does not cover the slot)
    *     → dispatchGaussian(H) → dispatchGaussian(V)

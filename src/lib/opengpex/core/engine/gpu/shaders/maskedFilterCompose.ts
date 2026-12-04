@@ -125,10 +125,15 @@
  *
  * MASK
  * ----
- * The mask texture is the painted grayscale weight (r channel). It is fetched
- * through NORMALIZED bounds coordinates: the texel's offset inside the mask
- * bounds rect is divided by the bounds size (uv in [0,1]) and scaled by the
- * bitmap dims (nearest-neighbour floor). Because the fetch keys on the BOUNDS
+ * The mask texture carries the blend weight, fetched through NORMALIZED
+ * bounds coordinates: the texel's offset inside the mask bounds rect is
+ * divided by the bounds size (uv in [0,1]) and scaled by the bitmap dims
+ * (nearest-neighbour floor). Which CHANNEL the weight comes from is a
+ * `flags` gate: the default reads the painted grayscale RED channel; flags
+ * bit 1 (MASK_ALPHA) reads the ALPHA channel instead, for the adjustment
+ * blur's confinement coverage bake whose bitmaps store
+ * `vec4(1, 1, 1, coverage)` — neutral white rgb, confining weight in alpha —
+ * reusing this fetch verbatim. Because the fetch keys on the BOUNDS
  * rect rather than a raw 1:1 texel index, the mask BITMAP's own texel density
  * affects only SHARPNESS, never coverage: any bitmap density covers exactly
  * its bounds rect (a density-matched 1:1 bitmap — the paint-session quality
@@ -164,6 +169,16 @@ export const MASKED_FILTER_COMPOSE_MODE_MOSAIC = 2;
 
 /** `flags` bit: the BASE texture already holds linear light — skip the decode. */
 export const MASKED_FILTER_COMPOSE_FLAG_BASE_LINEAR = 1 << 0;
+/**
+ * `flags` bit: the mask weight rides the mask texture's ALPHA channel instead
+ * of the painted grayscale RED channel. The consumer is the adjustment-blur
+ * CONFINEMENT coverage bake, whose bitmaps store `vec4(1, 1, 1, coverage)` —
+ * neutral white rgb with the confining weight in alpha — so the compose can
+ * reuse the painted-mask fetch machinery verbatim and only swap the channel.
+ * Unset (the default) keeps the painted-mask `.r` fetch, and the packed
+ * uniform is byte-identical to the pre-flag behaviour.
+ */
+export const MASKED_FILTER_COMPOSE_FLAG_MASK_ALPHA = 1 << 1;
 
 /**
  * Straight-alpha guard below which a texel counts as fully transparent. The
@@ -264,6 +279,13 @@ export interface MaskedFilterComposeUniformParams {
   readonly mode: number;
   /** Bit 0 set = the base texture is already linear; skip the decode. */
   readonly baseIsLinear: boolean;
+  /**
+   * Bit 1 set = the mask weight is fetched from the mask texture's ALPHA
+   * channel (the coverage bake's `vec4(1, 1, 1, coverage)` layout) instead of
+   * the painted grayscale RED channel. Omitted/false packs the flags word
+   * byte-identically to the painted-mask behaviour.
+   */
+  readonly maskAlphaWeight?: boolean;
 }
 
 /**
@@ -296,7 +318,9 @@ export function packMaskedFilterComposeUniform(p: MaskedFilterComposeUniformPara
   out[s.blockSize] = Math.max(2, p.blockSize);
   out[s.strength] = Math.min(1, Math.max(0, p.strength));
   uints[s.mode] = p.mode >>> 0;
-  uints[s.flags] = p.baseIsLinear ? MASKED_FILTER_COMPOSE_FLAG_BASE_LINEAR : 0;
+  uints[s.flags] =
+    (p.baseIsLinear ? MASKED_FILTER_COMPOSE_FLAG_BASE_LINEAR : 0) |
+    (p.maskAlphaWeight ? MASKED_FILTER_COMPOSE_FLAG_MASK_ALPHA : 0);
   return out;
 }
 
@@ -428,6 +452,20 @@ export function maskTexelForBoundsOffset(
   return { inside: true, x, y };
 }
 
+/**
+ * The mask weight for one FETCHED mask texel — the TS mirror of the WGSL
+ * channel gate that feeds `maskWeight` into `evaluateMaskedFilterTexel`:
+ * default reads the painted grayscale RED channel; the MASK_ALPHA flag reads
+ * the ALPHA channel instead (the coverage bake's `vec4(1, 1, 1, coverage)`
+ * layout, where rgb is neutral white and alpha carries the confining weight).
+ * Splitting the gate into its own helper keeps the compose mirror's
+ * `maskWeight` input the POST-GATE weight — exactly what the WGSL body
+ * consumes — without reshaping the existing call sites.
+ */
+export function maskWeightFromMaskTexel(texel: Texel, maskAlphaWeight: boolean): number {
+  return maskAlphaWeight ? texel[3] : texel[0];
+}
+
 export interface MaskedFilterTexelInput {
   /** One of the MASKED_FILTER_COMPOSE_MODE_* selectors. */
   readonly mode: number;
@@ -440,7 +478,12 @@ export interface MaskedFilterTexelInput {
   readonly baseIsLinear: boolean;
   /** The filtered-stage texel at this texel: PREMULTIPLIED linear (blur/sharpen). */
   readonly filtered: Texel;
-  /** Painted mask weight at this texel in [0,1] (0 outside the mask bounds). */
+  /**
+   * Mask weight at this texel in [0,1] (0 outside the mask bounds) — the
+   * POST-CHANNEL-GATE value: painted mode extracts the mask texel's `.r`,
+   * coverage mode (the MASK_ALPHA flag) its `.a`; see
+   * `maskWeightFromMaskTexel`.
+   */
   readonly maskWeight: number;
   /** Stage-texture texel coordinate of this texel (mosaic anchoring input). */
   readonly stageX: number;
@@ -518,7 +561,9 @@ export function evaluateMaskedFilterTexel(input: MaskedFilterTexelInput): Texel 
  *   1 — `base_tex`     : texture_2d of f32 (un-filtered stage base; POINTWISE)
  *   2 — `filtered_tex` : texture_2d of f32 (Gaussian window, premultiplied
  *                        linear; POINTWISE; unused by mosaic mode)
- *   3 — `mask_tex`     : texture_2d of f32 (painted weight, r channel; POINTWISE)
+ *   3 — `mask_tex`     : texture_2d of f32 (blend weight — the painted
+ *                        grayscale r channel, or the coverage bake's alpha
+ *                        channel under flags bit 1; POINTWISE)
  *   4 — `dst_tex`      : write-only rgba storage (write-rect-sized output;
  *                        the store lands at the ROI-local coordinate)
  *
@@ -542,6 +587,7 @@ struct MaskedFilterComposeUniforms {
   strength    : f32,        // sharpen amount in [0,1]
   mode        : u32,        // 0 blur, 1 sharpen, 2 mosaic
   flags       : u32,        // bit0: base already linear (skip decode)
+                            // bit1: mask weight from the alpha channel
 };
 
 @group(0) @binding(0) var<uniform> u : MaskedFilterComposeUniforms;
@@ -658,7 +704,14 @@ fn cs_masked_filter_compose(@builtin(global_invocation_id) gid : vec3<u32>) {
       vec2<f32>(0.0),
       vec2<f32>(f32(u.mask_dims.x) - 1.0, f32(u.mask_dims.y) - 1.0),
     ));
+    // Channel gate (same flag style as base_rgb): the default reads the
+    // painted grayscale red; flags bit 1 reads the coverage bake's alpha
+    // instead — that bake stores vec4(1, 1, 1, coverage), so the confining
+    // weight rides the alpha channel while rgb stays neutral white.
     mask_w = textureLoad(mask_tex, mask_xy, 0).r;
+    if ((u.flags & ${MASKED_FILTER_COMPOSE_FLAG_MASK_ALPHA}u) != 0u) {
+      mask_w = textureLoad(mask_tex, mask_xy, 0).a;
+    }
   }
 
   // THE ONLY blend factor is the mask weight — never the base alpha. The

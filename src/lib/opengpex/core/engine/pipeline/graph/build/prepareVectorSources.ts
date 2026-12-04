@@ -23,7 +23,7 @@
  * so the four composite guards consume it as an ordinary straight-alpha raster
  * source.
  *
- * WHY A PREPASS (mirrors `prepareFilteredSources`): each vector source needs its own
+ * WHY A PREPASS (mirrors `prepareRasterSources`): each vector source needs its own
  * render pass, and WebGPU forbids beginning one while a composite render pass is
  * open. Recording all of them up-front lets the pure-separable / ping-pong /
  * non-separable branches all read the finished transients through one map.

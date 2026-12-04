@@ -35,6 +35,13 @@
  *     `mix(original, graded, coverage)` so the grade only applies inside the
  *     snapshot and alpha is never clipped.
  *
+ * A THIRD consumer joins with the blur-coverage bake: the scene
+ * `maskedFilters` blur stages that carry a coverage shape
+ * (`adjust-blur:` namespace, baked by `prepareMaskedFilterCoverage.ts` into
+ * its own gathered array). Same coverage semantics, same array gathering —
+ * isolated from the grade namespace by the key prefix alone, so neither
+ * consumer's sweep can ever evict the other's bakes.
+ *
  * The cache key is `${prefix}${layerId}` — position-free (rings are layer-local
  * crop-space px, so a pan/move never re-bakes) and collision-free between the
  * two consumers at the same layer id. Each consumer sweeps only its own prefix
@@ -47,6 +54,7 @@ import type { BuildContext } from './types';
 import { vectorTransientSize } from '../support/vectorTransient';
 import { VmaskCache, vmaskBakeTransform } from './prepareVmaskSources';
 import type { VectorSubMask } from '../../scene/Scene';
+import type { MaskedFilterStageCoverage } from '../composite/MaskedFilterPass';
 import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 
 /**
@@ -68,6 +76,67 @@ const confinementCache = new VmaskCache();
  */
 export const CONFINEMENT_SOURCE_STROKE = 'stroke:';
 export const CONFINEMENT_SOURCE_ADJUST = 'adjust:';
+/**
+ * BLUR-coverage namespace of the shared frozen-selection cache — the baked
+ * coverage shapes of a layer's coverage-bearing masked-filter BLUR stages
+ * (`maskedFilters` blur stages with a scene coverage shape; the shared
+ * predicate `isConfinedBlurStage` in `MaskedFilterPass.ts` enumerates the
+ * set). Distinct from `adjust:` so the grade arm's per-frame sweep can never
+ * evict blur bakes and vice versa (prefix filtering in `VmaskCache.sweep`).
+ */
+export const CONFINEMENT_SOURCE_ADJUST_BLUR = 'adjust-blur:';
+
+/**
+ * Structural stage shape the union-window maths reads — any scene stage
+ * carrying the (optional) coverage shape qualifies, so the grade arm
+ * (`prepareAdjustCoverage.ts`, `AdjustStageDesc` stages) and the masked-filter
+ * arm (`prepareMaskedFilterCoverage.ts`, stages carrying
+ * `MaskedFilterStageCoverage`) share the SAME margin/expand maths with zero
+ * duplication. Purely a type-level generalization: both scene shapes satisfy
+ * it structurally, and the window computation itself is untouched.
+ */
+export interface CoverageBearingStage {
+  readonly coverage?: MaskedFilterStageCoverage;
+}
+
+/**
+ * Union bake window of all coverage-bearing stages (layer-local px, clamped
+ * to the layer): the rings' bounding box expanded by the largest feather ramp
+ * plus an AA margin. Falls back to the full layer when no ring has area.
+ * `texture_2d_array` layers share one size, hence ONE window per layer — both
+ * coverage consumers (grade and masked-filter) bake over this window.
+ */
+export function resolveCoverageBakeWindow(
+  stages: readonly CoverageBearingStage[],
+  layerWidth: number,
+  layerHeight: number,
+): { readonly x: number; readonly y: number; readonly w: number; readonly h: number } {
+  const full = { x: 0, y: 0, w: layerWidth, h: layerHeight };
+  let margin = 2;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  let anyRing = false;
+  for (const st of stages) {
+    if (!st.coverage) continue;
+    margin = Math.max(margin, Math.ceil(st.coverage.featherPx * 3) + 2);
+    for (const ring of st.coverage.rings) {
+      if (ring.length < 3) continue;
+      for (const p of ring) {
+        anyRing = true;
+        x0 = Math.min(x0, p[0]);
+        y0 = Math.min(y0, p[1]);
+        x1 = Math.max(x1, p[0]);
+        y1 = Math.max(y1, p[1]);
+      }
+    }
+  }
+  if (!anyRing) return full;
+  const x = Math.max(0, Math.floor(x0 - margin));
+  const y = Math.max(0, Math.floor(y0 - margin));
+  const w = Math.min(layerWidth, Math.ceil(x1 + margin)) - x;
+  const h = Math.min(layerHeight, Math.ceil(y1 + margin)) - y;
+  if (w <= 0 || h <= 0) return full;
+  return { x, y, w, h };
+}
 
 /**
  * Bake (or reuse) the FROZEN-SELECTION coverage for one layer and record the

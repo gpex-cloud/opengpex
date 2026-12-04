@@ -18,19 +18,24 @@
  */
 
 /**
- * prepareAdjustCoverage.ts — GPU build step for the ADJUSTMENT-MASK grade
- * chain's coverage: every confined stage (`AdjustStageDesc.coverage`) of every
- * scene layer is baked over the layer's UNION window into the shared
- * frozen-selection cache ( `prepareConfinedSources.ts`, `adjust:` namespace)
- * and gathered into ONE `texture_2d_array` per layer (array layer i = the
- * i-th confined stage in chain order — the same numbering `packAdjustChain`
- * assigns). `texture_2d_array` layers share one size, which is why the whole
- * layer bakes over a single union window rather than per-stage boxes.
+ * prepareAdjustCoverage.ts — GPU build step for the GRADE chain's
+ * adjustment-mask coverage: every confined stage (`AdjustStageDesc.coverage`)
+ * of every scene layer is baked over the layer's UNION window into the
+ * shared frozen-selection cache (`prepareConfinedSources.ts`, `adjust:`
+ * namespace) and gathered into ONE `texture_2d_array` per layer (array
+ * layer i = the i-th confined stage in chain order — the same numbering
+ * `packAdjustChain` assigns). `texture_2d_array` layers share one size,
+ * which is why the whole layer bakes over a single union window rather
+ * than per-stage boxes.
+ *
+ * The masked-filter chain's coverage lane does NOT live here — it has its
+ * own module, `prepareMaskedFilterCoverage.ts`, which mirrors this arm's
+ * window/bake/gather maths over the shared frozen-selection infrastructure.
  *
  * Rendered BEFORE the filtered-source preparation: the AdjustPrePass bake
- * samples these textures. Layers without a confined stage are absent from the
- * output map — the chain group then binds the default white array and every
- * stage grades the whole layer.
+ * samples the grade arrays. Layers without a confined stage are absent from
+ * the output map — the grade chain group then binds the default white
+ * array and every stage grades the whole layer.
  *
  * @module core/gpu/graph/build/prepareAdjustCoverage
  */
@@ -43,9 +48,10 @@ import {
   CONFINEMENT_SOURCE_ADJUST,
   confinementContentToken,
   prepareFrozenSelectionBake,
+  resolveCoverageBakeWindow,
   sweepFrozenSelectionNamespace,
 } from './prepareConfinedSources';
-import type { AdjustStageDesc, VectorSubMask } from '../../scene/Scene';
+import type { VectorSubMask } from '../../scene/Scene';
 import type { AdjustCoverageBinding } from '../support/adjustBindGroup';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import { engineContentCache } from '@opengpex/editor/core/engine/gpu/resources/EngineContentCache';
@@ -62,7 +68,7 @@ interface AdjustCoverageEntry {
 }
 
 /**
- * Per-layer coverage ARRAYS. The per-stage bakes live in the shared
+ * Per-layer GRADE coverage ARRAYS. The per-stage bakes live in the shared
  * frozen-selection cache (under the `adjust:` namespace, keyed by layer +
  * stage index); this cache holds the gathered array each compositing pass
  * binds. An entry is rebuilt (array re-allocated, bakes re-copied) only when
@@ -75,48 +81,10 @@ const adjustCoverageArrays = engineContentCache.namespace<AdjustCoverageEntry>(
 );
 
 /**
- * Union bake window of all confined stages (layer-local px, clamped to the
- * layer): the rings' bounding box expanded by the largest feather ramp plus
- * an AA margin. Falls back to the full layer when no ring has area.
- * `texture_2d_array` layers share one size, hence ONE window for the layer.
- */
-export function resolveAdjustCoverageWindow(
-  stages: readonly AdjustStageDesc[],
-  layerWidth: number,
-  layerHeight: number,
-): { readonly x: number; readonly y: number; readonly w: number; readonly h: number } {
-  const full = { x: 0, y: 0, w: layerWidth, h: layerHeight };
-  let margin = 2;
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  let anyRing = false;
-  for (const st of stages) {
-    if (!st.coverage) continue;
-    margin = Math.max(margin, Math.ceil(st.coverage.featherPx * 3) + 2);
-    for (const ring of st.coverage.rings) {
-      if (ring.length < 3) continue;
-      for (const p of ring) {
-        anyRing = true;
-        x0 = Math.min(x0, p[0]);
-        y0 = Math.min(y0, p[1]);
-        x1 = Math.max(x1, p[0]);
-        y1 = Math.max(y1, p[1]);
-      }
-    }
-  }
-  if (!anyRing) return full;
-  const x = Math.max(0, Math.floor(x0 - margin));
-  const y = Math.max(0, Math.floor(y0 - margin));
-  const w = Math.min(layerWidth, Math.ceil(x1 + margin)) - x;
-  const h = Math.min(layerHeight, Math.ceil(y1 + margin)) - y;
-  if (w <= 0 || h <= 0) return full;
-  return { x, y, w, h };
-}
-
-/**
- * Bake the grade-chain COVERAGE for every scene layer with at least one
- * confined stage into `out` keyed by layer id. The sweep touches only the
- * `adjust:` namespace — stroke snapshots in the shared cache are never
- * evicted here.
+ * Bake every scene layer's GRADE coverage array (one array layer per
+ * confined stage) into `out`: each layer's confined stages bake over the
+ * layer's union window and gather into one array texture the compositing
+ * passes bind as a single 2d-array view.
  *
  * @param exportScale physical-texels-per-logical-px (same semantics as the vmask bake).
  */
@@ -137,7 +105,7 @@ export function prepareAdjustCoverage(
 
     const logicalW = Math.max(1, layer.width ?? 1);
     const logicalH = Math.max(1, layer.height ?? 1);
-    const window = resolveAdjustCoverageWindow(covered, logicalW, logicalH);
+    const window = resolveCoverageBakeWindow(covered, logicalW, logicalH);
     const [maskW, maskH] = vectorTransientSize(
       window.w, window.h, exportScale,
       ctx.device.limits.maxTextureDimension2D,
