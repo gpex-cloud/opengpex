@@ -43,7 +43,7 @@ import { GainPresenter } from '@opengpex/editor/core/engine/pipeline/runtime/gai
 import { engineContentCache } from '@opengpex/editor/core/engine/gpu/resources/EngineContentCache';
 import { releaseExportGlyphAtlas } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/TextRenderer';
 import { readbackToPixels } from '@opengpex/editor/core/engine/gpu/readback';
-import type { IEngine, ExportOptions, ExportResult, UploadSource, LutUpload } from '@opengpex/editor/core/engine/pipeline/IEngine';
+import type { IEngine, ExportOptions, ExportResult, UploadSource, LutUpload, RenderHints } from '@opengpex/editor/core/engine/pipeline/IEngine';
 import type { Lut3dUpload } from '@opengpex/editor/core/engine/pipeline/scene/lut3dPlan';
 import { PERF_MON } from '@opengpex/editor/core/helpers/config';
 import { RenderPerfMonitor } from './runtime/RenderPerfMonitor';
@@ -177,7 +177,7 @@ export class WebGpuEngine implements IEngine {
     };
   }
 
-  render(scene: Scene): void {
+  render(scene: Scene, hints?: RenderHints): void {
     this.lastScene = scene;
     if (!this.gpu.isReady() || !this.pipelineCache || !this.bufferRing || !this.texturePool) {
       return;
@@ -231,6 +231,10 @@ export class WebGpuEngine implements IEngine {
       bufferRing: this.bufferRing,
       texturePool: this.texturePool,
       residentTransients: this.residentTransients,
+      // Volatile side channels ride OUT of the scene, per-frame: omitted
+      // hints (replay after device loss, tests) are exactly a "no live
+      // gesture" frame — staleness-safe by the protocol's own design.
+      hints,
     });
 
     if (frame.activeTexture) {

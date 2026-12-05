@@ -21,7 +21,7 @@
 
 import { useCallback } from 'react';
 import { useEditorServices } from '@opengpex/editor/core/context';
-import { straightenPreviewPose } from '@opengpex/editor/core/state/volatile/straighten';
+import { straightenPreviewPose } from '@opengpex/editor/core/state/volatile/stations/straighten';
 import type { CameraState, Frame, ScreenRotationBox, VolatileState } from '@opengpex/editor/core/types';
 
 /**

@@ -20,7 +20,7 @@
 import { useEffect, useRef } from 'react';
 import { useEditorServices } from '@opengpex/editor/core/context';
 import { useFastSync } from '@opengpex/editor/core/state/volatile';
-import { straightenPreviewPointMap, straightenPreviewPose } from '@opengpex/editor/core/state/volatile/straighten';
+import { straightenPreviewPointMap, straightenPreviewPose } from '@opengpex/editor/core/state/volatile/stations/straighten';
 import type { CameraState, Frame, Layer, VolatileState } from '@opengpex/editor/core/types';
 import {
   composePenToolState,

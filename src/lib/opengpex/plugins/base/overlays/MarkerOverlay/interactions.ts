@@ -25,7 +25,7 @@ import {resolveNextMarkerData} from './marker/pending';
 import {squareizeMarker, type CornerHandle} from './marker/squareize';
 
 import {LayerFactory} from '@opengpex/editor/core/layer';
-import {VECTOR_TRANSIENT_KEY} from '@opengpex/editor/core/state/volatile/vector';
+import {VECTOR_TRANSIENT_KEY} from '@opengpex/editor/core/state/volatile/stations/vector';
 import {InteractionTransaction} from '@opengpex/editor/stage/interaction/Transaction';
 import {createTransformHandler, ResizeHandle} from '@opengpex/editor/stage/interaction/handlers/TransformHandler';
 import {createGizmoRotateHandler} from '@opengpex/editor/stage/interaction/handlers/GizmoRotateHandler';

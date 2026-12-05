@@ -45,6 +45,7 @@ import {
   type TexPlacement,
 } from '@opengpex/editor/core/engine/pipeline/graph/RenderGraph';
 import type { Scene, LayerNode } from '@opengpex/editor/core/engine/pipeline/scene/Scene';
+import type { RenderHints } from '@opengpex/editor/core/engine/pipeline/IEngine';
 import { computeCompositeSignature } from '@opengpex/editor/core/engine/pipeline/scene/compositeSignature';
 import { effectiveScale } from '@opengpex/editor/core/engine/pipeline/graph/support/layerGeometry';
 import { densityCompositeDims, uniformDensity } from '@opengpex/editor/core/engine/pipeline/runtime/densityComposite';
@@ -213,6 +214,8 @@ export class CompositeChannelCache {
     bufferRing: BufferRing;
     texturePool: TexturePool;
     residentTransients: ResidentTransientCache | null;
+    /** Volatile side channels, injected per frame by the engine (see RenderHints). */
+    hints?: RenderHints;
   }): ChannelFrameResult {
     const {
       device,
@@ -224,6 +227,7 @@ export class CompositeChannelCache {
       bufferRing,
       texturePool,
       residentTransients,
+      hints,
     } = ctx;
 
     const { frameWidth: docW, frameHeight: docH } = compositeDims(scene);
@@ -374,6 +378,7 @@ export class CompositeChannelCache {
           target: this.compositeTexture,
           targetW: compW,
           targetH: compH,
+          hints,
           perfStart: compEncT0,
         });
         if (encFast !== null) {
@@ -388,6 +393,7 @@ export class CompositeChannelCache {
             residentTransients,
             target: this.compositeTexture,
             interactiveScale: [density.scaleX, density.scaleY],
+            hints,
             perfStart: compEncT0,
           });
         }
@@ -486,6 +492,7 @@ export class CompositeChannelCache {
             targetW: roi.targetW,
             targetH: roi.targetH,
             exportViewport: roiViewport,
+            hints,
             perfStart: compEncT0,
           });
           if (encFast !== null) {
@@ -501,6 +508,7 @@ export class CompositeChannelCache {
               target: this.channel.roi.texture,
               interactiveScale: [roiDensity.scaleX, roiDensity.scaleY],
               exportViewport: roiViewport,
+              hints,
               perfStart: compEncT0,
             });
           }
@@ -563,6 +571,8 @@ export class CompositeChannelCache {
       exportViewport?: ExportViewport;
       initialLoad?: boolean;
       armTimer?: boolean;
+      /** Volatile side channels, threaded through to the graph build (see RenderHints). */
+      hints?: RenderHints;
       perfStart: number;
     },
   ): number {
@@ -578,6 +588,7 @@ export class CompositeChannelCache {
       exportViewport,
       initialLoad,
       armTimer = true,
+      hints,
     } = opts;
 
     const timer = this.perf.armComposite(device, armTimer);
@@ -601,7 +612,7 @@ export class CompositeChannelCache {
         : undefined,
       initialLoad,
       gpuTimer: timer,
-    });
+    }, hints);
 
     for (const tex of scratch) texturePool.release(tex);
     residentTransients?.endFrame();
@@ -656,6 +667,8 @@ export class CompositeChannelCache {
     targetW: number;
     targetH: number;
     exportViewport?: ExportViewport;
+    /** Volatile side channels, threaded through to the graph build (see RenderHints). */
+    hints?: RenderHints;
     perfStart: number;
   }): number | null {
     const {
@@ -674,6 +687,7 @@ export class CompositeChannelCache {
       targetW,
       targetH,
       exportViewport,
+      hints,
       perfStart,
     } = opts;
 
@@ -722,6 +736,7 @@ export class CompositeChannelCache {
         target: this.channel.below.texture!,
         interactiveScale: density,
         exportViewport,
+        hints,
         perfStart,
         armTimer: false,
       });
@@ -738,6 +753,7 @@ export class CompositeChannelCache {
         interactiveScale: density,
         exportViewport,
         initialLoad: true,
+        hints,
         perfStart,
         armTimer: false,
       });
@@ -759,6 +775,7 @@ export class CompositeChannelCache {
       interactiveScale: density,
       exportViewport,
       initialLoad: true,
+      hints,
       perfStart,
       armTimer: false,
     });

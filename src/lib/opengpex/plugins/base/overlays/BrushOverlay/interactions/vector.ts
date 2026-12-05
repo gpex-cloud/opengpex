@@ -32,7 +32,7 @@
 
 import { InteractionHandler, InteractionEvent, Layer, StrokeData, StrokePoint, asLocalShape } from '@opengpex/editor/core/types';
 import { LayerFactory } from '@opengpex/editor/core/layer';
-import { VECTOR_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/vector';
+import { VECTOR_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/vector';
 import { InteractionTransaction } from '@opengpex/editor/stage/interaction/Transaction';
 import { applyTaper, densifyTaperZones, IncrementalStrokeTrajectory, taperZones, tightenStroke } from '../geometry';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';

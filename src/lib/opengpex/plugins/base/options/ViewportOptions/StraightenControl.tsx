@@ -23,7 +23,7 @@ import React, { useRef, useState } from "react";
 import { Compass } from "lucide-react";
 
 import { useEditorState, useEditorServices } from "@opengpex/editor/core/context";
-import { getStraightenPivot, STRAIGHTEN_TRANSIENT_KEY } from "@opengpex/editor/core/state/volatile/straighten";
+import { getStraightenPivot, STRAIGHTEN_TRANSIENT_KEY } from "@opengpex/editor/core/state/volatile/stations/straighten";
 import { useViewportCommands } from "./hooks";
 
 /**

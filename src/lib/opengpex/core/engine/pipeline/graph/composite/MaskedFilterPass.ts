@@ -241,9 +241,7 @@
  * @module core/engine/pipeline/graph/composite/MaskedFilterPass
  */
 
-import type {
-  StrokeDirtyRect,
-} from '@opengpex/editor/core/state/volatile/filter';
+import type { FilterStrokeRect } from '@opengpex/editor/core/types';
 import type {
   MaskedFilterStageDesc,
   MaskedFilterStageCoverage,
@@ -491,7 +489,7 @@ export interface MaskedFilterChainParams {
    * `union(lastWriteRoi, writeRoi)` path unchanged. `bounds` is a per-frame
    * snapshot: stale records are harmless (the version gates reject them).
    */
-  readonly strokeDirtyRect?: StrokeDirtyRect;
+  readonly strokeDirtyRect?: FilterStrokeRect;
   /**
    * INTERACTIVE BLUR PREVIEW (batch 7c): the layer's chain runs this frame as
    * a slider-drag preview at a REDUCED base (the builder has already

@@ -34,7 +34,7 @@ import type { SurfaceConfig } from '@opengpex/editor/core/engine/gpu/device/GpuD
 import type { GpuInfo } from '@opengpex/editor/core/engine/gpu/GpuInfo';
 import type { Scene } from './scene/Scene';
 import type { Lut3dUpload } from './scene/lut3dPlan';
-import type { GamutId } from '@opengpex/editor/core/types';
+import type { GamutId, RenderHints } from '@opengpex/editor/core/types';
 
 // ────────────────────────────────────────────────────────────
 // Export contract
@@ -144,6 +144,15 @@ export interface LutUpload {
 }
 
 // ────────────────────────────────────────────────────────────
+// Render hints (the volatile side-channel injection seam)
+// ────────────────────────────────────────────────────────────
+
+// RenderHints lives in core/types (next to the volatile wire contracts it
+// carries); re-exported here so every pipeline file keeps importing it from
+// this contract module unchanged.
+export type { RenderHints };
+
+// ────────────────────────────────────────────────────────────
 // IEngine
 // ────────────────────────────────────────────────────────────
 
@@ -182,8 +191,16 @@ export interface IEngine {
    * no gesture) renders identically; the hint never affects composite
    * invalidation. Because it rides the scene, replayed frames
    * (`lastScene` self-pump) carry it too.
+   *
+   * The optional `hints` parameter is the SECOND channel: the volatile
+   * side-state (filter-preview drag flag, live stroke dirty-rect mailbox) the
+   * `RenderController` reads out of the tick's volatile at the frame boundary
+   * and injects explicitly — the engine never imports state modules. Hints
+   * never enter the `Scene`, never participate in any signature, and are
+   * optional so every existing caller (tests, export, replay) keeps rendering
+   * identically: omitted hints are exactly a "no live gesture" frame.
    */
-  render(scene: Scene): void;
+  render(scene: Scene, hints?: RenderHints): void;
 
   /**
    * Register a ONE-SHOT callback fired after the NEXT successful frame is

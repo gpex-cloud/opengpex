@@ -31,7 +31,7 @@ import type {
   ColorBalanceState,
 } from '@opengpex/editor/core/types/models';
 import { GRADE_ARM_KEY, dropManualCategoryMasks, dropPresetOwnedMasks } from '@opengpex/editor/core/layer/amask';
-import { clearBlurPreview, setBlurPreview } from '@opengpex/editor/core/state/volatile/filter';
+import { FILTER_PREVIEW_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/filter';
 
 import { LayerFactory } from '@opengpex/editor/core/layer/factory';
 import * as P from './protocols';
@@ -488,17 +488,22 @@ export const ADJUSTMENT_COMMANDS = {
     ) => {
       const { activeFrame, activeLayer, actions } = ctx;
       if (!activeFrame || !activeLayer) return;
-      // ── Interactive blur-preview flag (volatile station) ──
-      // A non-exact tick is a slider drag in flight: declare this layer's
-      // filter chain preview-eligible so the render graph runs it at reduced
-      // resolution (the flag is a plain volatile mirror — never Scene data).
-      // The exact write that lands the gesture's final value clears it, and
-      // the next frame re-runs the chain 1:1 into the cache slots.
+      // ── Interactive filter-chain preview flag (volatile station) ──
+      // A non-exact tick is a slider drag in flight: park this layer id on
+      // the generic `fast.setTransient` channel under the station-owned key
+      // (the straighten/vector transient discipline — no dedicated facade
+      // method) so the render graph runs the layer's filter chain at reduced
+      // resolution. The key is filter-chain-scoped, not blur-specific — the
+      // `blur` check below is the patch field that currently triggers the
+      // preview, not the transient contract. The flag is a plain volatile
+      // mirror, never Scene data: the exact write that lands the gesture's
+      // final value writes `null`, and the next frame re-runs the chain 1:1
+      // into the cache slots.
       const keys = Object.keys(payload.patch);
       if (payload.exact) {
-        clearBlurPreview();
+        actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, null);
       } else if (keys.includes('blur')) {
-        setBlurPreview(activeLayer.id);
+        actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, activeLayer.id);
       }
       // Baseline on the FRESHEST draft (`fast.latestLayer`), not Redux — the
       // draft replaces the chain wholesale, so a Redux baseline would
@@ -543,10 +548,11 @@ export const ADJUSTMENT_COMMANDS = {
     execute: (ctx: EditorContextValue) => {
       const { activeLayer, actions } = ctx;
       if (!activeLayer) return;
-      // Gesture-end safety net: the exact write normally cleared the preview
-      // flag already; clear it here too so a commit path that skipped the
-      // exact write can never strand a layer in preview mode.
-      clearBlurPreview();
+      // Gesture-end safety net: the exact write normally wrote `null` over
+      // the preview flag already; write `null` here too so a commit path
+      // that skipped the exact write can never strand a layer in preview
+      // mode (the reader's typeof guard treats `null` as "no drag").
+      actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, null);
       actions.fast.commit(activeLayer.id);
     },
   } as EditorCommand<void, void>,

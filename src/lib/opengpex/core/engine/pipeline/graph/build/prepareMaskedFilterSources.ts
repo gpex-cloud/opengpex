@@ -91,16 +91,12 @@ import { isSourceLinear } from '../support/sourceDomain';
 import {
   acquireFilterTransient,
   dispatchDownsample,
-  BLUR_PREVIEW_AREA_CAP,
+  FILTER_PREVIEW_AREA_CAP,
   resolvePreviewFactor,
 } from '../support/filterDispatch';
 import { murmurHash3_x86_128 } from '@opengpex/editor/core/helpers/hash';
 import { vectorSourceSig } from '../../scene/compositeSignature';
 import { isFilterMaskLiveKey } from '../../scene/translators/filters';
-import {
-  consumeStrokeDirtyRect,
-  peekBlurPreview,
-} from '@opengpex/editor/core/state/volatile/filter';
 import {
   maskedFilterPass,
   type MaskedFilterChainParams,
@@ -275,43 +271,46 @@ export function prepareMaskedFilterSources(
     const prepared = sources.get(layer.id);
     if (!prepared) continue; // asset not resident yet — the layer skips this frame anyway
 
-    // ── ⓪ Live-stroke dirty rect (batch 7a's volatile side channel) ────
+    // ── ⓪ Live-stroke dirty rect (the injected volatile side channel) ──
     // A live mid-stroke filter-mask stage may carry a published transient
     // dirty rect (the union of the stamps painted since the previous render
     // consumed one). Consume it EXACTLY ONCE here — the consumption point of
     // the per-frame record — and hand it to the Pass, which composes only
     // that region when its version continuity check holds (otherwise it falls
     // back to the union path on its own). The record never entered the Scene:
-    // this registry read is the only bridge between the volatile stroke
-    // channel and the graph build. A frame without a live stage (or without a
-    // published record) consumes nothing and behaves exactly as before.
+    // it arrives through the BuildContext hint injected by the controller at
+    // the frame boundary (read out of the tick's volatile there) — the graph
+    // build never reaches back into the state layer. A frame without a live
+    // stage (or without a published record) consumes nothing and behaves
+    // exactly as before.
     const liveStage = stages.find((s) => s.mask !== undefined && isFilterMaskLiveKey(s.mask.assetId));
     const strokeDirtyRect = liveStage
-      ? consumeStrokeDirtyRect(layer.id, liveStage.instanceId)
+      ? ctx.hints?.filterStrokeDirtyRect?.(layer.id, liveStage.instanceId)
       : undefined;
 
-    // ── ⓪·b Interactive blur preview (batch 7c's volatile drag flag) ───
-    // While a global-recalc slider drags (the volatile station declares this
-    // layer in-drag), the chain's input is REDUCED by a power-of-two factor
-    // (pure area policy) and every downstream stage runs at the reduced
-    // extent. The box-filter DS decodes + premultiplies per source texel
-    // BEFORE the reduction and un-premultiplies on store, so the low-res base
-    // is a truthful straight-LINEAR source texture every later stage (bake,
-    // Gaussian H, compose) consumes under its normal contract. The reduced
-    // result is delivered straight downstream (re-registered below with the
-    // preview density) — never upsampled, never written to a 1:1 cache slot;
-    // the release frame's new stage params key misses and re-runs 1:1.
+    // ── ⓪·b Interactive filter-chain preview (the injected volatile drag flag) ──
+    // While a global-recalc slider drags (the volatile drag flag — injected
+    // through the BuildContext hint — names this layer in-drag), the chain's
+    // input is REDUCED by a power-of-two factor (pure area policy) and every
+    // downstream stage runs at the reduced extent. The box-filter DS decodes
+    // + premultiplies per source texel BEFORE the reduction and
+    // un-premultiplies on store, so the low-res base is a truthful
+    // straight-LINEAR source texture every later stage (bake, Gaussian H,
+    // compose) consumes under its normal contract. The reduced result is
+    // delivered straight downstream (re-registered below with the preview
+    // density) — never upsampled, never written to a 1:1 cache slot; the
+    // release frame's new stage params key misses and re-runs 1:1.
     let base = prepared.texture;
     let previewScale = 1;
-    if (peekBlurPreview(layer.id)) {
+    if (ctx.hints?.filterPreviewLayerId === layer.id) {
       previewScale = resolvePreviewFactor(
-        prepared.texture.width, prepared.texture.height, BLUR_PREVIEW_AREA_CAP,
+        prepared.texture.width, prepared.texture.height, FILTER_PREVIEW_AREA_CAP,
       );
     }
     if (previewScale > 1) {
       const previewW = Math.max(1, Math.ceil(base.width / previewScale));
       const previewH = Math.max(1, Math.ceil(base.height / previewScale));
-      const reduced = acquireFilterTransient(ctx, layer.id, 'blur-preview', {
+      const reduced = acquireFilterTransient(ctx, layer.id, 'filter-preview', {
         width: previewW,
         height: previewH,
       });
@@ -320,7 +319,7 @@ export function prepareMaskedFilterSources(
         dst: reduced,
         scale: previewScale,
         flags: GAUSS_FLAG_PREMULTIPLY_ON_LOAD | GAUSS_FLAG_UNPREMULTIPLY_ON_STORE,
-        label: 'Blur Preview DS',
+        label: 'Filter Preview DS',
         srcOrigin: { x: 0, y: 0 },
       });
       base = reduced;

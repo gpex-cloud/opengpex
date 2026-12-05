@@ -28,6 +28,7 @@
  */
 
 import type { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
+import type { RenderHints } from '@opengpex/editor/core/types';
 import type { CompositeContext } from '../RenderGraph';
 
 /**
@@ -139,4 +140,13 @@ export type PreparedSource = {
 export interface BuildContext extends CompositeContext {
   readonly workingFormat: 'rgba16float' | 'rgba32float';
   readonly scratch: GPUTexture[];
+  /**
+   * The per-frame hints packet, forwarded OPAQUELY — the graph never opens
+   * it; only the filter arm's builder (`prepareMaskedFilterSources`) reads
+   * its fields. Injected per frame by `RenderController` (via
+   * `filterTickOf` → `RenderHints`) from the tick's volatile. Never enters
+   * the `Scene` or any signature; absent (export/tests) ⇒ the exact 1:1
+   * semantics of a no-gesture frame.
+   */
+  readonly hints?: RenderHints;
 }

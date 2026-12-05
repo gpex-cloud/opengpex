@@ -30,6 +30,7 @@
  */
 
 import { EditorContextValue, EditorCommand, asLocalShape, asWorldRect, type Frame, type Layer, type LocalShape, type TransformParams, type FragmentPose, type Point2D } from '@opengpex/editor/core/types';
+import { FRAGMENT_TRANSFORM_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/fragment';
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 
@@ -1110,7 +1111,7 @@ export const PEEL_COMMANDS = {
           const inflightPose = consumeInflightFragmentTransform(frame.id, session.exchangeId);
           if (inflightPose) {
             await PEEL_COMMANDS.applyTransform.execute(ctx, { pose: inflightPose });
-            ctx.actions.fast.setTransient('fragmentTransform', null);
+            ctx.actions.fast.setTransient(FRAGMENT_TRANSFORM_TRANSIENT_KEY, null);
           }
           const landed = await PEEL_COMMANDS.mergeExchange.execute(ctx);
           // Selection lifecycle rides INSIDE the bracket so the landing and
@@ -1139,7 +1140,7 @@ export const PEEL_COMMANDS = {
           // dies with it. Retract the gesture registration and its transient
           // so the handler's pointer-up finds nothing to bake.
           if (consumeInflightFragmentTransform(frame.id, session.exchangeId)) {
-            ctx.actions.fast.setTransient('fragmentTransform', null);
+            ctx.actions.fast.setTransient(FRAGMENT_TRANSFORM_TRANSIENT_KEY, null);
           }
           PEEL_COMMANDS.discardExchange.execute(ctx);
           return false;

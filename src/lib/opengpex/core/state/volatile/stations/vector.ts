@@ -47,3 +47,22 @@ export interface VectorPreviewPayload {
   /** Optional z-order anchor: insert right after this layer id (defaults to stack top). */
   readonly insertAfterLayerId?: string;
 }
+
+/**
+ * Reads the in-flight ephemeral vector preview payload from the fast-track
+ * transient store, or undefined when no vector preview is in flight (or the
+ * payload is malformed — readers must never crash on a partial fast-track
+ * write). This is the engine-side reader over the same slot the tool writes;
+ * consumers on both sides take the payload from this module so the wire
+ * contract stays single-sourced. The payload is returned BY REFERENCE when
+ * it passes the shape guard: the render bridge's dirty check compares
+ * consecutive reads for identity, so a reader that rebuilt the object every
+ * call would dirty every frame.
+ */
+export function vectorPreviewOf(
+  transient: Record<string, Record<string, unknown>> | undefined,
+): VectorPreviewPayload | undefined {
+  const t = transient?.[VECTOR_TRANSIENT_KEY] as unknown as VectorPreviewPayload | undefined;
+  if (!t || typeof t.frameId !== 'string' || !t.layer || typeof t.layer !== 'object') return undefined;
+  return t;
+}

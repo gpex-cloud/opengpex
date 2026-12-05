@@ -83,14 +83,15 @@ export interface ContentKey {
   /** A tween is animating a display value this frame — always rebuild. */
   readonly animating: boolean;
   /**
-   * Canvas-straighten preview stamp: the serialized live drag angle + pivot
-   * (empty string when no straighten drag is in flight). The pose overrides
-   * the straighten feeds to `SceneAssembler` change per pointermove WITHOUT
-   * touching `layersRef`, so the key must carry the angle itself — a changed
-   * stamp forces a rebuild, and the same stamp on a cam-only frame keeps the
-   * hit path alive during the drag.
+   * Aggregate stamp of the live pose-override arms: serialized fingerprints
+   * of every gesture arm feeding the pose-override seam (constant string
+   * when idle). Each segment's format is defined by the volatile family's
+   * pose-override protocol. The packed poses these arms feed to
+   * `SceneAssembler` change per pointermove WITHOUT touching `layersRef`, so
+   * the key must carry the stamp itself — a changed stamp forces a rebuild,
+   * and the same stamp on a cam-only frame keeps the hit path alive.
    */
-  readonly straightenKey: string;
+  readonly poseKey: string;
 }
 
 
@@ -103,7 +104,7 @@ function keysEqual(a: ContentKey, b: ContentKey): boolean {
     a.canvasW === b.canvasW &&
     a.canvasH === b.canvasH &&
     a.colorSpace === b.colorSpace &&
-    a.straightenKey === b.straightenKey
+    a.poseKey === b.poseKey
   );
 }
 

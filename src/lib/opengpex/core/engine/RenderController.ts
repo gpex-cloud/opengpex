@@ -66,13 +66,13 @@
  * @module core/engine/RenderController
  */
 
-import type { Frame, CameraState, Dimensions, TransformLayer, GeometryService, AssetService, BitmapMaskOverrideMap, FilterMaskOverrideMap } from '@opengpex/editor/core/types';
-import { rotatePoseAboutPivot } from '@opengpex/editor/core/geometry/operators/transform';
-import { STRAIGHTEN_TRANSIENT_KEY, type StraightenPreviewPayload } from '@opengpex/editor/core/state/volatile/straighten';
+import type { Frame, CameraState, Dimensions, GeometryService, AssetService, BitmapMaskOverrideMap, FilterMaskOverrideMap, VolatileState } from '@opengpex/editor/core/types';
 import {
-  VECTOR_TRANSIENT_KEY,
-  type VectorPreviewPayload,
-} from '@opengpex/editor/core/state/volatile/vector';
+  straightenTickOf,
+  fragmentTickOf,
+  filterTickOf,
+  vectorPreviewOf,
+} from '@opengpex/editor/core/state/volatile';
 import { CHANNEL_MASK_RGB } from '@opengpex/editor/core/engine';
 import type { SceneChannelMask } from '@opengpex/editor/core/engine/pipeline/scene/Scene';
 import { PERF_MON } from '@opengpex/editor/core/helpers/config';
@@ -99,22 +99,6 @@ export interface RenderTickVolatile {
     >;
   };
   readonly transient: Record<string, unknown>;
-}
-
-
-/** Reads the live content-transform (free-angle straighten) drag payload from the fast-track
- * transient store, or null when no straighten drag is in flight. */
-function readStraightenPreview(volatile: RenderTickVolatile): StraightenPreviewPayload | null {
-  const t = volatile.transient[STRAIGHTEN_TRANSIENT_KEY] as Partial<StraightenPreviewPayload> | undefined;
-  if (!t || typeof t.thetaDeg !== 'number' || !t.pivot
-    || typeof t.pivot.x !== 'number' || typeof t.pivot.y !== 'number') return null;
-  return { thetaDeg: t.thetaDeg, pivot: { x: t.pivot.x, y: t.pivot.y } };
-}
-
-/** Serializes the straighten preview into a cache/dirty stamp — a changed
- * angle or pivot must never be served from a memo keyed without it. */
-function straightenStamp(s: StraightenPreviewPayload | null): string {
-  return s ? `${s.thetaDeg.toFixed(4)}@${s.pivot.x.toFixed(2)},${s.pivot.y.toFixed(2)}` : '';
 }
 
 /** Per-tick session inputs — everything the engine must not reach into on
@@ -184,11 +168,19 @@ export class RenderController {
   // notification at all and could render stale until some other dirty).
   private lastChannelMask: number | null = null;
   private lastAdaptiveDensity: boolean | null = null;
-  /** Per-tick snapshot of the straighten-preview stamp (see straightenStamp):
-   * a transient-only drag changes neither the frame nor the camera reference,
-   * so the stamp diff is what makes the preview repaint per pointermove. */
-  private lastStraightenKey = '';
-  private lastVectorPreview: VectorPreviewPayload | undefined = undefined;
+  /** Per-tick snapshot of the live pose-override stamp (see the volatile
+   * family's pose-override protocol): a transient-only gesture changes
+   * neither the frame nor the camera reference, so the stamp diff is what
+   * makes the preview repaint per pointermove. */
+  private lastPoseStamp = '';
+  /** Opaque last-rendered token for the vector preview: the field only ever
+   * holds the payload REFERENCE of the last rendered tick, and reference
+   * identity IS the change signal (the writer replaces the object on every
+   * move; the payload carries live pixel data, so value fingerprints are
+   * impractical). Typed `unknown` on purpose — the bridge treats it as an
+   * identity token; the payload's shape belongs to the vector station and
+   * the scene-assembly seam. */
+  private lastVectorPreview: unknown;
 
   // ── [PERF_MON] rolling-window diagnostics (assemble vs render split) ──
   private lastTickTs = 0;
@@ -326,24 +318,31 @@ export class RenderController {
     const channelMask: SceneChannelMask =
       typeof input.channelMask === 'number' ? input.channelMask : CHANNEL_MASK_RGB;
 
-    // Canvas-straighten preview probe: resolve ONCE per tick, feed both the
-    // dirty diff and the pose-override seam below.
-    const straighten = readStraightenPreview(input.volatile);
-    const straightenKey = straightenStamp(straighten);
-    const vectorPreview = input.volatile.transient[VECTOR_TRANSIENT_KEY] as
-      | VectorPreviewPayload
-      | undefined;
-    const vectorPreviewChanged = vectorPreview !== this.lastVectorPreview;
-    
+    // Live pose-override arms: ONE per-tick bundle per station — the two
+    // stamps concatenate into the aggregate stamp (dirty gate + content-cache
+    // key below); the payload-bound resolvers feed the pose-override seam,
+    // which consults them per layer. Priority order lives at the seam.
+    const straighten = straightenTickOf(input.volatile.transient);
+    const fragment = fragmentTickOf(input.volatile.transient);
+    const poseStamp = `${straighten.stamp}|${fragment.stamp}`;
+    // Controlled cast: the tick contract narrows the transient bag
+    // structurally (`Record<string, unknown>`), while the station readers
+    // keep the full bag shape; at runtime the ticker hands the same live
+    // store through. The payload comes back BY REFERENCE — the dirty check
+    // below relies on that identity.
+    const vectorPreview = vectorPreviewOf(
+      input.volatile.transient as Record<string, Record<string, unknown>>,
+    );
     const inputChanged =
       channelMask !== this.lastChannelMask ||
       input.adaptiveDensity !== this.lastAdaptiveDensity ||
-      straightenKey !== this.lastStraightenKey;
+      poseStamp !== this.lastPoseStamp ||
+      vectorPreview !== this.lastVectorPreview;
     const isDirty =
       this.needsRender || inputChanged || this.syncCanvasBuffer(input.canvas, input.viewportDim, input.dpr);
 
     // Skip render if scene is completely static
-    if (!isDirty && !vectorPreviewChanged && input.frame === this.lastFrame && input.camera === this.lastCam) return;
+    if (!isDirty && input.frame === this.lastFrame && input.camera === this.lastCam) return;
     if (!this.gpuEngine.isReady()) return;
 
     const isInteracting = input.volatile.activeState.interacting;
@@ -356,7 +355,7 @@ export class RenderController {
     this.lastCam = input.camera;
     this.lastChannelMask = channelMask;
     this.lastAdaptiveDensity = input.adaptiveDensity;
-    this.lastStraightenKey = straightenKey;
+    this.lastPoseStamp = poseStamp;
     this.lastVectorPreview = vectorPreview;
     this.needsRender = false;
 
@@ -378,9 +377,9 @@ export class RenderController {
         colorSpace: WORKING_GAMUT,
         dirty: isDirty,
         animating: false,
-        // Straighten-preview stamp: every pointermove of a straighten drag
-        // changes the pose overrides WITHOUT a new layers reference.
-        straightenKey,
+        // Live pose-override arms change packed poses per pointermove WITHOUT
+        // a new layers reference.
+        poseKey: poseStamp,
       },
       () =>
         SceneAssembler.buildContent({
@@ -397,34 +396,13 @@ export class RenderController {
             const draft = input.volatile.buffered.layers[compositeKey];
             return draft?.fmask || undefined;
           },
-          // Live fragment-transform scale (LIVE-EDIT stamp discipline).
-          getLayerPoseOverride: (layerId: string) => {
-            // Canvas-straighten preview FIRST: rotate the layer's committed
-            // pose about the drag pivot — the exact pivot map the release
-            // materialization applies to the records, so preview pixels ==
-            // materialized pixels by construction. Mutually exclusive with
-            // the fragment-scale gesture (edit gestures are soft-disabled
-            // during a straighten drag).
-            if (straighten && straighten.thetaDeg) {
-              const l = input.frame.layers.byId[layerId];
-              if (!l) return undefined;
-              // Same expressions the materialization rewrite runs — bitwise
-              // identical poses, so the hand-over cannot shift a pixel.
-              return rotatePoseAboutPivot(l, straighten.pivot, input.frame.canvas, straighten.thetaDeg);
-            }
-            const t = input.volatile.transient['fragmentTransform'] as Partial<TransformLayer> | undefined;
-            if (!t || t.layerId !== layerId || typeof t.scaleX !== 'number') return undefined;
-            // Hand-over guard: once the bake lands the layer on its new
-            // (already magnified) asset, the preview scale must not apply.
-            if (t.sourceAssetId && input.frame.layers.byId[layerId]?.assetId !== t.sourceAssetId) return undefined;
-            return {
-              scale: t.scaleX,
-              scaleY: typeof t.scaleY === 'number' ? t.scaleY : t.scaleX,
-              ...(typeof t.rotationDeg === 'number' && typeof t.sourceAngle === 'number'
-                ? { rotation: t.rotationDeg, sourceAngle: t.sourceAngle }
-                : {}),
-            };
-          },
+          // Live-pose override seam (LIVE-EDIT stamp discipline): a priority
+          // chain of gesture arms — straighten rotates EVERY layer (content
+          // transform), the peel fragment scale touches exactly one layer;
+          // both absent resolves to `undefined` = committed transform.
+          getLayerPoseOverride: (layerId: string) =>
+            straighten.poseOverride(layerId, input.frame) ??
+            fragment.poseOverride(layerId, input.frame),
           // High-depth precision probe — straight off the cache singleton
           // (the former seam factory was a pure passthrough and is gone).
           getHighDepthSource: (assetId: string) => highDepthCache.get(assetId),
@@ -486,9 +464,11 @@ export class RenderController {
       this.gpuEngine.attachCanvas(input.canvas, { hdr: this.hdrPresentation });
     }
 
-    // Render directly to the WebGPU swapchain (the live-edit hint travels in
-    // the scene, stamped by composeView above).
-    this.gpuEngine.render(scene);
+    // Volatile side channels travel OUT of the scene as render hints, assembled
+    // by the volatile family's own reader (single barrel seam — the engine
+    // bridge never imports individual station modules).
+    const hints = filterTickOf(input.volatile as VolatileState);
+    this.gpuEngine.render(scene, hints);
 
     if (PERF_MON) {
       this.recordPerf(frameT0, assembleT0, renderT0, scene.layers.length, isInteracting);

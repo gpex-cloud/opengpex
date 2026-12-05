@@ -23,7 +23,11 @@ import {
 } from '@opengpex/editor/core/types';
 import { getCompositeKey, mergeLayerDraft } from './merge';
 import { createCursorService } from './cursors';
-import type { SpringChannel, BitmapMaskOverrideMap, FilterMaskOverrideMap } from '@opengpex/editor/core/types';
+import {
+  publishStrokeRect,
+  consumedThrough,
+} from './stations/filter';
+import type { SpringChannel, BitmapMaskOverrideMap, FilterMaskOverrideMap, FilterStrokeRect } from '@opengpex/editor/core/types';
 
 /**
  * Sole issuer of volatile mask-override versions for both bitmap masks
@@ -194,6 +198,16 @@ export function createFastFacade(deps: FastFacadeDeps) {
       });
       return issued;
     },
+
+    // Filter-station transient writes follow the same discipline as
+    // setTransient above: straight to the volatile ref, never through mutate
+    // (they fire at pointermove rate, never enter the merge snapshot, and
+    // must not flip `interacting` — every caller already runs inside an open
+    // gesture that owns the flag). The filter-preview mirror has no dedicated
+    // method here: its writer uses the generic setTransient channel with the
+    // station-owned key, exactly like straighten/vector.
+    publishFilterStrokeRect: (layerId: string, record: FilterStrokeRect): void => { publishStrokeRect(volatileRef.current, layerId, record); },
+    filterConsumedThrough: (layerId: string): number => consumedThrough(volatileRef.current, layerId),
 
     commit: (id?: string | null, type: 'layer' | 'layers' | 'frame' | 'frames' | 'project' = 'layer') => {
       const v = volatileRef.current;

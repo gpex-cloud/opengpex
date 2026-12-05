@@ -29,6 +29,17 @@
  *   - Merge/SSOT (merge.ts)           — the single "volatile draft + state → latest" fusion
  *   - Consumer  (useFastSync.ts)      — per-frame ticker hooks that drive overlays
  *
+ * Station layering (`stations/`): feature-owned wire contracts over the
+ * transient bag/mailbox — one file per feature (straighten, fragment,
+ * vector, filter). Usage invariants:
+ *
+ *   1. Writes go through the facade / generic `fast.setTransient` — never
+ *      touch the transient bag directly from plugins.
+ *   2. The engine bridge consumes ONLY the aggregate readers exported here —
+ *      never station files.
+ *   3. No module-global state — every channel's data lives inside the
+ *      caller's `VolatileState` (reset/teardown inherits for free).
+ *
  * The `facade` (actions.fast.*) is assembled inside `useEditorStore` via
  * `createFastFacade`.
  */
@@ -53,5 +64,22 @@ export {
 } from './useFastSync';
 export type { MatrixRect } from './useFastSync';
 export type { VolatileState, VolatileInteraction, VolatileStateHandle } from './types';
-export { VECTOR_TRANSIENT_KEY } from './vector';
-export type { VectorPreviewPayload } from './vector';
+export { VECTOR_TRANSIENT_KEY } from './stations/vector';
+export type { VectorPreviewPayload } from './stations/vector';
+export { vectorPreviewOf } from './stations/vector';
+export {
+  straightenPreviewRotation,
+  straightenPreviewStamp,
+  straightenPoseOverrideOf,
+  straightenTickOf,
+  type StraightenPreviewPayload,
+  type StraightenTick,
+} from './stations/straighten';
+export {
+  fragmentTransformOf,
+  fragmentTransformStamp,
+  fragmentPoseOverrideOf,
+  fragmentTickOf,
+  type FragmentTick,
+} from './stations/fragment';
+export { filterTickOf } from './stations/filter';

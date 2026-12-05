@@ -1,0 +1,230 @@
+/**
+ * OpenGPEX - An Open-source, Web-based Graphics and Photo editor.
+ * Copyright (C) 2026 The OpenGPEX Authors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+/**
+ * filter.ts — the FILTER-DOMAIN volatile station protocol (the transient state
+ * of the live pixel-filter mask stroke). Like straighten.ts / vector.ts, the
+ * station is named after its feature and owns the wire contract: the payload
+ * type, the two `VolatileState.transient` keys, and the filter-domain wrapper
+ * functions that parameterize the family's shared consume-once mailbox
+ * mechanism with this station's slot key and instanceId guard. This module
+ * holds NO state of its own — everything lives in the caller's
+ * `VolatileState` (business writers reach the transient container through
+ * `actions.fast.*`: the generic `setTransient` channel for the filter-chain
+ * preview mirror — the straighten/vector discipline — and the mailbox wrappers for
+ * the stroke dirty rect; the engine receives the read side per frame as
+ * `RenderHints` injected by `RenderController` at the frame boundary).
+ *
+ * THE TWO KEYS (both under `VolatileState.transient`, the value-mirror
+ * container):
+ *   • `filterPreview` — the interactive filter-chain preview flag (the layer
+ *     whose filter chain renders as an interactive drag preview — category-
+ *     agnostic, not tied to any specific filter kind), a plain VALUE
+ *     MIRROR: overwritten by every drag tick, written `null` once at gesture
+ *     end, re-readable by any consumer every frame.
+ *   • `filterStrokeDirty` — per-layer stroke dirty-rect records, a
+ *     CONSUME-ONCE MAILBOX instance family parked inside the same container
+ *     (one mailbox instance per host layer id, addressed by mailId).
+ * Both keys are THE single copy of their name — business writers (the
+ * AdjustmentDrawer via `fast.setTransient`, the stroke session via the
+ * facade mailbox wrappers), the engine bridge (`RenderController`) and tests
+ * all import them from here.
+ *
+ * WHAT CROSSES THIS STATION: the per-frame dirty rect of a live filter-mask
+ * stroke (`FilterStrokeRect`). It is produced by the retouch stroke session
+ * (editor side) and consumed by the render graph's masked-filter builder
+ * (engine side) within ONE synchronous main-thread render tick. The rect must
+ * never enter the render `Scene` — it would leak into the composite
+ * signature, serialization, and stage summaries — so an explicit side channel
+ * is the smallest contract that crosses that seam without touching `Scene`,
+ * the composite signature, or the upload plan.
+ *
+ * MAILBOX SEMANTICS: the dirty-rect records ride the shared mailbox module of
+ * this volatile family — the mechanism (overwrite-publish, guard-checked
+ * consume-once with a consumed-through watermark, staleness safety, the
+ * single-producer/single-consumer discipline) lives there; this station
+ * contributes only the FILTER vocabulary: the slot key, the per-layer mailId,
+ * the instanceId guard, and the typed record. The producer is exactly the
+ * stroke session (via `fast.publishFilterStrokeRect`) and the consumer
+ * is exactly the masked-filter builder (via the `consumeStrokeRect`
+ * hint the controller injects) — do not point a second consumer at these
+ * helpers; it would silently steal records from the builder.
+ *
+ * PROTOCOL (both sides run on the main thread; ordering is deterministic):
+ *   1. The session publishes a record on EVERY dispatched stamp: it unions
+ *      the stamp's footprint into its accumulated window and OVERWRITES the
+ *      slot. The window restarts from the current stamp whenever the engine
+ *      has consumed through a version at or after the window's start (checked
+ *      via {@link consumedThrough} / `fast.filterConsumedThrough`) — that is
+ *      what keeps the rect "stamps since the last render", not "stamps since
+ *      stroke start".
+ *   2. The builder CONSUMES the record once per layer with a live filter-mask
+ *      stage ({@link consumeStrokeRect}): the record is removed and the
+ *      slot's consumed-through version advances to the record's `toVersion`.
+ *      Consumption is atomic with the read, so a record is handed to the
+ *      engine exactly once. The instanceId guard lives HERE in the domain
+ *      layer: a mismatched instance returns undefined and must not clear the
+ *      slot nor advance the watermark — a stale consumer id may never look
+ *      like consumption.
+ *
+ * STALENESS IS SAFE: a record that is never consumed (paused ticker, culled
+ * layer, skipped render) simply lingers; the session keeps extending the same
+ * window (its start version stays above the consumed-through marker), and the
+ * Pass's from/to version continuity check against its cache slot independently
+ * rejects any record that cannot be a complete delta — falling back to the
+ * conservative union compose. A wrong rect can therefore cost performance,
+ * never correctness. The same holds across a volatile reset: `resetVolatile()`
+ * clears the whole `transient` container, so both keys reset with it — no
+ * module state and no extra test seam to clear.
+ */
+
+import type { RenderHints, FilterStrokeRect, VolatileState } from '@opengpex/editor/core/types';
+import { publish, consume, consumedThrough as mailboxConsumedThrough } from '../mailbox';
+
+// Path-compat re-export: existing importers (MaskedFilterPass, the stroke
+// session, tests) take the type from this station module.
+
+/**
+ * Fast-track transient key carrying the in-drag filter-preview layer id — the
+ * live GLOBAL-RECALC slider drag flag of the AdjustmentDrawer's continuous
+ * pointermove stream. The key names the LAYER WHOSE FILTER CHAIN renders as
+ * an interactive drag preview — filter-category-agnostic (any chain content:
+ * blur, sharpen, mosaic, …), never a specific effect. While set for a layer,
+ * the render graph's masked-filter builder runs that layer's filter chain at
+ * a reduced resolution and hands
+ * the low-resolution result straight downstream (no cache slot, no upsample);
+ * the exact `payload.exact` write that lands the gesture's final value ends
+ * the preview, and the next frame re-runs 1:1 into the cache slots.
+ *
+ * Written through the GENERIC `fast.setTransient` channel (the straighten /
+ * vector transient discipline — no dedicated facade method): the drawer's
+ * fast-track handler writes the layer id on every non-exact drag tick and
+ * writes `null` on the exact write / gesture end. Read by the engine bridge
+ * ONLY through {@link filterTickOf}, whose `typeof` guard treats `null`
+ * (the clear write) and any half-written shape as "no drag". VALUE-MIRROR
+ * semantics (NOT the consume-once mailbox below): overwritten by every drag
+ * tick, cleared once at gesture end, re-readable every frame. Like the
+ * dirty-rect record it never enters the render `Scene`, any signature, or
+ * serialization. Exactly ONE drag runs at a time (exclusive gestures), so a
+ * single key holds the whole state — the same one-producer/one-consumer
+ * discipline that keeps this station private below the feature seam.
+ * THE single copy of the key.
+ */
+export const FILTER_PREVIEW_TRANSIENT_KEY = 'filterPreview';
+
+/**
+ * Fast-track transient key carrying the per-layer stroke dirty-rect mailbox
+ * (a `Map<hostLayerId, slot>` of mailbox instances) — written by the stroke
+ * session via the facade, read/consumed by the engine bridge at the frame
+ * boundary. THE single copy of the key.
+ */
+export const FILTER_STROKE_DIRTY_KEY = 'filterStrokeDirty';
+
+// ─── Untyped container crossing ──────────────────────────────────────────────
+// `VolatileState.transient` is typed `Record<string, Record<string, unknown>>`
+// (an untyped station bag), while this key carries a bare string. The
+// `typeof` narrowing in `previewOf` below is the SINGLE place where this
+// station's typed value meets the untyped container: any non-string (`null`
+// from the clear write, or a half-written shape) reads back as `undefined` —
+// no drag, null- and half-write-safe. (The mailbox map's own casts live in
+// the shared mailbox module.)
+
+/** The filter-preview layer id currently parked in the volatile (undefined = no drag). */
+function previewOf(volatile: VolatileState): string | undefined {
+  const raw = volatile.transient[FILTER_PREVIEW_TRANSIENT_KEY];
+  return typeof raw === 'string' ? raw : undefined;
+}
+
+// ─────────────────────────────────────────────────────────────
+// Consume-once stroke dirty-rect mailbox (filter-domain wrappers)
+// ─────────────────────────────────────────────────────────────
+
+/**
+ * Publish (overwrite) the stroke's current accumulated dirty-rect record.
+ * Called by the session on every dispatched stamp, AFTER the override
+ * dispatch returned the issued version, so `record.toVersion` is the exact
+ * version the engine will observe on this frame's override entry.
+ */
+export function publishStrokeRect(
+  volatile: VolatileState,
+  layerId: string,
+  record: FilterStrokeRect,
+): void {
+  publish(volatile, FILTER_STROKE_DIRTY_KEY, layerId, record);
+}
+
+/**
+ * Consume the layer's published record, if any: returns it and advances the
+ * consumed-through marker to its `toVersion`. Called by the masked-filter
+ * builder for a layer with a live filter-mask stage — at most once per
+ * render. A layer whose record is absent (no live stroke) consumes nothing;
+ * an instanceId mismatch consumes nothing AND clears nothing (the slot keeps
+ * its record and watermark — only a genuine consumption may advance them).
+ */
+export function consumeStrokeRect(
+  volatile: VolatileState,
+  layerId: string,
+  instanceId: string,
+): FilterStrokeRect | undefined {
+  return consume<FilterStrokeRect>(
+    volatile,
+    FILTER_STROKE_DIRTY_KEY,
+    layerId,
+    instanceId,
+    (record) => record.instanceId,
+  );
+}
+
+/**
+ * The last consumed record's `toVersion` for this layer (0 = none). The
+ * producer reads this to detect that the engine consumed its accumulated
+ * window and the next stamp must start a fresh rect. A PURE READ: it never
+ * creates the slot map — a layer that has never published simply reports 0.
+ */
+export function consumedThrough(volatile: VolatileState, layerId: string): number {
+  return mailboxConsumedThrough(volatile, FILTER_STROKE_DIRTY_KEY, layerId);
+}
+
+// ─────────────────────────────────────────────────────────────
+// Frame-boundary exit: the render hints this station contributes
+// ─────────────────────────────────────────────────────────────
+
+/**
+ * The FILTER arm's per-tick bundle — the filter station's mirror of
+ * `straightenTickOf` / `fragmentTickOf`: ONE call yields everything the
+ * render bridge consumes from this station for a single frame, assembled
+ * into the engine's `RenderHints` contract.
+ *
+ * `RenderController` calls it at the frame boundary so the graph build
+ * consumes the in-drag filter-preview flag and the live stroke's
+ * consume-once dirty rect as plain hint fields, never by reaching back into
+ * the state layer. Both fields are filter-domain facts: the drag flag is a
+ * value mirror (re-readable every frame), the dirty-rect consumer a mailbox
+ * consumption closure capturing THIS tick's volatile (the same live object
+ * the facade writes), so an engine-side consumption is visible to the
+ * producer immediately. The name is deliberately read/mutate-neutral — the
+ * bundle carries a mirror AND a write-back verb.
+ */
+export function filterTickOf(volatile: VolatileState): RenderHints {
+  return {
+    filterPreviewLayerId: previewOf(volatile),
+    filterStrokeDirtyRect: (layerId: string, instanceId: string) =>
+      consumeStrokeRect(volatile, layerId, instanceId),
+  };
+}

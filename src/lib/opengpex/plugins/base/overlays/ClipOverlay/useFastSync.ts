@@ -20,7 +20,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useEditorServices, useEditorState } from '@opengpex/editor/core/context';
 import { useFastSync, useFastRectSync, useFastSvgGroupSync, useFastMarchingAntsSync } from '@opengpex/editor/core/state/volatile';
-import { straightenPreviewRotation } from '@opengpex/editor/core/state/volatile/straighten';
+import { straightenPreviewRotation } from '@opengpex/editor/core/state/volatile/stations/straighten';
 import { LocalShape, LocalPolygon, Frame, CameraState } from '@opengpex/editor/core/types';
 import { resolveAntsPath, simplifyPolygonForAnts, type AntsPathCache } from './ants/antsPath';
 

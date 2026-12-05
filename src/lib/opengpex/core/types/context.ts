@@ -20,7 +20,8 @@
 import { EditorActions } from './actions';
 import { GeometryService } from './geometry';
 import { PixelService, AssetService, ClipboardService, StateStorage, LayerService } from './services';
-import { EditorState, VolatileState, InteractionSignalValue } from './state';
+import { EditorState, InteractionSignalValue } from './state';
+import { VolatileState } from './volatile';
 import { Frame, Layer } from './models';
 import { FontService } from '@opengpex/editor/core/fonts';
 import { BrushService } from '@opengpex/editor/core/brush/service';

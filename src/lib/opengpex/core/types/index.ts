@@ -26,6 +26,7 @@ export * from './primitives';
 export * from './filters';
 export * from './models';
 export * from './state';
+export * from './volatile';
 export * from './plugins';
 export * from './services';
 export * from './actions';

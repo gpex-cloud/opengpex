@@ -65,6 +65,7 @@ import type { AdjustCoverageBinding } from './support/adjustBindGroup';
 import { prepareBmaskCombineSources } from './build/prepareBmaskCombine';
 import { prepareMaskedFilterSources } from './build/prepareMaskedFilterSources';
 import type { BuildContext, PreparedSource } from './build/types';
+import type { RenderHints } from '../IEngine';
 import { resolveDrawSourceParams, resolveLayerDrawGeometry } from './build/support/resolveDrawSource';
 import {
   computeClipBaseSampling,
@@ -346,8 +347,14 @@ export class RenderGraph {
    * INDEPENDENT). Submits one command buffer. Returns the composite (caller
    * keeps as cache) + scratch textures to release now. The engine calls
    * this ONLY when the content signature changes.
+   *
+   * The optional `hints` carries the volatile side channels (filter-preview
+   * drag flag, live stroke dirty-rect mailbox) that the controller read out
+   * of the tick's volatile at the frame boundary; they reach the build phase
+   * as plain BuildContext fields. Omitted (export path, tests) = the exact
+   * 1:1 composite; hints never enter any cache key or signature.
    */
-  static composite(compiled: CompiledScene, ctx: CompositeContext): CompositeResult {
+  static composite(compiled: CompiledScene, ctx: CompositeContext, hints?: RenderHints): CompositeResult {
     // (ctx.assets is no longer destructured: since the chain map became the
     // draw-source authority, resident-asset lookup happens in
     // prepareRasterSources, not in the composite loops.)
@@ -380,6 +387,7 @@ export class RenderGraph {
       ...ctx,
       workingFormat: workingFormat as 'rgba16float' | 'rgba32float',
       scratch: filterScratch,
+      hints,
     };
     // Vector spine: render every vector layer to its own transient up-front
     // and merge into the SAME map, so the four composite guards below treat them as

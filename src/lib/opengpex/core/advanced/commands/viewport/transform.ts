@@ -22,7 +22,7 @@
 import { EditorCommand, EditorContextValue, Frame, Point2D } from '@opengpex/editor/core/types';
 import * as P from '@opengpex/editor/core/advanced/protocols';
 import { remapDraftsForPivotRotation, remapDraftsForViewportOp } from '@opengpex/editor/core/state/drafts';
-import { getStraightenPivot, STRAIGHTEN_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/straighten';
+import { getStraightenPivot, STRAIGHTEN_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/straighten';
 
 export const ViewportTransformCommands = {
   rotate: {

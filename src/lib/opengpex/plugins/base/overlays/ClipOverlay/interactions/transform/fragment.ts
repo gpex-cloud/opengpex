@@ -57,6 +57,7 @@
  */
 
 import type { InteractionHandler, InteractionEvent, TransformParams } from '@opengpex/editor/core/types';
+import { FRAGMENT_TRANSFORM_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/fragment';
 import { InteractionTransaction } from '@opengpex/editor/stage/interaction/Transaction';
 import { readPeelSession, fragmentTrueRotationDeg } from '../../peel/session';
 import {
@@ -334,7 +335,7 @@ export const createSessionTransformHandler = (): InteractionHandler => {
         // Rotation streams entirely through the regular layer patch; the
         // scale transient carries nothing on this branch.
         tx.update({ cx: next.cx, cy: next.cy, rotation: next.rotation }, 'layer', exchangeId);
-        e.actions.fast.setTransient('fragmentTransform', null);
+        e.actions.fast.setTransient(FRAGMENT_TRANSFORM_TRANSIENT_KEY, null);
         followSelection(e, next);
         return;
       }
@@ -404,7 +405,7 @@ export const createSessionTransformHandler = (): InteractionHandler => {
         );
         tx.update({ confinement }, 'frame');
       }
-      e.actions.fast.setTransient('fragmentTransform', {
+      e.actions.fast.setTransient(FRAGMENT_TRANSFORM_TRANSIENT_KEY, {
         layerId: exchangeId,
         sourceAssetId,
         scaleX: sx,
@@ -442,7 +443,7 @@ export const createSessionTransformHandler = (): InteractionHandler => {
           await e.actions.executeCommand(PeelAPI.commands.applyTransform.uid, { pose: finalPose });
         }
       } finally {
-        e.actions.fast.setTransient('fragmentTransform', null);
+        e.actions.fast.setTransient(FRAGMENT_TRANSFORM_TRANSIENT_KEY, null);
         // Silent transaction: abort drops the volatile channel without
         // landing it (the bake command owns the undo step).
         liveTx?.abort();
@@ -451,7 +452,7 @@ export const createSessionTransformHandler = (): InteractionHandler => {
 
     onCancel: (e) => {
       clearInflightFragmentTransform();
-      e.actions.fast.setTransient('fragmentTransform', null);
+      e.actions.fast.setTransient(FRAGMENT_TRANSFORM_TRANSIENT_KEY, null);
       e.actions.fast.cursor.notifyDragging(null);
       if (tx) {
         tx.abort();

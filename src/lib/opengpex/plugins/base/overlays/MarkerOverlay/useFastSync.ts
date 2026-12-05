@@ -19,7 +19,7 @@
 
 import { useEditorServices } from '@opengpex/editor/core/context';
 import { useFastSync } from '@opengpex/editor/core/state/volatile';
-import { straightenPreviewPose } from '@opengpex/editor/core/state/volatile/straighten';
+import { straightenPreviewPose } from '@opengpex/editor/core/state/volatile/stations/straighten';
 import { VolatileState, Frame, CameraState } from '@opengpex/editor/core/types';
 
 // ─── useMarkerSelectionFastSync ────────────────────────────────────────────────

@@ -20,7 +20,8 @@
 import { Frame, Layer, CameraState, NormalizedState, BitmapMask } from './models';
 import { Dimensions, LocalShape, LocalRect } from './primitives';
 import { FilterCategory, FilterMask, LayerFilterParams } from './filters';
-import { VolatileState, InteractionState, UIConfig, GlobalHistoryState, InteractionSignalValue, BitmapMaskOverrideMap, FilterMaskOverrideMap } from './state';
+import { InteractionState, UIConfig, GlobalHistoryState, InteractionSignalValue } from './state';
+import type { VolatileState, BitmapMaskOverrideMap, FilterMaskOverrideMap, FilterStrokeRect } from './volatile';
 import { BuiltCommand, EditorShortcut, BuiltPlugin, SpringChannel } from './plugins';
 import {
   ClipboardLayerMetadata,
@@ -320,6 +321,18 @@ export interface EditorActions {
      * versions the engine will observe on the override entries.
      */
     overrideFilterMask: (frameId: string, id: string, map: FilterMaskOverrideMap) => Record<string, number>;
+    /**
+     * Publish (overwrite) the live filter-mask stroke's per-frame dirty-rect
+     * record on the consume-once mailbox — called by the session on every
+     * dispatched stamp, after the override dispatch returned its version.
+     */
+    publishFilterStrokeRect: (layerId: string, record: FilterStrokeRect) => void;
+    /**
+     * The `toVersion` of the last consumed record for this layer (0 = none) —
+     * the watermark the producer consults to decide when its accumulation
+     * window restarts.
+     */
+    filterConsumedThrough: (layerId: string) => number;
     latestLayer: (frameId: string, id: string) => Layer | null;
     latestFrame: (id: string) => Frame | null;
     latestCamera: (id: string) => CameraState;

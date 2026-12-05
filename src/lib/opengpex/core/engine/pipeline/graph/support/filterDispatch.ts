@@ -562,7 +562,7 @@ export function dispatchFeatherCombine(
 }
 
 // ────────────────────────────────────────────────────────────
-// Interactive blur preview — factor policy + downsample dispatch
+// Interactive filter-chain preview — factor policy + downsample dispatch
 // (the source-reduction pass consumers see prepareMaskedFilterSources)
 // ────────────────────────────────────────────────────────────
 
@@ -575,7 +575,7 @@ export function dispatchFeatherCombine(
  * 1/2 (800×600 = 0.48 MP), and anything ≤ the cap never previews at all. Kept
  * in ONE place: the factor policy below is its only consumer.
  */
-export const BLUR_PREVIEW_AREA_CAP = 1_048_576;
+export const FILTER_PREVIEW_AREA_CAP = 1_048_576;
 
 /**
  * The preview DOWNSAMPLE FACTOR for a layer whose filter chain is in a drag
@@ -598,7 +598,7 @@ export const BLUR_PREVIEW_AREA_CAP = 1_048_576;
 export function resolvePreviewFactor(
   layerW: number,
   layerH: number,
-  previewAreaCap: number = BLUR_PREVIEW_AREA_CAP,
+  previewAreaCap: number = FILTER_PREVIEW_AREA_CAP,
 ): number {
   if (!(Number.isFinite(layerW) && Number.isFinite(layerH))) return 1;
   if (!(layerW > 0 && layerH > 0)) return 1;

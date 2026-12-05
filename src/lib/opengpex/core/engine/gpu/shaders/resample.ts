@@ -20,7 +20,7 @@
 /**
  * resample.ts — Integer-factor box-filter DOWNSAMPLE compute pass.
  *
- * TODAY'S CONSUMER — the interactive low-resolution blur preview
+ * TODAY'S CONSUMER — the interactive low-resolution filter preview
  * (`prepareMaskedFilterSources`): while a global-recalc slider drags, the
  * layer's prepared source is reduced by a power-of-two factor and the whole
  * grade-bake → blur → compose chain runs at the reduced extent, so a

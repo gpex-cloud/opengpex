@@ -33,7 +33,7 @@
 
 import { Matrix3x3 } from '@opengpex/editor/core/geometry/matrix';
 import { rotatePoseAboutPivot } from '@opengpex/editor/core/geometry/operators/transform';
-import type { Frame, Point2D, Dimensions } from '@opengpex/editor/core/types';
+import type { Frame, LayerPoseOverride, Point2D, Dimensions } from '@opengpex/editor/core/types';
 
 /** Fast-track transient key carrying the live preview — written by the
  * straighten control, cleared by the straighten command. THE single copy of
@@ -91,6 +91,86 @@ export function straightenPreviewRotation(
   if (!t || typeof t.thetaDeg !== 'number' || !t.pivot
     || typeof t.pivot.x !== 'number' || typeof t.pivot.y !== 'number') return undefined;
   return { thetaDeg: t.thetaDeg, pivot: t.pivot };
+}
+
+/**
+ * Serializes the straighten preview into a cache/dirty stamp — a changed
+ * angle or pivot must never be served from a memo keyed without it.
+ *
+ * Lives beside the payload it fingerprints: a future field that must affect
+ * dirtiness (a new drag axis, a changed rotation origin) has to update this
+ * serialization in the same file as the payload it reads, or the render
+ * gate and every cache keyed with the stamp silently go stale. Consumers
+ * (the render bridge's per-tick dirty gate, scene-content cache keys) only
+ * ever compare the string; the field layout is this station's contract.
+ */
+export function straightenPreviewStamp(
+  s: StraightenPreviewPayload | undefined,
+): string {
+  return s ? `${s.thetaDeg.toFixed(4)}@${s.pivot.x.toFixed(2)},${s.pivot.y.toFixed(2)}` : '';
+}
+
+/**
+ * Resolves the STRAIGHTEN arm of the render bridge's pose-override seam:
+ * while a drag with a non-zero angle is live, EVERY layer renders with its
+ * committed pose rotated about the frozen pivot — content rotation turns
+ * the whole drawing, so every layer is hit. The rotation uses exactly the
+ * expressions the release materialization applies to the records (same
+ * pivot map, same `rotatePoseAboutPivot` the DOM overlays call), so
+ * preview pixels == materialized pixels by construction and the hand-over
+ * cannot shift a pixel. No drag, a still-zero angle (rotation by 0° is
+ * identity), or a layer missing from the frame resolves to `undefined` =
+ * committed pose.
+ *
+ * Takes the ALREADY-RESOLVED payload (not the transient bag): the render
+ * bridge reads the transient once per tick anyway — the same payload feeds
+ * the dirty stamp — so re-parsing here would be redundant work per layer.
+ */
+export function straightenPoseOverrideOf(
+  payload: StraightenPreviewPayload | undefined,
+  layerId: string,
+  frame: Frame,
+): LayerPoseOverride | undefined {
+  if (!payload || !payload.thetaDeg) return undefined;
+  const layer = frame.layers.byId[layerId];
+  if (!layer) return undefined;
+  return rotatePoseAboutPivot(layer, payload.pivot, frame.canvas, payload.thetaDeg);
+}
+
+/** The per-tick bundle a render bridge needs from this station — see
+ * {@link straightenTickOf}. */
+export interface StraightenTick {
+  /** Cache/dirty stamp of the live drag — `''` when not dragging. */
+  readonly stamp: string;
+  /** Pose override for one layer, `undefined` = committed pose. Bound to
+   * THIS tick's payload; consult per layer during scene assembly. */
+  readonly poseOverride: (layerId: string, frame: Frame) => LayerPoseOverride | undefined;
+}
+
+/**
+ * ONE-CALL PER-TICK BUNDLE for the render bridge: everything it needs from
+ * this station for a single frame, derived from ONE transient read.
+ *
+ * Before this bundle the bridge had to know three station functions and
+ * thread their intermediate (the resolved payload) from the dirty gate to
+ * the pose seam itself — station internals leaking into bridge code. The
+ * bundle makes the resolve-once-per-tick contract EXPLICIT at the type
+ * level: parse once here, hand out the stamp and a payload-bound pose
+ * resolver; the bridge's remaining job is only comparing stamps and
+ * composing this arm into its priority chain.
+ *
+ * The allocation (one object + one closure per tick) is negligible next to
+ * the merged-frame work the same tick already performs.
+ */
+export function straightenTickOf(
+  transient: Record<string, unknown> | undefined,
+): StraightenTick {
+  const payload = straightenPreviewRotation(transient);
+  return {
+    stamp: straightenPreviewStamp(payload),
+    poseOverride: (layerId: string, frame: Frame) =>
+      straightenPoseOverrideOf(payload, layerId, frame),
+  };
 }
 
 /**
