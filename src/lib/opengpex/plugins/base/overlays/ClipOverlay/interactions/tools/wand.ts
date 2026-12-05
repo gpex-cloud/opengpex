@@ -124,10 +124,11 @@ export const createWandHandler = (): InteractionHandler => {
 
     execute: async (e, ctx) => {
       // A fresh plain click while a peel session is undecided is an
-      // implicit COMMIT (the settle bakes async) and the gesture is
-      // CONSUMED: no wand run, no slot clear, no other effect
-      // (ruling 2026-12-06, superseding the 2026-11-04 implicit-cancel).
-      if (commitPeelOnFreshDraw(e)) return;
+      // implicit COMMIT with slot handoff (ruling 2026-12-06, A2-parallel
+      // amendment): the settle bakes async and never touches the slot, so
+      // the wand run below proceeds in parallel and its result owns the
+      // slot when it lands.
+      commitPeelOnFreshDraw(e);
       // Single-click outside canvas = clear selection (Photoshop behavior).
       // Unified with clipbox/lasso: clicking outside the canvas dismisses.
       const frame = e.activeFrame;

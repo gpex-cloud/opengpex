@@ -146,11 +146,11 @@ export const createLassoHandler = (): InteractionHandler => {
 
     onStart: (e) => {
       // A fresh plain draw while a peel session is undecided is an
-      // implicit COMMIT (the settle bakes async) and the gesture is
-      // CONSUMED: `active` stays false, so onMove never trails and onEnd
-      // never writes a replacement selection or clears the slot
-      // (ruling 2026-12-06, superseding the 2026-11-04 implicit-cancel).
-      if (commitPeelOnFreshDraw(e)) return;
+      // implicit COMMIT with slot handoff (ruling 2026-12-06, A2-parallel
+      // amendment): the settle bakes async and never touches the slot, so
+      // the trail starts right away and the pointer-up write replaces the
+      // old ants — draw and bake run in parallel.
+      commitPeelOnFreshDraw(e);
       active = true;
       const clipBox = getClipBox(e.activeFrame);
       // Fresh gesture with no selection on canvas: inherit the lasso tool's

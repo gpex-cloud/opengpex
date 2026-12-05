@@ -19,7 +19,7 @@
 
 import { InteractionEvent } from '@opengpex/editor/core/types';
 import { readPeelSession } from '../peel/session';
-import { PeelAPI, type ClipOverlayConfig, ClipOverlayAPI } from '../protocols';
+import { PeelAPI } from '../protocols';
 import {
   ClipOptionsAPI,
   CLIP_TOOL_STRATEGIES,
@@ -68,19 +68,22 @@ export function makeClipToolGuard(targetKind: ClipToolStrategy['handlerKind']) {
  * (or the head of a click-to-compute tool's execute). A FRESH selection
  * draw started while a peel session is undecided is an IMPLICIT COMMIT
  * (user ruling 2026-12-06, superseding the 2026-11-04 implicit-cancel):
- * the settle bakes the fragment into a regular layer asynchronously, and
- * the WHOLE gesture is consumed — the tool must not draw a replacement
- * selection, must not clear the slot, must produce no other effect until
- * the settle lands.
+ * the settle bakes the fragment into a regular layer asynchronously while
+ * the gesture CARRIES ON — the caller proceeds with its plain fresh-draw
+ * flow immediately, in parallel with the bake (A2-parallel amendment,
+ * 2026-12-06). The slot is handed over: the settle is dispatched with
+ * `leaveSelection` so it never touches the selection, and the new draw's
+ * first streaming write naturally replaces the old marching ants.
  *
- * Returns `true` exactly when the press was consumed by an implicit
- * commit. The caller MUST latch that result and stay inert for the rest
- * of the gesture: skip its streaming writes, its end-of-gesture
- * combines/clears, and any click-to-compute work. A fresh draw in clip
- * mode starts OUTSIDE the selection by construction (presses inside are
- * claimed by the move/transform handlers), and the boolean-modifier
- * drags (Shift/Alt add/subtract, Cmd peel family) keep their own flows —
- * only a plain draw commits.
+ * Returns `true` exactly when the implicit commit was triggered and the
+ * slot handed over. The return value is informational — the caller does
+ * NOT latch it and draws normally. An empty press (down/up without
+ * movement) therefore lands as "commit + static-click slot clear": the
+ * commit from here, the deselect from the tool's own click-clear rule.
+ * A fresh draw in clip mode starts OUTSIDE the selection by construction
+ * (presses inside are claimed by the move/transform handlers), and the
+ * boolean-modifier drags (Shift/Alt add/subtract, Cmd peel family) keep
+ * their own flows — only a plain draw commits.
  */
 export function commitPeelOnFreshDraw(e: InteractionEvent): boolean {
   const session = readPeelSession(e.activeFrame);
@@ -94,15 +97,18 @@ export function commitPeelOnFreshDraw(e: InteractionEvent): boolean {
   // the press would otherwise read as a "fresh draw outside" and commit
   // the session the user was trying to transform.
   if (scopeHit) return false;
-  // Implicit commit: the settle takes its own in-flight lock
-  // synchronously inside this dispatch, so any concurrently arriving
+  // Implicit commit with slot handoff: the settle takes its own in-flight
+  // lock synchronously inside this dispatch, so any concurrently arriving
   // settle (a second outside press, Esc, the canvas-switch guard) is
   // VOID, never queued — the session commits exactly once.
+  // `leaveSelection` is the A2 contract: both post-bake selection writes
+  // (the preference drop and the keep convergence) land after the bake
+  // await and would clobber the fresh draw running in parallel, so the
+  // settle writes nothing — this gesture owns the slot from here on.
   void e.actions.executeCommand(PeelAPI.commands.settleExchange.uid, {
     mode: 'commit',
-    // Selection lifecycle rides the settle (same rule as the move/click
-    // arm): the peel exit reads the preference directly.
-    clearSelection: ((e.state.pluginConfig as Record<string, Partial<ClipOverlayConfig>> | undefined)?.[ClipOverlayAPI.configKey]?.keepClipBoxAfter !== true),
+    clearSelection: false,
+    leaveSelection: true,
   });
   return true;
 }

@@ -147,6 +147,242 @@ function resolveSessionParticipants(
  *   settle           the single convergence API for every exit path; owns
  *                    the in-flight lock.
  */
+async function runMergeExchange(ctx: EditorContextValue, selectHost: boolean): Promise<boolean> {
+  const { assets } = ctx;
+  return assets.withSession(async (): Promise<boolean> => {
+    const { activeFrame, activeLayer, actions, layers, geometry } = ctx;
+    if (!activeFrame) return false;
+
+    // ─── Session gate ───
+    // Absent or non-'peeled' → idempotent exit (the old clean-triplet
+    // fast path, now driven by the record instead of a pixel sniff).
+    // The only surviving duty of this branch is re-focusing the host
+    // when a stale exchange focus was left behind by an aborted peel;
+    // in the common "nothing happened" path this is a few hash lookups.
+    const session = readPeelSession(activeFrame);
+    if (!session || session.status !== 'peeled') {
+      if (activeLayer) {
+        const triplet = layers.factory.getTriplet(activeFrame.id, activeLayer.id);
+        if (triplet && activeLayer.id !== triplet.host.id) {
+          layers.factory.activate(activeFrame.id, triplet.host.id);
+        }
+      }
+      return false;
+    }
+
+    // Dangling record → clear it and exit; never write through dead ids.
+    const resolved = resolveSessionParticipants(ctx, activeFrame, session);
+    if (!resolved) return false;
+    const { host, exchange, frags } = resolved;
+
+    // ─── Adjudication write ───
+    // Flip the session to 'committing' SYNCHRONOUSLY, before any await.
+    // This is the verdict that wins the race: every settle call from
+    // here until the record is deleted is void (the settle lock covers
+    // the visibility gap until the write flushes into view).
+    //
+    // No history boundary of its own: this write must stay INSIDE the
+    // diff window the caller (settleExchange) opened before invoking
+    // this command. An internal SIGNAL_COMMIT here would record the
+    // 'peeled' → 'committing' intermediate as its own undo step, and
+    // undoing the commit would walk back through a state no UI can
+    // render (status 'committing' shows no confirm/cancel affordances).
+    // The caller's bracket spans the whole async bake window, so every
+    // write below lands inside one step by construction; this command
+    // has no other invocation site than settleExchange.
+    const freshFrameForAdjudication = actions.fast.latestFrame(activeFrame.id) ?? activeFrame;
+    actions.updateFrame(activeFrame.id, writePeelSession(freshFrameForAdjudication, {
+      ...session,
+      status: 'committing',
+    }));
+
+    try {
+      // ─── Composite ONLY the peeled content: stamps (z-order bottom) →
+      // exchange (top). The host is a pure bystander — its asset, pose,
+      // grade chain and hole masks stay untouched. The hole is a
+      // PERMANENT non-destructive vmask from here on: it shows up in the
+      // mask list (toggle / delete / feather), and deleting it restores
+      // the covered pixels (a natural "put the fragment back" flow).
+      //
+      // Participants carry their grade chains INTO the bake:
+      // compositeLayers routes through SceneAssembler.buildScene, which
+      // bakes every participant's adjustMasks into the composite pixels.
+      // Re-attaching a chain to the product afterwards would apply the
+      // grade a SECOND time, so the promoted layer ships with
+      // adjustMasks: undefined — the same bake hygiene as
+      // mergeDown/mergeVisible (bake content, strip declarative grade).
+      // The appearance is frozen at merge time; further grading happens
+      // through new masks on the promoted layer like on any layer.
+      const participants = [...frags, exchange];
+
+      const { composited, assetId, url: assetUrl } = await ctx.layers.bake.bakeToAsset(activeFrame, participants);
+
+      // Outline rebuild — ALWAYS traced, unconditionally (supersedes the
+      // earlier per-tool gate): a rotated host turns even a rect-tool cut
+      // into a tilted contour inside the composite AABB, and an
+      // ellipse/lasso contour never equals its bounding box, so no tool
+      // can safely skip the trace. A fully-opaque product (unrotated
+      // rect cut) short-circuits inside traceAlphaRings to the exact
+      // full-bounds ring — equivalent to the rect, so tracing is correct
+      // in every case. Failure-safe: null falls back to the full-bounds
+      // rect and never blocks the landing.
+      //
+      // Exception: a fragment that was CUT as a baked bitmap skips the
+      // trace. Its contour already lives in the pixels' alpha, hard
+      // interior edges included (the rim an eraser stroke left on the
+      // host), and the tracer's smoothing would clip real coverage off
+      // those. The product keeps the full-bounds rect; the pad around
+      // the content is transparent and clips nothing.
+      const outlinePath = session.bakedFragment
+        ? null
+        : await ctx.layers.bake.traceAlphaOutline(composited);
+
+      // The hole dug by THIS session, if any (null in copy mode). The
+      // exact mask id is the only sanctioned hole handle — never a
+      // substring pattern.
+      const sessionHoleMaskId = session.holeMaskId;
+
+      // Single-fragment cut (no stamps, non-copy): wire the Merge Back
+      // cut-link both ways — the product points at its hole, the hole
+      // points at its product — so the existing mergeBack command and
+      // the delete-fragment hole cleanup work with zero new machinery.
+      const mergeBackHoleId = frags.length === 0 ? (sessionHoleMaskId ?? undefined) : undefined;
+
+      // ─── Promote the baked composite to a REGULAR user-owned layer at
+      // the exchange's slot (directly above the host). Deliberately not a
+      // triplet role: it is user output, so it stays visible, selectable,
+      // freely sortable and is NOT cascaded away with the host. The only
+      // retained link is the sourceLayerId provenance stamp.
+      const hostLayers = activeFrame.layers.order
+        .map(id => activeFrame.layers.byId[id])
+        .filter(l => !l.hostId);
+      // Birth anchor = where the fragment was PEELED FROM, not where it
+      // landed: the content centre of the fragment as cut (the session's
+      // origin record, untouched by the drag and by transform bakes), so
+      // snap-to-birth brings the product back over its hole. The product
+      // shows its full bounds, hence its centre and its content centre
+      // coincide. Records written before the origin existed fall back to
+      // the landing position.
+      const birth = session.origin
+        ? ctx.geometry.transform.fragmentContentCenter(
+            ctx.geometry.transform.fragmentPoseFromLayer({ ...exchange, ...session.origin.layer }),
+          )
+        : {
+            x: composited.bounds.x + composited.bounds.w / 2,
+            y: composited.bounds.y + composited.bounds.h / 2,
+          };
+      // ── Cut-contour migration ──
+      // The promoted product's contour is the UNION of every
+      // participant's recorded cut contour (a peel may carry stamped
+      // fragments alongside the exchange), each projected from its own
+      // plane into world space and re-based onto the composite plane
+      // (bounds origin — no half-pixel snapping on this path, so
+      // bounds.x/y IS the plane origin). The union comes back as
+      // disjoint polygons (outer + holes each); flattening to one ring
+      // list preserves the even-odd semantics every contour consumer
+      // reads. No participant carrying a contour (logical peel) leaves
+      // the product contour-free — Refocus then falls back to the
+      // traced visibleShape, exactly as before this record existed.
+      let productContour: Layer['contour'];
+      {
+        const ringSets: Point2D[][][] = [];
+        for (const p of participants) {
+          if (p.contour?.rings?.length) {
+            // Project into WORLD coordinates (canvas-center origin) —
+            // the space composited.bounds lives in — not frame-local.
+            ringSets.push(geometry.polygon.localToWorldPolygon(
+              geometry.point2d.point2dToLocalPolygon(p.contour.rings), p,
+            ).rings);
+          }
+        }
+        const unioned = ringSets.length > 0 ? unionRingsMulti(...ringSets) : null;
+        if (unioned && unioned.length > 0) {
+          productContour = {
+            rings: unioned.flat().map(ring =>
+              ring.map(pt => ({ x: pt.x - composited.bounds.x, y: pt.y - composited.bounds.y })),
+            ),
+          };
+        }
+      }
+
+      const newLayer = LayerFactory.createLayer('image', {
+        name: ctx.layers.factory.getNewLayerName(hostLayers),
+        src: assetUrl,
+        assetId,
+        // Product-record conventions from the shared bake primitive
+        // (services/baking.ts): pose reset, full-bounds rect crop release
+        // (or the traced alpha contour for irregular selections), grade
+        // chain stripped. Declaration inlined: the metadata object is
+        // freshly composed here — nothing to merge. `clipTool` lets the
+        // LayersDrawer Refocus re-arm the tool the fragment was cut with.
+        ...ctx.layers.factory.bakedLayerPatch(composited.bounds, { outlinePath: outlinePath ?? undefined }),
+        ...(productContour ? { contour: productContour } : {}),
+        birthCenter: { cx: birth.x, cy: birth.y },
+        nature: 'physical',
+        metadata: {
+          clipTool: activeFrame.latestClipTool,
+          sourceLayerId: host.id,
+          ...(mergeBackHoleId ? { assocMaskId: mergeBackHoleId } : {}),
+        },
+      });
+
+      const exchangeIndex = activeFrame.layers.order.indexOf(exchange.id);
+      layers.factory.addLayer(activeFrame.id, newLayer, exchangeIndex !== -1 ? exchangeIndex : undefined);
+
+      layers.factory.updateLayer(activeFrame.id, (tx) => {
+        // Reset the session helpers. metadata must be cleared explicitly:
+        // reset() only writes the blank bitmap fields, which would leave
+        // the stale session hole pointer behind. This is capacity
+        // hygiene only — the session's semantic endpoint is the record
+        // deletion below, not this reset.
+        tx.edit(exchange.id).reset().patch({ metadata: undefined });
+
+        if (mergeBackHoleId) {
+          const latestHost = actions.fast.latestLayer(activeFrame.id, host.id) ?? host;
+          tx.edit(host.id).patch({
+            vectorMasks: (latestHost.vectorMasks || []).map(m =>
+              m.id === mergeBackHoleId ? { ...m, assocLayerId: newLayer.id } : m,
+            ),
+          });
+        }
+      });
+
+      // Settle = the record is gone, in the same synchronous batch as
+      // the promotion writes. From the next flush onward every settle
+      // caller sees "no session" and short-circuits.
+      const freshFrame = actions.fast.latestFrame(activeFrame.id) ?? activeFrame;
+      actions.updateFrame(activeFrame.id, writePeelSession(freshFrame, null));
+
+      // Clean up temporary stamp layers
+      if (frags.length > 0) {
+        layers.factory.removeLayers(activeFrame.id, frags.map(f => f.id));
+      }
+
+      // Focus ruling (2026-12-06): an EXPLICIT commit (Enter /
+      // Cmd+D / action bar) lands focus on the new fragment — the PS
+      // "Layer via Cut" intuition. The outside-press IMPLICIT commit
+      // (leaveSelection — the user moved on without touching the
+      // fragment) keeps the HOST focused instead: the fragment was
+      // never the thing they were working on.
+      layers.factory.activate(activeFrame.id, selectHost ? host.id : newLayer.id);
+      return true;
+
+    } catch (err) {
+      console.error('[Commit] Failed to commit composite layers:', err);
+      actions.setInteraction({ hud: { message: 'Merge failed.', type: 'error' } });
+      // Release the adjudication: the session returns to 'peeled' so the
+      // user can retry the commit (or discard) instead of the record
+      // bricking in a state every settle call refuses to touch.
+      const freshFrame = actions.fast.latestFrame(activeFrame.id) ?? activeFrame;
+      actions.updateFrame(activeFrame.id, writePeelSession(freshFrame, {
+        ...session,
+        status: 'peeled',
+      }));
+      return false;
+    }
+  });
+}
+
 export const PEEL_COMMANDS = {
   peelToExchange: {
     id: CMD_PEEL_EXCHANGE,
@@ -447,236 +683,7 @@ export const PEEL_COMMANDS = {
     id: CMD_PEEL_MERGE,
     name: 'Commit Composite Layers',
     undoable: false,
-    execute: (ctx: EditorContextValue): Promise<boolean> => {
-      const { assets } = ctx;
-      return assets.withSession(async (): Promise<boolean> => {
-        const { activeFrame, activeLayer, actions, layers, geometry } = ctx;
-        if (!activeFrame) return false;
-
-        // ─── Session gate ───
-        // Absent or non-'peeled' → idempotent exit (the old clean-triplet
-        // fast path, now driven by the record instead of a pixel sniff).
-        // The only surviving duty of this branch is re-focusing the host
-        // when a stale exchange focus was left behind by an aborted peel;
-        // in the common "nothing happened" path this is a few hash lookups.
-        const session = readPeelSession(activeFrame);
-        if (!session || session.status !== 'peeled') {
-          if (activeLayer) {
-            const triplet = layers.factory.getTriplet(activeFrame.id, activeLayer.id);
-            if (triplet && activeLayer.id !== triplet.host.id) {
-              layers.factory.activate(activeFrame.id, triplet.host.id);
-            }
-          }
-          return false;
-        }
-
-        // Dangling record → clear it and exit; never write through dead ids.
-        const resolved = resolveSessionParticipants(ctx, activeFrame, session);
-        if (!resolved) return false;
-        const { host, exchange, frags } = resolved;
-
-        // ─── Adjudication write ───
-        // Flip the session to 'committing' SYNCHRONOUSLY, before any await.
-        // This is the verdict that wins the race: every settle call from
-        // here until the record is deleted is void (the settle lock covers
-        // the visibility gap until the write flushes into view).
-        //
-        // No history boundary of its own: this write must stay INSIDE the
-        // diff window the caller (settleExchange) opened before invoking
-        // this command. An internal SIGNAL_COMMIT here would record the
-        // 'peeled' → 'committing' intermediate as its own undo step, and
-        // undoing the commit would walk back through a state no UI can
-        // render (status 'committing' shows no confirm/cancel affordances).
-        // The caller's bracket spans the whole async bake window, so every
-        // write below lands inside one step by construction; this command
-        // has no other invocation site than settleExchange.
-        const freshFrameForAdjudication = actions.fast.latestFrame(activeFrame.id) ?? activeFrame;
-        actions.updateFrame(activeFrame.id, writePeelSession(freshFrameForAdjudication, {
-          ...session,
-          status: 'committing',
-        }));
-
-        try {
-          // ─── Composite ONLY the peeled content: stamps (z-order bottom) →
-          // exchange (top). The host is a pure bystander — its asset, pose,
-          // grade chain and hole masks stay untouched. The hole is a
-          // PERMANENT non-destructive vmask from here on: it shows up in the
-          // mask list (toggle / delete / feather), and deleting it restores
-          // the covered pixels (a natural "put the fragment back" flow).
-          //
-          // Participants carry their grade chains INTO the bake:
-          // compositeLayers routes through SceneAssembler.buildScene, which
-          // bakes every participant's adjustMasks into the composite pixels.
-          // Re-attaching a chain to the product afterwards would apply the
-          // grade a SECOND time, so the promoted layer ships with
-          // adjustMasks: undefined — the same bake hygiene as
-          // mergeDown/mergeVisible (bake content, strip declarative grade).
-          // The appearance is frozen at merge time; further grading happens
-          // through new masks on the promoted layer like on any layer.
-          const participants = [...frags, exchange];
-
-          const { composited, assetId, url: assetUrl } = await ctx.layers.bake.bakeToAsset(activeFrame, participants);
-
-          // Outline rebuild — ALWAYS traced, unconditionally (supersedes the
-          // earlier per-tool gate): a rotated host turns even a rect-tool cut
-          // into a tilted contour inside the composite AABB, and an
-          // ellipse/lasso contour never equals its bounding box, so no tool
-          // can safely skip the trace. A fully-opaque product (unrotated
-          // rect cut) short-circuits inside traceAlphaRings to the exact
-          // full-bounds ring — equivalent to the rect, so tracing is correct
-          // in every case. Failure-safe: null falls back to the full-bounds
-          // rect and never blocks the landing.
-          //
-          // Exception: a fragment that was CUT as a baked bitmap skips the
-          // trace. Its contour already lives in the pixels' alpha, hard
-          // interior edges included (the rim an eraser stroke left on the
-          // host), and the tracer's smoothing would clip real coverage off
-          // those. The product keeps the full-bounds rect; the pad around
-          // the content is transparent and clips nothing.
-          const outlinePath = session.bakedFragment
-            ? null
-            : await ctx.layers.bake.traceAlphaOutline(composited);
-
-          // The hole dug by THIS session, if any (null in copy mode). The
-          // exact mask id is the only sanctioned hole handle — never a
-          // substring pattern.
-          const sessionHoleMaskId = session.holeMaskId;
-
-          // Single-fragment cut (no stamps, non-copy): wire the Merge Back
-          // cut-link both ways — the product points at its hole, the hole
-          // points at its product — so the existing mergeBack command and
-          // the delete-fragment hole cleanup work with zero new machinery.
-          const mergeBackHoleId = frags.length === 0 ? (sessionHoleMaskId ?? undefined) : undefined;
-
-          // ─── Promote the baked composite to a REGULAR user-owned layer at
-          // the exchange's slot (directly above the host). Deliberately not a
-          // triplet role: it is user output, so it stays visible, selectable,
-          // freely sortable and is NOT cascaded away with the host. The only
-          // retained link is the sourceLayerId provenance stamp.
-          const hostLayers = activeFrame.layers.order
-            .map(id => activeFrame.layers.byId[id])
-            .filter(l => !l.hostId);
-          // Birth anchor = where the fragment was PEELED FROM, not where it
-          // landed: the content centre of the fragment as cut (the session's
-          // origin record, untouched by the drag and by transform bakes), so
-          // snap-to-birth brings the product back over its hole. The product
-          // shows its full bounds, hence its centre and its content centre
-          // coincide. Records written before the origin existed fall back to
-          // the landing position.
-          const birth = session.origin
-            ? ctx.geometry.transform.fragmentContentCenter(
-                ctx.geometry.transform.fragmentPoseFromLayer({ ...exchange, ...session.origin.layer }),
-              )
-            : {
-                x: composited.bounds.x + composited.bounds.w / 2,
-                y: composited.bounds.y + composited.bounds.h / 2,
-              };
-          // ── Cut-contour migration ──
-          // The promoted product's contour is the UNION of every
-          // participant's recorded cut contour (a peel may carry stamped
-          // fragments alongside the exchange), each projected from its own
-          // plane into world space and re-based onto the composite plane
-          // (bounds origin — no half-pixel snapping on this path, so
-          // bounds.x/y IS the plane origin). The union comes back as
-          // disjoint polygons (outer + holes each); flattening to one ring
-          // list preserves the even-odd semantics every contour consumer
-          // reads. No participant carrying a contour (logical peel) leaves
-          // the product contour-free — Refocus then falls back to the
-          // traced visibleShape, exactly as before this record existed.
-          let productContour: Layer['contour'];
-          {
-            const ringSets: Point2D[][][] = [];
-            for (const p of participants) {
-              if (p.contour?.rings?.length) {
-                // Project into WORLD coordinates (canvas-center origin) —
-                // the space composited.bounds lives in — not frame-local.
-                ringSets.push(geometry.polygon.localToWorldPolygon(
-                  geometry.point2d.point2dToLocalPolygon(p.contour.rings), p,
-                ).rings);
-              }
-            }
-            const unioned = ringSets.length > 0 ? unionRingsMulti(...ringSets) : null;
-            if (unioned && unioned.length > 0) {
-              productContour = {
-                rings: unioned.flat().map(ring =>
-                  ring.map(pt => ({ x: pt.x - composited.bounds.x, y: pt.y - composited.bounds.y })),
-                ),
-              };
-            }
-          }
-
-          const newLayer = LayerFactory.createLayer('image', {
-            name: ctx.layers.factory.getNewLayerName(hostLayers),
-            src: assetUrl,
-            assetId,
-            // Product-record conventions from the shared bake primitive
-            // (services/baking.ts): pose reset, full-bounds rect crop release
-            // (or the traced alpha contour for irregular selections), grade
-            // chain stripped. Declaration inlined: the metadata object is
-            // freshly composed here — nothing to merge. `clipTool` lets the
-            // LayersDrawer Refocus re-arm the tool the fragment was cut with.
-            ...ctx.layers.factory.bakedLayerPatch(composited.bounds, { outlinePath: outlinePath ?? undefined }),
-            ...(productContour ? { contour: productContour } : {}),
-            birthCenter: { cx: birth.x, cy: birth.y },
-            nature: 'physical',
-            metadata: {
-              clipTool: activeFrame.latestClipTool,
-              sourceLayerId: host.id,
-              ...(mergeBackHoleId ? { assocMaskId: mergeBackHoleId } : {}),
-            },
-          });
-
-          const exchangeIndex = activeFrame.layers.order.indexOf(exchange.id);
-          layers.factory.addLayer(activeFrame.id, newLayer, exchangeIndex !== -1 ? exchangeIndex : undefined);
-
-          layers.factory.updateLayer(activeFrame.id, (tx) => {
-            // Reset the session helpers. metadata must be cleared explicitly:
-            // reset() only writes the blank bitmap fields, which would leave
-            // the stale session hole pointer behind. This is capacity
-            // hygiene only — the session's semantic endpoint is the record
-            // deletion below, not this reset.
-            tx.edit(exchange.id).reset().patch({ metadata: undefined });
-
-            if (mergeBackHoleId) {
-              const latestHost = actions.fast.latestLayer(activeFrame.id, host.id) ?? host;
-              tx.edit(host.id).patch({
-                vectorMasks: (latestHost.vectorMasks || []).map(m =>
-                  m.id === mergeBackHoleId ? { ...m, assocLayerId: newLayer.id } : m,
-                ),
-              });
-            }
-          });
-
-          // Settle = the record is gone, in the same synchronous batch as
-          // the promotion writes. From the next flush onward every settle
-          // caller sees "no session" and short-circuits.
-          const freshFrame = actions.fast.latestFrame(activeFrame.id) ?? activeFrame;
-          actions.updateFrame(activeFrame.id, writePeelSession(freshFrame, null));
-
-          // Clean up temporary stamp layers
-          if (frags.length > 0) {
-            layers.factory.removeLayers(activeFrame.id, frags.map(f => f.id));
-          }
-
-          // PS "Layer via Cut" intuition: focus lands on the new fragment.
-          layers.factory.activate(activeFrame.id, newLayer.id);
-          return true;
-
-        } catch (err) {
-          console.error('[Commit] Failed to commit composite layers:', err);
-          actions.setInteraction({ hud: { message: 'Merge failed.', type: 'error' } });
-          // Release the adjudication: the session returns to 'peeled' so the
-          // user can retry the commit (or discard) instead of the record
-          // bricking in a state every settle call refuses to touch.
-          const freshFrame = actions.fast.latestFrame(activeFrame.id) ?? activeFrame;
-          actions.updateFrame(activeFrame.id, writePeelSession(freshFrame, {
-            ...session,
-            status: 'peeled',
-          }));
-          return false;
-        }
-      });
-    }
+    execute: (ctx: EditorContextValue): Promise<boolean> => runMergeExchange(ctx, false),
   } as EditorCommand<void, Promise<boolean>>,
 
   /**
@@ -1060,6 +1067,13 @@ export const PEEL_COMMANDS = {
    * `clearSelection` (commit only) drops the selection inside the same undo
    * step when — and only when — the commit lands.
    *
+   * `leaveSelection` (commit only) hands the selection slot to a caller that
+   * is drawing a replacement selection RIGHT NOW (the implicit fresh-draw
+   * commit, A2-parallel ruling 2026-12-06): when the commit lands the settle
+   * writes nothing — neither the `clearSelection` drop nor the keep
+   * convergence — because both land after the bake await and would clobber
+   * the in-flight draw.
+   *
    * Resolves `true` exactly when a commit LANDED (fragment promoted, record
    * deleted). Callers must branch on this value, never on a state re-read:
    * the store's visible state lags the commit's writes until React renders,
@@ -1069,7 +1083,7 @@ export const PEEL_COMMANDS = {
     id: CMD_PEEL_SETTLE,
     name: 'Settle Peel Session',
     undoable: false,
-    execute: async (ctx: EditorContextValue, payload: { mode: 'commit' | 'discard'; clearSelection?: boolean }): Promise<boolean> => {
+    execute: async (ctx: EditorContextValue, payload: { mode: 'commit' | 'discard'; clearSelection?: boolean; leaveSelection?: boolean }): Promise<boolean> => {
       const frame = ctx.activeFrame;
       if (!frame) return false;
       if (payload?.mode !== 'commit' && payload?.mode !== 'discard') return false;
@@ -1113,13 +1127,20 @@ export const PEEL_COMMANDS = {
             await PEEL_COMMANDS.applyTransform.execute(ctx, { pose: inflightPose });
             ctx.actions.fast.setTransient(FRAGMENT_TRANSFORM_TRANSIENT_KEY, null);
           }
-          const landed = await PEEL_COMMANDS.mergeExchange.execute(ctx);
+          // leaveSelection == the outside-press implicit commit: keep the
+          // host focused (see the landing focus ruling in runMergeExchange).
+          const landed = await runMergeExchange(ctx, payload.leaveSelection === true);
           // Selection lifecycle rides INSIDE the bracket so the landing and
           // the write are one undo step: the preference clears the ants, and
           // a kept selection converges onto the promoted fragment's outline
           // (same rule as the clip command family).
           if (landed) {
-            if (payload.clearSelection) {
+            if (payload.leaveSelection) {
+              // Slot handoff: the caller's gesture owns the selection slot
+              // from the moment the commit was triggered — every settle-side
+              // write here would land after the bake await and overwrite the
+              // draw that is already streaming into the slot. Write nothing.
+            } else if (payload.clearSelection) {
               ctx.actions.updateFrame(frame.id, { confinement: null });
             } else {
               const freshFrame = ctx.actions.fast.latestFrame(frame.id) ?? frame;
@@ -1150,7 +1171,7 @@ export const PEEL_COMMANDS = {
         setPeelSettleInFlight(false);
       }
     }
-  } as EditorCommand<{ mode: 'commit' | 'discard' }, Promise<boolean>>,
+  } as EditorCommand<{ mode: 'commit' | 'discard'; clearSelection?: boolean; leaveSelection?: boolean }, Promise<boolean>>,
 
   /**
    * CMD_PEEL_COMMIT_EXIT — the shared commit tail of every "land and clear"
