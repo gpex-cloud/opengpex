@@ -28,7 +28,7 @@ import {
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
 import { ClipOptionsAPI } from '../../../../options/ClipOptions/protocols';
 import type { ClipToolAAMap } from '../../../../options/ClipOptions/protocols';
-import { makeClipToolGuard, discardPeelOnFreshDraw } from '../guard';
+import { makeClipToolGuard, commitPeelOnFreshDraw } from '../guard';
 import { booleanOpFromModifiers, combineWithSelection, intersectPolygonWithCanvas } from '../boolean';
 
 
@@ -145,9 +145,12 @@ export const createLassoHandler = (): InteractionHandler => {
     },
 
     onStart: (e) => {
-      // A fresh plain draw while a peel session is undecided cancels the
-      // session (Esc semantics) before the replacement selection starts.
-      discardPeelOnFreshDraw(e);
+      // A fresh plain draw while a peel session is undecided is an
+      // implicit COMMIT (the settle bakes async) and the gesture is
+      // CONSUMED: `active` stays false, so onMove never trails and onEnd
+      // never writes a replacement selection or clears the slot
+      // (ruling 2026-12-06, superseding the 2026-11-04 implicit-cancel).
+      if (commitPeelOnFreshDraw(e)) return;
       active = true;
       const clipBox = getClipBox(e.activeFrame);
       // Fresh gesture with no selection on canvas: inherit the lasso tool's

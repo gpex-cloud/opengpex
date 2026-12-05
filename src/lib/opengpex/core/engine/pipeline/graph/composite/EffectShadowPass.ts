@@ -45,7 +45,7 @@ import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/Buff
 import type { TexturePool } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
 import type { ResidentTransientDesc } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
-import { GAUSS_FLAG_SRC_ZERO_OOB } from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
+import { GAUSS_FLAG_SRC_ZERO_OOB, GAUSS_EFFECT_MAX_RADIUS } from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
 import { acquireEffectOutputTransient, gaussianBlur } from '../support/filterDispatch';
 import { EffectStrokePass } from './EffectStrokePass';
 import {
@@ -224,6 +224,9 @@ export class EffectShadowPass {
       { x: 0, y: 0, w: width, h: height },
       silhouetteOrigin,
       GAUSS_FLAG_SRC_ZERO_OOB,
+      // The blur truncation radius MUST stay locked to the ROI reach this
+      // window was padded with (shadowBlurReachPx) — see GAUSS_EFFECT_MAX_RADIUS.
+      GAUSS_EFFECT_MAX_RADIUS,
     );
 
     // ── 3. Tint + offset + compose beneath the accumulated foreground.

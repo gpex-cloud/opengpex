@@ -27,7 +27,7 @@ import { createAsyncHandler } from '../../../../../../stage/interaction/handlers
 import { magicWandClient } from '../../workers/client';
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
 import { ClipOptionsAPI } from '../../../../options/ClipOptions/protocols';
-import { makeClipToolGuard, discardPeelOnFreshDraw } from '../guard';
+import { makeClipToolGuard, commitPeelOnFreshDraw } from '../guard';
 import { booleanOpFromModifiers, combineWithSelection } from '../boolean';
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
@@ -123,9 +123,11 @@ export const createWandHandler = (): InteractionHandler => {
     },
 
     execute: async (e, ctx) => {
-      // A fresh plain click while a peel session is undecided cancels the
-      // session (Esc semantics) before the replacement selection runs.
-      discardPeelOnFreshDraw(e);
+      // A fresh plain click while a peel session is undecided is an
+      // implicit COMMIT (the settle bakes async) and the gesture is
+      // CONSUMED: no wand run, no slot clear, no other effect
+      // (ruling 2026-12-06, superseding the 2026-11-04 implicit-cancel).
+      if (commitPeelOnFreshDraw(e)) return;
       // Single-click outside canvas = clear selection (Photoshop behavior).
       // Unified with clipbox/lasso: clicking outside the canvas dismisses.
       const frame = e.activeFrame;

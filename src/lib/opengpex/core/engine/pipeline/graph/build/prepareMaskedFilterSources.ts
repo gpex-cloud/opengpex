@@ -83,6 +83,7 @@ import { snapToPowerOfTwo } from '@opengpex/editor/core/engine/gpu/resources/Tex
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import {
+  GAUSS_FLAG_SRC_LINEAR,
   GAUSS_FLAG_PREMULTIPLY_ON_LOAD,
   GAUSS_FLAG_UNPREMULTIPLY_ON_STORE,
 } from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
@@ -307,6 +308,11 @@ export function prepareMaskedFilterSources(
         prepared.texture.width, prepared.texture.height, FILTER_PREVIEW_AREA_CAP,
       );
     }
+    // The DS honors SRC_LINEAR (skip the sRGB->linear decode). A high-depth
+    // LINEAR master (HEIC etc.) MUST set it: the DS would otherwise decode
+    // already-linear texels a second time and the whole preview frame would
+    // render dramatically darker (real-machine finding 2026-12-06).
+    const srcIsLinear = isSourceLinear(layer, prepared.sourceIsLinear);
     if (previewScale > 1) {
       const previewW = Math.max(1, Math.ceil(base.width / previewScale));
       const previewH = Math.max(1, Math.ceil(base.height / previewScale));
@@ -318,15 +324,19 @@ export function prepareMaskedFilterSources(
         src: base,
         dst: reduced,
         scale: previewScale,
-        flags: GAUSS_FLAG_PREMULTIPLY_ON_LOAD | GAUSS_FLAG_UNPREMULTIPLY_ON_STORE,
+        flags:
+          (srcIsLinear ? GAUSS_FLAG_SRC_LINEAR : 0) |
+          GAUSS_FLAG_PREMULTIPLY_ON_LOAD |
+          GAUSS_FLAG_UNPREMULTIPLY_ON_STORE,
         label: 'Filter Preview DS',
         srcOrigin: { x: 0, y: 0 },
       });
       base = reduced;
     }
-    // SRC_LINEAR: the DS output (and only it) already holds straight LINEAR
-    // light — the bake and the Gaussian H must not decode a second time.
-    let baseIsLinear = previewScale > 1 || isSourceLinear(layer, prepared.sourceIsLinear);
+    // SRC_LINEAR: after the DS the base holds straight LINEAR light EITHER
+    // WAY — decoded here for sRGB sources, passed through for already-linear
+    // masters — so the bake and the Gaussian H must not decode a second time.
+    let baseIsLinear = previewScale > 1 || srcIsLinear;
 
     // The base's texels per LOGICAL px — the placement density every consumer
     // below shares (bake coverage mapping, crop offset, coverage-bake bounds).

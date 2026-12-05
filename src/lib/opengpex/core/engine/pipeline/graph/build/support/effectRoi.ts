@@ -43,6 +43,7 @@
  */
 
 import type { EffectStageDesc } from '../../../scene/Scene';
+import { GAUSS_EFFECT_MAX_RADIUS } from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
 
 /**
  * Extra texels padded around the dilated contour so the shader's AA ramp and
@@ -71,13 +72,14 @@ export function effectReachPx(stages: readonly EffectStageDesc[] | undefined): n
 }
 
 /**
- * Gaussian kernel half-width in logical px: `ceil(3σ)` clamped to 60 — the
- * SAME clamp the separable-Gaussian kernel applies (`gaussianKernelRadius`),
- * so the ROI never pads less than the blur can actually spread.
+ * Gaussian kernel half-width in logical px: `ceil(3σ)` clamped to
+ * {@link GAUSS_EFFECT_MAX_RADIUS} — the SAME clamp the effect blur dispatches
+ * apply (they pass that cap to the separable-Gaussian kernel), so the ROI
+ * never pads less than the blur can actually spread.
  */
 export function shadowBlurReachPx(sigma: number): number {
   const s = Number.isFinite(sigma) && sigma > 0 ? sigma : 0;
-  return Math.min(60, Math.ceil(3 * s));
+  return Math.min(GAUSS_EFFECT_MAX_RADIUS, Math.ceil(3 * s));
 }
 
 /**

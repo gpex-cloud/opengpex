@@ -37,7 +37,7 @@ import type {
   SegDecodePayload,
   SegDecodeResult,
 } from '../../../../drawers/AIToolsDrawer/segmentation/protocols';
-import { makeClipToolGuard, discardPeelOnFreshDraw } from '../guard';
+import { makeClipToolGuard, commitPeelOnFreshDraw } from '../guard';
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
 
@@ -87,6 +87,10 @@ function isSamableLayer(layer: Layer): boolean {
  */
 export const createSamHandler = (): InteractionHandler => {
   let startWorld: { x: number; y: number } | null = null;
+  // Implicit-commit consumption latch (ruling 2026-12-06): set at onStart
+  // when the press was consumed by `commitPeelOnFreshDraw`; the pointer-up
+  // execute must then run nothing — no segmentation, no slot clear.
+  let consumedByPeelCommit = false;
 
   return createAsyncHandler({
     id: 'clip-sam',
@@ -101,10 +105,12 @@ export const createSamHandler = (): InteractionHandler => {
     },
 
     onStart: (e) => {
-      // A fresh plain draw while a peel session is undecided cancels the
-      // session (Esc semantics) before the replacement selection starts.
-      discardPeelOnFreshDraw(e);
-      startWorld = { x: e.point.world.x, y: e.point.world.y };
+      // A fresh plain draw while a peel session is undecided is an
+      // implicit COMMIT (the settle bakes async) and the gesture is
+      // CONSUMED — the pointer-up execute below stays inert
+      // (ruling 2026-12-06, superseding the 2026-11-04 implicit-cancel).
+      consumedByPeelCommit = commitPeelOnFreshDraw(e);
+      startWorld = consumedByPeelCommit ? null : { x: e.point.world.x, y: e.point.world.y };
     },
 
     onBusy: (e) => {
@@ -113,9 +119,16 @@ export const createSamHandler = (): InteractionHandler => {
 
     onCancel: () => {
       startWorld = null;
+      consumedByPeelCommit = false;
     },
 
     execute: async (e, ctx) => {
+      // Gesture consumed by the implicit peel commit at onStart: the
+      // settle is baking — run nothing, clear nothing (ruling 2026-12-06).
+      if (consumedByPeelCommit) {
+        consumedByPeelCommit = false;
+        return;
+      }
       const endWorld = { x: e.point.world.x, y: e.point.world.y };
 
       // Single-click outside canvas = clear selection.

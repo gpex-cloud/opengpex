@@ -28,7 +28,7 @@ import {
   ClipOptionsAPI,
 } from '../../../../options/ClipOptions/protocols';
 import { createTransformHandler, TransformIntent } from '@opengpex/editor/stage/interaction/handlers/TransformHandler';
-import { makeClipToolGuard, discardPeelOnFreshDraw } from '../guard';
+import { makeClipToolGuard, commitPeelOnFreshDraw } from '../guard';
 import {
   booleanOpFromModifiers,
   combineWithSelection,
@@ -56,6 +56,12 @@ export const createClipBoxHandler = (): InteractionHandler => {
   // pre-drag entity is only reachable through this closure.
   let gestureBase: LocalPolygon | null = null;
   let lastCreateRect: LocalRect | null = null;
+  // Implicit-commit consumption latch (ruling 2026-12-06): when this
+  // create gesture was consumed by `commitPeelOnFreshDraw`, the peel
+  // settle is baking asynchronously and the WHOLE gesture is inert — no
+  // streaming selection writes, no boolean preview, no end-of-gesture
+  // combine, no click-clear. Reset per gesture in getInitialState.
+  let consumedByPeelCommit = false;
   // Throttled live union/difference preview while a boolean create drag runs.
   const liveBooleanPreview = createLiveBooleanPreview();
 
@@ -98,9 +104,11 @@ export const createClipBoxHandler = (): InteractionHandler => {
     },
 
     getInitialState: (e, intent) => {
-      // A fresh plain draw while a peel session is undecided cancels the
-      // session (Esc semantics) before the replacement selection starts.
-      if (intent.category === 'create') discardPeelOnFreshDraw(e);
+      // A fresh plain draw while a peel session is undecided is an
+      // implicit COMMIT (the settle bakes async); when it fires, this
+      // gesture is consumed — the latch below keeps every write and
+      // end-of-gesture rule inert for the gesture's lifetime.
+      consumedByPeelCommit = intent.category === 'create' && commitPeelOnFreshDraw(e);
       // Boolean combine: capture the pre-drag entity only for create intents
       // (resize/move never replace the selection, so they need no base).
       gestureBase = intent.category === 'create' ? getClipBox(e.activeFrame) : null;
@@ -123,6 +131,9 @@ export const createClipBoxHandler = (): InteractionHandler => {
     },
 
     onUpdate: (e, newRect, tx, _context) => {
+      // Gesture consumed by the implicit peel commit: the settle is
+      // baking — no replacement selection may be drawn (ruling 2026-12-06).
+      if (consumedByPeelCommit) return;
       const frame = e.activeFrame;
       const currentShape = getRegularClipShape(frame);
 
@@ -209,6 +220,7 @@ export const createClipBoxHandler = (): InteractionHandler => {
         name: 'double-click-select-all',
         match: (ctx) => ctx.isDoubleClick && ctx.intent.category === 'create',
         action: (e, tx) => {
+          if (consumedByPeelCommit) return;
           const frame = e.activeFrame;
           const fullCanvasRect = asLocalRect({ x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h });
 
@@ -232,6 +244,7 @@ export const createClipBoxHandler = (): InteractionHandler => {
           && ctx.intent.category === 'create'
           && (ctx.endModifiers.shift || ctx.endModifiers.alt),
         action: async (e, tx, ctx) => {
+          if (consumedByPeelCommit) return;
           const op = booleanOpFromModifiers(ctx.endModifiers.shift, ctx.endModifiers.alt);
           const base = gestureBase;
           const rawRect = lastCreateRect;
@@ -247,6 +260,9 @@ export const createClipBoxHandler = (): InteractionHandler => {
         name: 'static-click-clear',
         match: (ctx) => !ctx.hasMoved && ctx.intent.category === 'create',
         action: (e) => {
+          // Consumed gesture (implicit peel commit in flight): the settle
+          // owns the selection lifecycle — never clear it from here.
+          if (consumedByPeelCommit) return;
           e.actions.executeCommand(ClipOptionsAPI.commands.resetBox.uid);
         }
       }

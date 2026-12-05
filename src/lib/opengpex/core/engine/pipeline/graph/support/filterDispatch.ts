@@ -73,9 +73,14 @@ import {
   RESAMPLE_WORKGROUP,
 } from '@opengpex/editor/core/engine/gpu/shaders/resample';
 
-/** Usage every filter-family transient needs: sampled, compute-written, copyable. */
+/** Usage every filter-family transient needs: sampled, compute-written, and
+ * copyable in BOTH directions — transients are blit SOURCES (stage outputs)
+ * and blit TARGETS (preview stand-ins receive the composed ROI / blurred
+ * window via copyTextureToTexture; real-machine WebGPU validation rejects a
+ * CopyTextureToTexture whose destination lacks COPY_DST). */
 export const FILTER_TRANSIENT_USAGE =
-  GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC;
+  GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING |
+  GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST;
 
 /**
  * A convolution window rect in SOURCE-texture texels. Structurally the legacy
@@ -351,6 +356,8 @@ export function dispatchGaussian(
     win?: GaussianWindowRect;
     /** The source is the FULL texture with the window at this offset inside it. */
     srcOrigin?: { readonly x: number; readonly y: number };
+    /** Kernel half-width cap (default GAUSS_MAX_RADIUS; effects pass GAUSS_EFFECT_MAX_RADIUS). */
+    maxRadius?: number;
   },
 ): void {
   const { device, pipelineCache, bufferRing } = ctx;
@@ -373,6 +380,7 @@ export function dispatchGaussian(
           originY: p.srcOrigin?.y ?? 0,
         }
       : undefined,
+    p.maxRadius,
   );
   const slot = bufferRing.writeSlot(uniform);
 
@@ -449,6 +457,13 @@ export function gaussianBlur(
   srcOrigin?: { readonly x: number; readonly y: number },
   /** Extra first-dispatch flag bits (transparent-zero OOB when beyondSource). */
   srcFlagBits = 0,
+  /**
+   * Kernel half-width cap. Default = GAUSS_MAX_RADIUS (the blur filter path).
+   * The EFFECT passes (shadow / glow / inner) must pass GAUSS_EFFECT_MAX_RADIUS
+   * so their truncation radius stays locked to the ROI reach those windows
+   * were padded with.
+   */
+  maxRadius?: number,
 ): LayerTexture {
   const ping = acquireFilterTransient(ctx, layer.id, 'h', win ? { width: win.w, height: win.h } : source);
   const pong = acquireFilterTransient(ctx, layer.id, 'v', win ? { width: win.w, height: win.h } : source);
@@ -470,6 +485,7 @@ export function gaussianBlur(
     label: 'H',
     win,
     srcOrigin,
+    maxRadius,
   });
 
   // Pass V: ping → pong (input is already LINEAR and premultiplied — never decode
@@ -482,6 +498,7 @@ export function gaussianBlur(
     flags: GAUSS_FLAG_UNPREMULTIPLY_ON_STORE | GAUSS_FLAG_SRC_LINEAR,
     label: 'V',
     win,
+    maxRadius,
   });
 
 

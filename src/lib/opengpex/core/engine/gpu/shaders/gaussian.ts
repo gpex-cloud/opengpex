@@ -84,11 +84,24 @@ import { COLORSPACE_WGSL } from './colorspace';
 export const GAUSS_WORKGROUP_SIZE = 64;
 
 /**
- * Largest kernel half-width supported. `adjustments.blur` is a 0–20 px σ slider
- * and half-width is `ceil(3σ)`, so 60 covers the whole UI range. Shared memory is
- * `(64 + 2·60) × vec4<f32>` = 2 944 B — far below the 16 KiB workgroup limit.
+ * Largest kernel half-width supported. Blur σ sliders run up to 40 px and
+ * half-width is `ceil(3σ)`, so 120 covers the whole UI range. Shared memory is
+ * `(64 + 2·120) × vec4<f32>` = 4 864 B — far below the 16 KiB workgroup limit.
  */
-export const GAUSS_MAX_RADIUS = 60;
+export const GAUSS_MAX_RADIUS = 120;
+
+/**
+ * Kernel half-width cap kept for the EFFECT family (shadow / outer glow /
+ * inner glow / inner shadow). Effect ROIs pad their windows with
+ * `shadowBlurReachPx` = min(this cap, ceil(3σ)), and the glow/inner sliders
+ * reach σ > 20, so raising this cap would silently widen those blurs AND
+ * clip their halos against the stale ROI. The cap pins the historical value
+ * (the global kernel cap before the blur σ-range extension raised
+ * {@link GAUSS_MAX_RADIUS} to 120 for the blur filter path), keeping effect
+ * weights, reach and ROI arithmetic bit-identical. Effect dispatches pass it
+ * explicitly; every other consumer uses the larger {@link GAUSS_MAX_RADIUS}.
+ */
+export const GAUSS_EFFECT_MAX_RADIUS = 60;
 
 /** Shared-memory tile length: the output tile plus a halo on both sides. */
 export const GAUSS_TILE_LEN = GAUSS_WORKGROUP_SIZE + 2 * GAUSS_MAX_RADIUS;
@@ -125,41 +138,66 @@ export const GAUSS_AXIS_HORIZONTAL = 0;
 /** `axis` value: filter along Y (vertical pass). */
 export const GAUSS_AXIS_VERTICAL = 1;
 
-/** vec4-packed weight slots (16 × vec4 = 64 f32 ≥ GAUSS_MAX_RADIUS + 1). */
-export const GAUSS_WEIGHT_VEC4_COUNT = 16;
+/** vec4-packed weight slots (31 × vec4 = 124 f32 ≥ GAUSS_MAX_RADIUS + 1). */
+export const GAUSS_WEIGHT_VEC4_COUNT = 31;
 
 /**
- * `GaussianUniforms` size in bytes: `array<vec4<f32>, 16>` weights (256) +
+ * `GaussianUniforms` size in bytes: `array<vec4<f32>, 31>` weights (496) +
  * `dims` vec2<u32> (8) + `radius` u32 (4) + `axis` u32 (4) + `flags` u32 (4) +
  * pad 4 + `src_dims` vec2<u32> (8) + `src_origin` vec2<u32> (8) + 8 B tail
- * padding to a 16-B multiple = 304.
+ * padding to a 16-B multiple = 544.
  */
-export const GAUSS_UNIFORM_BUFFER_SIZE = 304;
+export const GAUSS_UNIFORM_BUFFER_SIZE = GAUSS_WEIGHT_VEC4_COUNT * 16 + 48;
 
 /** Number of 4-byte slots in `GaussianUniforms`. */
 export const GAUSS_UNIFORM_FLOATS = GAUSS_UNIFORM_BUFFER_SIZE / 4;
 
 /**
- * Kernel half-width for a given σ: `ceil(3σ)` clamped to {@link GAUSS_MAX_RADIUS}.
+ * Float-slot offsets of the `GaussianUniforms` TAIL fields (everything after the
+ * vec4-packed half-kernel weights, which occupy slots `[0 .. GAUSS_WEIGHT_VEC4_COUNT*4)`).
+ *
+ * The WGSL struct lays the tail out as `dims vec2<u32>` (8 B) → `radius u32` →
+ * `axis u32` → `flags u32` → 4 B pad → `src_dims vec2<u32>` (8 B) →
+ * `src_origin vec2<u32>` (8 B), i.e. in 4-byte float slots: dims at TAIL/TAIL+1,
+ * radius at TAIL+2, axis at TAIL+3, flags at TAIL+4, srcDims at TAIL+6,
+ * srcOrigin at TAIL+8 (the pad slot TAIL+5 is skipped; vec2 members are 8-B
+ * aligned). Producers (`packGaussianUniform`) and consumers (tests reading the
+ * packed buffer) must both go through this table instead of hardcoded indices,
+ * so a future `GAUSS_WEIGHT_VEC4_COUNT` change moves the tail automatically.
+ */
+const TAIL = GAUSS_WEIGHT_VEC4_COUNT * 4;
+export const GAUSS_UNIFORM_SLOTS = {
+  dims: TAIL,
+  radius: TAIL + 2,
+  axis: TAIL + 3,
+  flags: TAIL + 4,
+  srcDims: TAIL + 6,
+  srcOrigin: TAIL + 8,
+} as const;
+
+/**
+ * Kernel half-width for a given σ: `ceil(3σ)` clamped to `maxRadius`
+ * (default {@link GAUSS_MAX_RADIUS}; the effect family passes
+ * {@link GAUSS_EFFECT_MAX_RADIUS} — see that constant).
  * σ ≤ 0 yields 0 (identity — no taps beyond the centre).
  */
-export function gaussianKernelRadius(sigma: number): number {
+export function gaussianKernelRadius(sigma: number, maxRadius: number = GAUSS_MAX_RADIUS): number {
   if (!Number.isFinite(sigma) || sigma <= 0) return 0;
-  return Math.min(GAUSS_MAX_RADIUS, Math.ceil(3 * sigma));
+  return Math.min(maxRadius, Math.ceil(3 * sigma));
 }
 
 /**
  * Normalised HALF-kernel for a given σ: `out[0]` is the centre weight and `out[i]`
  * the weight of BOTH taps at ±i, so the full kernel sums to 1
- * (`out[0] + 2·Σ_{i≥1} out[i] === 1`). Length = `gaussianKernelRadius(sigma) + 1`.
+ * (`out[0] + 2·Σ_{i≥1} out[i] === 1`). Length = `gaussianKernelRadius(sigma, maxRadius) + 1`.
  *
  * The discrete Gaussian is sampled at integer offsets then normalised by the
  * ACTUAL (truncated) sum rather than the analytic `1/(σ√2π)`. That is what keeps
  * the kernel energy-preserving despite truncation at 3σ — a flat region keeps its
  * exact value instead of darkening or brightening.
  */
-export function gaussianWeights(sigma: number): Float32Array {
-  const r = gaussianKernelRadius(sigma);
+export function gaussianWeights(sigma: number, maxRadius: number = GAUSS_MAX_RADIUS): Float32Array {
+  const r = gaussianKernelRadius(sigma, maxRadius);
   const out = new Float32Array(r + 1);
   if (r === 0) {
     out[0] = 1;
@@ -178,9 +216,10 @@ export function gaussianWeights(sigma: number): Float32Array {
 }
 
 /**
- * Pack `GaussianUniforms` for one pass. Weights are written as 16 `vec4<f32>`
- * (WGSL uniform arrays stride 16 B per element), so half-kernel entry `i` lands
- * at float slot `i` — i.e. `weights[i/4][i%4]`, exactly how the shader indexes it.
+ * Pack `GaussianUniforms` for one pass. Weights are written as
+ * {@link GAUSS_WEIGHT_VEC4_COUNT} `vec4<f32>` elements (WGSL uniform arrays
+ * stride 16 B per element), so half-kernel entry `i` lands at float slot `i` —
+ * i.e. `weights[i/4][i%4]`, exactly how the shader indexes it.
  */
 export function packGaussianUniform(
   sigma: number,
@@ -196,31 +235,35 @@ export function packGaussianUniform(
    * bit-for-bit. All values in source texels.
    */
   src?: { readonly width: number; readonly height: number; readonly originX: number; readonly originY: number },
+  /** Kernel half-width cap (default {@link GAUSS_MAX_RADIUS}; effects pass {@link GAUSS_EFFECT_MAX_RADIUS}). */
+  maxRadius: number = GAUSS_MAX_RADIUS,
 ): Float32Array {
   const out = new Float32Array(GAUSS_UNIFORM_FLOATS);
   const uints = new Uint32Array(out.buffer);
-  const weights = gaussianWeights(sigma);
+  const weights = gaussianWeights(sigma, maxRadius);
   const radius = weights.length - 1;
 
-  // [0..63] weights (16 × vec4<f32>), zero-filled beyond the half-kernel.
+  // Weights (GAUSS_WEIGHT_VEC4_COUNT × vec4<f32>), zero-filled beyond the
+  // half-kernel. Half-kernel entry i lands at float slot i.
   out.set(weights.subarray(0, Math.min(weights.length, GAUSS_WEIGHT_VEC4_COUNT * 4)), 0);
 
-  // [64..65] dims, [66] radius, [67] axis, [68] flags.
-  uints[64] = Math.max(1, width) >>> 0;
-  uints[65] = Math.max(1, height) >>> 0;
-  uints[66] = radius >>> 0;
-  uints[67] = axis >>> 0;
-  uints[68] = flags >>> 0;
-  // [70..71] src_dims, [72..73] src_origin (vec2<u32> members are 8-B aligned in
-  // the WGSL struct, so they land on even float slots after a 4-B pad post-flags).
+  const S = GAUSS_UNIFORM_SLOTS;
+  // dims (vec2), radius, axis, flags.
+  uints[S.dims] = Math.max(1, width) >>> 0;
+  uints[S.dims + 1] = Math.max(1, height) >>> 0;
+  uints[S.radius] = radius >>> 0;
+  uints[S.axis] = axis >>> 0;
+  uints[S.flags] = flags >>> 0;
+  // src_dims, src_origin (vec2<u32> members are 8-B aligned in the WGSL struct,
+  // so they land on even float slots after a 4-B pad post-flags).
   // The origin is packed BIT-exactly (`>>> 0` two's-complement): the
   // alphaFeather window may start at a NEGATIVE source coordinate (beyondSource
   // windows), and the WGSL side converts back with `i32(u32)` which reinterprets
   // the same bits.
-  uints[70] = Math.max(1, src?.width ?? width) >>> 0;
-  uints[71] = Math.max(1, src?.height ?? height) >>> 0;
-  uints[72] = (src?.originX ?? 0) >>> 0;
-  uints[73] = (src?.originY ?? 0) >>> 0;
+  uints[S.srcDims] = Math.max(1, src?.width ?? width) >>> 0;
+  uints[S.srcDims + 1] = Math.max(1, src?.height ?? height) >>> 0;
+  uints[S.srcOrigin] = (src?.originX ?? 0) >>> 0;
+  uints[S.srcOrigin + 1] = (src?.originY ?? 0) >>> 0;
   return out;
 }
 

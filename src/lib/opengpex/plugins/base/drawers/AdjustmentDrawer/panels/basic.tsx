@@ -137,7 +137,7 @@ const SLIDERS: readonly SliderSpec[] = [
   // leave `trackGradient` undefined and let the CSS fall back to a plain
   // subtle stage color. The rendered kernel radius is communicated by the
   // numeric value label alone.
-  { key: "blur", label: "Blur", min: 0, max: 20, step: 0.1, unit: "px" },
+  { key: "blur", label: "Blur", min: 0, max: 40, step: 0.1, unit: "px" },
   // Edge Feather — 落层后边缘羽化. ROUTED slider: the write goes to whichever
   // carrier holds this layer's edge (logical fragment → visibleShape re-pad;
   // vector-mask layer → mask `feather`; otherwise → the `alphaFeather` filter

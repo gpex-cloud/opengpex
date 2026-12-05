@@ -27,7 +27,7 @@ import { getClipBox } from '@opengpex/editor/core/helpers/selection';
 import { ClipOptionsAPI } from '../../../../options/ClipOptions/protocols';
 import type { ClipToolAAMap } from '../../../../options/ClipOptions/protocols';
 import { createTransformHandler, TransformIntent } from '@opengpex/editor/stage/interaction/handlers/TransformHandler';
-import { makeClipToolGuard, discardPeelOnFreshDraw } from '../guard';
+import { makeClipToolGuard, commitPeelOnFreshDraw } from '../guard';
 import {
   booleanOpFromModifiers,
   combineWithSelection,
@@ -54,6 +54,12 @@ export const createPathEllipseHandler = (): InteractionHandler => {
   // because the drag's streaming onUpdate overwrites frame.confinement.
   let gestureBase: LocalPolygon | null = null;
   let lastCreateRect: LocalRect | null = null;
+  // Implicit-commit consumption latch (ruling 2026-12-06): when this
+  // create gesture was consumed by `commitPeelOnFreshDraw`, the peel
+  // settle is baking asynchronously and the WHOLE gesture is inert — no
+  // streaming selection writes, no boolean preview, no end-of-gesture
+  // combine, no click-clear. Reset per gesture in getInitialState.
+  let consumedByPeelCommit = false;
   // Throttled live union/difference preview while a boolean create drag runs.
   const liveBooleanPreview = createLiveBooleanPreview();
 
@@ -84,9 +90,11 @@ export const createPathEllipseHandler = (): InteractionHandler => {
     },
 
     getInitialState: (e, intent) => {
-      // A fresh plain draw while a peel session is undecided cancels the
-      // session (Esc semantics) before the replacement selection starts.
-      if (intent.category === 'create') discardPeelOnFreshDraw(e);
+      // A fresh plain draw while a peel session is undecided is an
+      // implicit COMMIT (the settle bakes async); when it fires, this
+      // gesture is consumed — the latch below keeps every write and
+      // end-of-gesture rule inert for the gesture's lifetime.
+      consumedByPeelCommit = intent.category === 'create' && commitPeelOnFreshDraw(e);
       gestureBase = intent.category === 'create' ? getClipBox(e.activeFrame) : null;
       lastCreateRect = null;
       const currentBox = getClipBox(e.activeFrame);
@@ -107,6 +115,9 @@ export const createPathEllipseHandler = (): InteractionHandler => {
     },
 
     onUpdate: (e, newRect, tx, context) => {
+      // Gesture consumed by the implicit peel commit: the settle is
+      // baking — no replacement selection may be drawn (ruling 2026-12-06).
+      if (consumedByPeelCommit) return;
       const frame = e.activeFrame;
       const currentBox = getClipBox(frame);
       // First update of a fresh drag: inherit the tool's persistent AA preset
@@ -166,6 +177,7 @@ export const createPathEllipseHandler = (): InteractionHandler => {
         name: 'double-click-select-all',
         match: (ctx) => ctx.isDoubleClick && ctx.intent.category === 'create',
         action: (e, tx) => {
+          if (consumedByPeelCommit) return;
           const frame = e.activeFrame;
           const fullCanvasRect = asLocalRect({ x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h });
           const currentBox = getClipBox(frame);
@@ -187,6 +199,7 @@ export const createPathEllipseHandler = (): InteractionHandler => {
           && ctx.intent.category === 'create'
           && (ctx.endModifiers.shift || ctx.endModifiers.alt),
         action: async (e, tx, ctx) => {
+          if (consumedByPeelCommit) return;
           const op = booleanOpFromModifiers(ctx.endModifiers.shift, ctx.endModifiers.alt);
           const base = gestureBase;
           const rawRect = lastCreateRect;
@@ -210,6 +223,9 @@ export const createPathEllipseHandler = (): InteractionHandler => {
         name: 'static-click-clear',
         match: (ctx) => !ctx.hasMoved && ctx.intent.category === 'create',
         action: (e) => {
+          // Consumed gesture (implicit peel commit in flight): the settle
+          // owns the selection lifecycle — never clear it from here.
+          if (consumedByPeelCommit) return;
           e.actions.executeCommand(ClipOptionsAPI.commands.resetBox.uid);
         }
       }

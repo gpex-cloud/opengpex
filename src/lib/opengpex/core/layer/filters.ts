@@ -52,7 +52,7 @@ export const FILTER_CATEGORY_LABELS: Readonly<Record<FilterCategory, string>> = 
 
 /** Inclusive range and default value for Gaussian blur sigma (layer-logical px). */
 export const BLUR_SIGMA_MIN = 1;
-export const BLUR_SIGMA_MAX = 20;
+export const BLUR_SIGMA_MAX = 40;
 export const BLUR_SIGMA_DEFAULT = 4;
 
 /** Inclusive range and default value for sharpen strength multiplier (0..1). */

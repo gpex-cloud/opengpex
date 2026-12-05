@@ -65,6 +65,7 @@ import {
   EFFECT_SHADOW_SPREAD_WORKGROUP,
 } from '@opengpex/editor/core/engine/gpu/shaders/effectShadowSpread';
 import { STROKE_ROI_AA_SLACK_PX, shadowBlurReachPx } from '../build/support/effectRoi';
+import { GAUSS_EFFECT_MAX_RADIUS } from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
 import type { LayerBlendMode } from '@opengpex/editor/core/types';
 
 interface TexelRect {
@@ -263,6 +264,9 @@ export class EffectInnerEdgePass {
       { x: 0, y: 0, w: paddedW, h: paddedH },
       { x: 0, y: 0 },
       0,
+      // The blur truncation radius MUST stay locked to the ROI reach the
+      // padded rect was built with (shadowBlurReachPx) — see GAUSS_EFFECT_MAX_RADIUS.
+      GAUSS_EFFECT_MAX_RADIUS,
     );
 
     // ── 4. Compose the band onto the final foreground (window-aligned). ──

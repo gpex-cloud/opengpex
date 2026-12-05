@@ -27,7 +27,7 @@ import {
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
 import { readPeelSession } from '../peel/session';
 import { consumeSelectionConvergence } from '../peel/controller';
-import { PeelAPI } from '../protocols';
+import { PeelAPI, type ClipOverlayConfig, ClipOverlayAPI } from '../protocols';
 import { createTransformHandler, TransformIntent } from '@opengpex/editor/stage/interaction/handlers/TransformHandler';
 import {
   ClipOptionsAPI,
@@ -362,16 +362,18 @@ export const createSelectionMoveHandler = (): InteractionHandler => {
         // Clip only: in pan the selection is moved, never dropped by a
         // stray click.
         if (e.state.interaction.interactionMode !== 'clip') return;
-        // A undecided peel session splits the click by side: OUTSIDE the
-        // floating selection it is an implicit CANCEL — the fragment and
-        // its glued selection vanish (Esc semantics), then the slot clears.
-        // INSIDE the selection the click is a NO-OP (user ruling
-        // 2026-11-05, reversing the earlier "inside click = settle"):
-        // landing the fragment on a stray click feeds the undo-ledger
-        // misalignment defect a multi-write step to half-rewind, and an
-        // accidental interior tap destroying the session was too hot a
-        // trigger. Settling stays with the EXPLICIT entries (Enter /
-        // Cmd+D / action bar). No session → the plain Photoshop marquee
+        // An undecided peel session splits the click by side (ruling
+        // 2026-12-06, superseding the 2026-11-04 implicit-cancel):
+        // OUTSIDE the floating selection the press is an IMPLICIT COMMIT
+        // — the bake starts asynchronously and the gesture is consumed
+        // (it is already ending here; nothing else may react to it until
+        // the settle lands). INSIDE the selection the click stays a
+        // NO-OP (user ruling 2026-11-05): landing the fragment on a
+        // stray click feeds the undo-ledger misalignment defect a
+        // multi-write step to half-rewind, and an accidental interior tap
+        // destroying the session was too hot a trigger. Settling keeps
+        // the EXPLICIT entries (Enter / Cmd+D / action bar) alongside
+        // this implicit one. No session → the plain Photoshop marquee
         // behavior (click clears the selection).
         const session = readPeelSession(e.activeFrame);
         const poly = e.activeFrame?.confinement;
@@ -381,7 +383,14 @@ export const createSelectionMoveHandler = (): InteractionHandler => {
           // (rect boundary-inclusive, true ellipse, even-odd rings).
           const inside = hitTestSelectionInterior(e.point.canvas, poly);
           if (!inside) {
-            e.actions.executeCommand(ClipOptionsAPI.commands.resetBox.uid);
+
+          e.actions.executeCommand(PeelAPI.commands.settleExchange.uid, {
+            mode: 'commit',
+            // Selection lifecycle rides the settle: the peel exit reads the
+            // preference directly (keepClipBoxAfter !== true dissolves the
+            // ants in the same undo step as the landing).
+            clearSelection: ((e.state.pluginConfig as Record<string, Partial<ClipOverlayConfig>> | undefined)?.[ClipOverlayAPI.configKey]?.keepClipBoxAfter !== true),
+          });
           }
           return;
         }
