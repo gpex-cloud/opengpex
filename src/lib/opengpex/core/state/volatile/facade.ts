@@ -27,6 +27,7 @@ import {
   publishStrokeRect,
   consumedThrough,
 } from './stations/filter';
+import { SMART_GUIDES_TRANSIENT_KEY } from './stations/smartGuides';
 import type { SpringChannel, BitmapMaskOverrideMap, FilterMaskOverrideMap, FilterStrokeRect } from '@opengpex/editor/core/types';
 
 /**
@@ -273,9 +274,9 @@ export function createFastFacade(deps: FastFacadeDeps) {
           }
           else if (type === 'frame') delete vRef.buffered.frames[id];
         }
-        // 💡 After the interaction is completely committed, clear transient reference data like alignment guides to prevent erroneous activation during two-finger panning
-        if (vRef.transient.smartguides !== undefined) {
-          delete vRef.transient.smartguides;
+        // After the interaction is completely committed, clear transient reference data like alignment guides to prevent erroneous activation during two-finger panning
+        if (vRef.transient[SMART_GUIDES_TRANSIENT_KEY] !== undefined) {
+          delete vRef.transient[SMART_GUIDES_TRANSIENT_KEY];
         }
         // BUFFER-CLEAR INVALIDATION: the per-tick snapshot cache keys on
         // `_bufferVersion` + the committed frame reference, and this deferred

@@ -171,6 +171,24 @@ export interface PlaceMarqueeRect {
   h: number;
 }
 
+/**
+ * Reads the drag-to-create marquee rect carried by
+ * TEXT_PLACE_MARQUEE_TRANSIENT_KEY, or undefined when no place drag is in
+ * flight (or the payload is malformed — a throttled fast-track write must
+ * never crash the 60Hz ticker consumers). Returns the ORIGINAL stored
+ * reference — never a clone — so identity-keyed fast-sync consumers keep
+ * working unchanged.
+ */
+export function textPlaceMarqueeOf(
+  transient: Record<string, unknown> | undefined,
+): PlaceMarqueeRect | undefined {
+  const t = transient?.[TEXT_PLACE_MARQUEE_TRANSIENT_KEY] as Partial<PlaceMarqueeRect> | undefined;
+  if (!t || typeof t !== 'object'
+    || typeof t.x !== 'number' || typeof t.y !== 'number'
+    || typeof t.w !== 'number' || typeof t.h !== 'number') return undefined;
+  return t as PlaceMarqueeRect;
+}
+
 /** Text editing session context (held in useRef during editing) */
 export interface TextEditingSession {
   type: 'create' | 'modify';

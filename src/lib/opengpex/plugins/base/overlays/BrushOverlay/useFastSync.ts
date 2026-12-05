@@ -28,7 +28,7 @@
 import { useRef } from 'react';
 import { useFastSync } from '@opengpex/editor/core/state/volatile';
 import { VolatileState, Frame, CameraState } from '@opengpex/editor/core/types';
-import { BRUSH_STABILIZER_GUIDE_KEY, type BrushStabilizerGuide } from './protocols';
+import { brushStabilizerGuideOf } from './protocols';
 
 /**
  * useBrushCursorFastSync: resize the brush ring when the camera zoom changes,
@@ -130,9 +130,7 @@ export function useBrushStabilizerGuideFastSync(
     const anchor = anchorRef.current;
     if (!line || !anchor) return;
 
-    const guide = v.transient[BRUSH_STABILIZER_GUIDE_KEY] as unknown as
-      | BrushStabilizerGuide
-      | undefined;
+    const guide = brushStabilizerGuideOf(v.transient);
     if (!guide || !v.activeState.interacting) {
       if (!hiddenRef.current) {
         line.style.display = 'none';

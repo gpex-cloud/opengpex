@@ -166,6 +166,25 @@ export interface BrushStabilizerGuide {
   readonly ropeCanvas: { readonly x: number; readonly y: number };
 }
 
+/**
+ * Reads the live stabilizer pull-string payload carried by
+ * BRUSH_STABILIZER_GUIDE_KEY, or undefined when no guide is in flight (or
+ * the payload is malformed — a throttled fast-track write must never crash
+ * the 60Hz overlay tick). Returns the ORIGINAL stored reference — never a
+ * clone — so identity-keyed fast-sync consumers keep working unchanged.
+ */
+export function brushStabilizerGuideOf(
+  transient: Record<string, unknown> | undefined,
+): BrushStabilizerGuide | undefined {
+  const t = transient?.[BRUSH_STABILIZER_GUIDE_KEY] as Partial<BrushStabilizerGuide> | undefined;
+  if (!t || typeof t !== 'object'
+    || !t.pointerCanvas
+    || typeof t.pointerCanvas.x !== 'number' || typeof t.pointerCanvas.y !== 'number'
+    || !t.ropeCanvas
+    || typeof t.ropeCanvas.x !== 'number' || typeof t.ropeCanvas.y !== 'number') return undefined;
+  return t as BrushStabilizerGuide;
+}
+
 // ─── Scoped Plugin Config ───────────────────────────────────────────────────────
 
 /**

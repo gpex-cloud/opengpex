@@ -20,7 +20,7 @@
 import { useEffect, useRef } from 'react';
 import { useEditorServices } from '@opengpex/editor/core/context';
 import { useFastSync } from '@opengpex/editor/core/state/volatile';
-import { straightenPreviewPointMap, straightenPreviewPose } from '@opengpex/editor/core/state/volatile/stations/straighten';
+import { straightenPreviewPointMap, straightenPreviewPose, straightenPreviewRotation, straightenPreviewStamp } from '@opengpex/editor/core/state/volatile/stations/straighten';
 import type { CameraState, Frame, Layer, VolatileState } from '@opengpex/editor/core/types';
 import {
   composePenToolState,
@@ -93,13 +93,10 @@ export function usePenSurfaceSync(
     // A live canvas-straighten drag rotates committed layers through the
     // volatile transient without touching any committed record — the surface
     // must repaint on every preview step (the straighten stamp is part of
-    // the change key below).
-    const straighten = v.transient['straighten'] as
-      | { thetaDeg?: unknown; pivot?: { x?: unknown; y?: unknown } }
-      | undefined;
-    const straightenStamp = straighten && typeof straighten.thetaDeg === 'number'
-      ? `${straighten.thetaDeg.toFixed(4)}@${Number(straighten.pivot?.x).toFixed(2)},${Number(straighten.pivot?.y).toFixed(2)}`
-      : '';
+    // the change key below). The stamp comes from the straighten station so
+    // it is byte-identical to the one the render bridge gates on; a missing
+    // or malformed payload stamps '' (no repaint), never "NaN".
+    const straightenStamp = straightenPreviewStamp(straightenPreviewRotation(v.transient));
     // The frame object changes identity whenever Redux commits anything on
     // it (a draft write, layer moves, visibility, penData patches) — all must
     // repaint the committed paths even though the module versions did not

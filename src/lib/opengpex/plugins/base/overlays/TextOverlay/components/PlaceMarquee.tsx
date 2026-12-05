@@ -21,7 +21,7 @@
 
 import React, { useRef } from "react";
 import { useFastSync, useFastRectSync } from "@opengpex/editor/core/state/volatile";
-import { TEXT_PLACE_MARQUEE_TRANSIENT_KEY } from "../protocols";
+import { TEXT_PLACE_MARQUEE_TRANSIENT_KEY, textPlaceMarqueeOf } from "../protocols";
 
 /**
  * PlaceMarquee: dashed preview rectangle for the drag-to-create gesture.
@@ -41,11 +41,7 @@ export const PlaceMarquee = React.memo(function PlaceMarquee() {
 
   // Box geometry: canvas-local rect → screen px (fast camera merged in).
   useFastRectSync(boxRef, true, {
-    selector: (v) =>
-      (v.transient[TEXT_PLACE_MARQUEE_TRANSIENT_KEY] as
-        | { x: number; y: number; w: number; h: number }
-        | null
-        | undefined) ?? null,
+    selector: (v) => textPlaceMarqueeOf(v.transient) ?? null,
     space: "local",
   });
 

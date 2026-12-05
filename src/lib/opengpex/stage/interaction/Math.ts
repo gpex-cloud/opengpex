@@ -20,6 +20,7 @@
 import { InteractionEvent, LocalRect, asWorldPoint } from '@opengpex/editor/core/types';
 import type { SnapFilterOptions } from '@opengpex/editor/core/types/geometry';
 import { presets } from '@opengpex/editor/core/helpers/preferences';
+import { SMART_GUIDES_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/smartGuides';
 
 /** Resolved at call time from PresetsFactory (allows runtime override via Settings UI). */
 const getStaticThreshold = () => presets.get('STATIC_CLICK_THRESHOLD');
@@ -181,7 +182,7 @@ export const InteractionMath = {
 
     // ── 2. Bypass snapping if suppressed or high speed ──
     if (!isSnapping || velocityFactor <= 0.05) {
-      e.actions.fast.setTransient('smartguides', null);
+      e.actions.fast.setTransient(SMART_GUIDES_TRANSIENT_KEY, null);
       state.lastGuideX = undefined;
       state.lastGuideY = undefined;
 
@@ -226,7 +227,7 @@ export const InteractionMath = {
 
     // Distribute guide sync
     if (now - state.lastThrottleTime >= (options.throttleMs || 16)) {
-      e.actions.fast.setTransient('smartguides', snapped.smartguides);
+      e.actions.fast.setTransient(SMART_GUIDES_TRANSIENT_KEY, snapped.smartguides);
       state.lastThrottleTime = now;
     }
 

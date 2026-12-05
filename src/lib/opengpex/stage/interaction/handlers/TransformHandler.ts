@@ -22,6 +22,7 @@ import { InteractionHandler, InteractionEvent, LocalRect, asWorldPoint, SpringCh
 import { Matrix3x3 } from '@opengpex/editor/core/geometry/matrix';
 import { InteractionMath, type SnapOpState } from '../Math';
 import { InteractionTransaction } from '../Transaction';
+import { SMART_GUIDES_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/smartGuides';
 import { presets } from '@opengpex/editor/core/helpers/preferences';
 
 // ─── V2 Type System ────────────────────────────────────────────────────────────
@@ -662,9 +663,9 @@ export function createTransformHandler(config: TransformHandlerConfig<LocalRect>
             }
           );
           orientedRect = snapped.rect as LocalRect;
-          e.actions.fast.setTransient('smartguides', snapped.smartguides);
+          e.actions.fast.setTransient(SMART_GUIDES_TRANSIENT_KEY, snapped.smartguides);
         } else {
-          e.actions.fast.setTransient('smartguides', null);
+          e.actions.fast.setTransient(SMART_GUIDES_TRANSIENT_KEY, null);
         }
 
         // Pixel-grid invariant (dimensions are in local pixels). The orientation
@@ -717,13 +718,13 @@ export function createTransformHandler(config: TransformHandlerConfig<LocalRect>
               maxSnapTargets: presets.get('SNAP_MAX_TARGETS'),
             });
             nextRect = snapped.rect as LocalRect;
-            e.actions.fast.setTransient('smartguides', snapped.smartguides);
+            e.actions.fast.setTransient(SMART_GUIDES_TRANSIENT_KEY, snapped.smartguides);
           } else {
             // Clear explicitly, like every other snap site. Previously this branch
             // had no else and relied on downstream fallbacks (useFastSync's
             // `interacting` check + the post-commit rAF cleanup) to hide stale
             // guides — correct only by coincidence.
-            e.actions.fast.setTransient('smartguides', null);
+            e.actions.fast.setTransient(SMART_GUIDES_TRANSIENT_KEY, null);
           }
         } else {
           // Unclamped bounding box scaling
@@ -747,9 +748,9 @@ export function createTransformHandler(config: TransformHandlerConfig<LocalRect>
               maxSnapTargets: presets.get('SNAP_MAX_TARGETS'),
             });
             nextRect = snapped.rect as LocalRect;
-            e.actions.fast.setTransient('smartguides', snapped.smartguides);
+            e.actions.fast.setTransient(SMART_GUIDES_TRANSIENT_KEY, snapped.smartguides);
           } else {
-            e.actions.fast.setTransient('smartguides', null);
+            e.actions.fast.setTransient(SMART_GUIDES_TRANSIENT_KEY, null);
           }
         }
 

@@ -20,10 +20,8 @@
 import { useRef } from 'react';
 import { useFastSync } from '@opengpex/editor/core/state/volatile';
 import { InteractionGestureFeedback } from '@opengpex/editor/core/types';
+import { gestureFeedbackOf } from '@opengpex/editor/stage/interaction/Transaction';
 import type { ScreenRotationBox, HudTickArgs } from './types';
-
-/** The shared volatile record every transform gesture declares into. */
-const FEEDBACK_KEY = 'gestureFeedback';
 
 /** Screen-px gap between the entity's (rotated) bottom edge and the chip
  *  while a dimension chip shares the corner (the default reservation). */
@@ -73,7 +71,7 @@ export function useHudDeltaChip(
   useFastSync(rootRef, active, (v, f, cam) => {
     const el = chipRef.current;
     if (!el) return;
-    const fb = v.transient[FEEDBACK_KEY] as unknown as InteractionGestureFeedback | undefined;
+    const fb = gestureFeedbackOf(v.transient);
     const claimed = !!fb && (deltaTargetId
       ? fb.target === 'layer' && fb.targetId === deltaTargetId
       : fb.target === 'frame');

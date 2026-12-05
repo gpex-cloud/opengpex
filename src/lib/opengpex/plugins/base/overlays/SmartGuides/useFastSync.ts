@@ -20,7 +20,7 @@
 import { useEditorServices } from '@opengpex/editor/core/context';
 import { useFastSync } from '@opengpex/editor/core/state/volatile';
 import { Motion } from '@opengpex/editor/core/motion';
-import { SmartGuideData } from '@opengpex/editor/core/types';
+import { smartGuidesOf } from '@opengpex/editor/core/state/volatile/stations/smartGuides';
 
 const COLORS = {
   normal: '#ff00ff', // Fuchsia: Normal alignment
@@ -44,7 +44,7 @@ export function useSmartGuidesFastSync(
     if (!xRef.current || !yRef.current) return;
 
     // Get transient guide data directly from volatile state
-    const smartguides = v.transient.smartguides as SmartGuideData | undefined;
+    const smartguides = smartGuidesOf(v.transient);
 
     if (!smartguides || !v.activeState.interacting) {
       Motion.set([xRef.current, yRef.current], {

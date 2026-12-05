@@ -28,6 +28,34 @@ import { InteractionEvent, InteractionGestureFeedback, VolatileState } from '@op
  */
 export type TransactionState = 'idle' | 'active' | 'committed' | 'aborted';
 
+/** Fast-track transient key carrying the gesture-feedback declaration —
+ * THE single copy of the key. Written only by declareFeedback below, cleared
+ * by BOTH terminal transitions (commit/abort), and consumed by the entity
+ * HUD's delta chip (widgets/affordances) through the shape-guarded reader in
+ * this module. No raw literal anywhere else. */
+export const GESTURE_FEEDBACK_TRANSIENT_KEY = 'gestureFeedback';
+
+/**
+ * Reads the gesture-feedback declaration carried by
+ * GESTURE_FEEDBACK_TRANSIENT_KEY, or undefined when no gesture has declared
+ * (or the payload is malformed — a throttled fast-track write must never
+ * crash the 60Hz HUD tick). Returns the ORIGINAL stored reference — never a
+ * clone — so consumers comparing identity across ticks keep working.
+ */
+export function gestureFeedbackOf(
+  transient: Record<string, unknown> | undefined,
+): InteractionGestureFeedback | undefined {
+  const t = transient?.[GESTURE_FEEDBACK_TRANSIENT_KEY] as Partial<InteractionGestureFeedback> | undefined;
+  if (!t
+    || (t.kind !== 'translate' && t.kind !== 'rotate')
+    || (t.target !== 'frame' && t.target !== 'layer')
+    || (t.targetId !== undefined && typeof t.targetId !== 'string')
+    || !t.origin
+    || typeof t.origin.x !== 'number'
+    || typeof t.origin.y !== 'number') return undefined;
+  return t as InteractionGestureFeedback;
+}
+
 /**
  * InteractionTransaction: Interaction lifecycle manager
  * Encapsulates the underlying high-frequency fast/slow track separation states (Volatile / Redux) into a simple transaction model.
@@ -126,7 +154,7 @@ export class InteractionTransaction {
    */
   declareFeedback(feedback: InteractionGestureFeedback): void {
     if (this._state !== 'active') return;
-    this.e.actions.fast.setTransient('gestureFeedback', feedback);
+    this.e.actions.fast.setTransient(GESTURE_FEEDBACK_TRANSIENT_KEY, feedback);
   }
 
   /**
@@ -142,7 +170,7 @@ export class InteractionTransaction {
     }
 
     this._state = 'committed';
-    this.e.actions.fast.setTransient('gestureFeedback', null);
+    this.e.actions.fast.setTransient(GESTURE_FEEDBACK_TRANSIENT_KEY, null);
 
     if (this.hasLayerUpdates) {
       this.e.actions.fast.commit(null, 'layers');
@@ -194,7 +222,7 @@ export class InteractionTransaction {
 
     // Clear all volatile overrides (rolls back visual state to pre-interaction)
     this.e.actions.fast.reset();
-    this.e.actions.fast.setTransient('gestureFeedback', null);
+    this.e.actions.fast.setTransient(GESTURE_FEEDBACK_TRANSIENT_KEY, null);
     this.e.actions.setInteraction({ isInteracting: false });
     // Same ownership as commit(): abort closes this transaction's volatile
     // flag explicitly.
