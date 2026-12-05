@@ -172,15 +172,23 @@ export function effectiveScale(transform: Mat3): number {
  *     `textureWidth / logical content width`. Inheriting `layer.dprScale` here
  *     would apply the retired commit-time baked bitmap's factor (`dpr ×
  *     superscale`) to a texture that was never bitmap-scaled, squeezing the
-   *     content into the quad's top-left corner (the committed-text-layer case:
-   *     it carries BOTH the vector source and the stale baked asset).
+ *     content into the quad's top-left corner (the committed-text-layer case:
+ *     it carries BOTH the vector source and the stale baked asset).
+ *   • PREVIEW sources (`previewScale > 1`, batch 7c): divides `layer.dprScale`
+ *     by `previewScale` for rasters (preserving cropped-fragment UV mapping
+ *     when a fragment shares a larger source asset); vector transients already
+ *     encode the reduced density in `textureWidth`.
  */
 export function resolveLayerDprScale(
   layer: LayerNode,
   textureWidth: number,
   isVectorTransient = false,
+  previewScale = 1,
 ): number {
-  if (!isVectorTransient) return layer.dprScale ?? 1;
+  if (!isVectorTransient) {
+    const baseDpr = layer.dprScale ?? 1;
+    return previewScale > 1 ? baseDpr / previewScale : baseDpr;
+  }
   // The transient covers the layer's FULL logical extent (`layer.width` — the
   // same basis `prepareVectorSources` sizes it with); `crop` only selects a
   // sub-rect within it, so the ratio must NOT be derived from `crop.w`.

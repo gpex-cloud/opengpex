@@ -51,6 +51,10 @@ import {
   GAUSS_UNIFORM_BUFFER_SIZE,
 } from '../shaders/gaussian';
 import {
+  buildDownsampleWgsl,
+  RESAMPLE_UNIFORM_BUFFER_SIZE,
+} from '../shaders/resample';
+import {
   buildEdtSeedWgsl,
   buildEdtJfaWgsl,
   EDT_SEED_UNIFORM_BUFFER_SIZE,
@@ -758,6 +762,40 @@ export class PipelineCache {
       bindGroupLayout: this.getFeatherCombineBindGroupLayout(storageFormat),
       pipelineLayout: this.getFeatherCombinePipelineLayout(storageFormat),
     });
+  }
+
+  getDownsampleBindGroupLayout(
+    storageFormat: 'rgba16float' | 'rgba32float' = 'rgba16float',
+  ): GPUBindGroupLayout {
+    return this.getOrCreateComputeLayout(
+      `downsample:${storageFormat}`,
+      `Downsample Bind Group Layout [${storageFormat}]`,
+      { uniformSize: RESAMPLE_UNIFORM_BUFFER_SIZE, storageFormat, inputs: ['sample'] },
+    );
+  }
+
+  getDownsamplePipeline(
+    storageFormat: 'rgba16float' | 'rgba32float' = 'rgba16float',
+  ): GPUComputePipeline {
+    return this.getOrCreateComputePipeline({
+      cacheKey: `downsample:${storageFormat}`,
+      label: `Downsample (${storageFormat})`,
+      moduleKey: `downsample:${storageFormat}`,
+      wgsl: buildDownsampleWgsl(storageFormat),
+      entryPoint: 'cs_downsample',
+      bindGroupLayout: this.getDownsampleBindGroupLayout(storageFormat),
+    });
+  }
+
+  /** Same cached module the pipeline builds from (device-side WGSL smoke gate). */
+  getDownsampleShaderModule(
+    storageFormat: 'rgba16float' | 'rgba32float' = 'rgba16float',
+  ): GPUShaderModule {
+    return this.getOrCreateShaderModule(
+      `downsample:${storageFormat}`,
+      `Downsample (${storageFormat}) WGSL Module`,
+      buildDownsampleWgsl(storageFormat),
+    );
   }
 
   getEdtSeedBindGroupLayout(

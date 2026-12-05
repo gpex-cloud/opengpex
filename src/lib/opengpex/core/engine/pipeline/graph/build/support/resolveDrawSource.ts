@@ -74,6 +74,11 @@ export interface DrawSourceParams<
   readonly solidUniform: boolean;
   readonly suppressAdjust: boolean | undefined;
   readonly vectorTransient: boolean | undefined;
+  /**
+   * Preview downscale denominator (> 1 during interactive slider drag, batch
+   * 7c). Divided into `layer.dprScale` by {@link resolveLayerDprScale}.
+   */
+  readonly previewScale: number | undefined;
   readonly sourceIsLinear: boolean | undefined;
   readonly sourceIsWorkingGamut: boolean | undefined;
   readonly sourceIntentApplied: boolean | undefined;
@@ -109,6 +114,7 @@ export function resolveDrawSourceParams<TAdjustCoverage>(
     solidUniform: src?.solidUniform === true,
     suppressAdjust: src?.suppressAdjust,
     vectorTransient: src?.vectorTransient,
+    previewScale: src?.previewScale,
     sourceIsLinear: src?.sourceIsLinear,
     sourceIsWorkingGamut: src?.sourceIsWorkingGamut,
     sourceIntentApplied: src?.sourceIntentApplied,
@@ -141,6 +147,8 @@ export interface LayerDrawGeometryInputs {
   };
   readonly expandQuadToWindow?: boolean;
   readonly vectorTransient?: boolean;
+  /** Preview downscale denominator (> 1 during slider drag). */
+  readonly previewScale?: number;
   readonly maskFree?: boolean;
   /** The mask-free-guarded vmask texture (`resolveDrawSourceParams.vmaskTexture`). */
   readonly vmaskTexture?: LayerTexture;
@@ -163,7 +171,7 @@ export function resolveLayerDrawGeometry(
     layer,
     texture.width,
     texture.height,
-    resolveLayerDprScale(layer, texture.width, params.vectorTransient),
+    resolveLayerDprScale(layer, texture.width, params.vectorTransient, params.previewScale),
     params.contentWindow,
     params.expandQuadToWindow === true,
     // The window's reporting basis is producer-stamped: 'asset' windows

@@ -30,7 +30,9 @@
  * render `Scene` — it would leak into the composite signature, serialization,
  * and stage summaries — so a plain module map with explicit publish / consume
  * operations is the smallest channel that crosses that seam without touching
- * `Scene`, `IEngine.render`, or the upload plan.
+ * `Scene`, `IEngine.render`, or the upload plan. (A second resident, the
+ * interactive blur-preview drag flag, shares the station below — same seam,
+ * value-mirror semantics.)
  *
  * NOT THE VALUE-MIRROR CHANNEL: `VolatileState.transient` slots are value
  * mirrors — overwritten and cleared by key, re-readable by any consumer every
@@ -172,7 +174,56 @@ export function consumedThrough(layerId: string): number {
   return slots.get(layerId)?.consumedThroughVersion ?? 0;
 }
 
+// ─────────────────────────────────────────────────────────────
+// Interactive blur-preview flag (the low-resolution drag preview)
+// ─────────────────────────────────────────────────────────────
+
+/**
+ * The OTHER resident of this station: the live GLOBAL-RECALC slider drag flag
+ * (AdjustmentDrawer's continuous pointermove stream). While set for a layer,
+ * the render graph's masked-filter builder runs that layer's filter chain at a
+ * reduced resolution and hands the low-resolution result straight downstream
+ * (no cache slot, no upsample); the exact `payload.exact` write that lands the
+ * gesture's final value clears the flag, and the next frame re-runs 1:1 into
+ * the cache slots.
+ *
+ * VALUE-MIRROR semantics (NOT the consume-once mailbox above): overwritten by
+ * every drag tick, cleared once at gesture end, re-readable every frame — the
+ * straighten-transient discipline. Like the dirty-rect record it never enters
+ * the render `Scene`, any signature, or serialization. Exactly ONE drag runs
+ * at a time (exclusive gestures), so a single slot keyed by layer id holds the
+ * whole state; the producer is the drawer's command handler, the consumer is
+ * the masked-filter builder — the same one-producer/one-consumer discipline
+ * that keeps this station module-private below the feature seam.
+ */
+
+/** The layer whose filter chain currently renders as a drag preview, if any. */
+let previewLayerId: string | null = null;
+
+/**
+ * Declare the layer's filter chain as IN-DRAG (preview-eligible). Called by
+ * the drawer's fast-track handler on every non-exact drag tick; idempotent.
+ */
+export function setBlurPreview(layerId: string): void {
+  previewLayerId = layerId;
+}
+
+/** Clear the in-drag declaration (the gesture's exact write / gesture end). */
+export function clearBlurPreview(): void {
+  previewLayerId = null;
+}
+
+/**
+ * Is the layer's filter chain currently in a drag preview? The masked-filter
+ * builder consults this per layer per frame; any other value or layer id
+ * means the exact 1:1 path.
+ */
+export function peekBlurPreview(layerId: string): boolean {
+  return previewLayerId === layerId;
+}
+
 /** Test seam: clears every slot (module state never leaks across suites). */
 export function resetForTests(): void {
   slots.clear();
+  previewLayerId = null;
 }

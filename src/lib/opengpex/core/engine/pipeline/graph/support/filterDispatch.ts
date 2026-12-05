@@ -26,7 +26,8 @@
  * genuinely share lives here as ownerless primitives both Pass files import
  * (the transient usage bits, the windowed-transient acquisition, the windowed
  * separable-Gaussian dispatch, the feather combine and the feather window
- * resolver). Each function declares its OWN minimal structural parameter
+ * resolver, and the preview source-reduction's downsample dispatch).
+ * Each function declares its OWN minimal structural parameter
  * shape — the exact render facilities its body reads — instead of a shared
  * context interface, so every caller (each Pass owns its own context type)
  * satisfies it by plain structural typing. This module must never import from
@@ -66,6 +67,11 @@ import {
   GAUSS_FLAG_SRC_LINEAR,
   FEATHER_COMBINE_WORKGROUP,
 } from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
+import {
+  packResampleUniform,
+  RESAMPLE_UNIFORM_BUFFER_SIZE,
+  RESAMPLE_WORKGROUP,
+} from '@opengpex/editor/core/engine/gpu/shaders/resample';
 
 /** Usage every filter-family transient needs: sampled, compute-written, copyable. */
 export const FILTER_TRANSIENT_USAGE =
@@ -550,6 +556,129 @@ export function dispatchFeatherCombine(
   pass.dispatchWorkgroups(
     Math.ceil(width / FEATHER_COMBINE_WORKGROUP),
     Math.ceil(height / FEATHER_COMBINE_WORKGROUP),
+    1,
+  );
+  pass.end();
+}
+
+// ────────────────────────────────────────────────────────────
+// Interactive blur preview — factor policy + downsample dispatch
+// (the source-reduction pass consumers see prepareMaskedFilterSources)
+// ────────────────────────────────────────────────────────────
+
+/**
+ * Preview texel area the reduced chain may occupy: while a global-recalc
+ * slider drags, the layer's whole filter chain runs at a reduced extent, and
+ * this cap bounds the per-frame work regardless of the source's true size.
+ * Value: 2^20 = 1,048,576 texels (e.g. 1024×1024) — a 4000×3000 layer (12 MP)
+ * lands at the 1/4 tier (1000×750 = 0.75 MP), a 1600×1200 layer (1.92 MP) at
+ * 1/2 (800×600 = 0.48 MP), and anything ≤ the cap never previews at all. Kept
+ * in ONE place: the factor policy below is its only consumer.
+ */
+export const BLUR_PREVIEW_AREA_CAP = 1_048_576;
+
+/**
+ * The preview DOWNSAMPLE FACTOR for a layer whose filter chain is in a drag
+ * preview — the single source of truth for HOW MUCH the interactive chain
+ * shrinks. Pure area-directed function of the chain's input extent so the
+ * policy is oracle-testable without any GPU mock:
+ *   • an extent at or below the cap already renders fast enough 1:1 → 1
+ *     (no preview, byte-identical to the static path);
+ *   • otherwise the LARGEST power-of-two reduction whose reduced area stays
+ *     within the cap (1/2, 1/4, 1/8, …) — each tier quarters the pixel count
+ *     (and the blur kernel's reach shrinks with the density, since σ is a
+ *     logical quantity), so the returned tier is the least-reduction choice
+ *     that meets the cap.
+ *
+ * `layerW`/`layerH` are the chain's INPUT texture dims (the extent the 1:1
+ * path would render). Degenerate (non-finite / ≤ 0) extents never preview.
+ *
+ * The returned factor is the DENOMINATOR (2 = half resolution per axis).
+ */
+export function resolvePreviewFactor(
+  layerW: number,
+  layerH: number,
+  previewAreaCap: number = BLUR_PREVIEW_AREA_CAP,
+): number {
+  if (!(Number.isFinite(layerW) && Number.isFinite(layerH))) return 1;
+  if (!(layerW > 0 && layerH > 0)) return 1;
+  if (!(Number.isFinite(previewAreaCap) && previewAreaCap > 0)) return 1;
+  const area = layerW * layerH;
+  if (area <= previewAreaCap) return 1;
+  let factor = 1;
+  // Grow until the reduced area fits the cap; the extent is finite so the
+  // loop terminates (area > cap guarantees the first iteration fires).
+  while (area / (factor * factor) > previewAreaCap) factor *= 2;
+  return factor;
+}
+
+/**
+ * Record the box-filter DOWNSAMPLE pass: reduce `scale × scale` source texels
+ * into one output texel per `ResampleUniforms`' contract (`cs_downsample`).
+ * Decode/premultiply/un-premultiply semantics ride the `GAUSS_FLAG_*` bits —
+ * with the boundary flags set the reduction happens entirely in premultiplied
+ * LINEAR space and the store restores the straight-alpha source convention,
+ * so raw sRGB/straight values are never interpolated.
+ *
+ * `srcOrigin` is the full-res top-left of output texel (0,0)'s tile and may
+ * be NEGATIVE: a lattice may start past the source edge, and the shader
+ * clamps per-texel reads (edge repeat — the same implicit extension the
+ * windowed Gaussian's halo applies at the source bounds).
+ */
+export function dispatchDownsample(
+  encoder: GPUCommandEncoder,
+  ctx: {
+    readonly device: GPUDevice;
+    readonly pipelineCache: PipelineCache;
+    readonly bufferRing: BufferRing;
+    readonly workingFormat: 'rgba16float' | 'rgba32float';
+  },
+  layer: Pick<LayerNode, 'id'>,
+  p: {
+    src: LayerTexture;
+    dst: LayerTexture;
+    scale: number;
+    flags: number;
+    label: string;
+    srcOrigin: { readonly x: number; readonly y: number };
+  },
+): void {
+  const { device, pipelineCache, bufferRing } = ctx;
+  const uniform = packResampleUniform({
+    dimsW: p.dst.width,
+    dimsH: p.dst.height,
+    flags: p.flags,
+    scale: p.scale,
+    srcW: p.src.width,
+    srcH: p.src.height,
+    originX: p.srcOrigin.x,
+    originY: p.srcOrigin.y,
+  });
+  const slot = bufferRing.writeSlot(uniform);
+
+  const bindGroup = device.createBindGroup({
+    layout: pipelineCache.getDownsampleBindGroupLayout(ctx.workingFormat),
+    label: `${p.label} BindGroup (${layer.id})`,
+    entries: [
+      {
+        binding: 0,
+        resource: {
+          buffer: bufferRing.getBuffer(),
+          offset: 0,
+          size: RESAMPLE_UNIFORM_BUFFER_SIZE,
+        },
+      },
+      { binding: 1, resource: p.src.view },
+      { binding: 2, resource: p.dst.view },
+    ],
+  });
+
+  const pass = encoder.beginComputePass({ label: `${p.label} (${layer.id})` });
+  pass.setPipeline(pipelineCache.getDownsamplePipeline(ctx.workingFormat));
+  pass.setBindGroup(0, bindGroup, [slot.offset]);
+  pass.dispatchWorkgroups(
+    Math.ceil(p.dst.width / RESAMPLE_WORKGROUP),
+    Math.ceil(p.dst.height / RESAMPLE_WORKGROUP),
     1,
   );
   pass.end();

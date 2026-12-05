@@ -276,8 +276,12 @@ export function prepareEffectSources(
         // FILTERED raster: the texture holds exactly the filter window (window
         // origin at texture (0,0)). Density 1 — filter chains run at
         // asset-texel scale; the stroke radius scales by dpr at the compositor.
-        density = 1;
+        // A PREVIEW-reduced source (batch 7c) re-expresses that contract at its
+        // own grid: the window arrived already scaled into the reduced texels,
+        // and the density is texture-derived (the resolveLayerDprScale preview
+        // contract), or the stroke radius would draw `previewScale`× too thick.
         contentToWindow = { x: prepared.contentWindow.x, y: prepared.contentWindow.y };
+        density = prepared.previewScale !== undefined ? 1 / prepared.previewScale : 1;
       } else if (layer.source.kind === 'vector') {
         // VECTOR: the transient covers the layer's full logical extent at the
         // composite density; texels per logical px derives from the texture
@@ -285,6 +289,12 @@ export function prepareEffectSources(
         // prepareVectorSources used to declare the content rect).
         const logicalW = Math.max(1, layer.width ?? asset.width);
         density = asset.width / logicalW;
+        contentToWindow = { x: 0, y: 0 };
+      } else if (prepared.previewScale !== undefined) {
+        // PREVIEW raster: divide the asset's dprScale by previewScale so
+        // cropped fragments sharing a larger source asset keep exact density.
+        const baseDpr = layer.dprScale && layer.dprScale > 0 ? layer.dprScale : 1;
+        density = baseDpr / prepared.previewScale;
         contentToWindow = { x: 0, y: 0 };
       } else {
         // RAW raster (full image or a cropped fragment): density is the

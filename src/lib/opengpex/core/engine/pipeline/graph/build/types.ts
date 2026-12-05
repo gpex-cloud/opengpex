@@ -113,6 +113,18 @@ export type PreparedSource = {
    * `sourceIsLinear` alongside it, which the chain already sets.
    */
   solidUniform?: boolean;
+  /**
+   * INTERACTIVE BLUR PREVIEW (batch 7c): the texture is a box-filter
+   * REDUCTION of the layer's 1:1 source by this factor (2 = half resolution
+   * per axis), delivered straight downstream during a slider drag — never
+   * upsampled, never a cache slot. Stamped by the masked-filter spine's
+   * preview frames only. Present ⇒ the compositor derives the source's
+   * texels-per-logical density FROM THE TEXTURE (the same convention a vector
+   * transient already takes) instead of `layer.dprScale`, which would map a
+   * cropped raster's UVs against the full-resolution grid; absent ⇒ the
+   * historical per-kind density.
+   */
+  previewScale?: number;
 };
 
 /**

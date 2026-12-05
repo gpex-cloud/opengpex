@@ -31,6 +31,7 @@ import type {
   ColorBalanceState,
 } from '@opengpex/editor/core/types/models';
 import { GRADE_ARM_KEY, dropManualCategoryMasks, dropPresetOwnedMasks } from '@opengpex/editor/core/layer/amask';
+import { clearBlurPreview, setBlurPreview } from '@opengpex/editor/core/state/volatile/filter';
 
 import { LayerFactory } from '@opengpex/editor/core/layer/factory';
 import * as P from './protocols';
@@ -487,6 +488,18 @@ export const ADJUSTMENT_COMMANDS = {
     ) => {
       const { activeFrame, activeLayer, actions } = ctx;
       if (!activeFrame || !activeLayer) return;
+      // ── Interactive blur-preview flag (volatile station) ──
+      // A non-exact tick is a slider drag in flight: declare this layer's
+      // filter chain preview-eligible so the render graph runs it at reduced
+      // resolution (the flag is a plain volatile mirror — never Scene data).
+      // The exact write that lands the gesture's final value clears it, and
+      // the next frame re-runs the chain 1:1 into the cache slots.
+      const keys = Object.keys(payload.patch);
+      if (payload.exact) {
+        clearBlurPreview();
+      } else if (keys.includes('blur')) {
+        setBlurPreview(activeLayer.id);
+      }
       // Baseline on the FRESHEST draft (`fast.latestLayer`), not Redux — the
       // draft replaces the chain wholesale, so a Redux baseline would
       // resurrect last frame's values mid-gesture.
@@ -510,7 +523,6 @@ export const ADJUSTMENT_COMMANDS = {
       // MOTION value to 0.5σ (adjacent frames differ imperceptibly while
       // moving) so a slow drag re-renders ~5× less often; `basic.tsx` lands
       // the EXACT slider value in one final `exact` write at drag end.
-      const keys = Object.keys(payload.patch);
       if (!payload.exact && keys.length === 1 && keys[0] === 'blur') {
         const q = Math.round((payload.patch.blur as number) * 2) / 2;
         if (q === (current.blur ?? 0)) return; // already parked — byte-stable frame
@@ -531,6 +543,10 @@ export const ADJUSTMENT_COMMANDS = {
     execute: (ctx: EditorContextValue) => {
       const { activeLayer, actions } = ctx;
       if (!activeLayer) return;
+      // Gesture-end safety net: the exact write normally cleared the preview
+      // flag already; clear it here too so a commit path that skipped the
+      // exact write can never strand a layer in preview mode.
+      clearBlurPreview();
       actions.fast.commit(activeLayer.id);
     },
   } as EditorCommand<void, void>,

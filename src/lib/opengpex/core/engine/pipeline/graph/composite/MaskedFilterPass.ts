@@ -217,6 +217,22 @@
  * COVERAGE-bearing stage does reach the compose (through its baked alpha
  * weight); see the coverage section in this header.
  *
+ * INTERACTIVE BLUR PREVIEW MODE (batch 7c)
+ * ----------------------------------------
+ * While a global-recalc slider drags (`params.preview` — set by the builder
+ * from the volatile drag flag, never from Scene data), the layer's chain runs
+ * at a REDUCED base (the builder downsampled the prepared source; every rect
+ * and density parameter arrives already in preview-texel terms) and every
+ * enabled stage reruns from scratch with frame-transient stand-ins instead of
+ * the cross-frame cache: no slot is acquired, written, or registered, the
+ * sweep behaves as if the layer paused, and the stage output is the transient
+ * itself (dying with the frame's scratch release). The exact release write
+ * gives every stage a new params key, so the next frame misses the cache and
+ * re-runs 1:1 into the resident slots — the low-resolution frames never
+ * pollute them. The 7a stroke dirty-rect local path is structurally
+ * unreachable in preview (it requires a warm incremental slot), so retouch
+ * strokes keep their exact 1:1 local increments regardless of the drag flag.
+ *
  * CACHE LIFETIME: owned exact-size textures (never pooled — the pool does not
  * preserve content across frames), swept once per frame by the builder for
  * slots the frame did not touch, registered with `engineContentCache` so
@@ -348,6 +364,13 @@ interface MaskedFilterCacheEntry {
    * disqualifies the local path.
    */
   lastLiveVersion?: number;
+  /**
+   * PREVIEW MODE ONLY: the frame-transient the entry is backed by (a
+   * cross-frame cache entry never carries this). The stage result hands it to
+   * the caller verbatim — its POT-allocated metadata is the truthful wrap, and
+   * it dies with the frame's scratch release.
+   */
+  previewTexture?: LayerTexture;
 }
 
 /** The per-pass cross-frame cache: one output slot per stage. */
@@ -469,6 +492,26 @@ export interface MaskedFilterChainParams {
    * snapshot: stale records are harmless (the version gates reject them).
    */
   readonly strokeDirtyRect?: StrokeDirtyRect;
+  /**
+   * INTERACTIVE BLUR PREVIEW (batch 7c): the layer's chain runs this frame as
+   * a slider-drag preview at a REDUCED base (the builder has already
+   * downsampled the source — every rect/density parameter arrives already in
+   * preview-texel terms). Set by the builder from the volatile drag flag;
+   * never derived from Scene data.
+   *
+   * Preview mode reruns EVERY enabled stage from scratch (FULL path) with
+   * frame-transient stand-ins instead of the cross-frame cache:
+   *   • NO cache slot is acquired, written, or registered — `touchedSlots`
+   *     stays free of this layer's keys, so the sweep behaves as if the layer
+   *     paused, and the release frame (exact value → new stage params key)
+   *     naturally misses and re-runs 1:1 into the resident slots;
+   *   • the 7a stroke dirty-rect local path is structurally unreachable
+   *     (it requires a warm `!fullRun` slot, and preview never consults the
+   *     cache) — retouch strokes stay exact 1:1 local increments;
+   *   • the stage output is the transient itself (its POT metadata is the
+   *     truthful wrap) and dies with the frame's scratch release.
+   */
+  readonly preview?: boolean;
 }
 
 /**
@@ -621,7 +664,10 @@ export class MaskedFilterPass {
       const result = this.runStage(
         encoder, ctx, params, stage, stageIndex, slotKey, chainedSourceKey, current, currentIsLinear,
       );
-      params.touchedSlots?.add(slotKey);
+      // Preview frames never claim a slot: the sweep must behave as if this
+      // layer paused (its resident slots stay untouched-but-unseen and are
+      // re-run FULL on the release frame, whose new stage params key misses).
+      if (!params.preview) params.touchedSlots?.add(slotKey);
       if (result) {
         current = result.texture;
         currentIsLinear = true;
@@ -746,7 +792,9 @@ export class MaskedFilterPass {
     // deliberately NO mutable flag reused across the branch (the legacy chain's
     // pre-cleared `isFirst` made its guarded first-dispatch arguments dead —
     // this pass's first-miss handling must stay live and is pinned by tests).
-    const existing = this.cache.get(slotKey, device);
+    // PREVIEW frames never consult the cache at all: every stage reruns from
+    // scratch against frame-transient stand-ins (see `preview` on the params).
+    const existing = params.preview ? undefined : this.cache.get(slotKey, device);
     const sourceKey = `${upstreamStageKey}|${stageParamsKey(stage)}`;
     const dimsChanged =
       !!existing && (existing.width !== base.width || existing.height !== base.height);
@@ -757,7 +805,7 @@ export class MaskedFilterPass {
     // The slot's recorded key binds sourceKey AND maskKey, so any mask move,
     // re-bake, or upstream change misses this branch and takes a compose path.
     if (existing && !dimsChanged && existing.key === `${sourceKey}|${maskKey}`) {
-      return { texture: wrapCacheEntry(existing, workingFormat), validityKey: existing.key };
+      return { texture: stageTexture(existing, workingFormat), validityKey: existing.key };
     }
 
     // ── ROI maths (base texels) ─────────────────────────────────────────
@@ -869,13 +917,17 @@ export class MaskedFilterPass {
       if (stage.mask !== undefined && stage.mask.version !== undefined && isFilterMaskLiveKey(stage.mask.assetId)) {
         existing.lastLiveVersion = stage.mask.version;
       }
-      return { texture: wrapCacheEntry(existing, workingFormat), validityKey: existing.key };
+      return { texture: stageTexture(existing, workingFormat), validityKey: existing.key };
     }
 
     // ── Slot acquisition (re-created on dims change) ────────────────────
-    const entry = (!existing || dimsChanged)
-      ? this.ensureSlot(slotKey, device, ctx, base, params.layerId, stage.instanceId, stageIndex)
-      : existing;
+    // Preview frames stand in a frame-transient for the slot — nothing here
+    // touches the cross-frame cache.
+    const entry = params.preview
+      ? this.previewSlot(slotKey, ctx, base, params.layerId)
+      : (!existing || dimsChanged)
+        ? this.ensureSlot(slotKey, device, ctx, base, params.layerId, stage.instanceId, stageIndex)
+        : existing;
 
     // FULL path only: re-seed the whole slot with the base (the weight-0
     // full-surface compose; see the module header). Skipped when the compose
@@ -1024,7 +1076,7 @@ export class MaskedFilterPass {
     if (stage.mask !== undefined && stage.mask.version !== undefined && isFilterMaskLiveKey(stage.mask.assetId)) {
       entry.lastLiveVersion = stage.mask.version;
     }
-    return { texture: wrapCacheEntry(entry, workingFormat), validityKey: entry.key };
+    return { texture: stageTexture(entry, workingFormat), validityKey: entry.key };
   }
 
   /**
@@ -1071,14 +1123,16 @@ export class MaskedFilterPass {
     const { device, workingFormat } = ctx;
 
     // ── Validity keys + the FULL-vs-hit decision (no INCREMENTAL path) ──
-    const existing = this.cache.get(slotKey, device);
+    // PREVIEW frames never consult the cache (see `preview` on the params):
+    // every drag frame reruns the blur against frame transients.
+    const existing = params.preview ? undefined : this.cache.get(slotKey, device);
     const sourceKey = `${upstreamStageKey}|${stageParamsKey(stage)}`;
     const maskKey = stageMaskKey(stage, 0);
     const dimsChanged =
       !!existing && (existing.width !== base.width || existing.height !== base.height);
     const fullRun = !existing || dimsChanged || existing.sourceKey !== sourceKey;
     if (existing && !dimsChanged && existing.key === `${sourceKey}|${maskKey}`) {
-      return { texture: wrapCacheEntry(existing, workingFormat), validityKey: existing.key };
+      return { texture: stageTexture(existing, workingFormat), validityKey: existing.key };
     }
 
     // ── Window maths (base texels) ──────────────────────────────────────
@@ -1105,20 +1159,28 @@ export class MaskedFilterPass {
       existing.key = `${sourceKey}|${maskKey}`;
       existing.sourceKey = sourceKey;
       if (fullRun) existing.lastWriteRoi = { x: 0, y: 0, w: 0, h: 0 };
-      return { texture: wrapCacheEntry(existing, workingFormat), validityKey: existing.key };
+      return { texture: stageTexture(existing, workingFormat), validityKey: existing.key };
     }
     const win = roi.readRoi;
+    const winCoversBase =
+      win.x === 0 && win.y === 0 && win.w === base.width && win.h === base.height;
 
     // ── Slot acquisition + the FULL seed ────────────────────────────────
     // The seed restores RAW base content across the whole slot before the
     // window copy overwrites the blurred rect, so pixels outside the window
-    // are truthful base, never stale blur.
-    const entry = (!existing || dimsChanged)
-      ? this.ensureSlot(slotKey, device, ctx, base, params.layerId, stage.instanceId, stageIndex)
-      : existing;
-    const winCoversSlot =
-      win.x === 0 && win.y === 0 && win.w === base.width && win.h === base.height;
-    if (fullRun && !winCoversSlot) {
+    // are truthful base, never stale blur. Preview frames stand a
+    // frame-transient in for the slot (nothing touches the cross-frame cache);
+    // when the window covers the whole base the stand-in is SKIPPED entirely —
+    // the pong itself becomes the base-aligned stage output (the dominant
+    // adjustment-blur drag geometry).
+    const entry = (params.preview && winCoversBase)
+      ? undefined
+      : params.preview
+        ? this.previewSlot(slotKey, ctx, base, params.layerId)
+        : (!existing || dimsChanged)
+          ? this.ensureSlot(slotKey, device, ctx, base, params.layerId, stage.instanceId, stageIndex)
+          : existing;
+    if (entry && fullRun && !winCoversBase) {
       this.seedCache(encoder, ctx, params, base, baseIsLinear, entry);
     }
 
@@ -1134,6 +1196,13 @@ export class MaskedFilterPass {
       encoder, ctx, params, base, baseIsLinear, win, sigma, stageIndex, slotKey,
     );
 
+    // PREVIEW fast path: a window covering the whole base makes the pong
+    // itself a base-aligned full-extent texture — the transient is the stage
+    // output verbatim (no stand-in, no blit).
+    if (!entry) {
+      return { texture: pong, validityKey: `${sourceKey}|${maskKey}` };
+    }
+
     // ── Blit the blurred window into the cache slot at its offset ───────
     // `pong` is a filter transient (COPY_SRC), the slot carries COPY_DST; the
     // copy is encoder-ordered after the V dispatch that wrote `pong`.
@@ -1147,7 +1216,35 @@ export class MaskedFilterPass {
     entry.key = `${sourceKey}|${maskKey}`;
     entry.sourceKey = sourceKey;
     entry.lastWriteRoi = win;
-    return { texture: wrapCacheEntry(entry, workingFormat), validityKey: entry.key };
+    return { texture: stageTexture(entry, workingFormat), validityKey: entry.key };
+  }
+
+  /**
+   * The PREVIEW stand-in for a cache slot: a frame-transient at the base's
+   * full extent, wrapped in a cache-entry shape so the seed/compose/copy
+   * mechanics run unchanged. Never stored in the cross-frame cache and never
+   * registered in `touchedSlots` — the texture dies with the frame's scratch
+   * release.
+   */
+  private previewSlot(
+    slotKey: string,
+    ctx: MaskedFilterPassContext,
+    base: LayerTexture,
+    layerId: string,
+  ): MaskedFilterCacheEntry {
+    const transient = acquireFilterTransient(
+      ctx, layerId, `${slotKey}:preview`, { width: base.width, height: base.height },
+    );
+    return {
+      key: '',
+      sourceKey: '',
+      width: base.width,
+      height: base.height,
+      output: transient.texture,
+      view: transient.view,
+      lastWriteRoi: { x: 0, y: 0, w: 0, h: 0 },
+      previewTexture: transient,
+    };
   }
 
   /**
@@ -1320,7 +1417,17 @@ export class MaskedFilterPass {
   }
 }
 
-/** Wrap a slot's raw output as the LayerTexture the rest of the frame samples. */
+/**
+ * Wrap a slot as the LayerTexture the rest of the frame samples. A PREVIEW
+ * stand-in returns its frame-transient verbatim (its POT-allocated metadata is
+ * the truthful wrap); a resident slot is wrapped from its exact content dims.
+ */
+function stageTexture(entry: MaskedFilterCacheEntry, format: GPUTextureFormat): LayerTexture {
+  if (entry.previewTexture) return entry.previewTexture;
+  return wrapCacheEntry(entry, format);
+}
+
+/** Wrap a resident slot's raw output as the LayerTexture the frame samples. */
 function wrapCacheEntry(entry: MaskedFilterCacheEntry, format: GPUTextureFormat): LayerTexture {
   // Exact-size owned texture ⇒ allocated == content ⇒ maxU = maxV = 1.
   return new LayerTexture({

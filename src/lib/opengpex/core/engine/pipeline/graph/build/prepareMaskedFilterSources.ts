@@ -82,13 +82,24 @@ import type { CompiledScene } from '../SceneCompiler';
 import { snapToPowerOfTwo } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
+import {
+  GAUSS_FLAG_PREMULTIPLY_ON_LOAD,
+  GAUSS_FLAG_UNPREMULTIPLY_ON_STORE,
+} from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
 import { AdjustPrePass } from '../composite/AdjustPrePass';
 import { isSourceLinear } from '../support/sourceDomain';
+import {
+  acquireFilterTransient,
+  dispatchDownsample,
+  BLUR_PREVIEW_AREA_CAP,
+  resolvePreviewFactor,
+} from '../support/filterDispatch';
 import { murmurHash3_x86_128 } from '@opengpex/editor/core/helpers/hash';
 import { vectorSourceSig } from '../../scene/compositeSignature';
 import { isFilterMaskLiveKey } from '../../scene/translators/filters';
 import {
   consumeStrokeDirtyRect,
+  peekBlurPreview,
 } from '@opengpex/editor/core/state/volatile/filter';
 import {
   maskedFilterPass,
@@ -212,6 +223,25 @@ function coverageMaskBounds(
 }
 
 /**
+ * Scale a texel rect DOWN by `factor` (the preview reduction) with OUTWARD
+ * rounding — floor the origin, ceil the extent — so no content texel is
+ * clipped by the integer rect maths (the same outward treatment the painted
+ * mask bounds get in the Pass). A `factor` of 1 must round-trip integer rects
+ * bit-exactly (floor(x)/ceil(w) are identities on integers).
+ */
+function scaleRectDown(
+  rect: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+  factor: number,
+): { x: number; y: number; w: number; h: number } {
+  return {
+    x: Math.floor(rect.x / factor),
+    y: Math.floor(rect.y / factor),
+    w: Math.max(1, Math.ceil(rect.w / factor)),
+    h: Math.max(1, Math.ceil(rect.h / factor)),
+  };
+}
+
+/**
  * Run every masked-filter stage chain and re-register the result under the
  * SAME `sources` key, so the downstream effect prepass and the composite
  * passes consume the masked-filtered pixels. Layers without masked filters
@@ -260,26 +290,70 @@ export function prepareMaskedFilterSources(
       ? consumeStrokeDirtyRect(layer.id, liveStage.instanceId)
       : undefined;
 
+    // ── ⓪·b Interactive blur preview (batch 7c's volatile drag flag) ───
+    // While a global-recalc slider drags (the volatile station declares this
+    // layer in-drag), the chain's input is REDUCED by a power-of-two factor
+    // (pure area policy) and every downstream stage runs at the reduced
+    // extent. The box-filter DS decodes + premultiplies per source texel
+    // BEFORE the reduction and un-premultiplies on store, so the low-res base
+    // is a truthful straight-LINEAR source texture every later stage (bake,
+    // Gaussian H, compose) consumes under its normal contract. The reduced
+    // result is delivered straight downstream (re-registered below with the
+    // preview density) — never upsampled, never written to a 1:1 cache slot;
+    // the release frame's new stage params key misses and re-runs 1:1.
+    let base = prepared.texture;
+    let previewScale = 1;
+    if (peekBlurPreview(layer.id)) {
+      previewScale = resolvePreviewFactor(
+        prepared.texture.width, prepared.texture.height, BLUR_PREVIEW_AREA_CAP,
+      );
+    }
+    if (previewScale > 1) {
+      const previewW = Math.max(1, Math.ceil(base.width / previewScale));
+      const previewH = Math.max(1, Math.ceil(base.height / previewScale));
+      const reduced = acquireFilterTransient(ctx, layer.id, 'blur-preview', {
+        width: previewW,
+        height: previewH,
+      });
+      dispatchDownsample(encoder, ctx, layer, {
+        src: base,
+        dst: reduced,
+        scale: previewScale,
+        flags: GAUSS_FLAG_PREMULTIPLY_ON_LOAD | GAUSS_FLAG_UNPREMULTIPLY_ON_STORE,
+        label: 'Blur Preview DS',
+        srcOrigin: { x: 0, y: 0 },
+      });
+      base = reduced;
+    }
+    // SRC_LINEAR: the DS output (and only it) already holds straight LINEAR
+    // light — the bake and the Gaussian H must not decode a second time.
+    let baseIsLinear = previewScale > 1 || isSourceLinear(layer, prepared.sourceIsLinear);
+
+    // The base's texels per LOGICAL px — the placement density every consumer
+    // below shares (bake coverage mapping, crop offset, coverage-bake bounds).
+    // A vector transient's texels-per-logical derives from the texture itself
+    // (its extent IS the content — the same derivation prepareEffectSources
+    // uses); a raster's is the asset dpr. The preview factor divides the
+    // raster density directly, and a preview-reduced vector transient
+    // reproduces the reduced density through its own width automatically.
+    const logicalW = Math.max(1, layer.width ?? prepared.texture.width);
+    const rasterDensity = (layer.dprScale && layer.dprScale > 0 ? layer.dprScale : 1) / previewScale;
+    const texelsPerLogical = prepared.vectorTransient ? base.width / logicalW : rasterDensity;
+
     // ── ① Adjustment bake (grade BEFORE the filter) ────────────────────
     // Identical gate to prepareEffectSources: only a layer whose grade is
     // still UN-baked (the composite would apply it inline after the filter —
     // the wrong order) bakes here. The bake consumes the layer's grade
-    // coverage array like prepareRasterSources' bake does.
-    let base = prepared.texture;
-    // Domain authority: `isSourceLinear(layer, pipelineOverride)` — the two-arg
-    // form every other consumer uses. The override only asserts "an upstream
-    // pass already produced linear temporaries"; otherwise the LAYER's own
-    // `source.trc` decides (a linear 16-bit master resident via the filtered
-    // sources path declares override=false yet already holds linear light, so
-    // reading the flag alone would sRGB-decode it a second time and darken).
-    let baseIsLinear = isSourceLinear(layer, prepared.sourceIsLinear);
+    // coverage array like prepareRasterSources' bake does. In preview frames
+    // the bake runs at the REDUCED extent too (its cost is per-texel).
     let suppressAdjust = prepared.suppressAdjust;
     let sourceIsWorkingGamut = prepared.sourceIsWorkingGamut;
     let sourceIntentApplied = prepared.sourceIntentApplied;
     let baked = false;
     if (!prepared.suppressAdjust && layer.adjustStages && layer.adjustStages.length > 0) {
-      // baseIsLinear already folds in the layer trc via isSourceLinear above,
-      // so it IS the effective input linearity for the bake.
+      // baseIsLinear already folds in the layer trc via isSourceLinear above
+      // (and the preview DS output is linear by construction), so it IS the
+      // effective input linearity for the bake.
       const assetIsLinear = baseIsLinear;
       const raw = ctx.texturePool.acquire({
         width: base.width,
@@ -307,16 +381,17 @@ export function prepareMaskedFilterSources(
       // Coverage mapping: identical to prepareRasterSources' bake — the
       // coverage array is baked over the layer's content rect (logical px),
       // this pass samples the raw texture (physical px), so a cropped
-      // fragment re-bases the rect through dprScale.
+      // fragment re-bases the rect through the base's own texels-per-logical
+      // density (`texelsPerLogical` below — the asset dpr at 1:1, the preview
+      // density during a drag; a vector transient's own density).
       const coverage = adjustCoverageSources.get(layer.id);
       let adjRect: { cropX: number; cropY: number; contentW: number; contentH: number } | undefined;
       if (coverage && layer.crop) {
-        const dpr = layer.dprScale ?? 1;
         adjRect = {
-          cropX: layer.crop.x * dpr,
-          cropY: layer.crop.y * dpr,
-          contentW: (layer.width ?? base.width) * dpr,
-          contentH: (layer.height ?? base.height) * dpr,
+          cropX: layer.crop.x * texelsPerLogical,
+          cropY: layer.crop.y * texelsPerLogical,
+          contentW: (layer.width ?? base.width) * texelsPerLogical,
+          contentH: (layer.height ?? base.height) * texelsPerLogical,
         };
       }
       AdjustPrePass.draw(bakePass, {
@@ -341,16 +416,16 @@ export function prepareMaskedFilterSources(
     }
 
     // ── ② Stage-chain placement (see the module header) ────────────────
+    // The base's texel grid is the FULL grid divided by the preview factor, so
+    // every placement quantity scales with it: the content-window origin
+    // (texture texels → preview texels), the crop offset, and the
+    // texels-per-logical density.
     const contentOffset = prepared.contentWindow
-      ? { x: prepared.contentWindow.x, y: prepared.contentWindow.y }
+      ? {
+        x: Math.round(prepared.contentWindow.x / previewScale),
+        y: Math.round(prepared.contentWindow.y / previewScale),
+      }
       : { x: 0, y: 0 };
-    const dpr = layer.dprScale && layer.dprScale > 0 ? layer.dprScale : 1;
-    // Vector transients render at the composite density (their dpr is 1 but
-    // their texels-per-logical is the transient's own density — the same
-    // derivation prepareEffectSources uses).
-    const texelsPerLogical = prepared.vectorTransient
-      ? base.width / Math.max(1, layer.width ?? base.width)
-      : dpr;
     const cropOffset = layer.crop
       ? { x: layer.crop.x * texelsPerLogical, y: layer.crop.y * texelsPerLogical }
       : { x: 0, y: 0 };
@@ -377,21 +452,55 @@ export function prepareMaskedFilterSources(
       }
       : undefined;
 
+    // Scale spatial filter parameters to match the reduced preview grid so the
+    // perceived blur radius and mosaic block size match the 1:1 release frame.
+    const chainStages = previewScale > 1
+      ? stages.map((stage) => {
+        if (stage.category === 'blur') {
+          return {
+            ...stage,
+            params: {
+              ...stage.params,
+              sigma: (stage.params as { readonly sigma: number }).sigma / previewScale,
+            },
+          };
+        }
+        if (stage.category === 'mosaic') {
+          return {
+            ...stage,
+            params: {
+              ...stage.params,
+              blockSize: Math.max(2, Math.round((stage.params as { readonly blockSize: number }).blockSize / previewScale)),
+            },
+          };
+        }
+        return stage;
+      })
+      : stages;
+
     const chainParams: MaskedFilterChainParams = {
       layerId: layer.id,
-      stages,
+      stages: chainStages,
       base,
       baseIsLinear,
-      contentRectInBase: prepared.contentRectInTexture,
+      // The visible-content rect in the CURRENT base's texels — full-res or
+      // preview-reduced terms depending on the frame.
+      contentRectInBase: prepared.contentRectInTexture
+        ? scaleRectDown(prepared.contentRectInTexture, previewScale)
+        : undefined,
       texOriginX: contentOffset.x - cropOffset.x,
       texOriginY: contentOffset.y - cropOffset.y,
       texelsPerLogical,
+      // The upstream key stays keyed on the FULL-resolution prepared source:
+      // the resident slots the release frame re-runs into live in full-res
+      // terms, and preview frames never consult the cache anyway.
       upstreamSourceKey: upstreamSourceKey(layer, prepared, epochOf),
       assets: ctx.assets,
       getAssetEpoch: ctx.getAssetEpoch,
       touchedSlots,
       coverageMask,
       strokeDirtyRect,
+      preview: previewScale > 1,
     };
     const result = maskedFilterPass.run(encoder, ctx, chainParams);
 
@@ -405,6 +514,9 @@ export function prepareMaskedFilterSources(
       // declaration verbatim.
       continue;
     }
+    // PREVIEW frames deliver the reduced result straight downstream: the
+    // content rects re-express in the reduced texels and `previewScale` tells
+    // the compositor the density is texture-derived (never upsampled back).
     sources.set(layer.id, {
       texture: result.texture,
       suppressAdjust,
@@ -412,10 +524,21 @@ export function prepareMaskedFilterSources(
       sourceIsLinear: result.outputIsLinear,
       sourceIsWorkingGamut,
       sourceIntentApplied,
-      contentRectInTexture: prepared.contentRectInTexture,
-      contentWindow: prepared.contentWindow,
+      contentRectInTexture: prepared.contentRectInTexture && previewScale > 1
+        ? scaleRectDown(prepared.contentRectInTexture, previewScale)
+        : prepared.contentRectInTexture,
+      contentWindow: prepared.contentWindow && previewScale > 1
+        ? (prepared.contentWindow.basis === 'asset'
+          // Asset-basis windows are texture texels — re-express in the
+          // reduced texels. (A 'content-local' window would already be
+          // logical px and would pass through unscaled; no upstream of this
+          // builder produces one today.)
+          ? { ...scaleRectDown(prepared.contentWindow, previewScale), basis: prepared.contentWindow.basis }
+          : prepared.contentWindow)
+        : prepared.contentWindow,
       expandQuadToWindow: prepared.expandQuadToWindow,
       maskFree: false,
+      ...(previewScale > 1 ? { previewScale } : {}),
     });
   }
 
