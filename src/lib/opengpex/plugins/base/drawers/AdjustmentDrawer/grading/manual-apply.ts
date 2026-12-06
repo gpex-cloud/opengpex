@@ -87,6 +87,8 @@ export function capBlocked(ctx: EditorContextValue): boolean {
  * Compute the next `adjustMasks` array for a write of one category's arm:
  * the EDITABLE hot tail is patched in place; otherwise a NEW single-category
  * mask is appended, carrying the frozen selection snapshot when one is active.
+ * A soft selection edge births a soft mask edge: the snapshot's `feather`
+ * radius (px) is inherited onto the new mask's mask-level `feather` field.
  * Returns `undefined` (no write) when the append hits the per-layer cap.
  */
 export function nextMasksForArm(
@@ -112,7 +114,15 @@ export function nextMasksForArm(
     // Manual write path: no `origin` tag — absence means user-owned, so preset
     // applications and presets-panel resets never delete hand-written grades.
     mask.id = LayerFactory.newAdjustMaskId();
-    if (shape) mask.shape = shape;
+    if (shape) {
+      mask.shape = shape;
+      // Birth inheritance — "soft selection → soft mask": the selection
+      // snapshot carries its feather radius (`Polygon.feather`, px), so a
+      // feathered selection must not hard-freeze into an unfeathered mask
+      // (the confined grade would seam exactly where the selection was soft).
+      // Only >0 inherits, keeping an unfeathered birth mask field-free.
+      if (shape.feather) mask.feather = shape.feather;
+    }
     next = [...masks, mask];
   }
   // Identity sweep — the generic residue cleanup: ANY ENABLED mask whose
@@ -134,18 +144,33 @@ export function nextMasksForArm(
  * Write one category's arm through the hot-tail rules (one Redux write, one
  * undo step with the gesture's checkpoint). A selection snapshot rides the
  * SAME write when a new mask is born, matching "draw selection → adjust".
+ *
+ * `clipFeather` optionally patches the hot tail's MASK-level `feather` field
+ * in the same write (the Clip Feather slider — a coverage property of the
+ * mask record, not a member of the grade arm). It targets the EDITABLE tail
+ * only: without one there is no mask to feather (the panel hides the row in
+ * that state, so skipping is a defensive no-op, never a dropped user value —
+ * a feather-only mask over an identity grade is pruned by the identity sweep
+ * by design).
  */
 export function writeArm(
   ctx: EditorContextValue,
   category: GradeCategory,
   arm: GradeArm,
+  clipFeather?: number,
 ): void {
   const { activeFrame, activeLayer, actions } = ctx;
   if (!activeFrame || !activeLayer) return;
+  const tail = clipFeather === undefined
+    ? undefined
+    : resolveEditableTail(ctx.geometry, activeFrame, activeLayer, category);
   const masks = nextMasksForArm(ctx, activeFrame, activeLayer, category, arm);
   if (!masks) return;
+  const next = tail
+    ? masks.map((m) => (m.id === tail.id ? { ...m, feather: Math.max(0, clipFeather!) } : m))
+    : masks;
   actions.updateLayer(activeFrame.id, activeLayer.id, {
-    adjustMasks: masks.length ? masks : undefined,
+    adjustMasks: next.length ? next : undefined,
   });
 }
 

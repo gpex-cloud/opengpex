@@ -27,7 +27,7 @@ import {
   usePluginSignals,
   usePluginSelfConfig,
 } from '@opengpex/editor/core/context';
-import type { GradeCategory, GradeState } from '@opengpex/editor/core/types';
+import type { AdjustmentMask, GradeCategory, GradeState } from '@opengpex/editor/core/types';
 import type { AdjustmentDrawerCommandsMap, AdjustmentDrawerSignalsMap } from '../commands.d';
 import type { ActiveGradingTool, GradingTool, AdjustmentDrawerConfig } from '../protocols';
 import { resolveActiveGradingTool } from '../protocols';
@@ -47,20 +47,24 @@ const EMPTY_GRADE: GradeState = {};
  * new mask). `committedCount` is how many masks of this category the layer
  * already carries, so the panel can tell the user that earlier steps exist
  * in the chain (their values cannot be folded into one slider — the
- * composition of two brightness curves is not a brightness curve).
+ * composition of two brightness curves is not a brightness curve). `tail`
+ * exposes the full editable mask record for panels that need mask-level
+ * fields (e.g. the frozen `shape` presence and the mask-level `feather` the
+ * Mask Feather row reads) — `undefined` = cold start.
  */
 export function useHotTailGrade(category: GradeCategory): {
   grade: GradeState;
   tailId: string | undefined;
   committedCount: number;
+  tail: AdjustmentMask | undefined;
 } {
   const { activeFrame, activeLayer } = useEditorState();
   const { geometry } = useEditorServices();
   return useMemo(() => {
-    if (!activeFrame || !activeLayer) return { grade: EMPTY_GRADE, tailId: undefined, committedCount: 0 };
+    if (!activeFrame || !activeLayer) return { grade: EMPTY_GRADE, tailId: undefined, committedCount: 0, tail: undefined };
     const tail = resolveEditableTail(geometry, activeFrame, activeLayer, category);
     const committedCount = (activeLayer.adjustMasks ?? []).filter((m) => m.category === category).length;
-    return { grade: tail?.grade ?? EMPTY_GRADE, tailId: tail?.id, committedCount };
+    return { grade: tail?.grade ?? EMPTY_GRADE, tailId: tail?.id, committedCount, tail };
   }, [activeFrame, activeLayer, geometry, category]);
 }
 

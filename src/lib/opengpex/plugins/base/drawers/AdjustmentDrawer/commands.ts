@@ -451,7 +451,7 @@ export const ADJUSTMENT_COMMANDS = {
     name: 'Update Basic Adjustments',
     execute: (
       ctx: EditorContextValue,
-      payload: { patch: AdjustmentsPatch },
+      payload: { patch: AdjustmentsPatch; clipFeather?: number },
     ) => {
       // Merge onto the editable hot tail's arm when one exists. When there is
       // NO tail (cold start, or an applied preset owns the chain head), the
@@ -461,9 +461,13 @@ export const ADJUSTMENT_COMMANDS = {
       // later manual mask overriding just brightness must not shadow the
       // preset's other basic values with identity numbers.
       const current = (readPanelArm(ctx, 'basic') as Partial<AdjustmentState> | undefined) ?? {};
-      writeArm(ctx, 'basic', { ...current, ...payload.patch } as AdjustmentState);
+      // `clipFeather` rides the SAME write as the arm patch: it patches the
+      // editable hot tail's mask-level `feather` field (see writeArm). The
+      // payload stays partial — a patch-only or feather-only dispatch both
+      // land exactly the fields the caller sent.
+      writeArm(ctx, 'basic', { ...current, ...payload.patch } as AdjustmentState, payload.clipFeather);
     },
-  } as EditorCommand<{ patch: AdjustmentsPatch }, void>,
+  } as EditorCommand<{ patch: AdjustmentsPatch; clipFeather?: number }, void>,
 
   // ─── Fast-track drag path ─────────────────────────────────────────────
   //
@@ -484,7 +488,7 @@ export const ADJUSTMENT_COMMANDS = {
     name: 'Fast-Track Basic Adjustments',
     execute: (
       ctx: EditorContextValue,
-      payload: { patch: AdjustmentsPatch; exact?: boolean },
+      payload: { patch: AdjustmentsPatch; exact?: boolean; clipFeather?: number },
     ) => {
       const { activeFrame, activeLayer, actions } = ctx;
       if (!activeFrame || !activeLayer) return;
@@ -510,6 +514,23 @@ export const ADJUSTMENT_COMMANDS = {
       // resurrect last frame's values mid-gesture.
       const latest = actions.fast.latestLayer(activeFrame.id, activeLayer.id) ?? activeLayer;
       const tail = resolveEditableTail(ctx.geometry, activeFrame, latest, 'basic');
+      // ── Mask Feather parked guard (feather-only payload) ──
+      // The slider steps whole px, so a slow drag re-sends its current value on
+      // nearly every ticker frame; skip when the tail already holds it (the
+      // resolution baselines on the FRESHEST draft, so this compares against
+      // the parked value). NOTE: motion quantization was tried here (4px
+      // buckets) and ROLLED BACK — a single accepted value already re-runs
+      // coverage bake + gaussian + compose past the frame budget, so reducing
+      // the WRITE RATE cannot fix the drop; the cure is cutting the
+      // PER-RECOMPUTE cost (see design doc section 4, feather-drag entry).
+      if (
+        payload.clipFeather !== undefined &&
+        keys.length === 0 &&
+        tail &&
+        Math.max(0, payload.clipFeather) === (tail.feather ?? 0)
+      ) {
+        return;
+      }
       const key = GRADE_ARM_KEY.basic;
       // Partial-append baseline: with no editable tail, only the patch's
       // fields land in the new mask (see updateAdjustments) so a preset's
@@ -536,11 +557,27 @@ export const ADJUSTMENT_COMMANDS = {
 
       const masks = nextMasksForArm(ctx, activeFrame, latest, 'basic', next);
       if (!masks) return;
+      // ── Mask-level feather (Mask Feather slider) ──
+      // Feather is a field of the MASK record, not of the grade arm: patch
+      // the resolved tail entry in the computed array, riding the SAME draft
+      // write (a combined blur+feather payload lands both in one override).
+      // Without an editable tail there is no mask to feather — the panel
+      // hides the row in that state, and a feather-only payload with no tail
+      // has nothing to write at all, so it dispatches no draft.
+      const clipFeather = payload.clipFeather;
+      let out = masks;
+      if (clipFeather !== undefined) {
+        if (!tail) {
+          if (keys.length === 0) return;
+        } else {
+          out = masks.map((m) => (m.id === tail.id ? { ...m, feather: Math.max(0, clipFeather) } : m));
+        }
+      }
       actions.fast.overrideLayer(activeFrame.id, activeLayer.id, {
-        adjustMasks: masks.length ? masks : undefined,
+        adjustMasks: out.length ? out : undefined,
       });
     },
-  } as EditorCommand<{ patch: AdjustmentsPatch; exact?: boolean }, void>,
+  } as EditorCommand<{ patch: AdjustmentsPatch; exact?: boolean; clipFeather?: number }, void>,
 
   commitAdjustments: {
     id: P.CMD_COMMIT_ADJUSTMENTS,

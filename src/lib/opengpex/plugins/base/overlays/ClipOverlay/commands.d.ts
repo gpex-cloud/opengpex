@@ -17,7 +17,7 @@ export interface ClipOverlayCommandsMap {
   peelMergeCmd: CommandInstance<void, Promise<boolean>>;
   peelApplyTransformCmd: CommandInstance<{ pose: TransformParams }, Promise<void>>;
   peelResetTransformCmd: CommandInstance;
-  peelSettleCmd: CommandInstance<{ mode: 'commit' | 'discard' }, Promise<boolean>>;
+  peelSettleCmd: CommandInstance<{ mode: 'commit' | 'discard'; clearSelection?: boolean; leaveSelection?: boolean }, Promise<boolean>>;
   peelCommitExitCmd: CommandInstance<void, Promise<void>>;
   peelDiscardExitCmd: CommandInstance<void, Promise<void>>;
   layerViaCopyCmd: CommandInstance;

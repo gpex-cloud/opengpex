@@ -33,8 +33,8 @@ export interface AdjustmentDrawerCommandsMap {
   updateChannelMixCmd: CommandInstance<{ patch: ChannelMixPatch }>;
   applyChannelMixPresetCmd: CommandInstance<{ presetId: ChannelMixPresetId }>;
   beginAdjustmentsEditCmd: CommandInstance;
-  updateAdjustmentsCmd: CommandInstance<{ patch: AdjustmentsPatch }>;
-  fastUpdateAdjustmentsCmd: CommandInstance<{ patch: AdjustmentsPatch; exact?: boolean }>;
+  updateAdjustmentsCmd: CommandInstance<{ patch: AdjustmentsPatch; clipFeather?: number }>;
+  fastUpdateAdjustmentsCmd: CommandInstance<{ patch: AdjustmentsPatch; exact?: boolean; clipFeather?: number }>;
   commitAdjustmentsCmd: CommandInstance;
   fastUpdateEdgeFeatherCmd: CommandInstance<{ radius: number }>;
   commitEdgeFeatherCmd: CommandInstance;

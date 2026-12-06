@@ -20,7 +20,10 @@
 "use client";
 
 /**
- * BasicPanel — brightness / contrast / saturation / hueRotate / blur.
+ * BasicPanel — brightness / contrast / saturation / hueRotate / blur, the
+ * routed whole-layer feather row, and the conditional Clip Feather (per-mask coverage feather)
+ * row (visible only while the editable hot tail carries a frozen selection
+ * shape; see the Mask Feather block in the panel body).
  *
  * Migrates the AdjustmentDrawer UI into
  * AdjustmentDrawer as its fourth sub-panel. Visual style is a faithful
@@ -138,7 +141,7 @@ const SLIDERS: readonly SliderSpec[] = [
   // subtle stage color. The rendered kernel radius is communicated by the
   // numeric value label alone.
   { key: "blur", label: "Blur", min: 0, max: 40, step: 0.1, unit: "px" },
-  // Edge Feather — 落层后边缘羽化. ROUTED slider: the write goes to whichever
+  // Edge Feather — post-landing edge feather. ROUTED slider: the write goes to whichever
   // carrier holds this layer's edge (logical fragment → visibleShape re-pad;
   // vector-mask layer → mask `feather`; otherwise → the `alphaFeather` filter
   // via adjustments.edgeFeather). Display value likewise reads the routed
@@ -314,7 +317,7 @@ export function BasicPanel() {
     setEdgeFeatherCmd,
   } = usePluginCommands<AdjustmentDrawerCommandsMap>();
   const { activeLayer } = useAdjustmentDrawer();
-  const { grade: tailGrade } = useHotTailGrade('basic');
+  const { grade: tailGrade, tail: tailMask } = useHotTailGrade('basic');
   const gesture = useFilterGesture(beginAdjustmentsEditCmd);
 
   // Cascade (碎片联动羽化源洞): opt-in checkbox, shown only on cut fragments
@@ -358,6 +361,80 @@ export function BasicPanel() {
   const adjustments = useMemo(
     () => readAdjustments(tailGrade.adjustments),
     [tailGrade.adjustments],
+  );
+
+  // ─── Mask Feather (per-mask coverage feather) ───
+  //
+  // A blur/grade drag inside a selection freezes the selection outline onto
+  // the adjustment mask (`mask.shape`); without a feather that boundary is a
+  // HARD edge and the confined grade visibly seams against the untouched
+  // rest of the layer. This row writes `AdjustmentMask.feather` (px) — a
+  // MASK-level field, not a grade-arm member — so it travels the existing
+  // adjustMasks fast-track channel (`fastUpdateAdjustments` with
+  // `clipFeather`, drafts parked via `overrideLayer`, one commit at gesture
+  // end) and the same Redux fallback path; no separate channel.
+  //
+  // Visibility: only while the EDITABLE hot tail exists AND carries a frozen
+  // shape. No tail = nothing to feather; a shapeless (whole-layer) tail has
+  // no boundary to soften. It deliberately does NOT reuse the routed
+  // whole-layer feather row above: that row's carrier is the layer outline /
+  // vector-mask edge, and a bitmap-mask layer holding BOTH semantics would
+  // make a shared row ambiguous.
+  //
+  // Range: 0..100 step 1, unit = px. There is no prior slider precedent for
+  // a mask/selection feather (the selection toolbar exposes its feather as a
+  // numeric field only), so the row takes the house default quantity range;
+  // whole-px steps also let the command's parked guard skip byte-stable
+  // repeats during a slow drag.
+  const showClipFeather = !!tailMask?.shape;
+  const [featherDrag, setFeatherDrag] = useState<number | null>(null);
+  const featherDraggingRef = useRef(false);
+  const clipFeatherValue = featherDrag ?? tailMask?.feather ?? 0;
+
+  const handleClipFeatherDragStart = useCallback(() => {
+    if (!activeLayer) return;
+    if (featherDraggingRef.current) return; // ignore re-entrant begins
+    featherDraggingRef.current = true;
+    gesture.begin();
+  }, [activeLayer, gesture]);
+
+  const handleClipFeatherDragChange = useCallback(
+    (value: number) => {
+      // Fast-track draft park — the command skips byte-stable repeats, so a
+      // slow drag produces near-zero drafts. Local state keeps the thumb
+      // honest while the store is frozen until the gesture's single commit.
+      if (fastUpdateAdjustmentsCmd) {
+        fastUpdateAdjustmentsCmd.execute({ patch: {}, clipFeather: value });
+        setFeatherDrag(value);
+        return;
+      }
+      if (updateAdjustmentsCmd) updateAdjustmentsCmd.execute({ patch: {}, clipFeather: value });
+    },
+    [fastUpdateAdjustmentsCmd, updateAdjustmentsCmd],
+  );
+
+  const handleClipFeatherDragEnd = useCallback(() => {
+    if (!featherDraggingRef.current) return;
+    featherDraggingRef.current = false;
+    // Feather motion is unquantized (whole-px steps), so the last parked
+    // draft already holds the exact slider value — the commit lands it as
+    // the gesture's single Redux write.
+    commitAdjustmentsCmd?.execute();
+    setFeatherDrag(null);
+    gesture.end();
+  }, [commitAdjustmentsCmd, gesture]);
+
+  // Typed-value commit: ONE-SHOT Redux write inside a mini gesture, matching
+  // the adjustments sliders' field-commit shape (the fast track has no
+  // dragEnd to commit a typed value).
+  const handleClipFeatherFieldCommit = useCallback(
+    (value: number) => {
+      if (!activeLayer) return;
+      gesture.begin();
+      if (updateAdjustmentsCmd) updateAdjustmentsCmd.execute({ patch: {}, clipFeather: value });
+      gesture.end();
+    },
+    [activeLayer, gesture, updateAdjustmentsCmd],
   );
 
   // Which slider (if any) is currently being dragged. `null` = idle. Guards
@@ -505,6 +582,14 @@ export function BasicPanel() {
         setFastDrag(null);
         gesture.end();
       }
+      // A Mask Feather drag interrupted by unmount flushes the same way: the
+      // parked drafts live on the shared adjustments channel.
+      if (featherDraggingRef.current) {
+        featherDraggingRef.current = false;
+        commitAdjustmentsCmd?.execute();
+        setFeatherDrag(null);
+        gesture.end();
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -514,6 +599,31 @@ export function BasicPanel() {
       <div className="space-y-1">
         {SLIDERS.map((spec) => (
           <React.Fragment key={spec.key}>
+            {spec.key === "edgeFeather" && showClipFeather && (
+              <div className="space-y-0.5">
+                <span
+                  className="text-[9px] leading-none font-bold text-[var(--text-muted)] uppercase tracking-tight"
+                  title="Softens the frozen selection boundary of this confined grade mask (px)."
+                >
+                  Clip Feather
+                </span>
+                <FancySvgSlider
+                  value={clipFeatherValue}
+                  min={0}
+                  max={100}
+                  step={1}
+                  precision={0}
+                  slim
+                  withInput
+                  ariaLabel="Clip Feather"
+                  accentColor={NEUTRAL_SLIDER_COLOR}
+                  onDragStart={handleClipFeatherDragStart}
+                  onChange={handleClipFeatherDragChange}
+                  onDragEnd={handleClipFeatherDragEnd}
+                  onFieldCommit={handleClipFeatherFieldCommit}
+                />
+              </div>
+            )}
             <AdjustmentSliderRow
               spec={spec}
               value={
@@ -546,6 +656,7 @@ export function BasicPanel() {
             )}
           </React.Fragment>
         ))}
+
       </div>
 
 
