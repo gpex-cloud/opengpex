@@ -278,6 +278,16 @@ export interface PresentContext {
    * across frames.
    */
   readonly gainMap?: PresentGainMap;
+  /**
+   * Narrow per-key resolver over the engine's resident asset registry
+   * (assetId/recordId → LayerTexture) — the same capability shape as
+   * `getAssetEpoch`. The mask-coverage-tint overlay resolves its descs'
+   * `textureKey` through it at present time; omitted simply disables the
+   * overlay (tests, callers that never carry tint descs). Present must not
+   * hold the registry's whole map: it can never need enumeration, only
+   * keyed reads.
+   */
+  readonly getAsset?: (assetId: string) => LayerTexture | undefined;
   /** [PERF_MON] When set, the view pass writes GPU begin/end timestamps. */
   readonly gpuTimer?: GpuTimer;
 }
@@ -543,23 +553,11 @@ export class RenderGraph {
       }
 
       renderPass.end();
-      // Mask-coverage-tint overlay (post-composite, cache-safe): interactive
-      // path only — exports/thumbnails must never carry the editor-only tint,
-      // and an empty gate records no pass at all (hasAnyTintDesc is false when
-      // no node carries descs). Draws onto the composite result with
-      // loadOp:'load' so the wash accumulates over the finished pixels.
-      if (!ctx.exportViewport && hasAnyTintDesc(scene)) {
-        MaskTintPass.drawScene(commandEncoder, target, scene, {
-          device,
-          pipelineCache,
-          bufferRing,
-          assets: ctx.assets,
-          frameWidth,
-          frameHeight,
-          targetFormat: workingFormat,
-          exportViewport: passViewport,
-        });
-      }
+      // NOTE: the mask-coverage-tint overlay deliberately does NOT mount here.
+      // The composite textures are persistent caches keyed on the composite
+      // signature, which excludes `tintOverlays` — a gate flip would never run
+      // this path, and a wash drawn here would BAKE into the cached texture.
+      // The overlay draws at PRESENT time instead (see `present` below).
       ctx.gpuTimer?.resolve(commandEncoder);
       device.queue.submit([commandEncoder.finish()]);
       return { result: target, scratch: filterScratch };
@@ -790,23 +788,10 @@ export class RenderGraph {
       }
     }
 
-    // Mask-coverage-tint overlay on the ping-pong path too: the final
-    // accumulator IS the composite result, so the wash draws onto it with the
-    // same load/store + export-skip contract as the direct-draw path above
-    // (the `exportViewport` param is this path's passViewport).
-    if (!ctx.exportViewport && hasAnyTintDesc(compiled.scene)) {
-      MaskTintPass.drawScene(commandEncoder, currentAccumulator, compiled.scene, {
-        device,
-        pipelineCache,
-        bufferRing,
-        assets: ctx.assets,
-        frameWidth,
-        frameHeight,
-        targetFormat: workingFormat,
-        exportViewport,
-      });
-    }
-
+    // NOTE: no mask-coverage-tint mount here either — same reasoning as the
+    // direct-draw path above. The overlay draws at PRESENT time only, so the
+    // ping-pong accumulators stay pure cache products (a wash drawn into them
+    // would bake stale into the swap-across-frames buffers).
     ctx.gpuTimer?.resolve(commandEncoder);
     device.queue.submit([commandEncoder.finish()]);
     // The final accumulator is the composite result — the engine-owned `target`
@@ -890,6 +875,29 @@ export class RenderGraph {
     };
 
     ViewPass.draw(viewPass, viewCtx, compositeTex);
+
+    // Mask-coverage-tint overlay — PRESENT-TIME dispatch. The composite
+    // textures are persistent signature-keyed caches and `tintOverlays` is
+    // deliberately excluded from that signature, so this is the ONLY stage a
+    // gate flip reliably reaches: every frame re-presents the cached
+    // composite, the overlay draws fresh on top of the just-blitted pixels
+    // (same pass, over the camera-mapped result), and a closed gate records
+    // nothing. Exports/CPU readback never run `present`, so the editor-only
+    // tint cannot leak into rendered files. The overlay shares the swapchain
+    // target's encoding contract (both variants hold display-encoded pixels —
+    // see view.ts) and resolves mask textures through the resident registry.
+    if (ctx.getAsset && hasAnyTintDesc(scene)) {
+      MaskTintPass.drawScene(viewPass, scene, {
+        device,
+        pipelineCache,
+        bufferRing,
+        getAsset: ctx.getAsset,
+        targetWidth: scene.view.target.width,
+        targetHeight: scene.view.target.height,
+        targetFormat,
+        encodedTarget: true,
+      });
+    }
     viewPass.end();
     ctx.gpuTimer?.resolve(commandEncoder);
     device.queue.submit([commandEncoder.finish()]);
@@ -921,6 +929,7 @@ export class RenderGraph {
       currentView: ctx.currentView,
       targetFormat: ctx.targetFormat,
       scene: compiled.scene,
+      getAsset: (assetId) => ctx.assets.get(assetId),
     });
 
     // Non-caching path: return the composite target AND scratch to the pool.

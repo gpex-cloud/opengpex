@@ -55,6 +55,12 @@ export class ResidentAssetRegistry {
     return this.assets;
   }
 
+  /** Per-key read of one resident texture — the narrow accessor contexts
+   * expose as a resolver function when they must not hold the whole map. */
+  getAsset(assetId: string): LayerTexture | undefined {
+    return this.assets.get(assetId);
+  }
+
   getAssetEpoch(assetId: string): number {
     return this.assetEpochs.get(assetId) ?? 0;
   }

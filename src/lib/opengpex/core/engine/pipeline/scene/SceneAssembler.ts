@@ -403,8 +403,16 @@ export interface SceneAssemblerOptions extends SceneContentOptions, SceneViewOpt
  *     weight inverted (`1 − texel.r` — the textures boot all-white and the
  *     brush paints toward 0) and thresholded when the record is hard.
  *     `textureKey` is the record id itself (records upload under their own
- *     id). A record without a bounds hint (a brand-new mid-stroke override
- *     whose placement has not landed yet) contributes nothing.
+ *     id). A record without a bounds hint contributes nothing — the overlay
+ *     never guesses a rectangle.
+ *
+ * Bounds PLACEMENT CONTRACT: every live override entry carries its full
+ * placement rect, and the CONTENT BUILD stamps it onto the enumerated record
+ * — the domain record's bounds winning when the record already exists — so a
+ * brand-new record's first stroke is described through the record loop like
+ * every other record, and this fold reads committed-shaped records only,
+ * with no volatile access at all (composeView stays a pure function of
+ * content + gate).
  *
  * Returns undefined when the gate selects nothing on this layer, so the
  * caller can leave `tintOverlays` absent (zero signature exposure, zero
@@ -765,11 +773,6 @@ export class SceneAssembler {
         for (const [maskId, entry] of Object.entries(overrideMap)) {
           if (!entry || !entry.source) continue;
           overriddenMaskIds.add(maskId);
-          // Tint-quad geometry hint: the live scratch replaces an EXISTING
-          // record's canvas mid-stroke, so the placement is that record's own
-          // bounds. A brand-new record (not yet in bitmapMasks) has no
-          // placement to inherit — its bounds field stays absent and that
-          // record contributes no tint desc until its first bake lands.
           const domainBounds = layer.bitmapMasks?.find((m) => m.id === maskId)?.bounds;
           bmaskRecords.push({
             maskId,
@@ -778,9 +781,19 @@ export class SceneAssembler {
             // semantics the baked record gets — preview == landing.
             inverted: entry.inverted === true,
             ...(entry.hard === true ? { hard: true } : {}),
+            // Tint-quad geometry hint: the DOMAIN record's placement wins when
+            // the record already exists; a brand-new record (first stroke, not
+            // yet in bitmapMasks) inherits the ENTRY's own placement rect —
+            // the same maskOrigin/maskW/maskH the stroke-end bake persists as
+            // the record's BitmapMask.bounds, so the tint hands over to the
+            // committed record at identical coordinates. Absent on both sides
+            // ⇒ the record stays bounds-less and contributes no tint desc
+            // (never guess a rectangle).
             ...(domainBounds
               ? { bounds: { x: domainBounds.x, y: domainBounds.y, w: domainBounds.w, h: domainBounds.h } }
-              : {}),
+              : entry.bounds
+                ? { bounds: { x: entry.bounds.x, y: entry.bounds.y, w: entry.bounds.w, h: entry.bounds.h } }
+                : {}),
           });
           uploads.push({
             assetId: maskId,
@@ -1261,9 +1274,10 @@ export class SceneAssembler {
 
     // Stamp the mask-coverage-tint overlays (present-time dispatch hint, same
     // discipline as the live-edit stamp above: computed every frame, applied
-    // to CLONES only, never part of any composite signature — the tint pass
-    // draws after the composite, so a gate flip re-presents without
-    // re-compositing). Hidden layers never reach here (buildContent culls
+    // to CLONES only, never part of any composite signature — the overlay
+    // draws at PRESENT time over the swapchain (RenderGraph.present), so a
+    // gate flip re-presents without re-compositing and nothing caches the
+    // wash). Hidden layers never reach here (buildContent culls
     // them and their hidden groups), and locked layers DO tint (the overlay
     // helps read a locked layer's mask boundary). When the gate selects
     // nothing anywhere, the layers array keeps its reference and every node

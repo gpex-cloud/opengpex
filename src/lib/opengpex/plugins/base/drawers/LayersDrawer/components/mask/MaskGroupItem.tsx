@@ -19,13 +19,14 @@
 
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Layer,
   VectorMask,
   BitmapMask,
   AdjustmentMask,
 } from "@opengpex/editor/core/types";
+import { useAnyMaskTintActive } from "@opengpex/editor/core/state/volatile";
 import { useMaskEdit } from "../../hooks";
 import { MaskItem } from "./MaskItem";
 import { MaskGroupPanel } from "./MaskGroupPanel";
@@ -89,6 +90,37 @@ export function planMaskGroups(
   return plan;
 }
 
+/**
+ * The collapsed group row's coverage-tint indicator treatment, derived from
+ * the group's membership and the reactive "any member's tint is on" boolean:
+ *
+ *   - inactive → `null` (no indicator at all — the exact quiet default);
+ *   - a bitmap group whose tintable members are ALL one sub-family → that
+ *     family's hue (erase blue / restore green), the same colour its member
+ *     buttons and the canvas wash use;
+ *   - anything else — mixed erase+restore members, or a non-bitmap family
+ *     that cannot own a tint switch at all — → a NEUTRAL muted dot.
+ *
+ * The neutral fallback is the honesty rule: the group row collapses several
+ * members behind one dot, so a coloured dot must be provably uniform or it
+ * would claim a family the active member may not belong to. Pure so tests
+ * can pin every branch without mounting React.
+ */
+export function maskGroupTintIndicatorClass(
+  family: MaskFamily,
+  masks: readonly AnyLayerMask[],
+  anyTintActive: boolean,
+): string | null {
+  if (!anyTintActive) return null;
+  const NEUTRAL = "bg-[var(--text-muted)]";
+  if (family !== "bitmap" || masks.length === 0) return NEUTRAL;
+  const allRestore = masks.every((m) => (m as BitmapMask).inverted === true);
+  const allErase = masks.every((m) => (m as BitmapMask).inverted !== true);
+  if (allRestore) return "bg-emerald-500";
+  if (allErase) return "bg-pink-500";
+  return NEUTRAL;
+}
+
 interface MaskGroupItemProps {
   layerId: string;
   family: MaskFamily;
@@ -119,6 +151,14 @@ export const MaskGroupItem = ({ layerId, family, masks }: MaskGroupItemProps) =>
     !!maskEditing &&
     maskEditing.layerId === layerId &&
     masks.some((m) => m.id === maskEditing.maskId);
+
+  // Collapsed-row tint indicator: ONE subscription for the whole group ("any
+  // member's coverage tint on"), re-rendering the row only when that boolean
+  // flips — never per member, never per frame. The id list is memoized so an
+  // unrelated render never churns the snapshot reader.
+  const memberIds = useMemo(() => masks.map((m) => m.id), [masks]);
+  const anyTintActive = useAnyMaskTintActive(layerId, memberIds);
+  const tintIndicatorClass = maskGroupTintIndicatorClass(family, masks, anyTintActive);
 
   const clearTimers = useCallback(() => {
     if (openTimer.current) clearTimeout(openTimer.current);
@@ -196,6 +236,19 @@ export const MaskGroupItem = ({ layerId, family, masks }: MaskGroupItemProps) =>
           {FAMILY_PLURAL[family]}
         </span>
         <span className="flex-1 min-w-0" />
+        {/* Coverage-tint indicator: a weak dot while ANY collapsed member's
+            mask tint is on — the member's own family hue when the tintable
+            members are uniformly erase (blue) / restore (green), a neutral
+            muted dot when they mix (a coloured dot would claim a family the
+            active member may not belong to). Sits before the count so the
+            count never moves. */}
+        {tintIndicatorClass && (
+          <span
+            data-testid={`mask-group-tint-indicator-${family}`}
+            className={`w-1.5 h-1.5 rounded-full shrink-0 leading-none ${tintIndicatorClass}`}
+            title="A mask's coverage tint is on"
+          />
+        )}
         <span className="text-[10px] font-bold text-[var(--text-muted)] shrink-0 leading-none tracking-tight">
           {`×${masks.length}`}
         </span>

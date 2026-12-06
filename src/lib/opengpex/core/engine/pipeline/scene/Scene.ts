@@ -581,16 +581,17 @@ export interface BitmapMaskDesc {
  * One mask-coverage-tint overlay draw: a half-transparent colour wash whose
  * opacity is proportional to the mask's painted weight (Photoshop Rubylith
  * semantics — soft edges stay visible, unpainted areas stay clear), rendered
- * by the post-composite `MaskTintPass` over ONE mask family's resident
- * texture.
+ * by the present-time `MaskTintPass` (inside `RenderGraph.present`, over the
+ * just-presented swapchain pixels) for ONE mask family's resident texture.
  *
  * PER-FRAME DISPATCH HINT — same discipline as `useIncreComp`: stamped by
  * `SceneAssembler.composeView` onto the per-frame clone of the cached
  * `SceneContent` layers ONLY. It never appears on `SceneContent` layers
  * (they are memoized across camera frames and shared by reference), and it
- * is deliberately EXCLUDED from `compositeSignature` — the overlay draws
- * after the composite and changes no composited pixels, so a gate flip must
- * not re-composite. Absent ⇒ zero tint nodes, zero bindings, zero cost.
+ * is deliberately EXCLUDED from `compositeSignature` — the overlay draws at
+ * present time over the cached composite and changes no composited pixels, so
+ * a gate flip must not (and does not) re-composite. Absent ⇒ zero tint nodes,
+ * zero bindings, zero cost.
  *
  * UNIFIED MASK FAMILIES: both batch-1 families (painted filter masks and
  * bitmap eraser/restore records) keep their weight in the resident texture's
@@ -657,16 +658,24 @@ export interface MaskCoverageTintDesc {
 // ─── Mask-coverage-tint family constants (the batch-1 colour semantics) ──────
 // The tint overlay colours are authored as sRGB-normalized triples (converted
 // to linear light once at uniform pack time — the composite target is the
-// linear working space). One colour per mask family so a mixed layer reads
-// unambiguous: pink = "this filter takes effect here", blue = "erased here",
-// green = "visibility restored here".
+// linear working space). The palette reads as: RUBYLITH RED for "coverage is
+// painted here" — shared deliberately by the filter family and the bitmap
+// erase family (the Photoshop rubylith convention: every painted mask wears
+// the same red, the drawer context tells you which mask it belongs to; the
+// gates are also usually consumed one at a time) — and EMERALD GREEN
+// exclusively for "visibility restored here", the one family whose meaning
+// inverts, so it keeps a hue nothing else claims.
 
 /** Filter-mask family colour (blur / sharpen / mosaic coverage) — sRGB. */
 export const MASK_TINT_COLOR_FILTER: readonly [number, number, number] = [1.0, 0.28, 0.58];
-/** Bitmap-mask erase-family colour (`inverted: false`) — sRGB. */
-export const MASK_TINT_COLOR_BITMAP_ERASE: readonly [number, number, number] = [0.22, 0.62, 1.0];
-/** Bitmap-mask restore-family colour (`inverted: true`) — sRGB. */
-export const MASK_TINT_COLOR_BITMAP_RESTORE: readonly [number, number, number] = [0.20, 0.85, 0.48];
+/** Bitmap-mask erase-family colour (`inverted: false`) — sRGB. Intentionally
+ * the SAME rubylith red as the filter family (see the palette note above). */
+export const MASK_TINT_COLOR_BITMAP_ERASE: readonly [number, number, number] = [1.0, 0.28, 0.58];
+/** Bitmap-mask restore-family colour (`inverted: true`) — sRGB. The emerald
+ * hue (Tailwind emerald-500), shared with nothing else in the tint palette. */
+export const MASK_TINT_COLOR_BITMAP_RESTORE: readonly [number, number, number] = [
+  0.0627, 0.7255, 0.5059,
+];
 /** Peak overlay opacity shared by every family (weight scales below it). */
 export const MASK_TINT_OPACITY = 0.45;
 

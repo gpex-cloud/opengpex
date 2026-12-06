@@ -252,6 +252,9 @@ export class WebGpuEngine implements IEngine {
         densityScale: frame.activeDensityScale,
         texPlacement: frame.activePlacement,
         gainMap: this.gainPresenter.resolve(scene.display.gainMapAssetId),
+        // Present-time mask-coverage-tint overlay resolves its textures here
+        // (narrow per-key resolver — present never enumerates the registry).
+        getAsset: (assetId) => this.registry.getAsset(assetId),
         gpuTimer: presTimer,
       });
 

@@ -74,9 +74,9 @@ import { CraftContainerAPI } from '@opengpex/editor/plugins/base/drawers/CraftCo
 import { RetouchOverlayAPI } from '@opengpex/editor/plugins/base/overlays/RetouchOverlay/protocols';
 import { MaskGroupPanel } from './MaskGroupPanel';
 import {
-  MaskTintToggleButton,
+  MaskTintButton,
   actionClusterVisibilityClass,
-} from './MaskTintToggleButton';
+} from './MaskTintButton';
 
 /** Shared 28px row geometry — mirrors the mask/effect family rows. The
  * `group/filter` scope drives the trailing hover actions' reveal. */
@@ -263,7 +263,7 @@ export function FilterMemberRow({
         data-testid={`filter-actions-${instance.id}`}
         className={`flex items-center gap-0 transition-opacity ${actionClusterVisibilityClass(tintActive, 'filter')}`}
       >
-        <MaskTintToggleButton
+        <MaskTintButton
           tintActive={tintActive}
           onToggle={() => actions.fast.togglePinnedMaskTint(layerId, instance.id)}
           disabled={!instance.mask}

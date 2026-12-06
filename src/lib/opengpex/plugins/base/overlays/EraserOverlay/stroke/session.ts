@@ -499,7 +499,11 @@ export class MaskStrokeSession implements StrokeSession {
    * unchanged version, which the engine's upload dedup drops for free).
    *
    * Every entry mirrors the exact fields the bake will persist (`bounds`,
-   * `hard`, `inverted`) — the "preview == landing" contract.
+   * `hard`, `inverted`) — the "preview == landing" contract. `bounds` is the
+   * FULL placement rect (origin + the mask canvas dims, i.e. the layer
+   * bounding): exactly the `BitmapMask.bounds` the stroke-end bake writes, so
+   * the coverage-tint overlay can describe a brand-new record's first stroke
+   * at the coordinates the committed record will land on.
    */
   private buildOverrideMap(): BitmapMaskOverrideMap {
     const map: BitmapMaskOverrideMap = {};
@@ -507,7 +511,12 @@ export class MaskStrokeSession implements StrokeSession {
       if (!entry.canvas) continue;
       map[entry.maskId] = {
         source: entry.canvas,
-        bounds: this.maskOrigin,
+        bounds: {
+          x: this.maskOrigin.x,
+          y: this.maskOrigin.y,
+          w: this.maskW,
+          h: this.maskH,
+        },
         version: entry.version,
         hard: entry.hard,
         inverted: entry.inverted,

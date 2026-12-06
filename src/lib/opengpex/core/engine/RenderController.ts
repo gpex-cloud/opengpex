@@ -437,6 +437,10 @@ export class RenderController {
           frame: input.frame,
           geometry: input.geometry,
           assets: input.assets,
+          // Per-frame bmask override read seam — the live scratch draft
+          // replaces/extends the baked records mid-stroke; each entry carries
+          // its placement rect, which the build stamps onto the enumerated
+          // record (the bounds drive the tint overlay, never the combine).
           getBitmapMaskOverride: (layerId: string) => {
             const compositeKey = `${input.frame.id}:${layerId}`;
             const draft = input.volatile.buffered.layers[compositeKey];

@@ -19,22 +19,25 @@
 
 /**
  * maskTint.ts — the mask-coverage-tint overlay: ONE textured-quad draw per
- * active mask, blended premultiplied over the final composite. The geometry
+ * active mask, blended premultiplied over the presented frame. The geometry
  * is a unit quad expanded to the mask's layer-local bounds rect and carried
- * through the packed camera-times-layer matrix, so the overlay inherits the
- * layer's rotation / flip / scale with zero matrices of its own; the
- * fragment weight is a parameterized read of the mask's resident texture
+ * through the packed camera-times-layer matrix into SCREEN (swapchain) space —
+ * the same space the ViewPass presents the composite into — so the overlay
+ * lands exactly where the presented composite puts the same document point and
+ * inherits the layer's rotation / flip / scale with zero matrices of its own.
+ * The fragment weight is a parameterized read of the mask's resident texture
  * (channel gate -> optional polarity invert -> optional hard binarize), which
  * lets the painted filter-mask family and the bitmap eraser/restore family
  * share this one shader.
  *
  * COLOUR CONTRACT: the desc's colour is authored as sRGB-normalized RGB (the
  * space the family palette is picked in) and converted to LINEAR light once
- * at uniform pack time, because the composite target is the linear working
- * space — blending a sRGB-encoded colour straight into a linear framebuffer
- * would darken the tint and skew its blend ratios. The output is
- * PREMULTIPLIED src-over (rgb * a, a), matching the target's
- * `one / one-minus-src-alpha` blend state.
+ * at uniform pack time. Against a LINEAR float composite target the output is
+ * premultiplied linear; against the swapchain (flag bit 3) the fragment
+ * terminal-encodes the straight linear colour with `linear_to_srgb` and
+ * re-premultiplies — the identical rule the view pass encodes the composite
+ * by — because both swapchain variants hold DISPLAY-ENCODED pixels, and
+ * blending linear values into an encoded framebuffer would darken the wash.
  *
  * WEIGHT MATH mirror: `maskTintWeight` below is the authoritative TS mirror
  * of the WGSL fragment weight chain; the unit tests re-derive every branch
@@ -44,6 +47,7 @@
  */
 
 import { srgbToLinear } from '@opengpex/editor/core/engine/color/trc';
+import { COLORSPACE_WGSL } from './colorspace';
 import type { Mat3 } from '@opengpex/editor/core/engine/pipeline/scene/Scene';
 
 /** `flags` bit: the weight rides the texture's ALPHA channel (later coverage families). */
@@ -52,21 +56,32 @@ export const MASK_TINT_FLAG_USE_ALPHA = 1 << 0;
 export const MASK_TINT_FLAG_INVERT_WEIGHT = 1 << 1;
 /** `flags` bit: binarize the weight at 0.5 (a hard record's 1-bit edge). */
 export const MASK_TINT_FLAG_HARD = 1 << 2;
+/**
+ * `flags` bit: the draw target holds DISPLAY-ENCODED colour (the swapchain, in
+ * both its SDR `bgra8unorm` and HDR `rgba16float` variants — the view pass
+ * owns the terminal encode, see `view.ts`). The fragment must then encode its
+ * STRAIGHT linear colour with the same `linear_to_srgb` and re-premultiply
+ * (rule: encode the straight value, never the premultiplied one). Unset (a
+ * linear float composite target) the premultiplied linear output packs as-is.
+ */
+export const MASK_TINT_FLAG_ENCODE_SRGB = 1 << 3;
 
 /**
- * Pack the three `flags` bits from their typed booleans. Absent/false booleans
+ * Pack the four `flags` bits from their typed booleans. Absent/false booleans
  * pack a zero-bit word (the forward red-channel soft weight — the painted
- * filter-mask family's default).
+ * filter-mask family's default; a linear composite target).
  */
 export function packMaskTintFlags(opts: {
   readonly useAlphaChannel?: boolean;
   readonly invertWeight?: boolean;
   readonly hard?: boolean;
+  readonly encodeSrgb?: boolean;
 }): number {
   return (
     (opts.useAlphaChannel ? MASK_TINT_FLAG_USE_ALPHA : 0) |
     (opts.invertWeight ? MASK_TINT_FLAG_INVERT_WEIGHT : 0) |
-    (opts.hard ? MASK_TINT_FLAG_HARD : 0)
+    (opts.hard ? MASK_TINT_FLAG_HARD : 0) |
+    (opts.encodeSrgb ? MASK_TINT_FLAG_ENCODE_SRGB : 0)
   );
 }
 
@@ -142,6 +157,12 @@ export interface MaskTintViewport {
  *              (2x3 affine, house row-vector layout: x' = a*x + c*y + tx)
  *   world(p) = C applied to the layer-local point p
  *   clip(p)  = scale(2/srcW, -2/srcH) * world + the src-rect-sourced offset
+ *
+ * `viewport` is the WORLD-SPACE extent the draw target covers: in the present
+ * space the tint draws in (screen pixels after the camera), that is the
+ * swapchain pixel rect — the same N(physical→NDC) denominator the view pass's
+ * `composeViewMatrix` folds, so the overlay lands exactly where the presented
+ * composite puts the same document point.
  *
  * Column-major, each column padded to 4 floats (the house convention of the
  * layer-quad packing, minus the local offset/content-scale folds that live in
@@ -226,9 +247,13 @@ export function packMaskTintUniform(
  *
  * The fragment outputs PREMULTIPLIED src-over; the pipeline pairs it with the
  * one / one-minus-src-alpha blend so the wash accumulates correctly over the
- * already-composited canvas.
+ * target beneath it. The TRC helpers come from COLORSPACE_WGSL: when the
+ * target is the ENCODED swapchain (flag bit 3), the straight linear colour is
+ * terminal-encoded and re-premultiplied — the exact rule the view pass encodes
+ * the presented composite by (encode the straight value, never the
+ * premultiplied one).
  */
-export const MASK_TINT_WGSL = /* wgsl */ `
+export const MASK_TINT_WGSL = COLORSPACE_WGSL + /* wgsl */ `
 struct MaskTintUniforms {
   mvp         : mat3x3<f32>,  // unit-quad-over-bounds to clip space, column-major
   bounds_rect : vec4<f32>,    // x, y, w, h in layer-local logical px
@@ -236,6 +261,7 @@ struct MaskTintUniforms {
   flags       : u32,          // bit0: weight from alpha channel
                               // bit1: invert weight (1 - w)
                               // bit2: binarize at 0.5 (hard edge)
+                              // bit3: target is display-encoded (swapchain)
   pad0        : u32,
   pad1        : u32,
   pad2        : u32,
@@ -285,8 +311,20 @@ fn fs_main(in : VSOut) -> @location(0) vec4<f32> {
     w = step(0.5, w);
   }
   // Premultiplied src-over output: alpha is proportional to the painted
-  // weight, capped at the desc's peak opacity carried in color.a.
+  // weight, capped at the desc's peak opacity.
   let a = clamp(w, 0.0, 1.0) * u.color.a;
-  return vec4<f32>(u.color.rgb * a, a);
+  // Target-encoding branch: an ENCODED swapchain target (flag bit 3) stores
+  // display-encoded colour — the view pass already terminal-encoded the
+  // composite beneath this overlay — so the wash must be encoded by the SAME
+  // terminal OETF before the hardware blend. The STRAIGHT linear colour is
+  // encoded, then re-premultiplied (encode(c)·a, never encode(c·a) — the same
+  // premultiply rule the view pass documents). A linear float composite target
+  // (bit unset) keeps the direct premultiplied linear output.
+  let rgb = select(
+    u.color.rgb * a,
+    linear_to_srgb(u.color.rgb) * a,
+    (u.flags & 8u) != 0u,
+  );
+  return vec4<f32>(rgb, a);
 }
 `;

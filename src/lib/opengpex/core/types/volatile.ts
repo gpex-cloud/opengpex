@@ -71,11 +71,16 @@ export interface VolatileInteraction {
  * ONE live eraser/restore mask preview record — the mid-stroke scratch that
  * replaces that record's baked copy in the composited scene.
  *
- * `bounds` is the layer-local ORIGIN the mask canvas is anchored to (see
- * `LayerUtils.getMaskOrigin`). It must match the `BitmapMask.bounds.x/y`
- * that the subsequent bake writes, otherwise the preview and the committed
- * result would disagree ("preview right, landing wrong"). Omitted / (0,0)
- * for regular full-layer images.
+ * `bounds` is the FULL layer-local placement rect the mask canvas is anchored
+ * to — origin `LayerUtils.getMaskOrigin(layer)` plus the mask canvas dims
+ * (the layer's `bounding.w/h`). It must equal the `BitmapMask.bounds` the
+ * subsequent bake persists, otherwise the preview and the committed result
+ * would disagree ("preview right, landing wrong"). Consumers: the
+ * mask-coverage-tint overlay reads it to describe a BRAND-NEW record's first
+ * stroke (the record has no domain bounds to inherit until its first bake
+ * lands); the combine path does not read it (an existing record's placement
+ * comes from its own `BitmapMask.bounds`). Absent ⇒ that entry contributes
+ * no tint desc — the overlay never guesses a rectangle.
  *
  * `hard` mirrors the `BitmapMask.hard` the bake will persist (same
  * "preview == landing" contract as `bounds`): threshold the sampled mask
@@ -90,7 +95,7 @@ export interface VolatileInteraction {
  */
 export interface BitmapMaskOverrideEntry {
   source: ImageBitmap | OffscreenCanvas;
-  bounds?: { x: number; y: number };
+  bounds?: { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
   version?: number;
   hard?: boolean;
   inverted?: boolean;

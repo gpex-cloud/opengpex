@@ -34,6 +34,7 @@ import {
   useEditorState,
   useEditorServices,
 } from "@opengpex/editor/core/context";
+import { useMaskTintActive } from "@opengpex/editor/core/state/volatile";
 import { useLayerCommands, useMaskEdit } from "../../hooks";
 import {
   VectorMask,
@@ -41,6 +42,11 @@ import {
   AdjustmentMask,
 } from "@opengpex/editor/core/types";
 import { summarizeAdjustMask } from "../../utils";
+import {
+  MaskTintButton,
+  actionClusterVisibilityClass,
+  maskFamilyTintActiveColor,
+} from "./MaskTintButton";
 
 /** Which mask family this row belongs to; drives badge, dot, and command routing. */
 export type MaskItemFamily = "vector" | "bitmap" | "adjust";
@@ -99,6 +105,14 @@ export const MaskItem = React.memo(
 
     const confined = isAdjust && !!(mask as AdjustmentMask).shape;
 
+    // Mask coverage tint (rubylith) gate for THIS record: the gate identity is
+    // the record id (the engine keys BitmapMask tints by `record.maskId`, the
+    // same id the record's texture uploads under). Read reactively for every
+    // row — one boolean snapshot, re-rendering only when this row's own gate
+    // flips; vector/adjust rows have no tint switch, so their snapshot is a
+    // constant false.
+    const tintActive = useMaskTintActive(layerId, mask.id);
+
     const label = isAdjust
       ? `#${index + 1} ${summarizeAdjustMask(mask as AdjustmentMask)}`
       : "tag" in mask && mask.tag?.toLowerCase() === "drilled"
@@ -143,7 +157,7 @@ export const MaskItem = React.memo(
       <div
         className={`flex items-center gap-2 px-2 py-1 rounded-md transition-all h-[28px] group/mask select-none shadow-[0_1px_2px_rgba(0,0,0,0.02)] ${
           isEditing
-            ? "bg-emerald-500/10 border border-transparent ring-1 ring-[var(--border-light)]"
+            ? "bg-blue-500/10 border border-transparent ring-1 ring-[var(--border-light)]"
             : "bg-[var(--bg-stage)]/30 hover:bg-[var(--bg-stage)]/60 border border-[var(--border-subtle)]/60 hover:border-[var(--border-light)]"
         }`}
       >
@@ -158,7 +172,7 @@ export const MaskItem = React.memo(
         <div className="flex-1 min-w-0 flex items-center gap-1.5">
           {!isAdjust && (
             <div
-              className={`w-1.5 h-1.5 rounded-full shrink-0 ${inverted ? "bg-rose-500" : "bg-emerald-500"} ${dim}`}
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${inverted ? "bg-emerald-500" : "bg-rose-500"} ${dim}`}
             />
           )}
           {isAdjust && (
@@ -174,14 +188,14 @@ export const MaskItem = React.memo(
             {label}
           </span>
           {isEditing && (
-            <span className="text-[9px] font-semibold text-emerald-500 shrink-0 leading-none">
+            <span className="text-[9px] font-semibold text-blue-500 shrink-0 leading-none">
               Editing
             </span>
           )}
         </div>
 
         <div
-          className={`flex items-center gap-0 transition-opacity ${isEditing ? "opacity-100" : "opacity-0 group-hover/mask:opacity-100"}`}
+          className={`flex items-center gap-0 transition-opacity ${isEditing ? "opacity-100" : actionClusterVisibilityClass(tintActive, "mask")}`}
         >
           {isBitmap && (
             <ActionButton
@@ -192,7 +206,7 @@ export const MaskItem = React.memo(
               }}
               variant="glass"
               size="sm"
-              className={`w-5 h-5 ${isEditing ? "text-emerald-500" : ""}`}
+              className={`w-5 h-5 ${isEditing ? "text-blue-500" : ""}`}
             />
           )}
 
@@ -215,6 +229,21 @@ export const MaskItem = React.memo(
 
           {!("reserved" in mask && mask.reserved) && (
             <>
+              {/* Coverage-tint switch, bitmap records only: toggles the
+                  pinned rubylith wash (a volatile write, NOT undoable) with
+                  the record id as the gate identity. The active icon takes
+                  the record's own family hue — erase rubylith red (the same
+                  coverage red the filter rows use), restore the exclusive
+                  emerald — the same colours the canvas overlay paints. Sits
+                  before the eye so the reveal-cluster order stays
+                  [tint, eye, trash] next to the editing pencil. */}
+              {isBitmap && (
+                <MaskTintButton
+                  tintActive={tintActive}
+                  activeColor={maskFamilyTintActiveColor(inverted)}
+                  onToggle={() => actions.fast.togglePinnedMaskTint(layerId, mask.id)}
+                />
+              )}
               <ActionButton
                 icon={
                   enabled ? (
