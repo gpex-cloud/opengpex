@@ -2,6 +2,19 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.2.12
+
+- Performance: dragging Blur, Clip Feather, or any color slider on a large image now previews live while you drag and snaps back to full sharpness the moment you release — no more frame drops on layers that carry blurs or pixel filters.
+- Color: Blur can now be confined to a selection — it applies only inside the frozen selection shape, with a feather-soft boundary and zero effect outside it.
+- Color: a new Clip Feather slider in the adjustment drawer softens the boundary of a selection-confined adjustment, and it can be dragged live.
+- Color: Blur strength now goes up to 40 (previously 20) for adjustment and retouch blur.
+- Retouch: painting Blur, Sharpen or Mosaic no longer slows down as the painted area grows.
+- Fixed: color-adjustment edits on layers that also carry blurs or pixel filters now take effect immediately, instead of being ignored until another edit lands.
+- Fixed: selection-confined adjustments no longer drift off their region on vector layers.
+- Selection: pressing outside a selection while transforming it now commits it on the spot, so the replacement selection can be drawn immediately.
+- Layers: setting Blur back to 0 no longer leaves an empty mask row in the Layers drawer.
+- Changed: when a layer has both Edge Feather and Blur, feathering now applies before blurring — results differ slightly at large strengths.
+
 ## 2.2.11
 
 - Retouch: hold Alt while using Blur, Sharpen or Mosaic to temporarily restore (erase) painted coverage — release, even mid-stroke, snaps right back to painting.
