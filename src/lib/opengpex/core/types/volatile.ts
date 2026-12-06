@@ -137,6 +137,22 @@ export interface FilterMaskOverrideEntry {
 export type FilterMaskOverrideMap = Record<string, FilterMaskOverrideEntry>;
 
 /**
+ * The ONE mask a tool gesture is previewing through the engine's
+ * mask-coverage-tint overlay (e.g. hold Alt during a retouch stroke to see
+ * the filter mask's painted coverage), parked under the `maskTintTransient`
+ * transient key. `layerId` scopes the mask owner layer and `maskId` is the
+ * mask's gate identity: a filter instance id (`LayerFilterInstance.id`) for
+ * the filter-mask family, or the record id (`BitmapMask.id`) for the
+ * bitmap-mask family. The type definition lives with the other volatile
+ * payloads; the keys, readers and writers live in the mask-tint station
+ * (`core/state/volatile/stations/maskTint.ts`).
+ */
+export interface MaskTintTransientTarget {
+  readonly layerId: string;
+  readonly maskId: string;
+}
+
+/**
  * The per-frame transient dirty region of one live filter-mask stroke — the
  * union of every stamp footprint painted SINCE THE ENGINE LAST CONSUMED a
  * record of this stroke, in LAYER-LOCAL LOGICAL px (the same frame the

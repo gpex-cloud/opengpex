@@ -72,6 +72,8 @@ import {
   fragmentTickOf,
   filterTickOf,
   vectorPreviewOf,
+  maskTintTickOf,
+  isMaskTintTargetActive,
 } from '@opengpex/editor/core/state/volatile';
 import { CHANNEL_MASK_RGB } from '@opengpex/editor/core/engine';
 import type { SceneChannelMask } from '@opengpex/editor/core/engine/pipeline/scene/Scene';
@@ -189,6 +191,16 @@ export class RenderController {
    * 1:1 frame when the ONLY change is the flag clearing (without it the
    * canvas would stay parked on the last low-resolution preview frame). */
   private lastFilterPreviewLayerId: string | undefined = undefined;
+  /** Per-tick snapshots of the mask-tint gate state (the volatile station's
+   * pinned record and transient preview target, both held BY REFERENCE).
+   * A pin toggle or a transient preview flip changes no frame/camera
+   * reference, so this reference diff is what makes the tint overlay appear
+   * or disappear on its own frame — and, critically, what lets the RELEASE
+   * (clear) frame render even when nothing else changed. The station's
+   * writers replace the stored objects on every write, so identity IS the
+   * change signal. */
+  private lastMaskTintPinned: unknown;
+  private lastMaskTintTransientTarget: unknown;
 
   // ── [PERF_MON] rolling-window diagnostics (assemble vs render split) ──
   private lastTickTs = 0;
@@ -349,6 +361,11 @@ export class RenderController {
     // clears the flag still dirties (and on release re-renders 1:1); the same
     // hints object feeds the engine render below.
     const hints = filterTickOf(input.volatile as VolatileState);
+    // Mask-tint gate state: ONE station read per tick, hoisted above the
+    // dirty gate like the filter hints — both members ride the volatile
+    // snapshot diff below, so a pin toggle or a transient preview flip
+    // dirties the frame by itself.
+    const maskTint = maskTintTickOf(input.volatile.transient);
     const inputChanged = renderTickInputsChanged(
       {
         channelMask: this.lastChannelMask,
@@ -356,6 +373,8 @@ export class RenderController {
         poseStamp: this.lastPoseStamp,
         vectorPreview: this.lastVectorPreview,
         filterPreviewLayerId: this.lastFilterPreviewLayerId,
+        maskTintPinned: this.lastMaskTintPinned,
+        maskTintTransientTarget: this.lastMaskTintTransientTarget,
       },
       {
         channelMask,
@@ -363,6 +382,8 @@ export class RenderController {
         poseStamp,
         vectorPreview,
         filterPreviewLayerId: hints.filterPreviewLayerId,
+        maskTintPinned: maskTint.pinned,
+        maskTintTransientTarget: maskTint.transientTarget,
       },
     );
     const isDirty =
@@ -385,6 +406,8 @@ export class RenderController {
     this.lastPoseStamp = poseStamp;
     this.lastVectorPreview = vectorPreview;
     this.lastFilterPreviewLayerId = hints.filterPreviewLayerId;
+    this.lastMaskTintPinned = maskTint.pinned;
+    this.lastMaskTintTransientTarget = maskTint.transientTarget;
     this.needsRender = false;
 
     if (PERF_MON) assembleT0 = performance.now();
@@ -461,6 +484,13 @@ export class RenderController {
         if (!input.volatile.activeState.interacting) return false;
         return !!input.volatile.buffered.layers[`${input.frame.id}:${layerId}`]?.useIncreComp;
       },
+      // Mask-coverage-tint gate (volatile station → engine seam, same shape
+      // as the LIVE-EDIT probe above): the OR of the pinned record and the
+      // transient preview target, both read once per tick above the dirty
+      // gate. The assembler stamps overlay descs only for gated masks, so a
+      // closed gate costs nothing.
+      tintGate: (layerId, maskId) =>
+        isMaskTintTargetActive(maskTint.pinned, maskTint.transientTarget, layerId, maskId),
       vectorPreview:
         vectorPreview &&
         vectorPreview.frameId === input.frame.id &&

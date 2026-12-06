@@ -66,6 +66,21 @@ export interface RenderTickVolatileSnapshot {
    * the reader folds back to `undefined`, so both "never set" and "cleared"
    * compare equal). Value-compared. */
   readonly filterPreviewLayerId: string | undefined;
+  /**
+   * The mask-tint station's pinned record (`Record<layerId:maskId, true>`),
+   * read by reference at the frame boundary. REFERENCE-compared on purpose:
+   * the station's toggle writer replaces the stored record object on every
+   * write (even when a toggle empties it), so object identity IS the change
+   * signal — the same discipline as `vectorPreview`.
+   */
+  readonly maskTintPinned: unknown;
+  /**
+   * The mask-tint station's transient preview target (`{layerId, maskId}` or
+   * null). REFERENCE-compared: a set stores a fresh object, a clear stores
+   * null, so identity tracks every gate flip including the release frame
+   * where the overlay must disappear.
+   */
+  readonly maskTintTransientTarget: unknown;
 }
 
 /**
@@ -82,6 +97,12 @@ export function renderTickInputsChanged(
     cur.adaptiveDensity !== last.adaptiveDensity ||
     cur.poseStamp !== last.poseStamp ||
     cur.vectorPreview !== last.vectorPreview ||
-    cur.filterPreviewLayerId !== last.filterPreviewLayerId
+    cur.filterPreviewLayerId !== last.filterPreviewLayerId ||
+    // Mask-tint gate flips (pin toggle on or off, transient preview start or
+    // release) must repaint on their own — a toggle changes no frame/camera
+    // reference and no other snapshot channel, so without these comparisons
+    // the overlay would freeze until some unrelated edit dirtied the frame.
+    cur.maskTintPinned !== last.maskTintPinned ||
+    cur.maskTintTransientTarget !== last.maskTintTransientTarget
   );
 }

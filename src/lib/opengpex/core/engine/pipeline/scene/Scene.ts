@@ -536,6 +536,24 @@ export interface BitmapMaskRecord {
    * (binary "pencil eraser" edge). Omitted / false = soft (sample alpha as-is).
    */
   readonly hard?: boolean;
+  /**
+   * PRESENT-TIME GEOMETRY HINT for the mask-coverage-tint overlay: the
+   * record's mask-canvas placement in the layer-local frame (the same frame
+   * the mask's stamps and `BitmapMask.bounds` live in, origin at the layer
+   * bounding top-left). The tint pass draws a quad over exactly this rect so
+   * the overlay lands where the record's canvas does. Pure hint data: the
+   * combine pass never reads it, `compositeSignature`'s bmaskSig serializes
+   * only maskId/epoch/inverted/hard (so a bounds stamp never invalidates a
+   * cached composite), and an absent bounds simply contributes no tint desc
+   * for that record (e.g. a brand-new mid-stroke override that has not
+   * resolved its placement yet).
+   */
+  readonly bounds?: {
+    readonly x: number;
+    readonly y: number;
+    readonly w: number;
+    readonly h: number;
+  };
 }
 
 /** Bitmap mask: alpha record textures combined into ONE texture sampled 1:1 over the layer quad (eraser/restore). */
@@ -558,6 +576,99 @@ export interface BitmapMaskDesc {
    */
   readonly records: readonly BitmapMaskRecord[];
 }
+
+/**
+ * One mask-coverage-tint overlay draw: a half-transparent colour wash whose
+ * opacity is proportional to the mask's painted weight (Photoshop Rubylith
+ * semantics — soft edges stay visible, unpainted areas stay clear), rendered
+ * by the post-composite `MaskTintPass` over ONE mask family's resident
+ * texture.
+ *
+ * PER-FRAME DISPATCH HINT — same discipline as `useIncreComp`: stamped by
+ * `SceneAssembler.composeView` onto the per-frame clone of the cached
+ * `SceneContent` layers ONLY. It never appears on `SceneContent` layers
+ * (they are memoized across camera frames and shared by reference), and it
+ * is deliberately EXCLUDED from `compositeSignature` — the overlay draws
+ * after the composite and changes no composited pixels, so a gate flip must
+ * not re-composite. Absent ⇒ zero tint nodes, zero bindings, zero cost.
+ *
+ * UNIFIED MASK FAMILIES: both batch-1 families (painted filter masks and
+ * bitmap eraser/restore records) keep their weight in the resident texture's
+ * RED channel; they differ only in polarity (`invertWeight`) and edge
+ * hardness (`hard`). Later coverage families sample an alpha channel instead
+ * (`weightChannel`).
+ */
+export interface MaskCoverageTintDesc {
+  /**
+   * Gate identity of the mask this overlay visualizes — a filter instance id
+   * (`LayerFilterInstance.id`) or a bitmap record id (`BitmapMask.id`). The
+   * same id the volatile tint gate keys on; also useful for debugging.
+   */
+  readonly maskId: string;
+  /**
+   * Resident texture key the overlay samples: the committed mask's content
+   * asset id, the `fltmask-live:<layerId>:<instanceId>` mid-stroke scratch
+   * key, or the bare bitmap record id (records upload under their own id).
+   * The exact key `MaskedFilterPass` / the bmask combine resolve through the
+   * asset registry.
+   */
+  readonly textureKey: string;
+  /**
+   * Mask placement rect in the LAYER-LOCAL frame (origin at the layer
+   * bounding top-left — the frame `LayerNode.transform` maps). The vertex
+   * shader expands a unit quad to this rect before applying
+   * `scene.view.transform * layer.transform`, so the overlay inherits the
+   * layer's pose (rotation / flip / scale) for free.
+   */
+  readonly boundsLocal: {
+    readonly x: number;
+    readonly y: number;
+    readonly w: number;
+    readonly h: number;
+  };
+  /**
+   * Which resident-texture channel carries the painted weight. Defaults to
+   * `'.r'` (both batch-1 families fold their weight into red at upload);
+   * `'.a'` is reserved for the later rgba8unorm coverage families.
+   */
+  readonly weightChannel?: '.r' | '.a';
+  /**
+   * Invert the weight (`1 − w`). `true` for bitmap mask records, whose
+   * textures boot all-white (1.0) and are painted toward 0.0, so the painted
+   * weight is the inverse of the stored texel. Omitted = forward weight.
+   */
+  readonly invertWeight?: boolean;
+  /**
+   * Threshold the weight at 0.5 (binary edge) — mirrors a bitmap record's
+   * `hard` bit. Omitted = soft weight passthrough.
+   */
+  readonly hard?: boolean;
+  /**
+   * Overlay colour as sRGB-normalized RGB in [0,1]. Authored in sRGB (the
+   * same space the UI picks family colours in) and converted to linear light
+   * once at uniform pack time, because the composite target is the linear
+   * working space.
+   */
+  readonly color: readonly [number, number, number];
+  /** Peak overlay opacity in [0,1] (the weight scales below it). */
+  readonly opacity: number;
+}
+
+// ─── Mask-coverage-tint family constants (the batch-1 colour semantics) ──────
+// The tint overlay colours are authored as sRGB-normalized triples (converted
+// to linear light once at uniform pack time — the composite target is the
+// linear working space). One colour per mask family so a mixed layer reads
+// unambiguous: pink = "this filter takes effect here", blue = "erased here",
+// green = "visibility restored here".
+
+/** Filter-mask family colour (blur / sharpen / mosaic coverage) — sRGB. */
+export const MASK_TINT_COLOR_FILTER: readonly [number, number, number] = [1.0, 0.28, 0.58];
+/** Bitmap-mask erase-family colour (`inverted: false`) — sRGB. */
+export const MASK_TINT_COLOR_BITMAP_ERASE: readonly [number, number, number] = [0.22, 0.62, 1.0];
+/** Bitmap-mask restore-family colour (`inverted: true`) — sRGB. */
+export const MASK_TINT_COLOR_BITMAP_RESTORE: readonly [number, number, number] = [0.20, 0.85, 0.48];
+/** Peak overlay opacity shared by every family (weight scales below it). */
+export const MASK_TINT_OPACITY = 0.45;
 
 /**
  * Vector mask: declarative geometry resolved on the GPU. Two sub-paths:
@@ -1084,6 +1195,19 @@ export interface LayerNode {
    * stale. Gestures are exclusive, so at most one node carries it per frame.
    */
   readonly useIncreComp?: boolean;
+  /**
+   * Present-time dispatch hint: the mask-coverage-tint overlays this layer
+   * renders this frame (see {@link MaskCoverageTintDesc}). Same discipline as
+   * `useIncreComp`: stamped by `composeView` on the per-frame CLONE only —
+   * the cached `SceneContent` layers are never mutated, so the list cannot go
+   * stale — and deliberately excluded from `compositeSignature` (the tint
+   * pass draws AFTER the composite and changes no composited pixels, so a
+   * gate flip must not re-composite). Absent ⇒ zero tint nodes, zero
+   * bindings, zero cost. Gate visibility, per-family colour and polarity are
+   * decided at stamp time; the tint pass itself is a pure draw over whatever
+   * descs arrive.
+   */
+  readonly tintOverlays?: readonly MaskCoverageTintDesc[];
 }
 
 // ────────────────────────────────────────────────────────────

@@ -96,6 +96,7 @@ import {
   buildMaskedFilterComposeWgsl,
   MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE,
 } from '../shaders/maskedFilterCompose';
+import { MASK_TINT_WGSL, MASK_TINT_UNIFORM_BUFFER_SIZE } from '../shaders/maskTint';
 import { GPUBufferUsage, GPUTextureUsage, GPUShaderStage, GPUColorWrite } from '../constants';
 
 /** Unit quad vertices: 6 vertices, 2 triangles from (0,0) to (1,1). */
@@ -1663,6 +1664,54 @@ export class PipelineCache {
 
   getTextPaintShaderModule(): GPUShaderModule {
     return this.getOrCreateShaderModule('text-paint', 'Text Paint WGSL Module', TEXT_PAINT_WGSL);
+  }
+
+  getMaskTintShaderModule(): GPUShaderModule {
+    return this.getOrCreateShaderModule('mask-tint', 'Mask Tint WGSL Module', MASK_TINT_WGSL);
+  }
+
+  /**
+   * The mask-coverage-tint overlay's single bind group: per-draw uniforms
+   * (dynamic-offset ring slot), a filtering sampler for the mask texture, and
+   * the mask texture itself. One layout serves every tint draw of a frame.
+   */
+  getMaskTintBindGroupLayout(): GPUBindGroupLayout {
+    return this.getOrCreateBindGroupLayout('mask-tint', 'Mask Tint Bind Group Layout', [
+      {
+        binding: 0,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        buffer: {
+          type: 'uniform',
+          hasDynamicOffset: true,
+          minBindingSize: MASK_TINT_UNIFORM_BUFFER_SIZE,
+        },
+      },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+    ]);
+  }
+
+  getMaskTintPipelineLayout(): GPUPipelineLayout {
+    return this.getOrCreatePipelineLayout('mask-tint', 'Mask Tint Pipeline Layout', [this.getMaskTintBindGroupLayout()]);
+  }
+
+  /**
+   * The mask-coverage-tint overlay pipeline: one textured quad per desc,
+   * PREMULTIPLIED src-over over the final composite (the fragment outputs
+   * rgb*a / a and the blend accumulates it without darkening).
+   */
+  getMaskTintPipeline(targetFormat: GPUTextureFormat = 'rgba16float'): GPURenderPipeline {
+    const key = `mask-tint:${targetFormat}`;
+    return this.getOrCreateRenderPipeline({
+      cacheKey: key,
+      label: `Mask Tint Pipeline (${key})`,
+      layout: this.getMaskTintPipelineLayout(),
+      module: this.getMaskTintShaderModule(),
+      vertexEntry: 'vs_main',
+      fragmentEntry: 'fs_main',
+      targetFormat,
+      blend: PREMULTIPLIED_OVER_BLEND,
+    });
   }
 
   getTextBindGroupLayout(): GPUBindGroupLayout {

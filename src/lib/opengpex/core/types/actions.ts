@@ -21,7 +21,7 @@ import { Frame, Layer, CameraState, NormalizedState, BitmapMask } from './models
 import { Dimensions, LocalShape, LocalRect } from './primitives';
 import { FilterCategory, FilterMask, LayerFilterParams } from './filters';
 import { InteractionState, UIConfig, GlobalHistoryState, InteractionSignalValue } from './state';
-import type { VolatileState, BitmapMaskOverrideMap, FilterMaskOverrideMap, FilterStrokeRect } from './volatile';
+import type { VolatileState, BitmapMaskOverrideMap, FilterMaskOverrideMap, FilterStrokeRect, MaskTintTransientTarget } from './volatile';
 import { BuiltCommand, EditorShortcut, BuiltPlugin, SpringChannel } from './plugins';
 import {
   ClipboardLayerMetadata,
@@ -333,6 +333,19 @@ export interface EditorActions {
      * window restarts.
      */
     filterConsumedThrough: (layerId: string) => number;
+    /**
+     * Toggle the named mask's PINNED mask-coverage-tint switch (the layers
+     * drawer's per-mask overlay toggle). Pass the same `maskId` the gate
+     * matches on: a filter instance id for filter masks, a `BitmapMask.id`
+     * for bitmap masks.
+     */
+    togglePinnedMaskTint: (layerId: string, maskId: string) => void;
+    /**
+     * Set (or clear with null) the TRANSIENT mask-coverage-tint preview target
+     * — the one mask a tool gesture is currently previewing (e.g. hold-to-show
+     * coverage). Cleared on gesture end / focus loss by the owning tool.
+     */
+    setTransientMaskTint: (target: MaskTintTransientTarget | null) => void;
     latestLayer: (frameId: string, id: string) => Layer | null;
     latestFrame: (id: string) => Frame | null;
     latestCamera: (id: string) => CameraState;

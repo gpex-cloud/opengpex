@@ -47,8 +47,8 @@ import { snapCanvasRect } from '@opengpex/editor/core/geometry/operators/snappin
 import { resolveLayerGeometry } from '@opengpex/editor/core/engine/pipeline/graph/support/layerGeometry';
 import { translatePathData } from '@opengpex/editor/core/geometry/operators/shape';
 import { shapeToPoint2D } from '@opengpex/editor/core/geometry/operators/point2d';
-import type { Scene, SceneContent, LayerNode, LayerSource, BitmapMaskDesc, BitmapMaskRecord, VectorMaskDesc, VectorSubMask, Mat3, SceneChannelMask, MaskedFilterStageCoverage } from './Scene';
-import { CHANNEL_MASK_RGB } from './Scene';
+import type { Scene, SceneContent, LayerNode, LayerSource, BitmapMaskDesc, BitmapMaskRecord, VectorMaskDesc, VectorSubMask, Mat3, SceneChannelMask, MaskedFilterStageCoverage, MaskCoverageTintDesc } from './Scene';
+import { CHANNEL_MASK_RGB, MASK_TINT_COLOR_FILTER, MASK_TINT_COLOR_BITMAP_ERASE, MASK_TINT_COLOR_BITMAP_RESTORE, MASK_TINT_OPACITY } from './Scene';
 import type { IEngine, UploadSource, LutUpload } from '@opengpex/editor/core/engine/pipeline/IEngine';
 import type { HighDepthSource } from '@opengpex/editor/core/engine/sources/HighDepthCache';
 import { translateLayerAdjustments } from './adjustments';
@@ -283,6 +283,17 @@ export interface SceneViewOptions {
    */
   readonly needIncreComp?: (layerId: string) => boolean;
   /**
+   * Mask-coverage-tint gate probe (present-time interaction state → engine
+   * seam, same shape as `needIncreComp`): returns whether the named mask's
+   * overlay is currently active — a drawer-pinned switch, a tool's transient
+   * preview, or both. `maskId` is the gate identity of the mask family's
+   * instance (`LayerFilterInstance.id` for painted filter masks,
+   * `BitmapMask.id` for bitmap records). Injected per frame by the render
+   * bridge from the volatile tint station; Omitted ⇒ the gate is OFF and no
+   * node is ever stamped (tests, export, idle frames).
+   */
+  readonly tintGate?: (layerId: string, maskId: string) => boolean;
+  /**
    * Optional vector preview layer (in-flight tool gesture that creates its
    * persisted layer on pointer-up). Assembled directly onto `Scene.layers` in
    * `composeView` without invalidating `SceneContentCache`.
@@ -373,6 +384,67 @@ export function gainLayerCoversCanvas(node: LayerNode, canvasW: number, canvasH:
 
 export interface SceneAssemblerOptions extends SceneContentOptions, SceneViewOptions {}
 
+
+/**
+ * Assemble one layer node's mask-coverage-tint descriptors for the current
+ * frame gate. Pure stamping over the node's declarative mask channels:
+ *
+ *   • FilterMask family — every masked-filter stage that carries a painted
+ *     mask (`maskedFilters[i].mask`): pink wash, forward weight (the upload
+ *     path folds the stroke alpha into the resident texture's red channel, so
+ *     weight = texel.r), no hard binarization. `textureKey` is the stage's
+ *     resident mask key verbatim — the committed content asset id, or the
+ *     `fltmask-live:` scratch key while a stroke overrides the mask — exactly
+ *     the key `MaskedFilterPass` resolves through the asset registry, so the
+ *     overlay tracks in-stroke updates with zero extra uploads.
+ *   • BitmapMask family — every combined-mask record that resolved a texture
+ *     AND carries the tint-quad `bounds` hint: blue wash for the erase family
+ *     (`inverted: false`), green for the restore family (`inverted: true`),
+ *     weight inverted (`1 − texel.r` — the textures boot all-white and the
+ *     brush paints toward 0) and thresholded when the record is hard.
+ *     `textureKey` is the record id itself (records upload under their own
+ *     id). A record without a bounds hint (a brand-new mid-stroke override
+ *     whose placement has not landed yet) contributes nothing.
+ *
+ * Returns undefined when the gate selects nothing on this layer, so the
+ * caller can leave `tintOverlays` absent (zero signature exposure, zero
+ * per-frame allocations for un-gated layers).
+ */
+function assembleMaskTintOverlays(
+  node: LayerNode,
+  gate: (layerId: string, maskId: string) => boolean,
+): readonly MaskCoverageTintDesc[] | undefined {
+  const descs: MaskCoverageTintDesc[] = [];
+
+  for (const stage of node.maskedFilters ?? []) {
+    const mask = stage.mask;
+    if (!mask) continue;
+    if (!gate(node.id, stage.instanceId)) continue;
+    descs.push({
+      maskId: stage.instanceId,
+      textureKey: mask.assetId,
+      boundsLocal: mask.bounds,
+      color: MASK_TINT_COLOR_FILTER,
+      opacity: MASK_TINT_OPACITY,
+    });
+  }
+
+  for (const record of node.bmask?.records ?? []) {
+    if (!record.bounds) continue;
+    if (!gate(node.id, record.maskId)) continue;
+    descs.push({
+      maskId: record.maskId,
+      textureKey: record.maskId,
+      boundsLocal: record.bounds,
+      invertWeight: true,
+      hard: record.hard === true,
+      color: record.inverted ? MASK_TINT_COLOR_BITMAP_RESTORE : MASK_TINT_COLOR_BITMAP_ERASE,
+      opacity: MASK_TINT_OPACITY,
+    });
+  }
+
+  return descs.length > 0 ? descs : undefined;
+}
 
 export class SceneAssembler {
   /**
@@ -693,6 +765,12 @@ export class SceneAssembler {
         for (const [maskId, entry] of Object.entries(overrideMap)) {
           if (!entry || !entry.source) continue;
           overriddenMaskIds.add(maskId);
+          // Tint-quad geometry hint: the live scratch replaces an EXISTING
+          // record's canvas mid-stroke, so the placement is that record's own
+          // bounds. A brand-new record (not yet in bitmapMasks) has no
+          // placement to inherit — its bounds field stays absent and that
+          // record contributes no tint desc until its first bake lands.
+          const domainBounds = layer.bitmapMasks?.find((m) => m.id === maskId)?.bounds;
           bmaskRecords.push({
             maskId,
             // The override entry carries the record's FAMILY (erase vs restore)
@@ -700,6 +778,9 @@ export class SceneAssembler {
             // semantics the baked record gets — preview == landing.
             inverted: entry.inverted === true,
             ...(entry.hard === true ? { hard: true } : {}),
+            ...(domainBounds
+              ? { bounds: { x: domainBounds.x, y: domainBounds.y, w: domainBounds.w, h: domainBounds.h } }
+              : {}),
           });
           uploads.push({
             assetId: maskId,
@@ -726,6 +807,10 @@ export class SceneAssembler {
             maskId: activeMask.id,
             inverted: !!activeMask.inverted,
             ...(activeMask.hard === true ? { hard: true } : {}),
+            // Tint-quad geometry hint (the record's own layer-local placement).
+            ...(activeMask.bounds
+              ? { bounds: { x: activeMask.bounds.x, y: activeMask.bounds.y, w: activeMask.bounds.w, h: activeMask.bounds.h } }
+              : {}),
           });
           uploads.push({
             assetId: activeMask.id,
@@ -754,6 +839,10 @@ export class SceneAssembler {
           maskId: rec.id,
           inverted: !!rec.inverted,
           ...(rec.hard === true ? { hard: true } : {}),
+          // Tint-quad geometry hint (the record's own layer-local placement).
+          ...(rec.bounds
+            ? { bounds: { x: rec.bounds.x, y: rec.bounds.y, w: rec.bounds.w, h: rec.bounds.h } }
+            : {}),
         });
         uploads.push({
           assetId: rec.id,
@@ -1168,6 +1257,27 @@ export class SceneAssembler {
           layers = [...layers, previewNode];
         }
       }
+    }
+
+    // Stamp the mask-coverage-tint overlays (present-time dispatch hint, same
+    // discipline as the live-edit stamp above: computed every frame, applied
+    // to CLONES only, never part of any composite signature — the tint pass
+    // draws after the composite, so a gate flip re-presents without
+    // re-compositing). Hidden layers never reach here (buildContent culls
+    // them and their hidden groups), and locked layers DO tint (the overlay
+    // helps read a locked layer's mask boundary). When the gate selects
+    // nothing anywhere, the layers array keeps its reference and every node
+    // stays unstamped — the exact zero-cost gate-off shape.
+    const tintGate = options.tintGate;
+    if (tintGate) {
+      let anyTint = false;
+      const tinted = layers.map((l) => {
+        const overlays = assembleMaskTintOverlays(l, tintGate);
+        if (!overlays) return l;
+        anyTint = true;
+        return { ...l, tintOverlays: overlays };
+      });
+      if (anyTint) layers = tinted;
     }
 
     return {

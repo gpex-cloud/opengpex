@@ -27,8 +27,12 @@ import {
   publishStrokeRect,
   consumedThrough,
 } from './stations/filter';
+import {
+  togglePinnedMaskTint as togglePinnedMaskTintIn,
+  setTransientMaskTintTarget as setTransientMaskTintTargetIn,
+} from './stations/maskTint';
 import { SMART_GUIDES_TRANSIENT_KEY } from './stations/smartGuides';
-import type { SpringChannel, BitmapMaskOverrideMap, FilterMaskOverrideMap, FilterStrokeRect } from '@opengpex/editor/core/types';
+import type { SpringChannel, BitmapMaskOverrideMap, FilterMaskOverrideMap, FilterStrokeRect, MaskTintTransientTarget } from '@opengpex/editor/core/types';
 
 /**
  * Sole issuer of volatile mask-override versions for both bitmap masks
@@ -209,6 +213,18 @@ export function createFastFacade(deps: FastFacadeDeps) {
     // station-owned key, exactly like straighten/vector.
     publishFilterStrokeRect: (layerId: string, record: FilterStrokeRect): void => { publishStrokeRect(volatileRef.current, layerId, record); },
     filterConsumedThrough: (layerId: string): number => consumedThrough(volatileRef.current, layerId),
+
+    // Mask-tint station writes follow the same generic transient discipline as
+    // the filter-station writes above: straight to the volatile ref, never
+    // through mutate (no merge-snapshot churn, no `interacting` flip — a tint
+    // toggle is not a gesture). Repaint scheduling is the render bridge's
+    // per-tick snapshot diff over the station readers (the station's
+    // reference-identity discipline makes every write read as a change), and
+    // drawer UI reads the same keys back through `getTransient`.
+    /** Toggle the layer's mask's pinned mask-coverage-tint switch. */
+    togglePinnedMaskTint: (layerId: string, maskId: string): void => { togglePinnedMaskTintIn(volatileRef.current, layerId, maskId); },
+    /** Set (or clear with null) the transient mask-coverage-tint preview target. */
+    setTransientMaskTint: (target: MaskTintTransientTarget | null): void => { setTransientMaskTintTargetIn(volatileRef.current, target); },
 
     commit: (id?: string | null, type: 'layer' | 'layers' | 'frame' | 'frames' | 'project' = 'layer') => {
       const v = volatileRef.current;

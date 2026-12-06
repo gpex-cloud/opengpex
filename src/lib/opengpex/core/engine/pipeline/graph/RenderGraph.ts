@@ -47,6 +47,7 @@ import type { Scene, LayerNode } from '../scene/Scene';
 import type { CompiledScene } from './SceneCompiler';
 import { CompositePass, type CompositePassContext } from './composite/CompositePass';
 import { BlendPass, type BlendPassContext } from './composite/BlendPass';
+import { MaskTintPass, hasAnyTintDesc } from './composite/MaskTintPass';
 import { ViewPass, type ViewPassContext, composeViewMatrix } from './present/ViewPass';
 import type { PresentGainMap } from '../runtime/gainPresenter';
 import { vectorExportScale } from './support/vectorTransient';
@@ -542,6 +543,23 @@ export class RenderGraph {
       }
 
       renderPass.end();
+      // Mask-coverage-tint overlay (post-composite, cache-safe): interactive
+      // path only — exports/thumbnails must never carry the editor-only tint,
+      // and an empty gate records no pass at all (hasAnyTintDesc is false when
+      // no node carries descs). Draws onto the composite result with
+      // loadOp:'load' so the wash accumulates over the finished pixels.
+      if (!ctx.exportViewport && hasAnyTintDesc(scene)) {
+        MaskTintPass.drawScene(commandEncoder, target, scene, {
+          device,
+          pipelineCache,
+          bufferRing,
+          assets: ctx.assets,
+          frameWidth,
+          frameHeight,
+          targetFormat: workingFormat,
+          exportViewport: passViewport,
+        });
+      }
       ctx.gpuTimer?.resolve(commandEncoder);
       device.queue.submit([commandEncoder.finish()]);
       return { result: target, scratch: filterScratch };
@@ -770,6 +788,23 @@ export class RenderGraph {
         currentAccumulator = currentScratch;
         currentScratch = tmp;
       }
+    }
+
+    // Mask-coverage-tint overlay on the ping-pong path too: the final
+    // accumulator IS the composite result, so the wash draws onto it with the
+    // same load/store + export-skip contract as the direct-draw path above
+    // (the `exportViewport` param is this path's passViewport).
+    if (!ctx.exportViewport && hasAnyTintDesc(compiled.scene)) {
+      MaskTintPass.drawScene(commandEncoder, currentAccumulator, compiled.scene, {
+        device,
+        pipelineCache,
+        bufferRing,
+        assets: ctx.assets,
+        frameWidth,
+        frameHeight,
+        targetFormat: workingFormat,
+        exportViewport,
+      });
     }
 
     ctx.gpuTimer?.resolve(commandEncoder);

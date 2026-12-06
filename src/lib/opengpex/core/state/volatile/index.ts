@@ -83,3 +83,10 @@ export {
   type FragmentTick,
 } from './stations/fragment';
 export { filterTickOf } from './stations/filter';
+export {
+  maskTintTickOf,
+  isMaskTintActive,
+  isMaskTintTargetActive,
+  maskTintCompositeKey,
+} from './stations/maskTint';
+export type { MaskTintTick } from './stations/maskTint';
