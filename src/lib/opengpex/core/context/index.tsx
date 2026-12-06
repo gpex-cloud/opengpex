@@ -63,6 +63,7 @@ import { createFileService } from "@opengpex/editor/core/files";
 import { createFontService } from "@opengpex/editor/core/fonts";
 import { CORE_VERSION } from "@opengpex/editor/core/plugin/version";
 import { presets } from "@opengpex/editor/core/helpers/preferences";
+import { ensureBuiltinTipsReady } from "@opengpex/editor/core/brush/tip-assets";
 import "../../index.css";
 
 export * from "@opengpex/editor/core/state/volatile";
@@ -274,6 +275,35 @@ export function EditorProvider({ children }: { children: ReactNode }) {
         console.warn("[EditorProvider] Brush library hydration failed (non-fatal):", e);
       });
 
+      // Builtin brush-tip prewarm (single authoritative bootstrap). The dab
+      // stamp engines (Brush / Eraser / Retouch overlays) read the decoded tip
+      // bitmap SYNCHRONOUSLY through `tipBitmapPeek` when a stroke session is
+      // constructed, so the decode must already be warm at the first gesture —
+      // a prewarm fired at the gesture itself always loses that race (PNG
+      // encode → blob → asset register → createImageBitmap is several async
+      // hops against an already-running synchronous pointer chain) and the
+      // ENTIRE first stroke silently falls back to the analytic stamp. Editor
+      // startup is the one place the assets service and the gesture layer are
+      // guaranteed cold together; the per-gesture calls in the overlays stay
+      // only as idempotent best-effort fallbacks. (The GPU dab preview reads
+      // the same decoded cache directly — DabBrushRenderer imports
+      // `tipBitmapPeek` — so no renderer-side registration is needed here.)
+      //
+      // Scope note: only BUILTIN tips are covered here. When user-imported
+      // `kind: 'bitmap'` brushes arrive, their persisted `tipAssetId`s must
+      // get the same one-shot decode prewarm (via `tipBitmapCpu`) once brush
+      // hydration completes and whenever the active brush switches, or their
+      // first stroke after a page refresh repeats this exact race. At that
+      // point this module graduates from a deterministic builtin cache to a
+      // real service (user-owned persistent tip state): provider-instantiated
+      // alongside BrushService with hydrate/prewarm/registration, while
+      // renderer-side reads stay a narrow resolver function on the contexts
+      // (the `resolveLutView` shape) — never a service object in the render
+      // path.
+      ensureBuiltinTipsReady(assets).catch((e) => {
+        console.warn("[EditorProvider] Builtin brush-tip prewarm failed (non-fatal):", e);
+      });
+
       // Font hydration: restore cached fonts from IndexedDB (non-blocking, fire-and-forget)
       fonts.hydrate().catch((e) => {
         console.warn("[EditorProvider] Font hydration failed (non-fatal):", e);
@@ -291,7 +321,7 @@ export function EditorProvider({ children }: { children: ReactNode }) {
       }
     }
     init();
-  }, [dispatch, actions, isHydrated, contextValueRef, storage, fonts, brushes]);
+  }, [dispatch, actions, isHydrated, contextValueRef, storage, fonts, brushes, assets]);
 
   // 4.2 Auto-save debouncing (Auto-Save)
   // SAFETY: If restoreTimedOut signal is set, do NOT auto-save the empty state —

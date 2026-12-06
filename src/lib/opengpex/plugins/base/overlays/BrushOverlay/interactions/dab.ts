@@ -59,7 +59,6 @@ import {
 } from '@opengpex/editor/core/brush/tip-assets';
 import { packDabInstances, sampleDabStamps } from '@opengpex/editor/core/brush/dab-sampler';
 import { bakeDabToBitmap } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/dabRenderers/offscreenDabBake';
-import { setTipBitmapSource } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/dabRenderers/DabBrushRenderer';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { resolveAutoGroupPlacement } from '../../../drawers/CraftContainer/protocols';
 import * as P from '../protocols';
@@ -79,16 +78,17 @@ const DRAWING_STROKE_KEY = P.BrushOverlayAPI.signals.drawingStroke;
 
 /**
  * Built-in tip lifecycle: registration + decode lives in core
- * (`ensureBuiltinTipsReady`, shared by every tool). This wrapper additionally
- * publishes the synchronous lookup the GPU renderer consumes. Fired
- * (best-effort) at the first dab gesture start; until it resolves the GPU
- * preview simply draws no stamps for a frame or two — the bake awaits this
- * and is never wrong.
+ * (`ensureBuiltinTipsReady`) and is prewarmed once at editor startup — the
+ * startup bootstrap also registers the GPU renderer's synchronous tip lookup,
+ * so this wrapper does not touch renderer state. It stays on the gesture paths
+ * purely as an idempotent best-effort re-entrant prewarm: a resolved no-op
+ * once the startup bootstrap has landed, and a self-healing retry if that
+ * bootstrap ever failed (its promise resets on transient IDB/decode errors).
+ * Until a decode has landed the GPU preview draws no stamps for a frame or
+ * two — the bake awaits this and is never wrong.
  */
 function ensureTipBitmapReady(assets: InteractionEvent['assets']): Promise<void> {
-  return ensureBuiltinTipsReady(assets).then(() => {
-    setTipBitmapSource((id) => tipBitmapPeek(id));
-  });
+  return ensureBuiltinTipsReady(assets);
 }
 
 /**

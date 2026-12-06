@@ -55,6 +55,7 @@
 import { GPUBufferUsage, GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import { BufferRing, type BufferSlot } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
 import { DAB_INSTANCE_FLOATS, DAB_UNIFORM_BUFFER_SIZE } from '@opengpex/editor/core/engine/gpu/shaders/dab';
+import { tipBitmapPeek } from '@opengpex/editor/core/brush/tip-assets';
 import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 import type { DabParams } from '../../../../scene/Scene';
 import type { VectorRenderer, VectorRenderContext, VectorRenderArgs } from '../VectorRenderer';
@@ -103,13 +104,11 @@ interface PendingInstances {
   dab: DabParams;
 }
 
-/** Injected tip bitmap source: id -> decoded ImageBitmap (undefined = not yet). */
-let tipBitmapSource: ((tipAssetId: string) => ImageBitmap | undefined) | null = null;
-
-/** Register the decoded-tip provider (the overlay prewarms CPU bitmaps). */
-export function setTipBitmapSource(source: ((tipAssetId: string) => ImageBitmap | undefined) | null): void {
-  tipBitmapSource = source;
-}
+/** Tip bitmaps are read straight from the brush domain's decoded cache
+ * (`tipBitmapPeek` — undefined while a decode is still in flight; the editor
+ * bootstrap prewarms builtin tips at startup, and per-gesture calls re-assert
+ * it as a fallback), the same engine→brush direction the scene translators
+ * already use for the dab sampler. */
 
 export class DabBrushRenderer implements VectorRenderer {
   readonly needsBackdrop = false;
@@ -218,7 +217,7 @@ export class DabBrushRenderer implements VectorRenderer {
     pipelineCache: PipelineCache,
     tipAssetId: string,
   ): { bindGroup: GPUBindGroup } | null {
-    const bitmap = tipBitmapSource?.(tipAssetId);
+    const bitmap = tipBitmapPeek(tipAssetId);
     if (!bitmap) return null;
     let perDevice = this.tipTextures.get(device);
     if (!perDevice) {
