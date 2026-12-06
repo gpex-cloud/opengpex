@@ -35,6 +35,8 @@ import {
   type LegacyRetouchFields,
 } from './panel/useRetouchPanel';
 import { normalizeRetouchMode, type RetouchMode } from './stroke/types';
+import { ensureFilterCategoryInstance } from '@opengpex/editor/core/layer/filters';
+import type { FilterCategory, Layer, MaskTintTransientTarget } from '@opengpex/editor/core/types';
 
 // ─── useRetouchOverlayState ─────────────────────────────────────────────────────
 
@@ -236,6 +238,116 @@ export function useRetouchCursorTracking(
     if (!badge) return;
     badge.style.opacity = springChannels.alt ? '1' : '0';
   }, [springChannels, isActive, cursorRef, badgeSelector]);
+}
+
+// ─── Transient mask-coverage-tint gate (Alt momentary restore) ────────────────
+
+/**
+ * The pure Alt→tint mapping for the masked-filter modes' momentary-restore
+ * affordance: WHICH mask the coverage tint should preview while Alt is held,
+ * or null when nothing may glow. Extracted so the wiring contract is
+ * testable without React:
+ *
+ *   - only the `momentary-restore` affordance (blur / sharpen / mosaic)
+ *     ever maps to a target — clone's `pick-source` and the affordance-less
+ *     modes yield null;
+ *   - Alt released yields null (the gate mirrors the Alt badge exactly —
+ *     both read the same blur-safe spring channel);
+ *   - the target is the stroke factory's OWN tail-reuse resolution
+ *     (`ensureFilterCategoryInstance` in its pure 'add' form): the tail-most
+ *     enabled same-category instance, host-scoped (`hostId ?? id`). A COLD
+ *     resolution (the stroke would materialize a brand-new instance) yields
+ *     null — there is no committed mask to preview yet, and a never-created
+ *     instance must not be fabricated here. The ensure call is pure: it
+ *     returns new arrays and never touches the layer.
+ */
+export interface TransientMaskTintGateInput {
+  mode: RetouchMode;
+  altActive: boolean;
+  /** The active frame's active layer, null when the frame has none. */
+  layer: Pick<Layer, 'id' | 'hostId' | 'filters'> | null;
+}
+
+export function resolveTransientMaskTintTarget(
+  input: TransientMaskTintGateInput,
+): MaskTintTransientTarget | null {
+  if (!input.altActive) return null;
+  const descriptor = RETOUCH_MODE_DESCRIPTORS[input.mode];
+  if (descriptor.altAffordance !== 'momentary-restore') return null;
+  if (descriptor.family !== 'filter-mask') return null;
+  const layer = input.layer;
+  if (!layer) return null;
+  // For the filter-mask family the category IS the mode name (the same
+  // narrowing the stroke factory applies).
+  const ensured = ensureFilterCategoryInstance(
+    layer,
+    input.mode as FilterCategory,
+    { mode: 'add' },
+  );
+  if (ensured.created) return null;
+  return { layerId: layer.hostId ?? layer.id, maskId: ensured.instance.id };
+}
+
+/**
+ * useMaskTintAltGate: drives the transient mask-coverage-tint preview from
+ * the SAME state machine the Alt badge reads — the `springChannels.alt`
+ * spring channel (never self-made key listeners, so SpringKeyManager's
+ * window-blur fallback covers system focus steals). While the retouch tool
+ * is in a masked-filter mode AND Alt is engaged, the current filter
+ * instance's coverage tints pink; every exit path converges on a single
+ * clear write:
+ *
+ *   - Alt released (keyup) — channel flips false;
+ *   - window blur / system focus steal — SpringKeyManager's blur safety net
+ *     clears the channel;
+ *   - mode switch (Tab cycle) — a non-filter mode resolves no target, and a
+ *     filter→filter swap re-resolves to the new category's instance;
+ *   - tool exit (Escape / deactivate / CraftContainer switch) —
+ *     `isRetouchMode` drops;
+ *   - frame or active-layer switch while held — the target re-resolves
+ *     against the new layer (a non-hostable layer resolves null);
+ *   - overlay unmount — the unmount cleanup clears as a safety net;
+ *   - pointer cancel mid-stroke needs NO dedicated path: the stroke session's
+ *     per-move op rides the same channel, and the tint follows the channel —
+ *     the badge and the tint can never disagree.
+ *
+ * One transient slot exists station-side, so a re-arm simply replaces the
+ * old target. The writes themselves are cheap volatile-ref writes; the only
+ * React cost is the boolean snapshot flip on the subscribed rows.
+ */
+export function useMaskTintAltGate(isRetouchMode: boolean, mode: RetouchMode): void {
+  const { activeFrame } = useEditorState();
+  const { actions } = useEditorServices();
+  const springChannels = useVolatileInteraction('springChannels');
+
+  // Keep the clear callable stable for the unmount cleanup (the house
+  // ref-mirror pattern — actions identity is not guaranteed stable).
+  const clearRef = useRef<() => void>(() => undefined);
+  useLayoutEffect(() => {
+    clearRef.current = () => {
+      actions.fast.setTransientMaskTint(null);
+    };
+  }, [actions]);
+
+  useEffect(() => {
+    // Any inactive combination converges on ONE clear write — idempotent:
+    // the station stores a fresh null and the render bridge's reference
+    // diff reads two nulls as unchanged.
+    if (!isRetouchMode || !activeFrame || !springChannels.alt) {
+      actions.fast.setTransientMaskTint(null);
+      return;
+    }
+    const activeLayerId = activeFrame.activeLayerId;
+    const layer = activeLayerId ? activeFrame.layers.byId[activeLayerId] : null;
+    actions.fast.setTransientMaskTint(
+      resolveTransientMaskTintTarget({ mode, altActive: true, layer }),
+    );
+  }, [isRetouchMode, activeFrame, springChannels, actions, mode]);
+
+  // Unmount safety net: the overlay plugin's subtree can be torn down
+  // wholesale (framework re-mounts, HMR); a stuck transient target would
+  // otherwise glow forever.
+  useEffect(() => () => clearRef.current(), []);
 }
 
 // ─── useRetouchParams ───────────────────────────────────────────────────────────

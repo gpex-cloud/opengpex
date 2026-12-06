@@ -22,7 +22,7 @@
 import React, { useRef } from 'react';
 import { useEditorState } from '@opengpex/editor/core/context';
 import { EDITOR_Z_INDEX } from '@opengpex/editor/core/helpers/config';
-import { useRetouchOverlayState, useRetouchCursorTracking, useRetouchParams, useCloneGhostTracking, useCloneSourcePersistence } from './hooks';
+import { useRetouchOverlayState, useRetouchCursorTracking, useRetouchParams, useCloneGhostTracking, useCloneSourcePersistence, useMaskTintAltGate } from './hooks';
 import { computeHardnessInnerRing, useStrokePreviewFastSync } from './useFastSync';
 import { RETOUCH_MODE_DESCRIPTORS } from './stroke/modes';
 import { RETOUCH_MODE_ICONS } from './icons';
@@ -46,6 +46,13 @@ export const RetouchOverlayMain = React.memo(function RetouchOverlayMain() {
   // active frame's entry on tool entry / frame switch. The hook itself
   // early-exits while the tool is inactive.
   useCloneSourcePersistence(isRetouchMode);
+  // TOOL-LEVEL wiring too (same unconditional posture as the persistence
+  // mirror above): while a masked-filter mode holds Alt, the current filter
+  // instance's painted coverage previews through the engine's tint overlay.
+  // The hook reads the same blur-safe spring channel the Alt badge reads, so
+  // the glow can never desync from the badge, and every exit path converges
+  // on one idempotent clear.
+  useMaskTintAltGate(isRetouchMode, mode);
   // The clone marker (source anchor + aligned ghost) mounts ONLY while the
   // active mode's descriptor grants the pick-source affordance — its
   // fast-sync/pointermove subscriptions then live exactly as long as the

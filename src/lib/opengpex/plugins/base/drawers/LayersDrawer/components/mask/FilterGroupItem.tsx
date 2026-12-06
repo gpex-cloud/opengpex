@@ -37,6 +37,10 @@
  *    unpainted filter contributes no output until its mask has coverage.
  *
  * Interaction rules:
+ *  - The mask-coverage-tint (rubylith) button routes through the volatile
+ *    fast-track (`actions.fast.togglePinnedMaskTint`) — a per-session UI
+ *    gate, deliberately NOT an undoable document mutation. It renders for
+ *    every instance but is disabled until the instance carries a mask.
  *  - Eye toggle / delete route through the core adv commands
  *    `adv.layer.filter.toggle` / `adv.layer.filter.remove` (undoable document
  *    mutations; the toggle flips the enabled flag because `enabled` is
@@ -52,7 +56,7 @@
  *    clicked instance is the enabled tail of the chain in its category.
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, Trash2 } from 'lucide-react';
 import ActionButton from '@opengpex/editor/widgets/ActionButton';
 import type { Layer, LayerFilterInstance, InteractionSignalValue } from '@opengpex/editor/core/types';
@@ -62,12 +66,17 @@ import {
   filterInstanceLabel,
 } from '@opengpex/editor/core/layer/filters';
 import { useEditorState, useEditorServices } from '@opengpex/editor/core/context';
+import { useMaskTintActive, useAnyMaskTintActive } from '@opengpex/editor/core/state/volatile';
 // Cross-plugin invocation per the facade spec: the producing plugin's API
 // carries the registered uid; the consumer dispatches by
 // `actions.executeCommand(uid)` — never a hand-typed id string.
 import { CraftContainerAPI } from '@opengpex/editor/plugins/base/drawers/CraftContainer/protocols';
 import { RetouchOverlayAPI } from '@opengpex/editor/plugins/base/overlays/RetouchOverlay/protocols';
 import { MaskGroupPanel } from './MaskGroupPanel';
+import {
+  MaskTintToggleButton,
+  actionClusterVisibilityClass,
+} from './MaskTintToggleButton';
 
 /** Shared 28px row geometry — mirrors the mask/effect family rows. The
  * `group/filter` scope drives the trailing hover actions' reveal. */
@@ -194,6 +203,12 @@ export function FilterMemberRow({
     ? 'No painted coverage yet — this filter paints nothing until its mask is painted'
     : undefined;
 
+  // Mask coverage tint (rubylith) gate for THIS filter instance: the gate
+  // identity is the instance id (the engine keys FilterMask tints by
+  // `stage.instanceId`, not by mask asset id). Reading it reactively costs
+  // one boolean snapshot — the row re-renders only when its own gate flips.
+  const tintActive = useMaskTintActive(layerId, instance.id);
+
   const select = useCallback(() => {
     dispatchFilterInstanceSelect(actions, {
       frameId: activeFrame?.id,
@@ -236,11 +251,23 @@ export function FilterMemberRow({
         </span>
       )}
       <span className="flex-1" />
-      {/* Trailing hover actions — the MaskItem placement: eye and trash stay
-          hidden until row hover, in the row's right cluster. The eye flips
-          the enabled flag (payload omits `enabled`, so the command toggles);
-          the trash deletes the instance for good. */}
-      <div className="flex items-center gap-0 opacity-0 group-hover/filter:opacity-100 transition-opacity">
+      {/* Trailing hover actions — the MaskItem placement: the actions stay
+          hidden until row hover, in the row's right cluster. The tint button
+          flips the mask-coverage-tint pin (a volatile write, NOT undoable);
+          the eye flips the enabled flag (payload omits `enabled`, so the
+          command toggles); the trash deletes the instance for good. The
+          cluster pins visible while this row's tint is active — the user must
+          always be able to reach the switch that turns the glow off, even
+          with the pointer elsewhere. */}
+      <div
+        data-testid={`filter-actions-${instance.id}`}
+        className={`flex items-center gap-0 transition-opacity ${actionClusterVisibilityClass(tintActive, 'filter')}`}
+      >
+        <MaskTintToggleButton
+          tintActive={tintActive}
+          onToggle={() => actions.fast.togglePinnedMaskTint(layerId, instance.id)}
+          disabled={!instance.mask}
+        />
         <ActionButton
           icon={enabled ? <Eye size={11} /> : <EyeOff size={11} className="text-rose-500" />}
           onClick={(e) => {
@@ -290,6 +317,15 @@ export function FilterGroupItem({
   const panelHovered = useRef(false);
   const [open, setOpen] = useState(false);
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
+
+  // Collapsed-row tint indicator: ONE subscription for the whole group ("any
+  // member's coverage tint on"), re-rendering the row only when that boolean
+  // flips — never per member, never per frame.
+  const memberIds = useMemo(
+    () => instances.map((instance) => instance.id),
+    [instances],
+  );
+  const anyTintActive = useAnyMaskTintActive(layerId, memberIds);
 
   const clearTimers = useCallback(() => {
     if (openTimer.current) clearTimeout(openTimer.current);
@@ -355,6 +391,17 @@ export function FilterGroupItem({
           Filters
         </span>
         <span className="flex-1 min-w-0" />
+        {/* Coverage-tint indicator: a weak rubylith-pink dot while ANY
+            collapsed member's mask tint is on (the members' own switches stay
+            reachable in the floating panel). Sits before the count so the
+            count never moves. */}
+        {anyTintActive && (
+          <span
+            data-testid="filter-family-tint-indicator"
+            className="w-1.5 h-1.5 rounded-full bg-pink-500 shrink-0 leading-none"
+            title="A filter's mask coverage tint is on"
+          />
+        )}
         <span className="text-[10px] font-bold text-[var(--text-muted)] shrink-0 leading-none tracking-tight">
           {`×${instances.length}`}
         </span>

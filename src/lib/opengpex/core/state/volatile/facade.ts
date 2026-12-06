@@ -30,6 +30,8 @@ import {
 import {
   togglePinnedMaskTint as togglePinnedMaskTintIn,
   setTransientMaskTintTarget as setTransientMaskTintTargetIn,
+  MASK_TINT_PINNED_KEY,
+  MASK_TINT_TRANSIENT_KEY,
 } from './stations/maskTint';
 import { SMART_GUIDES_TRANSIENT_KEY } from './stations/smartGuides';
 import type { SpringChannel, BitmapMaskOverrideMap, FilterMaskOverrideMap, FilterStrokeRect, MaskTintTransientTarget } from '@opengpex/editor/core/types';
@@ -219,12 +221,22 @@ export function createFastFacade(deps: FastFacadeDeps) {
     // through mutate (no merge-snapshot churn, no `interacting` flip — a tint
     // toggle is not a gesture). Repaint scheduling is the render bridge's
     // per-tick snapshot diff over the station readers (the station's
-    // reference-identity discipline makes every write read as a change), and
-    // drawer UI reads the same keys back through `getTransient`.
+    // reference-identity discipline makes every write read as a change). The
+    // drawer UI additionally subscribes per station key through the generic
+    // per-key listener machinery (`subscribeInteraction` + `notify` — the same
+    // channel `useVolatileInteraction` rides), so each write also wakes the
+    // subscribed rows; they re-read the keys via `getTransient` and re-render
+    // only when their derived boolean actually flipped.
     /** Toggle the layer's mask's pinned mask-coverage-tint switch. */
-    togglePinnedMaskTint: (layerId: string, maskId: string): void => { togglePinnedMaskTintIn(volatileRef.current, layerId, maskId); },
+    togglePinnedMaskTint: (layerId: string, maskId: string): void => {
+      togglePinnedMaskTintIn(volatileRef.current, layerId, maskId);
+      notify(MASK_TINT_PINNED_KEY);
+    },
     /** Set (or clear with null) the transient mask-coverage-tint preview target. */
-    setTransientMaskTint: (target: MaskTintTransientTarget | null): void => { setTransientMaskTintTargetIn(volatileRef.current, target); },
+    setTransientMaskTint: (target: MaskTintTransientTarget | null): void => {
+      setTransientMaskTintTargetIn(volatileRef.current, target);
+      notify(MASK_TINT_TRANSIENT_KEY);
+    },
 
     commit: (id?: string | null, type: 'layer' | 'layers' | 'frame' | 'frames' | 'project' = 'layer') => {
       const v = volatileRef.current;

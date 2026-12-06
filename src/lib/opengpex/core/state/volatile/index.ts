@@ -63,6 +63,7 @@ export {
   useFastMarchingAntsSync,
 } from './useFastSync';
 export type { MatrixRect } from './useFastSync';
+export { useMaskTintActive, useAnyMaskTintActive } from './useMaskTint';
 export type { VolatileState, VolatileInteraction, VolatileStateHandle } from './types';
 export { VECTOR_TRANSIENT_KEY } from './stations/vector';
 export type { VectorPreviewPayload } from './stations/vector';
@@ -87,6 +88,8 @@ export {
   maskTintTickOf,
   isMaskTintActive,
   isMaskTintTargetActive,
+  isAnyMaskTintActive,
+  isAnyMaskTintTargetActive,
   maskTintCompositeKey,
 } from './stations/maskTint';
 export type { MaskTintTick } from './stations/maskTint';

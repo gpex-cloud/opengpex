@@ -151,6 +151,25 @@ export function isMaskTintTargetActive(
 }
 
 /**
+ * Selector-style OR over MANY masks of one layer: true when ANY listed mask is
+ * currently tint-active (pinned or transient-named). This is the single
+ * definition of the collapsed group row's "some member glows" indicator — the
+ * drawer evaluates it once per group row instead of subscribing per member.
+ * An empty list reads false (nothing to glow about).
+ */
+export function isAnyMaskTintTargetActive(
+  pinned: Readonly<Record<string, true>>,
+  transientTarget: MaskTintTransientTarget | null,
+  layerId: string,
+  maskIds: readonly string[],
+): boolean {
+  for (const maskId of maskIds) {
+    if (isMaskTintTargetActive(pinned, transientTarget, layerId, maskId)) return true;
+  }
+  return false;
+}
+
+/**
  * Convenience overload over the raw volatile: reads both keys and applies the
  * OR gate for one mask. UI/session callers use this; the render bridge uses
  * {@link maskTintTickOf} + {@link isMaskTintTargetActive} so the per-frame
@@ -166,6 +185,25 @@ export function isMaskTintActive(
     maskTintTransientTargetOf(volatile.transient),
     layerId,
     maskId,
+  );
+}
+
+/**
+ * Convenience overload of {@link isAnyMaskTintTargetActive} over the raw
+ * volatile: reads both keys once and reports whether ANY of the layer's masks
+ * is tint-active. The drawer group rows call this through the subscription
+ * hooks.
+ */
+export function isAnyMaskTintActive(
+  volatile: Pick<VolatileState, 'transient'>,
+  layerId: string,
+  maskIds: readonly string[],
+): boolean {
+  return isAnyMaskTintTargetActive(
+    maskTintPinnedOf(volatile.transient),
+    maskTintTransientTargetOf(volatile.transient),
+    layerId,
+    maskIds,
   );
 }
 
