@@ -1123,21 +1123,30 @@ export class SceneAssembler {
     // Stamp the LIVE-EDIT hint (present-time scheduling fact, same discipline
     // as the gain-map decision below: recomputed every frame, never cached,
     // never part of composite signatures). Gestures are exclusive, so the scan
-    // names at most one vector layer; it is stamped on a CLONE — the cached
-    // `content.layers` are shared across frames and must never be mutated.
+    // names at most one layer — the topmost one whose writer declared; it is
+    // stamped on a CLONE — the cached `content.layers` are shared across frames
+    // and must never be mutated. The probe decides ALONE: source kind is not a
+    // gate here, because a raster topmost layer declaring through a mask-stroke
+    // gesture (eraser/restore below-cache) must stamp exactly like a vector
+    // source being redefined, and every downstream consumer keeps its own
+    // guards anyway — the below-cache engagement requires the TOPMOST stamped
+    // node plus the below-scene signature, and the vector-source churn reader
+    // only ever looks at vector nodes. Stamping a node whose fast path never
+    // engages is harmless; skipping a declared node silently disables the
+    // gesture's fast path.
     const needIncreComp = options.needIncreComp;
-    let liveVectorLayerId: string | undefined;
+    let liveLayerId: string | undefined;
     if (needIncreComp) {
       for (let i = content.layers.length - 1; i >= 0; i--) {
         const l = content.layers[i];
-        if (l.source.kind === 'vector' && needIncreComp(l.id)) {
-          liveVectorLayerId = l.id;
+        if (needIncreComp(l.id)) {
+          liveLayerId = l.id;
           break;
         }
       }
     }
-    let layers = liveVectorLayerId
-      ? content.layers.map((l) => (l.id === liveVectorLayerId ? { ...l, useIncreComp: true } : l))
+    let layers = liveLayerId
+      ? content.layers.map((l) => (l.id === liveLayerId ? { ...l, useIncreComp: true } : l))
       : content.layers;
 
     if (options.vectorPreview && options.vectorPreview.frameId === f.id) {

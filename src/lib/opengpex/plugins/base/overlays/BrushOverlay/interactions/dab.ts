@@ -255,7 +255,11 @@ export const createDabStrokeHandler = (): InteractionHandler => {
 
       // Silent transaction: the gesture takes NO undo checkpoint here — the
       // pointerup paint commit is the single undoable step (see header).
-      tx = new InteractionTransaction(e, { useIncreComp: true });
+      // The bare transaction is a flag-lifecycle shell only (begin/abort own
+      // interacting): the dab preview rides the transient vector channel and
+      // its below-cache engagement comes from the assembled preview node's
+      // own useIncreComp stamp, never from a writer declaration.
+      tx = new InteractionTransaction(e);
       tx.begin(true);
       streamPreview(e);
       e.actions.setStateSignal(DRAWING_STROKE_KEY, true);
