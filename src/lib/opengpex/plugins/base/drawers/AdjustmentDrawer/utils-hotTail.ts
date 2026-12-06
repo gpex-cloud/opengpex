@@ -52,7 +52,29 @@ import type {
   LocalPolygon,
 } from '@opengpex/editor/core/types';
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
+import { GRADE_ARM_KEY } from '@opengpex/editor/core/layer/amask';
 import type { GradingTool } from './protocols';
+
+/**
+ * Whether `layer` would re-run an EXPENSIVE filter chain if a grade edit
+ * landed downstream: any enabled whole-layer filter instance, or any enabled
+ * adjustment mask whose basic-arm blur is non-zero. The pipeline evaluates
+ * grade before blur, so on such a layer every grade tweak invalidates the
+ * downstream blur/filter pass and re-runs it at full (1:1) resolution.
+ *
+ * This predicate gates the interactive preview engagement: while a drag is
+ * in flight on a layer answering true, the panels park the preview flag and
+ * the render graph runs the chain at reduced resolution; a pure-grade layer
+ * (no blur, no filters) keeps its exact 1:1 drag behavior untouched.
+ */
+export function hasActivePixelFilter(layer: Layer | undefined): boolean {
+  return Boolean(
+    layer?.filters?.some((f) => f.enabled) ||
+      layer?.adjustMasks?.some(
+        (m) => m.enabled && (m.grade[GRADE_ARM_KEY.basic]?.blur ?? 0) !== 0,
+      ),
+  );
+}
 
 /** Grading tool (panel id) → grade category (chain discriminator). */
 export function toolCategory(tool: GradingTool): GradeCategory {

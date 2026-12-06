@@ -202,7 +202,20 @@ fn fs_adjust_pre(in : PreVSOut) -> @location(0) vec4<f32> {
   // Re-map the asset-space uv into the content rect the coverage array was
   // baked over (identity for uncropped layers); each stage then blends
   // original vs graded by its own coverage — alpha is never clipped.
-  let src_px = in.uv * pre.src_size.xy;
+  //
+  // ⚠️ UV FRAMES — in.uv is PHYSICAL, the coverage math needs CONTENT:
+  // in.uv spans the texture's allocated texels ([0..maxU] × [0..maxV], the
+  // valid region of a pooled power-of-two allocation), while adj_rect /
+  // src_size are in CONTENT (asset-pixel) space. Multiplying the physical uv
+  // directly by the content size compresses the coordinate by maxU/maxV
+  // (e.g. 1000×750 content on a 1024×1024 allocation lands the coverage mask
+  // at ×0.977 / ×0.732), so the confinement rect renders offset and squashed.
+  // Renormalize through uv_rect back to the unit quad (0..1 across the
+  // CONTENT extent) FIRST, then scale by the content size. For an exact-size
+  // source uv_rect = (0, 0, 1, 1) and this is exactly the old expression.
+  // The epsilon guard keeps a degenerate (zero-extent) rect an identity rather
+  // than a division by zero.
+  let src_px = ((in.uv - pre.uv_rect.xy) / max(pre.uv_rect.zw, vec2<f32>(1e-6))) * pre.src_size.xy;
   let am_uv = (src_px - pre.adj_rect.xy) / max(pre.adj_rect.zw, vec2<f32>(1.0, 1.0));
   // Source is STRAIGHT alpha and the chain is defined on straight linear RGB,
   // so no un-premultiply is needed; alpha passes through untouched.
@@ -291,4 +304,53 @@ export function packAdjustPreUniform(
     out[19] = 0;
   }
   return out;
+}
+
+/**
+ * TS mirror of the fragment stage's coverage-space mapping — the two WGSL lines
+ * that turn the interpolated vertex uv into the coverage-array sample uv — so
+ * the shader-side frame algebra can be pinned by pure-Node tests (the same
+ * mirror + source-string lock-step pattern the masked-filter compose golden
+ * suite uses; there is no executable-WGSL harness for this pass):
+ *
+ *   let src_px = ((in.uv - pre.uv_rect.xy) / max(pre.uv_rect.zw, vec2<f32>(1e-6))) * pre.src_size.xy;
+ *   let am_uv  = (src_px - pre.adj_rect.xy) / max(pre.adj_rect.zw, vec2<f32>(1.0, 1.0));
+ *
+ * ⚠️ TEST-ONLY mirror (no production consumers — its caller is
+ * `adjustPre.test.ts`; same pattern as `evaluateMaskedFilterTexel` in
+ * maskedFilterCompose.ts). Do not delete as "dead export": the mirror IS the
+ * unit-test seam for shader frame algebra this repo has no executable-WGSL
+ * harness for, and the source-string lock-step test above pins it to the
+ * WGSL.
+ *
+ * ⚠️ UV FRAMES: `physicalU`/`physicalV` are the interpolated vertex uv —
+ * PHYSICAL texture coordinates spanning the source's valid region
+ * ([0..maxU] × [0..maxV]; `uv_rect` packs (0, 0, maxU, maxV)). The coverage
+ * array is baked over the layer's CONTENT rect, so the physical uv must be
+ * renormalized back to the unit quad THROUGH `uv_rect` before any content-space
+ * math: a power-of-two allocated source (allocated > content) would otherwise
+ * compress the mapping by maxU/maxV and push the confinement mask off its
+ * pixels. The epsilon floor on the rect extent keeps a degenerate (zero-extent)
+ * rect an identity instead of a division by zero; the `adj_rect` extent keeps
+ * the shader's 1.0 floor (that rect is never empty in practice, and the
+ * coverage lookup coordinate is meant to land in the bounded [0,1] LUT frame).
+ * `adjRect` defaults mirror `packAdjustPreUniform`: an uncropped layer collapses
+ * to the identity mapping over the full source.
+ */
+export function adjustPreCoverageUv(
+  physicalU: number,
+  physicalV: number,
+  uvRect: { u0: number; v0: number; du: number; dv: number },
+  srcSize: { width: number; height: number },
+  adjRect?: { cropX: number; cropY: number; contentW: number; contentH: number },
+): { srcPxX: number; srcPxY: number; amU: number; amV: number } {
+  const srcPxX = ((physicalU - uvRect.u0) / Math.max(uvRect.du, 1e-6)) * srcSize.width;
+  const srcPxY = ((physicalV - uvRect.v0) / Math.max(uvRect.dv, 1e-6)) * srcSize.height;
+  const cropX = adjRect?.cropX ?? 0;
+  const cropY = adjRect?.cropY ?? 0;
+  const contentW = adjRect?.contentW ?? srcSize.width;
+  const contentH = adjRect?.contentH ?? srcSize.height;
+  const amU = (srcPxX - cropX) / Math.max(contentW, 1.0);
+  const amV = (srcPxY - cropY) / Math.max(contentH, 1.0);
+  return { srcPxX, srcPxY, amU, amV };
 }

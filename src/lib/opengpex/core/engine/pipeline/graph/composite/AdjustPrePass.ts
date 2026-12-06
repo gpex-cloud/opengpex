@@ -106,10 +106,18 @@ export class AdjustPrePass {
     const { device, pipelineCache, bufferRing } = ctx;
 
     // Sample only the VALID region of a pooled source (see the maxU/maxV note).
-    // `source` here is ALWAYS the raw resident asset (this pass is the FIRST sample
-    // of the original pixels), so there is no pipeline override — the bake performs
-    // the source→working gamut alignment AND owns the render-intent tone-map itself
-    // and RenderGraph then tells the downstream
+    // ⚠️ SOURCE INVARIANT (current form): `source` may be ANY POT-allocated
+    // texture whose `.width/.height` are its CONTENT dims and whose
+    // `maxU/maxV` are the valid physical region — the raw resident asset, a
+    // pooled bake-target transient, or a preview downsample transient. The
+    // retired "always the raw resident asset (exact-size)" assumption no
+    // longer holds: transient chains (interactive preview, filter spines) feed
+    // power-of-two-allocated textures whose allocated size may exceed content.
+    // The shader must therefore normalize its physical uv through `uv_rect`
+    // before ANY content-space math (see the UV FRAMES note in
+    // shaders/adjustPre.ts). Colour-wise there is still no pipeline override —
+    // the bake performs the source→working gamut alignment AND owns the
+    // render-intent tone-map itself, and RenderGraph then tells the downstream
     // composite it is already working-gamut with its intent applied.
     // A declarative solid bypasses all of this: its colour is ALREADY
     // working-LINEAR in the working gamut and no intent applies, so the bake runs

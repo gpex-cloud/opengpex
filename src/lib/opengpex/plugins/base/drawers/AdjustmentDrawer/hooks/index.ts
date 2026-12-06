@@ -23,11 +23,14 @@
  * Split into focused modules:
  * - useAdjustmentDrawer: drawer state + tool switching
  * - useFilterGesture: gesture-based undo coalescing for filter panels
+ * - useFilterPreviewCallback: shared drag-lifecycle preview-flag policy
  * - useLayerHistogram: lazy luminance histogram for Levels panel
  */
 
 export { useAdjustmentDrawer, useGradingToolSwitch, useHotTailGrade } from './useAdjustmentDrawer';
 export { useFilterGesture } from './useFilterGesture';
 export type { FilterGestureCommand, FilterGestureHandle } from './useFilterGesture';
+export { useFilterPreviewCallback, writeFilterPreviewFlag } from './useFilterPreviewCallback';
+export type { FilterPreviewFastActions } from './useFilterPreviewCallback';
 export { useLayerHistogram } from './useLayerHistogram';
 export type { LayerHistogram } from './useLayerHistogram';

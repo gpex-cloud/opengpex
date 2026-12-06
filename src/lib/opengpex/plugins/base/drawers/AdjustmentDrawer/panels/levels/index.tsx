@@ -114,6 +114,7 @@ import {
 import {
   useAdjustmentDrawer,
   useFilterGesture,
+  useFilterPreviewCallback,
   useHotTailGrade,
   useLayerHistogram,
 } from "../../hooks";
@@ -218,7 +219,14 @@ export function LevelsPanel() {
   const { activeLayer } = useAdjustmentDrawer();
   const { grade: tailGrade } = useHotTailGrade('levels');
   const { histogram: srcHistogram, loading: histLoading } = useLayerHistogram();
-  const gesture = useFilterGesture(beginLevelsEditCmd);
+  // Drag-lifecycle preview seam (the gesture hook only transports begin/end;
+  // the engage/clear decision lives in the shared hook): park the layer id on
+  // the volatile preview flag while a drag is in flight on a layer carrying an
+  // expensive blur/filter chain so the render graph drops resolution, and
+  // clear unconditionally on release. A pure-grade layer never engages the
+  // flag and keeps its exact 1:1 drag behavior.
+  const setFilterPreview = useFilterPreviewCallback();
+  const gesture = useFilterGesture(beginLevelsEditCmd, setFilterPreview);
 
   const levels = useMemo(() => readLevels(tailGrade.levels), [tailGrade.levels]);
 

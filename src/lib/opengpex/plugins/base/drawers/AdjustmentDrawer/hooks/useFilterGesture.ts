@@ -24,36 +24,38 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 // ─── useFilterGesture ──────────────────────────────────────────────────────────
 
 /**
- * useFilterGesture — gesture-based Undo coalescing helper for filter panels.
+ * useFilterGesture — gesture bookending for filter/grade panels.
  *
  * Panels invoke `begin()` on `pointerdown` to fire an undoable checkpoint
  * command (empty-body command whose sole purpose is to snapshot layer state
- * into TimeTravel history). During drag, panels call `update()` with the
- * live filter state (each write is non-undoable so the intermediate mutations
- * collapse). `end()` closes the gesture (nothing to commit — the mutations
- * are already durable on the layer; the checkpoint from `begin()` bookends
- * the diff).
+ * into TimeTravel history). During drag, panels call their update commands
+ * with the live state (each write is non-undoable so the intermediate
+ * mutations collapse). `end()` closes the gesture (nothing to commit — the
+ * mutations are already durable on the layer; the checkpoint from `begin()`
+ * bookends the diff).
  *
  * A short window between `begin` and `end` is tracked so back-to-back panels
  * (or the reset button) can query whether a drag is in progress via
  * `isDragging()`.
  *
- * ═══ v2 SIMPLIFICATION ═══
+ * ═══ CURRENT CONTRACT ═══
  *
- * The `filterCache.setDragging(true/false)` calls are GONE. In v1 this hook had a
- * second job: throttling the render pipeline. On `pointerdown` it told
- * `AsyncFilterCache` to stop dispatching full-resolution Worker filter jobs (so
- * a drag wouldn't queue one RPC per tick), and on `pointerup` it re-enabled
- * scheduling for the single settled recipe. It even needed unmount cleanup,
- * because leaving the global flag stuck at `true` would silently wedge the
- * filter pipeline for every later gesture.
+ * Besides the undo checkpoint, the hook TRANSPORTS the drag lifecycle to an
+ * optional `onPreviewChange(active)` callback: `begin()` reports `true`,
+ * `end()` and a mid-drag unmount report `false`. The hook never reads the
+ * store and holds no policy — the callback owner (each panel) decides what
+ * the lifecycle means (e.g. engaging the reduced-resolution filter preview
+ * only when the layer carries an expensive blur/filter chain).
  *
- * None of that is necessary now. Adjustments are GPU uniforms / LUT textures
- * evaluated at full resolution every frame in <0.2ms, so there is no expensive
- * job to defer and no shared mutable flag to leak.
+ * The callback travels through a latest-value ref so `end()`/cleanup always
+ * invoke the freshest closure without re-subscribing (the handle identity
+ * stays stable across renders even though panels rebuild the closure per
+ * active layer).
  *
- * What remains is pure UNDO SEMANTICS — bookending a drag with one history
- * checkpoint — which is a state-layer concern with no rendering coupling at all.
+ * (History: a v1 variant throttled the Worker filter pipeline through a
+ * global `setDragging` flag; adjustments moved to GPU uniforms and that
+ * mechanism died. The unmount cleanup below is its descendant — it now
+ * guards the preview callback against a stuck `true` instead.)
  */
 export interface FilterGestureCommand {
   execute?: (payload?: never) => unknown;
@@ -70,28 +72,42 @@ export interface FilterGestureHandle {
 
 export function useFilterGesture(
   beginCommand: FilterGestureCommand | undefined,
+  onPreviewChange?: (active: boolean) => void,
 ): FilterGestureHandle {
   const draggingRef = useRef(false);
+  // Latest-callback ref: `end` and the unmount cleanup are stable closures,
+  // so reading the callback through the ref keeps them independent of the
+  // panel's per-render closure identity while still invoking the freshest one.
+  const previewCbRef = useRef(onPreviewChange);
+  useEffect(() => {
+    previewCbRef.current = onPreviewChange;
+  }, [onPreviewChange]);
 
   const begin = useCallback(() => {
     if (draggingRef.current) return;
     draggingRef.current = true;
     beginCommand?.execute?.();
+    previewCbRef.current?.(true);
   }, [beginCommand]);
 
   const end = useCallback(() => {
     // No-op unless we're actively in a gesture; keeps double-firing safe.
     if (!draggingRef.current) return;
     draggingRef.current = false;
+    previewCbRef.current?.(false);
   }, []);
 
   const isDragging = useCallback(() => draggingRef.current, []);
 
   // Reset the flag if the panel unmounts mid-drag (tab switch, drawer close) so
-  // the next gesture starts from a known good state.
+  // the next gesture starts from a known good state — and release the preview
+  // with the LATEST callback, otherwise a stuck lifecycle would leave the
+  // reduced-resolution preview engaged after the panel is gone.
   useEffect(() => {
     return () => {
+      if (!draggingRef.current) return;
       draggingRef.current = false;
+      previewCbRef.current?.(false);
     };
   }, []);
 

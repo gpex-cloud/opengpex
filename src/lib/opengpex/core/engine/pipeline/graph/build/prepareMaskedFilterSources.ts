@@ -92,9 +92,8 @@ import { isSourceLinear } from '../support/sourceDomain';
 import {
   acquireFilterTransient,
   dispatchDownsample,
-  FILTER_PREVIEW_AREA_CAP,
-  resolvePreviewFactor,
 } from '../support/filterDispatch';
+import { resolveDownscaleFactor } from '../support/downsampleFactor';
 import { murmurHash3_x86_128 } from '@opengpex/editor/core/helpers/hash';
 import { vectorSourceSig } from '../../scene/compositeSignature';
 import { isFilterMaskLiveKey } from '../../scene/translators/filters';
@@ -304,9 +303,7 @@ export function prepareMaskedFilterSources(
     let base = prepared.texture;
     let previewScale = 1;
     if (ctx.hints?.filterPreviewLayerId === layer.id) {
-      previewScale = resolvePreviewFactor(
-        prepared.texture.width, prepared.texture.height, FILTER_PREVIEW_AREA_CAP,
-      );
+      previewScale = resolveDownscaleFactor(prepared.texture.width, prepared.texture.height);
     }
     // The DS honors SRC_LINEAR (skip the sRGB->linear decode). A high-depth
     // LINEAR master (HEIC etc.) MUST set it: the DS would otherwise decode

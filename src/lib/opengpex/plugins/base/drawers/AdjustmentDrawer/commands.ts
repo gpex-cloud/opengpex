@@ -35,7 +35,7 @@ import { FILTER_PREVIEW_TRANSIENT_KEY } from '@opengpex/editor/core/state/volati
 
 import { LayerFactory } from '@opengpex/editor/core/layer/factory';
 import * as P from './protocols';
-import { resolveEditableTail, toolCategory } from './utils-hotTail';
+import { hasActivePixelFilter, resolveEditableTail, toolCategory } from './utils-hotTail';
 import {
   writeArm,
   nextMasksForArm,
@@ -492,27 +492,38 @@ export const ADJUSTMENT_COMMANDS = {
     ) => {
       const { activeFrame, activeLayer, actions } = ctx;
       if (!activeFrame || !activeLayer) return;
+      // Baseline on the FRESHEST draft (`fast.latestLayer`), not Redux — the
+      // draft replaces the chain wholesale, so a Redux baseline would
+      // resurrect last frame's values mid-gesture. Computed BEFORE the preview
+      // flag below: the flag's fallback clause needs the freshest chain to
+      // decide whether this layer carries an expensive blur/filter pass.
+      const latest = actions.fast.latestLayer(activeFrame.id, activeLayer.id) ?? activeLayer;
       // ── Interactive filter-chain preview flag (volatile station) ──
       // A non-exact tick is a slider drag in flight: park this layer id on
       // the generic `fast.setTransient` channel under the station-owned key
       // (the straighten/vector transient discipline — no dedicated facade
       // method) so the render graph runs the layer's filter chain at reduced
-      // resolution. The key is filter-chain-scoped, not blur-specific — the
-      // `blur` check below is the patch field that currently triggers the
-      // preview, not the transient contract. The flag is a plain volatile
+      // resolution. The preview engages for ANY adjustment drag on a layer
+      // whose chain would re-run an expensive blur/filter pass at 1:1 — the
+      // pipeline evaluates grade BEFORE blur, so a grade tweak on such a
+      // layer invalidates the downstream pass no matter which slider moved.
+      // Concretely: the `blur` patch field (the pass itself is being edited),
+      // the Mask Feather slider (every accepted feather value re-bakes the
+      // coverage masks and re-runs the confined chain — the same
+      // global-recalc drag class), and — as the fallback — any other patch
+      // on a layer answering `hasActivePixelFilter` (an enabled whole-layer
+      // filter, or an enabled adjustment mask with non-zero basic blur).
+      // A pure-grade layer without blur/filters never engages the flag and
+      // keeps its exact 1:1 drag behavior. The flag is a plain volatile
       // mirror, never Scene data: the exact write that lands the gesture's
       // final value writes `null`, and the next frame re-runs the chain 1:1
       // into the cache slots.
       const keys = Object.keys(payload.patch);
       if (payload.exact) {
         actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, null);
-      } else if (keys.includes('blur')) {
+      } else if (keys.includes('blur') || payload.clipFeather !== undefined || hasActivePixelFilter(latest)) {
         actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, activeLayer.id);
       }
-      // Baseline on the FRESHEST draft (`fast.latestLayer`), not Redux — the
-      // draft replaces the chain wholesale, so a Redux baseline would
-      // resurrect last frame's values mid-gesture.
-      const latest = actions.fast.latestLayer(activeFrame.id, activeLayer.id) ?? activeLayer;
       const tail = resolveEditableTail(ctx.geometry, activeFrame, latest, 'basic');
       // ── Mask Feather parked guard (feather-only payload) ──
       // The slider steps whole px, so a slow drag re-sends its current value on

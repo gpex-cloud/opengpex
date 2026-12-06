@@ -269,12 +269,36 @@ export class CompositeChannelCache {
     }
     const sigMs = PERF_MON ? performance.now() - sigT0 : 0;
 
+    // Cache-era key. The volatile preview hint deliberately stays OUT of
+    // `computeCompositeSignature` (the signature is pure Scene vocabulary and
+    // the memo above stays keyed on it), but every channel here caches PIXELS,
+    // not scene facts. While a filter drag preview is live, the graph builders
+    // downgrade the preview layer's chain, so a flagged frame bakes a
+    // reduced-resolution composite even when the scene is byte-identical to
+    // the previous frame's — and at release the committed value usually equals
+    // the parked draft value, making the release frame's raw signature
+    // identical to the last preview frame's. A signature-only gate would then
+    // skip the recomposite and re-present the low-resolution texture. The
+    // suffix splits the cache into "while previewing L" and "not previewing"
+    // eras, so each era transition forces exactly one full-quality rebuild.
+    const previewLayerId = hints?.filterPreviewLayerId;
+    // FUTURE GENERALIZATION: when a second pixel-affecting render hint ever
+    // appears, promote this derivation into the hints PRODUCER side (a
+    // `pixelCacheEra` field on RenderHints, or a renderHintsEraKey(hints)
+    // helper in the volatile family) and append that here blindly -- the
+    // cache must not learn individual hint field names. Do NOT flavor the
+    // below-slice content signature (belowSig): it answers "does the below
+    // slice content match", a different question from "which cache era is
+    // the full frame in", and the below path is structurally unreachable
+    // during drag previews (it requires a topmost useIncreComp gesture).
+    const cacheSig = previewLayerId ? `${signature}|prev:${previewLayerId}` : signature;
+
     const liveHintTopmost =
       scene.layers.length >= 2 && scene.layers[scene.layers.length - 1]?.useIncreComp === true;
     if (
       this.channel.below.texture !== null &&
       !liveHintTopmost &&
-      this.channel.below.checkedFullSig !== signature
+      this.channel.below.checkedFullSig !== cacheSig
     ) {
       const belowSig = computeCompositeSignature(
         { ...scene, layers: scene.layers.slice(0, -1) },
@@ -283,7 +307,7 @@ export class CompositeChannelCache {
       if (belowSig !== this.channel.below.sig) {
         this.releaseBelowCache();
       } else {
-        this.channel.below.checkedFullSig = signature;
+        this.channel.below.checkedFullSig = cacheSig;
       }
     }
 
@@ -335,13 +359,13 @@ export class CompositeChannelCache {
         this.compositeFormat !== workingFormat;
 
       const needsRecomposite =
-        this.compositeTexture === null || dimsChanged || this.compositeSignature !== signature;
+        this.compositeTexture === null || dimsChanged || this.compositeSignature !== cacheSig;
 
       const roiFallbackUsable =
         this.channel.roi.texture !== null &&
         this.channel.roi.docW === docW &&
         this.channel.roi.docH === docH &&
-        this.channel.roi.signature === signature;
+        this.channel.roi.signature === cacheSig;
       const presentRoiDuringFullRebuild = needsRecomposite && roiFallbackUsable;
       if (!needsRecomposite && this.channel.roi.texture) {
         this.clearRoiChannel();
@@ -374,7 +398,7 @@ export class CompositeChannelCache {
           density: [density.scaleX, density.scaleY],
           densityScale,
           rebuildKey: null,
-          fullSignature: signature,
+          fullSignature: cacheSig,
           target: this.compositeTexture,
           targetW: compW,
           targetH: compH,
@@ -397,7 +421,7 @@ export class CompositeChannelCache {
             perfStart: compEncT0,
           });
         }
-        this.compositeSignature = signature;
+        this.compositeSignature = cacheSig;
         this.compositeTargetW = compW;
         this.compositeTargetH = compH;
         this.compositeFormat = workingFormat;
@@ -435,7 +459,10 @@ export class CompositeChannelCache {
         workingFormat: workingFormat as 'rgba16float' | 'rgba32float',
         deviceMaxDim,
         budgetBytes: densityBudgetBytes,
-        signature,
+        // Era-flavored: resolveRoiFrame compares this against the recorded
+        // roi signature, so a preview-era frame must not be served (or
+        // recorded) as if it were the plain frame.
+        signature: cacheSig,
         current: {
           resident: this.channel.roi.texture !== null,
           rectKey: this.channel.roi.rectKey,
@@ -487,7 +514,7 @@ export class CompositeChannelCache {
             density: [roiDensity.scaleX, roiDensity.scaleY],
             densityScale: Math.min(roiDensity.scaleX, roiDensity.scaleY),
             rebuildKey: roi.rebuildKey,
-            fullSignature: signature,
+            fullSignature: cacheSig,
             target: this.channel.roi.texture,
             targetW: roi.targetW,
             targetH: roi.targetH,
@@ -513,7 +540,7 @@ export class CompositeChannelCache {
             });
           }
 
-          this.channel.roi.signature = signature;
+          this.channel.roi.signature = cacheSig;
           this.channel.roi.rectKey = roi.rebuildKey;
           this.channel.roi.rect.x = intersect.x;
           this.channel.roi.rect.y = intersect.y;
@@ -662,6 +689,7 @@ export class CompositeChannelCache {
     density: readonly [number, number];
     densityScale: number;
     rebuildKey: string | null;
+    /** Era-flavored full-frame cache key (see renderFrame's cacheSig); recorded into below.checkedFullSig. */
     fullSignature: string;
     target: LayerTexture;
     targetW: number;

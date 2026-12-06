@@ -53,7 +53,7 @@ import { LayerFactory } from "@opengpex/editor/core/layer/factory";
 import FancySvgSlider from "@opengpex/editor/widgets/FancySvgSlider";
 import type { AdjustmentDrawerCommandsMap } from "../commands.d";
 import { DEFAULT_ADJUSTMENTS_STATE } from "../protocols";
-import { useAdjustmentDrawer, useFilterGesture, useHotTailGrade } from "../hooks";
+import { useAdjustmentDrawer, useFilterGesture, useFilterPreviewCallback, useHotTailGrade } from "../hooks";
 
 // ─── Slider descriptors ────────────────────────────────────────────────────────
 
@@ -318,7 +318,14 @@ export function BasicPanel() {
   } = usePluginCommands<AdjustmentDrawerCommandsMap>();
   const { activeLayer } = useAdjustmentDrawer();
   const { grade: tailGrade, tail: tailMask } = useHotTailGrade('basic');
-  const gesture = useFilterGesture(beginAdjustmentsEditCmd);
+  // Drag-lifecycle preview seam (the gesture hook only transports begin/end;
+  // the engage/clear decision lives in the shared hook): park the layer id on
+  // the volatile preview flag while a drag is in flight on a layer carrying an
+  // expensive blur/filter chain so the render graph drops resolution, and
+  // clear unconditionally on release. A pure-grade layer never engages the
+  // flag and keeps its exact 1:1 drag behavior.
+  const setFilterPreview = useFilterPreviewCallback();
+  const gesture = useFilterGesture(beginAdjustmentsEditCmd, setFilterPreview);
 
   // Cascade (碎片联动羽化源洞): opt-in checkbox, shown only on cut fragments
   // that still carry the `assocMaskId` pointer to their source hole. When set,

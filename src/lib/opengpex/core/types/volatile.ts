@@ -180,8 +180,12 @@ export interface FilterStrokeRect {
  *
  * Every field is optional and absent means "no live gesture" — the exact
  * 1:1 frame, identical to pre-hint frames. Hints never enter the `Scene`,
- * never participate in any cache key or composite signature, and are never
- * serialized.
+ * never participate in any composite signature, and are never serialized.
+ * One deliberate exception to "no cache keys": the channel composite cache
+ * derives a LOCAL era key from the filter-preview layer id (preview eras vs
+ * the exact 1:1 era) so a release frame whose scene is byte-identical to the
+ * last preview frame's still rebuilds at full quality — the Scene vocabulary
+ * itself stays hint-free.
  */
 export interface RenderHints {
   /** The layer whose filter chain renders as an interactive drag preview, if any. */

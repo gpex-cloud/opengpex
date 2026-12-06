@@ -43,6 +43,7 @@
 import type { CompiledScene } from '../SceneCompiler';
 import type { BuildContext } from './types';
 import { vectorTransientSize } from '../support/vectorTransient';
+import { resolveDownscaleFactor } from '../support/downsampleFactor';
 import { vmaskBakeTransform } from './prepareVmaskSources';
 import {
   CONFINEMENT_SOURCE_ADJUST,
@@ -106,10 +107,27 @@ export function prepareAdjustCoverage(
     const logicalW = Math.max(1, layer.width ?? 1);
     const logicalH = Math.max(1, layer.height ?? 1);
     const window = resolveCoverageBakeWindow(covered, logicalW, logicalH);
-    const [maskW, maskH] = vectorTransientSize(
+    let [maskW, maskH] = vectorTransientSize(
       window.w, window.h, exportScale,
       ctx.device.limits.maxTextureDimension2D,
     );
+    // ── Interactive drag preview: reduced-resolution bake ──
+    // While this layer's grade chain is in a drag preview, the SDF fill runs
+    // once per bake texel over every polygon edge, so a smaller bake bitmap
+    // cuts that cost by the SQUARED factor. The reduced dims stay consistent
+    // through every downstream use: `vmaskBakeTransform` derives pxScale from
+    // them, so the feather ramp keeps its width in layer-local px (only its
+    // sampling resolution coarsens); the gather key opens with the bake dims,
+    // so a preview bake never collides with the 1:1 entry and the release
+    // frame re-bakes exact; and the grade shaders sample the bake through
+    // normalized UV against window fractions computed from the unreduced
+    // window — texel density is free, so the masked coverage lands
+    // identically.
+    if (ctx.hints?.filterPreviewLayerId === layer.id) {
+      const covScale = resolveDownscaleFactor(maskW, maskH);
+      maskW = Math.max(1, Math.ceil(maskW / covScale));
+      maskH = Math.max(1, Math.ceil(maskH / covScale));
+    }
     const t = vmaskBakeTransform(window, window.w, window.h, maskW, maskH);
 
     const bakes: GPUTexture[] = [];

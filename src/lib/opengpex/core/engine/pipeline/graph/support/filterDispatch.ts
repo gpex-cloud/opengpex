@@ -579,55 +579,10 @@ export function dispatchFeatherCombine(
 }
 
 // ────────────────────────────────────────────────────────────
-// Interactive filter-chain preview — factor policy + downsample dispatch
-// (the source-reduction pass consumers see prepareMaskedFilterSources)
+// Interactive filter-chain preview — downsample dispatch
+// (the source-reduction pass consumers see prepareMaskedFilterSources;
+// the reduction-factor helper lives in downsampleFactor.ts)
 // ────────────────────────────────────────────────────────────
-
-/**
- * Preview texel area the reduced chain may occupy: while a global-recalc
- * slider drags, the layer's whole filter chain runs at a reduced extent, and
- * this cap bounds the per-frame work regardless of the source's true size.
- * Value: 2^20 = 1,048,576 texels (e.g. 1024×1024) — a 4000×3000 layer (12 MP)
- * lands at the 1/4 tier (1000×750 = 0.75 MP), a 1600×1200 layer (1.92 MP) at
- * 1/2 (800×600 = 0.48 MP), and anything ≤ the cap never previews at all. Kept
- * in ONE place: the factor policy below is its only consumer.
- */
-export const FILTER_PREVIEW_AREA_CAP = 1_048_576;
-
-/**
- * The preview DOWNSAMPLE FACTOR for a layer whose filter chain is in a drag
- * preview — the single source of truth for HOW MUCH the interactive chain
- * shrinks. Pure area-directed function of the chain's input extent so the
- * policy is oracle-testable without any GPU mock:
- *   • an extent at or below the cap already renders fast enough 1:1 → 1
- *     (no preview, byte-identical to the static path);
- *   • otherwise the LARGEST power-of-two reduction whose reduced area stays
- *     within the cap (1/2, 1/4, 1/8, …) — each tier quarters the pixel count
- *     (and the blur kernel's reach shrinks with the density, since σ is a
- *     logical quantity), so the returned tier is the least-reduction choice
- *     that meets the cap.
- *
- * `layerW`/`layerH` are the chain's INPUT texture dims (the extent the 1:1
- * path would render). Degenerate (non-finite / ≤ 0) extents never preview.
- *
- * The returned factor is the DENOMINATOR (2 = half resolution per axis).
- */
-export function resolvePreviewFactor(
-  layerW: number,
-  layerH: number,
-  previewAreaCap: number = FILTER_PREVIEW_AREA_CAP,
-): number {
-  if (!(Number.isFinite(layerW) && Number.isFinite(layerH))) return 1;
-  if (!(layerW > 0 && layerH > 0)) return 1;
-  if (!(Number.isFinite(previewAreaCap) && previewAreaCap > 0)) return 1;
-  const area = layerW * layerH;
-  if (area <= previewAreaCap) return 1;
-  let factor = 1;
-  // Grow until the reduced area fits the cap; the extent is finite so the
-  // loop terminates (area > cap guarantees the first iteration fires).
-  while (area / (factor * factor) > previewAreaCap) factor *= 2;
-  return factor;
-}
 
 /**
  * Record the box-filter DOWNSAMPLE pass: reduce `scale × scale` source texels

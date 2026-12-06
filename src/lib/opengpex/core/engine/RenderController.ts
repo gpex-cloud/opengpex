@@ -85,6 +85,7 @@ import {
   SceneContentCache,
 } from '@opengpex/editor/core/engine';
 import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
+import { renderTickInputsChanged } from './renderTickInputs';
 import type { FileService } from '@opengpex/editor/core/files';
 
 /** The fast-sync volatile the ticker hands to each tick (buffered drafts,
@@ -181,6 +182,13 @@ export class RenderController {
    * identity token; the payload's shape belongs to the vector station and
    * the scene-assembly seam. */
   private lastVectorPreview: unknown;
+  /** Per-tick snapshot of the filter-chain preview layer id (the volatile
+   * station's drag flag). A grade-panel gesture changes neither the frame nor
+   * the camera reference, so this diff is what makes the reduced-resolution
+   * preview frames render mid-drag — and, on release, what forces the exact
+   * 1:1 frame when the ONLY change is the flag clearing (without it the
+   * canvas would stay parked on the last low-resolution preview frame). */
+  private lastFilterPreviewLayerId: string | undefined = undefined;
 
   // ── [PERF_MON] rolling-window diagnostics (assemble vs render split) ──
   private lastTickTs = 0;
@@ -333,11 +341,30 @@ export class RenderController {
     const vectorPreview = vectorPreviewOf(
       input.volatile.transient as Record<string, Record<string, unknown>>,
     );
-    const inputChanged =
-      channelMask !== this.lastChannelMask ||
-      input.adaptiveDensity !== this.lastAdaptiveDensity ||
-      poseStamp !== this.lastPoseStamp ||
-      vectorPreview !== this.lastVectorPreview;
+    // Volatile side channels travel OUT of the scene as render hints, assembled
+    // by the volatile family's own reader (single barrel seam — the engine
+    // bridge never imports individual station modules). ONE `filterTickOf`
+    // read per tick, hoisted ABOVE the dirty gate: its filter-preview layer id
+    // is part of the volatile snapshot diff, so a gesture that only sets or
+    // clears the flag still dirties (and on release re-renders 1:1); the same
+    // hints object feeds the engine render below.
+    const hints = filterTickOf(input.volatile as VolatileState);
+    const inputChanged = renderTickInputsChanged(
+      {
+        channelMask: this.lastChannelMask,
+        adaptiveDensity: this.lastAdaptiveDensity,
+        poseStamp: this.lastPoseStamp,
+        vectorPreview: this.lastVectorPreview,
+        filterPreviewLayerId: this.lastFilterPreviewLayerId,
+      },
+      {
+        channelMask,
+        adaptiveDensity: input.adaptiveDensity,
+        poseStamp,
+        vectorPreview,
+        filterPreviewLayerId: hints.filterPreviewLayerId,
+      },
+    );
     const isDirty =
       this.needsRender || inputChanged || this.syncCanvasBuffer(input.canvas, input.viewportDim, input.dpr);
 
@@ -357,6 +384,7 @@ export class RenderController {
     this.lastAdaptiveDensity = input.adaptiveDensity;
     this.lastPoseStamp = poseStamp;
     this.lastVectorPreview = vectorPreview;
+    this.lastFilterPreviewLayerId = hints.filterPreviewLayerId;
     this.needsRender = false;
 
     if (PERF_MON) assembleT0 = performance.now();
@@ -464,10 +492,8 @@ export class RenderController {
       this.gpuEngine.attachCanvas(input.canvas, { hdr: this.hdrPresentation });
     }
 
-    // Volatile side channels travel OUT of the scene as render hints, assembled
-    // by the volatile family's own reader (single barrel seam — the engine
-    // bridge never imports individual station modules).
-    const hints = filterTickOf(input.volatile as VolatileState);
+    // Render hints were assembled above the dirty gate (single `filterTickOf`
+    // read per tick — see the volatile snapshot there).
     this.gpuEngine.render(scene, hints);
 
     if (PERF_MON) {

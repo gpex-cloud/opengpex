@@ -50,7 +50,7 @@ import { usePluginCommands } from "@opengpex/editor/core/context";
 import type { ColorBalanceState } from "@opengpex/editor/core/types/models";
 import type { AdjustmentDrawerCommandsMap } from "../commands.d";
 import { DEFAULT_COLOR_BALANCE_STATE } from "../protocols";
-import { useFilterGesture, useHotTailGrade } from "../hooks";
+import { useFilterGesture, useFilterPreviewCallback, useHotTailGrade } from "../hooks";
 import FancySvgSlider from "@opengpex/editor/widgets/FancySvgSlider";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
@@ -107,7 +107,14 @@ export function ColorBalancePanel() {
     updateColorBalanceCmd,
   } = usePluginCommands<AdjustmentDrawerCommandsMap>();
   const { grade: tailGrade } = useHotTailGrade('colorBalance');
-  const gesture = useFilterGesture(beginColorBalanceEditCmd);
+  // Drag-lifecycle preview seam (the gesture hook only transports begin/end;
+  // the engage/clear decision lives in the shared hook): park the layer id on
+  // the volatile preview flag while a drag is in flight on a layer carrying an
+  // expensive blur/filter chain so the render graph drops resolution, and
+  // clear unconditionally on release. A pure-grade layer never engages the
+  // flag and keeps its exact 1:1 drag behavior.
+  const setFilterPreview = useFilterPreviewCallback();
+  const gesture = useFilterGesture(beginColorBalanceEditCmd, setFilterPreview);
 
   const [toneRegion, setToneRegion] = useState<ToneRegion>("midtones");
 
