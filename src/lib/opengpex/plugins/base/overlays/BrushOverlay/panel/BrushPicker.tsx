@@ -266,7 +266,7 @@ export const BrushPicker = React.memo(function BrushPicker({
           {naming === null ? (
             <>
               <span className="flex-1 text-[8px] text-[var(--text-muted)] truncate">
-                {isModified ? 'Modified — update, reset or save as new' : ''}
+                {isModified ? 'Modified — update or reset' : ''}
               </span>
               {isModified && (
                 <button
@@ -284,13 +284,6 @@ export const BrushPicker = React.memo(function BrushPicker({
                 className="px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-tight text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 disabled:opacity-40 disabled:hover:bg-transparent outline-none transition-colors cursor-pointer disabled:cursor-default"
               >
                 Update
-              </button>
-              <button
-                type="button"
-                onClick={() => setNaming(`${activeDef.name} copy`)}
-                className="px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-tight text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 outline-none transition-colors cursor-pointer"
-              >
-                Save as New
               </button>
             </>
           ) : (
