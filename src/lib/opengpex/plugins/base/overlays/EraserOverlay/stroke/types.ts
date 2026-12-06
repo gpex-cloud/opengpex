@@ -86,9 +86,9 @@ export interface StrokeConfig {
 
 /**
  * ONE record write inside a stroke's bake. A single stroke may commit SEVERAL
- * records at once (an erase op updates the erase-family record AND white
- * hole-fills every painted restore-family record), and all of them must land
- * as ONE undoable unit — see `MaskBakeRequest.records`.
+ * records at once (an Alt flip mid-stroke routes dabs into both family
+ * targets), and all of them must land as ONE undoable unit — see
+ * `MaskBakeRequest.records`.
  */
 export interface MaskBakeRecord {
   /** Encoded mask canvas (WebP lossless) */
@@ -118,9 +118,9 @@ export interface MaskBakeRequest {
   targetLayerId: string;
   /**
    * ALL records this stroke modified, committed as ONE undoable batch. Every
-   * entry whose canvas received stamps (or hole-fills) is listed — the erase
-   * record AND each hole-filled restore record — so the bake preserves the
-   * "erase and hole-fill move together" invariant across undo/redo.
+   * entry whose canvas received stamps is listed — the erase record and, when
+   * Alt flipped mid-stroke, the restore record — so the bake preserves the
+   * "each stamped record bakes together" invariant across undo/redo.
    */
   records: MaskBakeRecord[];
   /**

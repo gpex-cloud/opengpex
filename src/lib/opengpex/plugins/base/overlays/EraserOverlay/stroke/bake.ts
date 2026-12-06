@@ -22,7 +22,7 @@
  *
  * Commits a completed eraser/restore stroke into non-destructive bitmap masks:
  * register encoded blobs → apply ALL touched records as ONE undoable batch
- * (the erase record + every hole-filled restore record) → clear the
+ * (the erase record and, under Alt, the restore record) → clear the
  * live-preview override. Runs entirely through the core `adv.layer.bitmapMask`
  * actions; no custom command and no Worker are involved.
  */
@@ -58,12 +58,12 @@ async function executeMaskBake(request: MaskBakeRequest, e: InteractionEvent): P
 
     // Commit ALL record writes through ONE undoable batch command, synchronously.
     //
-    // An erase stroke touches several records at once (the erase-family record
-    // update + a white hole-fill into every painted restore-family record).
-    // Those writes are one logical edit: separate undoable commands would let
-    // undo/redo tear apart the "erase and hole-fill move together" invariant,
-    // so they land as a single batch (single pre-execution SIGNAL_COMMIT →
-    // one undo step restores every touched record).
+    // A stroke may touch several records at once (an Alt flip mid-stroke
+    // routes dabs into both family targets). Those writes are one logical
+    // edit: separate undoable commands would let undo/redo tear apart the
+    // "all stamped records bake together" invariant, so they land as a single
+    // batch (single pre-execution SIGNAL_COMMIT → one undo step restores
+    // every touched record).
     //
     // `execute` is a synchronous void command, so awaiting it would be a no-op;
     // flushSync forces the commit before the next stroke reads bitmapMasks.

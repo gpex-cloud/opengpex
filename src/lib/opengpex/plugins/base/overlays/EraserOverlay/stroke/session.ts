@@ -25,8 +25,8 @@
  * - One scratch OffscreenCanvas PER targeted record (lazy: materialized on
  *   first write), each with its own upload-dedup `version` counter
  * - Op routing (see the OP MATRIX doc on `stampOps`): a restore op carves the
- *   restore-family record; an erase op carves the erase-family record AND
- *   white hole-fills every painted restore record
+ *   restore-family record; an erase op carves the erase-family record only
+ *   (SHIELD SEMANTICS: erase strokes never touch restore records)
  * - Real-time fast-track override for live preview (the FULL live map is
  *   re-dispatched on every move — the channel replaces the map wholesale)
  * - Multi-record transactional bake request (all touched records land as ONE
@@ -67,7 +67,7 @@ export interface MaskSessionRecordDesc {
   hard: boolean;
   /**
    * Whether the record has (or will receive) stamps. `false` marks a PRISTINE
-   * new record: the erase op's hole-fill skips it until a restore stamp lands.
+   * new record: strokes only land in records matched at gesture start.
    */
   painted: boolean;
 }
@@ -93,9 +93,8 @@ export interface MaskSessionParams {
   maskH: number;
   /**
    * The PINNED target-record set, fixed for the whole stroke (Alt may flip
-   * the op mid-stroke, but never the targets): the erase-family target, the
-   * restore-family target, and every painted restore-family record (the erase
-   * op's hole-fill set), deduped by maskId.
+   * the op mid-stroke, but never the targets): the erase-family target and
+   * the restore-family target, deduped by maskId.
    */
   records: MaskSessionRecordDesc[];
   /** Which family the session's FIRST op routes to (craft at stroke start). */
@@ -199,11 +198,8 @@ export class MaskStrokeSession implements StrokeSession {
     }));
     // Both family targets are ALWAYS pinned (the op may flip mid-stroke via
     // Alt, so both routing targets must exist from the start — see factory).
-    // The factory pins each family target FIRST, so the first erase-family
-    // record is the erase target and the first restore-family record is the
-    // restore target; hole-fill extras follow in `records` order. A defensive
-    // synthetic pristine placeholder replaces a missing family target so the
-    // op matrix always has both routing targets.
+    // A defensive synthetic pristine placeholder replaces a missing family
+    // target so the op matrix always has both routing targets.
     const ensureFamilyTarget = (inverted: boolean): SessionRecord => {
       const found = this.records.find(r => r.inverted === inverted);
       if (found) return found;
@@ -263,24 +259,13 @@ export class MaskStrokeSession implements StrokeSession {
    * live preview. Called by the factory BEFORE the first `begin()` — begin
    * stamps immediately, so every canvas that op routes into must exist by then.
    *
-   * - Session starts as ERASE: the erase target plus the whole hole-fill set
-   *   (begin's dot both carves and hole-fills).
-   * - Session starts as RESTORE: only the restore target (a restore op never
-   *   hole-fills).
+   * - The ACTIVE direction's target materializes here; the other family's
+   *   target materializes lazily via `ensureOpContexts` if Alt flips
+   *   mid-stroke. Non-target records stay unmaterialized until written.
    */
   bootstrap(e: InteractionEvent): void {
-    for (const entry of this.records) {
-      if (this.isEagerTarget(entry)) this.materialize(entry, e);
-    }
+    this.ensureOpContexts(this.currentIsRestore, e);
     this.dispatchPreview(e);
-  }
-
-  private isEagerTarget(entry: SessionRecord): boolean {
-    if (entry === this.eraseEntry && !this.currentIsRestore) return true;
-    if (entry === this.restoreEntry && this.currentIsRestore) return true;
-    // Erase start also hole-fills: every painted restore record needs its canvas.
-    if (!this.currentIsRestore && entry.inverted && entry.painted) return true;
-    return false;
   }
 
   /**
@@ -305,37 +290,32 @@ export class MaskStrokeSession implements StrokeSession {
     return { x: local.x - this.maskOrigin.x, y: local.y - this.maskOrigin.y };
   }
 
-  // ── OP MATRIX ────────────────────────────────────────────────────────────────
+  // ── OP MATRIX (SHIELD SEMANTICS) ─────────────────────────────────────────────
   //
   // The two-family combine (`vis = max( Π erase αᵢ , max_j (1 − α_restore_j) )`)
-  // gives the restore family OR semantics — without a compensating write, any
-  // restoration would permanently override ALL later erasing (the eraser would
-  // "stop working"). The hole-fill is therefore HALF of the erase op, not an
-  // optional add-on:
+  // makes a painted restore record a persistent RESCUE SHIELD: inside its
+  // painted region the rescue contribution beats any erase product, so later
+  // erasing is ineffective there (content stays visible) until the record is
+  // toggled off or deleted — the green mask tint keeps that shield visible.
+  // The old compensating hole-fill write (erase white-filling painted restore
+  // records) was removed: it made later erasing DESTROY earlier rescues,
+  // which contradicted the restore layer's purpose. Removal semantics now
+  // live in the drawer UI: eye-toggle (pause the shield) or delete (drop it).
   //
   //   restore op → `destination-out` into the restore-family target ONLY
   //                (α↓ → its 1−α contribution rises → content comes back).
-  //   erase op   → `destination-out` into the erase-family target (α↓ → vis↓)
-  //                AND `source-over` white into EVERY PAINTED restore record
-  //                (hole-fill: α↑ → 1−α↓ → previously restored areas hide
-  //                again). Pristine (never-painted) restore records are
-  //                SKIPPED — they are all-white, so filling them is a no-op
-  //                that would only waste an epoch bump + upload.
+  //   erase op   → `destination-out` into the erase-family target ONLY
+  //                (α↓ → vis↓ where not shielded).
   //
-  // Known, accepted semantics: the hole-fill lands INSIDE the restore record,
-  // so its edge hardness follows THAT RECORD's `hard` flag at GPU sample time
-  // (the sampler thresholds the record's entire texture), never the eraser's
-  // current AA toggle.
+  // Edge-hardness note (unchanged): strokes land INSIDE their target record,
+  // so the visible edge hardness follows THAT RECORD's `hard` flag at GPU
+  // sample time (the sampler thresholds the record's entire texture), never
+  // the eraser's current AA toggle.
   private stampOps(isRestore: boolean, stamp: (ctx: OffscreenCanvasRenderingContext2D) => void): boolean {
     if (isRestore) {
       return this.stampInto(this.restoreEntry, 'destination-out', stamp);
     }
-    let stamped = this.stampInto(this.eraseEntry, 'destination-out', stamp);
-    for (const entry of this.records) {
-      if (!entry.inverted || !entry.painted) continue;
-      stamped = this.stampInto(entry, 'source-over', stamp) || stamped;
-    }
-    return stamped;
+    return this.stampInto(this.eraseEntry, 'destination-out', stamp);
   }
 
   private stampInto(
@@ -419,10 +399,11 @@ export class MaskStrokeSession implements StrokeSession {
       this.materialize(this.restoreEntry, e);
       return;
     }
+    // SHIELD SEMANTICS: an erase stroke materializes and carves the erase
+    // target only — restore records are never written by erase strokes
+    // (a painted restore record is a persistent rescue shield; removal is
+    // the drawer's eye-toggle / delete, never an erase-side write).
     this.materialize(this.eraseEntry, e);
-    for (const entry of this.records) {
-      if (entry.inverted && entry.painted) this.materialize(entry, e);
-    }
   }
 
   /**

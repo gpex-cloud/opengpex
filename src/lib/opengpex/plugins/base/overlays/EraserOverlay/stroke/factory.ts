@@ -146,11 +146,11 @@ function createMaskSession(
 
   // ── PINNED RECORD SET (fixed for the whole stroke) ───────────────────────────
   // Both family targets (an Alt flip mid-stroke must reuse them — existing
-  // convention) plus every PAINTED restore-family record (the erase op's
-  // hole-fill set). Pristine restore records (`painted === false`) are excluded:
-  // hole-filling an all-white record is a visual no-op that would only waste an
-  // epoch bump and an upload. Deduped by maskId — a painted restore record that
-  // IS the restore target appears once and serves both roles.
+  // convention). SHIELD SEMANTICS: the erase op no longer hole-fills painted
+  // restore records — a painted restore record is a persistent RESCUE SHIELD
+  // (later erasing is ineffective inside it until the record is toggled off
+  // or deleted; the green mask tint makes the shield visible). Restore
+  // records are therefore never pinned by an erase-direction stroke.
   const records: MaskSessionRecordDesc[] = [];
   const pinnedIds = new Set<string>();
   const pin = (
@@ -171,11 +171,6 @@ function createMaskSession(
   };
   pin(eraseTarget?.id ?? `mask-${Date.now()}-erase`, eraseTarget, false);
   pin(restoreTarget?.id ?? `mask-${Date.now()}-restore`, restoreTarget, true);
-  for (let i = enabledMasks.length - 1; i >= 0; i--) {
-    const m = enabledMasks[i];
-    if (!m.inverted || m.painted === false) continue;
-    pin(m.id, m, true);
-  }
 
   // Compute local-space transform
   const localMatrix = e.geometry.transform.getLayerLocalMatrix(targetLayer, frame);

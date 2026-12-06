@@ -172,7 +172,7 @@ export const MaskItem = React.memo(
         <div className="flex-1 min-w-0 flex items-center gap-1.5">
           {!isAdjust && (
             <div
-              className={`w-1.5 h-1.5 rounded-full shrink-0 ${inverted ? "bg-emerald-500" : "bg-rose-500"} ${dim}`}
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${inverted ? "bg-blue-500" : "bg-rose-500"} ${dim}`}
             />
           )}
           {isAdjust && (
@@ -197,7 +197,14 @@ export const MaskItem = React.memo(
         <div
           className={`flex items-center gap-0 transition-opacity ${isEditing ? "opacity-100" : actionClusterVisibilityClass(tintActive, "mask")}`}
         >
-          {isBitmap && (
+          {/* Edit-pencil is offered on ERASE-family records only: a restore
+              record has no erase semantics to edit (any paint into it reads as
+              rescue via the combine's max term), so pencil-editing it would
+              silently route plain strokes to an unrelated erase record while
+              the Editing highlight sits here. Restore records are edited by
+              holding Alt while painting (rescue ops land in the newest
+              restore record). */}
+          {isBitmap && !inverted && (
             <ActionButton
               icon={<Pencil size={11} />}
               onClick={(e) => {

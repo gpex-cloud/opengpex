@@ -671,10 +671,12 @@ export const MASK_TINT_COLOR_FILTER: readonly [number, number, number] = [1.0, 0
 /** Bitmap-mask erase-family colour (`inverted: false`) — sRGB. Intentionally
  * the SAME rubylith red as the filter family (see the palette note above). */
 export const MASK_TINT_COLOR_BITMAP_ERASE: readonly [number, number, number] = [1.0, 0.28, 0.58];
-/** Bitmap-mask restore-family colour (`inverted: true`) — sRGB. The emerald
- * hue (Tailwind emerald-500), shared with nothing else in the tint palette. */
+/** Bitmap-mask restore-family colour (`inverted: true`) — sRGB. The cool
+ * blue against the warm rubylith red: erase/restore read as a warm/cool pair
+ * on canvas (UI chrome accents like the editing highlight are separate
+ * surfaces and deliberately reuse the blue family). */
 export const MASK_TINT_COLOR_BITMAP_RESTORE: readonly [number, number, number] = [
-  0.0627, 0.7255, 0.5059,
+  0.22, 0.62, 1.0,
 ];
 /** Peak overlay opacity shared by every family (weight scales below it). */
 export const MASK_TINT_OPACITY = 0.45;

@@ -75,6 +75,41 @@ export function familyMasks(
 }
 
 /**
+ * Bitmap member list in DISPLAY order: each eraser/restore PAIR stays
+ * adjacent with the eraser below the restore, and a soft (AA-on) pair is
+ * separated from a hard (AA-off) pair. Pairing is per hard flag — the hard
+ * constraint (soft values must never land in a hard record) makes soft and
+ * hard strokes live in different records, so the natural grouping is one
+ * pair per hard class, ordered by its newest member (newest pair on top
+ * after the caller's reverse). Storage order is otherwise preserved inside
+ * each sub-group; the model's storage array itself is never reordered (the
+ * GPU combine enumerates it independently and is order-agnostic).
+ */
+export function bitmapMasksDisplayOrder(masks: readonly AnyLayerMask[]): AnyLayerMask[] {
+  const asBitmap = (m: AnyLayerMask): BitmapMask => m as BitmapMask;
+  const withIdx = masks.map((m, i) => ({ m, i }));
+  // The pair a record belongs to = its hard flag; a pair's recency = its
+  // newest member's storage index.
+  const newestOfPair = (hard: boolean) =>
+    withIdx.reduce(
+      (acc, x) => (!!asBitmap(x.m).hard === hard && x.i > acc ? x.i : acc),
+      -1,
+    );
+  return [...withIdx]
+    .sort((A, B) => {
+      const pairA = newestOfPair(!!asBitmap(A.m).hard);
+      const pairB = newestOfPair(!!asBitmap(B.m).hard);
+      if (pairA !== pairB) return pairA - pairB; // older pair group first —
+      // the caller reverses for display, so the NEWEST pair lands on top
+      const famA = asBitmap(A.m).inverted ? 1 : 0; // within a pair: eraser first,
+      const famB = asBitmap(B.m).inverted ? 1 : 0; // restore second (eraser renders below)
+      if (famA !== famB) return famA - famB;
+      return A.i - B.i; // stable within the same sub-group
+    })
+    .map((x) => x.m);
+}
+
+/**
  * Per-family render plan in display order: families with masks either keep
  * their single flat row or collapse into one group row (count >= 2).
  */
@@ -116,7 +151,7 @@ export function maskGroupTintIndicatorClass(
   if (family !== "bitmap" || masks.length === 0) return NEUTRAL;
   const allRestore = masks.every((m) => (m as BitmapMask).inverted === true);
   const allErase = masks.every((m) => (m as BitmapMask).inverted !== true);
-  if (allRestore) return "bg-emerald-500";
+  if (allRestore) return "bg-blue-500";
   if (allErase) return "bg-pink-500";
   return NEUTRAL;
 }
@@ -140,6 +175,7 @@ export const MaskGroupItem = ({ layerId, family, masks }: MaskGroupItemProps) =>
   const rowRef = useRef<HTMLDivElement>(null);
   const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rowHovered = useRef(false);
   const panelHovered = useRef(false);
   const [open, setOpen] = useState(false);
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
@@ -176,6 +212,7 @@ export const MaskGroupItem = ({ layerId, family, masks }: MaskGroupItemProps) =>
   }, []);
 
   const handlePointerEnter = useCallback(() => {
+    rowHovered.current = true;
     if (closeTimer.current) {
       clearTimeout(closeTimer.current);
       closeTimer.current = null;
@@ -189,10 +226,29 @@ export const MaskGroupItem = ({ layerId, family, masks }: MaskGroupItemProps) =>
       openTimer.current = null;
     }
     if (!open || editingActive) return;
+    if (closeTimer.current) clearTimeout(closeTimer.current);
     closeTimer.current = setTimeout(() => {
-      if (!panelHovered.current) setOpen(false);
+      if (!panelHovered.current && !rowHovered.current) setOpen(false);
     }, 200);
   }, [open, editingActive]);
+
+  const handleRowPointerLeave = useCallback(() => {
+    rowHovered.current = false;
+    armAutoClose();
+  }, [armAutoClose]);
+
+  // When editing ends externally (e.g. Escape while the pointer is on the
+  // canvas), the pointer-leave event already fired while editingActive was
+  // true and skipped arming the close timer. Arm it now if neither the row
+  // nor the panel is hovered.
+  const prevEditingActive = useRef(editingActive);
+  useEffect(() => {
+    const wasEditing = prevEditingActive.current;
+    prevEditingActive.current = editingActive;
+    if (wasEditing && !editingActive && open && !rowHovered.current && !panelHovered.current) {
+      armAutoClose();
+    }
+  }, [editingActive, open, armAutoClose]);
 
   return (
     <>
@@ -200,7 +256,7 @@ export const MaskGroupItem = ({ layerId, family, masks }: MaskGroupItemProps) =>
         ref={rowRef}
         data-testid={`mask-group-row-${family}`}
         onPointerEnter={handlePointerEnter}
-        onPointerLeave={armAutoClose}
+        onPointerLeave={handleRowPointerLeave}
         onClick={(e) => {
           e.stopPropagation();
           if (open && !editingActive) {
@@ -277,7 +333,12 @@ export const MaskGroupItem = ({ layerId, family, masks }: MaskGroupItemProps) =>
           }}
           onClose={() => setOpen(false)}
         >
-          {[...masks].reverse().map((mask) => (
+          {/* Bitmap pairs (eraser+restore per AA class) render pair-adjacent
+              with the eraser below its restore; vector/adjust keep storage
+              order. */}
+          {[...(family === "bitmap" ? bitmapMasksDisplayOrder(masks) : masks)]
+            .reverse()
+            .map((mask) => (
             <MaskItem
               key={mask.id}
               layerId={layerId}

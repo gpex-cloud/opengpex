@@ -48,24 +48,25 @@ import ActionButton from '@opengpex/editor/widgets/ActionButton';
 /**
  * The active-icon hue, one token per engine tint family. `pink` is the
  * rubylith red shared by the FilterMask default AND the bitmap erase family;
- * `green` is the bitmap restore family, the one hue that stays exclusive.
+ * `blue` is the bitmap restore family, the cool counterpart.
  */
-export type MaskTintActiveColor = 'pink' | 'green';
+export type MaskTintActiveColor = 'pink' | 'blue' | 'green';
 
 /** Active-state icon class per hue (the closest token of the engine colour). */
 const ACTIVE_COLOR_CLASS: Record<MaskTintActiveColor, string> = {
   pink: 'text-pink-500',
+  blue: 'text-blue-500',
   green: 'text-emerald-500',
 };
 
 /**
  * The bitmap sub-family's tint hue from the record's polarity: restore
- * (`inverted: true`) glows emerald green — the exclusive restore hue — while
- * erase (`inverted: false`) joins the rubylith red, the same family semantics
- * the engine's tint constants encode.
+ * (`inverted: true`) glows cool blue while erase (`inverted: false`) joins
+ * the warm rubylith red — the same family semantics the engine's tint
+ * constants encode.
  */
 export function maskFamilyTintActiveColor(inverted: boolean): MaskTintActiveColor {
-  return inverted ? 'green' : 'pink';
+  return inverted ? 'blue' : 'pink';
 }
 
 export interface MaskTintButtonProps {

@@ -126,6 +126,16 @@ export function useMaskEdit() {
     const enterMaskEdit = useCallback((layerId: string, maskId: string) => {
         if (!activeFrame) return;
 
+        // Only ERASE-family records are pencil-editable. A restore record has
+        // no erase semantics to edit: painting into it reads as rescue (the
+        // combine's max term), so plain strokes aimed at it would silently
+        // land in an unrelated erase record while the Editing highlight sits
+        // on the restore row. The drawer no longer offers the pencil there;
+        // this guard keeps the signal honest if a stale caller ever tries.
+        const layer = activeFrame.layers.byId[layerId];
+        const mask = layer?.bitmapMasks?.find((m) => m.id === maskId);
+        if (layer && mask && mask.inverted === true) return;
+
         actions.setStateSignal(MASK_EDITING_KEY, { layerId, maskId });
         actions.setStateSignal(CraftContainerAPI.signals.activeCraft, 'eraser');
     }, [activeFrame, actions]);

@@ -2,6 +2,18 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.2.13
+
+- Masks: new tint toggle on mask rows — see where a mask paints, colored on canvas (filter/eraser red, restore blue).
+- Retouch: holding Alt to restore now lights the mask tint while you stroke.
+- Eraser: painted Restore masks now shield rescued areas from later erasing; hide or delete the mask to lift the shield.
+- Eraser: restore rows drop the pencil action — hold Alt while erasing to paint into a restore mask.
+- Layers: eraser/restore mask pairs now sit side by side in mask lists, newest pair on top.
+- Performance: top-layer erasing is now fast on photo layers too.
+- Fixed: texture brushes keep their grain on the first stroke after a refresh.
+- Brush: Save-as-New is hidden for now (it would lose a texture brush's grain).
+- Fixed: mask group popups could stay open after editing ended.
+
 ## 2.2.12
 
 - Performance: dragging Blur, Clip Feather, or any color slider on a large image now previews live while you drag and snaps back to full sharpness the moment you release — no more frame drops on layers that carry blurs or pixel filters.
