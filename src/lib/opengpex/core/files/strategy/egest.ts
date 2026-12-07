@@ -71,7 +71,7 @@
  */
 
 import type { GamutId } from '@opengpex/editor/core/types';
-import { WORKING_GAMUT, toCanvasColorSpace } from '@opengpex/editor/core/color';
+import { WORKING_GAMUT, tellCanvas2dGamut } from '@opengpex/editor/core/color';
 import type { SourceFormat } from '../types';
 import {
   FORMAT_EGEST_CAPABILITIES,
@@ -154,7 +154,7 @@ export interface EgestDecision {
    *    lanes (no canvas exists there) — reported anyway so the field is never
    *    conditionally absent, but only the `'canvas-8'` lane may read it.
    *
-   *    It exists so the EGEST mapping (`toCanvasColorSpace`: only an exact
+   *    It exists so the EGEST mapping (`tellCanvas2dGamut`: only an exact
    *    `display-p3` target tags `'display-p3'`) is chosen once, here, and cannot be
    *    confused at a call site with the DISPLAY-track mapping.
    */
@@ -232,7 +232,7 @@ export function resolveEgestDecision(request: EgestRequest): EgestDecision {
       targetGamut: 'rec2020',
       bitDepth: 10,
       channel: 'raw-10',
-      canvasColorSpace: toCanvasColorSpace('srgb'),
+      canvasColorSpace: tellCanvas2dGamut('srgb'),
       embedIcc: false,
     };
   }
@@ -299,7 +299,7 @@ export function resolveEgestDecision(request: EgestRequest): EgestDecision {
     targetGamut,
     bitDepth,
     channel,
-    canvasColorSpace: toCanvasColorSpace(targetGamut),
+    canvasColorSpace: tellCanvas2dGamut(targetGamut),
     embedIcc: targetGamut === 'rec2020' ? false : resolveEmbedIcc(format, embedIccOverride),
   };
 }

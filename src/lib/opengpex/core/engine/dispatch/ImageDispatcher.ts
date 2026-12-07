@@ -37,6 +37,7 @@
 
 import { imageBitmapCache } from '../sources/ImageBitmapCache';
 import { WorkerBridge } from './bridge/WorkerBridge';
+import { normalizeIdentity } from '@opengpex/editor/core/color/policy';
 import type { ResampledImage } from '../types';
 import type { PixelResultData, PaintBakeResult } from '../protocol/results';
 import type { PaintBakeJob } from '../protocol/jobs';
@@ -325,11 +326,12 @@ export class ImageDispatcher {
       displayBlob: data.blob,
       width: data.width,
       height: data.height,
-      colorIdentity: data.colorIdentity ?? {
-        gamut: 'srgb',
-        trc: 'srgb-trc',
-        bitDepth: (data.depth ?? 8) as ColorIdentity['bitDepth'],
-      },
+      // Worker gave no identity: fall back to the policy layer's weak-identity
+      // normalizer (the same default `AssetService.register` applies) seeded
+      // with the worker's own depth report — semantics identical to the
+      // former inline `{gamut:'srgb', trc:'srgb-trc', bitDepth}` literal.
+      colorIdentity: data.colorIdentity
+        ?? normalizeIdentity({ bitDepth: (data.depth ?? 8) as ColorIdentity['bitDepth'] }),
       bounds: data.bounds,
       dimensions: { w: data.width, h: data.height },
       precomputedHash: data.hash,

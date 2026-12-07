@@ -201,7 +201,7 @@ export function isComfyUiWorkflow(meta?: ImageMetadata | null): string | undefin
 import { iterateChunks, verifySignature } from './handlers/png/chunks';
 import { readiCCP } from './handlers/png/readers';
 import { inferColorSpaceFromIcc, parseIccProfileName } from './shared/icc';
-import { toGamutId } from '../types';
+import { normalizeGamutId } from '@opengpex/editor/core/color/policy';
 import type { GamutId } from '../types';
 
 /**
@@ -244,7 +244,7 @@ export async function sniffPngGamut(bytes: Uint8Array): Promise<GamutId | undefi
 
       // Only a gamut the 8-bit sRGB-EOTF lane decodes correctly may be tagged;
       // wide gamuts fall through to the untagged default (see module comment).
-      const gamut = toGamutId(colorSpace);
+      const gamut = normalizeGamutId(colorSpace);
       return gamut === 'display-p3' ? gamut : undefined;
     }
   } catch {

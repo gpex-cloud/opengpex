@@ -41,9 +41,8 @@
  */
 
 import type { GamutId } from '@opengpex/editor/core/types/primitives';
-// Deep, type-only imports (not the `core/types` barrel): this module sits below the
+// Deep, type-only import (not the `core/types` barrel): this module sits below the
 // engine and the file layer, and both import it.
-import type { WorkingColorSpace } from '@opengpex/editor/core/types/models';
 
 // ════════════════════════════════════════════════════════════════════════════════
 // PART 0 — The engine's working gamut (an environment invariant, not colorimetry)
@@ -70,27 +69,21 @@ import type { WorkingColorSpace } from '@opengpex/editor/core/types/models';
  * neither owns the other; `gamut.ts` is already the gamut authority. Deriving it
  * from a `Frame` field would cause gamut mistranslation.
  */
-export const WORKING_GAMUT: WorkingColorSpace = 'prophoto-rgb';
+export const WORKING_GAMUT: GamutId = 'prophoto-rgb';
 
 /**
- * Map a working color space / gamut intent to the browser's `PredefinedColorSpace`
- * ('srgb' | 'display-p3') — i.e. what an `OffscreenCanvas`/`ImageData` can actually
- * be tagged with.
- *
- * Accepts the wider `GamutId`: adobe-rgb / prophoto-rgb / rec2020 have no browser
- * `PredefinedColorSpace`, so they fall back to 'srgb' — but a canvas-tagging encoder
- * never actually receives one of those as its egest `targetGamut`
- * (`resolveEgestDecision`'s container clamp routes them onto the 16-bit raw-pixel
- * lane, or clamps them first), so this fallback is defensive only.
- *
- * Sunk here (not `core/files`) because it is pure gamut→canvas-space colorimetry,
- * not a file/format concern — the egest matrix (`strategy/egest.ts`) and the
- * display/bake track (`engine/utils/pixel-utils.ts::toDisplayTrackCanvasColorSpace`)
- * both need it without depending on each other.
+ * Canvas-tagging fold (`GamutId` → `PredefinedColorSpace`).
+ * The implementation and its full contract (the egest-clamp semantics, and why
+ * it deliberately differs from the display-track fold) live in `./policy` —
+ * the colour-judgement consolidation layer. Re-exported here so the gamut
+ * authority keeps exposing the fold alongside its other gamut mappings; the
+ * re-export name mirrors the primitive's own `tell`-prefixed name in
+ * `./policy`. The dependency is
+ * strictly ONE-WAY (gamut → policy, never back) — policy must not import this
+ * module, which is why `HIGH_DEPTH_WORKING_IDENTITY.gamut` there pins the
+ * working-gamut literal instead of reading {@link WORKING_GAMUT}.
  */
-export function toCanvasColorSpace(space: WorkingColorSpace | GamutId): PredefinedColorSpace {
-  return space === 'display-p3' ? 'display-p3' : 'srgb';
-}
+export { tellCanvas2dGamut } from './policy';
 
 /**
  * Map a {@link GamutId} to its CSS Color 4 `color()` space keyword

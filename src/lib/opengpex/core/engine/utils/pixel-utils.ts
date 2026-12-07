@@ -29,29 +29,9 @@
  * - All functions are async where browser APIs require it.
  */
 
-import { toCanvasColorSpace } from '@opengpex/editor/core/color/gamut';
-import type { LocalRect, GamutId } from '@opengpex/editor/core/types';
+import { tellCanvas2dGamut } from '@opengpex/editor/core/color/gamut';
+import type { LocalRect } from '@opengpex/editor/core/types';
 import type { CompositedImage } from '../types';
-
-/**
- * Display-track-specific canvas color space mapping — distinct from
- * `core/files/color.ts::toCanvasColorSpace`. That function serves export (egest)
- * scenarios where wide-gamut documents are routed to the 16-bit vips raw-pixel
- * channel by `resolveEgestDecision`, never reaching canvas tagging, so it clamps
- * adobe-rgb/prophoto-rgb/rec2020 down to 'srgb'.
- *
- * Any 8-bit OffscreenCanvas display track (composite readback, Worker resample)
- * has no such detour — it unconditionally emits a canvas bitmap for every source
- * gamut. Reusing the egest fallback there would silently clamp wide-gamut sources
- * to sRGB, forfeiting the 'display-p3' option 8-bit canvas already supports.
- * Hence this separate mapping: only exact 'srgb' stays 'srgb'; every other gamut
- * (including adobe-rgb / prophoto-rgb / rec2020, which have no native
- * PredefinedColorSpace) maps to 'display-p3' as the closest canvas-representable
- * superset.
- */
-export function toDisplayTrackCanvasColorSpace(gamut: GamutId): PredefinedColorSpace {
-  return gamut === 'srgb' ? 'srgb' : 'display-p3';
-}
 
 /**
  * Compute SHA-256 hash of a Blob.
@@ -222,7 +202,7 @@ export async function trimTransparentMargins(
    */
   clampRect?: { x: number; y: number; w: number; h: number },
 ): Promise<{ image: CompositedImage; offset: { x: number; y: number } } | null> {
-  const canvasColorSpace = toCanvasColorSpace(image.colorIdentity.gamut);
+  const canvasColorSpace = tellCanvas2dGamut(image.colorIdentity.gamut);
   const bitmap = await createImageBitmap(image.displayBlob);
   const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
   const ctx = canvas.getContext('2d', { colorSpace: canvasColorSpace })!;

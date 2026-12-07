@@ -48,7 +48,7 @@
 import type { Layer } from '@opengpex/editor/core/types';
 import type { ColorValue } from '@opengpex/editor/core/color/ColorValue';
 import { toWorkingLinearRgba } from '@opengpex/editor/core/color';
-import type { WorkingColorSpace } from '@opengpex/editor/core/types';
+import type { GamutId } from '@opengpex/editor/core/types';
 import type { LayerSource } from '../Scene';
 
 /**
@@ -63,7 +63,7 @@ import type { LayerSource } from '../Scene';
  */
 export function layerToSolidSource(
   layer: Layer,
-  workingSpace: WorkingColorSpace,
+  workingSpace: GamutId,
 ): Extract<LayerSource, { kind: 'solid' }> | undefined {
   const fillColor = layer.fillColor;
   if (!fillColor || typeof fillColor !== 'object') return undefined;

@@ -127,13 +127,13 @@ export interface CompositedImage extends ImageAssetPayload {
 }
 
 /**
- * LinearCompositeRequest — internal premultiplied-linear composite for the
+ * PaintingCompositeRequest — internal premultiplied-linear composite for the
  * retouch commit chain (composite payload contract family alongside
  * `CompositeRequest` / `CompositedImage`). Same shape vocabulary as
  * `CompositeRequest`, but the product is UN-premultiplied dual-track output
  * (display bitmap + optional 16-bit master), not a persisted `CompositedImage`.
  */
-export interface LinearCompositeRequest {
+export interface PaintingCompositeRequest {
   /** Layer subset to composite. */
   readonly layers: Layer[];
   /** World-space ROI (branded `WorldShape`). */
@@ -156,8 +156,8 @@ export interface LinearCompositeRequest {
 }
 
 /**
- * LinearCompositeResult — un-premultiplied dual-track product of
- * `compositeLinear` (composite payload contract family), mirroring the dab
+ * PaintingCompositeResult — un-premultiplied dual-track product of
+ * `compositePainting` (composite payload contract family), mirroring the dab
  * bake's commit shape.
  *
  * Deliberately NOT an `ImageAssetPayload`: this is a dual-track hand-off
@@ -170,7 +170,7 @@ export interface LinearCompositeRequest {
  * be encoded from the `OffscreenCanvas` BEFORE calling `transferToImageBitmap()`,
  * which detaches and clears the canvas backing store.
  */
-export interface LinearCompositeResult {
+export interface PaintingCompositeResult {
   /** 8-bit sRGB (display-track gamut) straight-alpha bitmap. */
   readonly bitmap: ImageBitmap;
   /**

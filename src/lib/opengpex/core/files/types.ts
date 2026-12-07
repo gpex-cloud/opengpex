@@ -385,7 +385,7 @@ export interface ExportMetadataConfig {
    *
    * The terminal `unpremultiplyEncodeGamut` already converted into this gamut and
    * applied its TRC, so the encoder does ZERO colour math — it reads this only to
-   * pick the canvas `colorSpace` tag (`toCanvasColorSpace`) and the embedded stock
+   * pick the canvas `colorSpace` tag (`tellCanvas2dGamut`) and the embedded stock
    * ICC profile (`getStockIccProfile`).
    *
    * It replaced a second field, `frameColorSpace` (the document's working space),

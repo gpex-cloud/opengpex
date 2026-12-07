@@ -23,7 +23,7 @@ import type { GamutId } from '@opengpex/editor/core/types';
 import type { EncodeOptions } from '../../types';
 import { bitmapToCanvas } from '../../index';
 import { base64ToIcc, canEmbedSourceIccVerbatim, getStockIccProfile } from '../../shared/icc';
-import { toCanvasColorSpace } from '@opengpex/editor/core/color';
+import { tellCanvas2dGamut } from '@opengpex/editor/core/color';
 import { injectWebpIcc, stripWebpIcc, injectWebpExif } from './riff';
 import { resetExifOrientation } from '../../metadata/tiff-ifd-reader';
 
@@ -67,7 +67,7 @@ export async function encodeWebp(
   // Pixels already carry targetGamut + its TRC — tag the canvas to match so the
   // browser encoder does not reinterpret them. NO color conversion here.
   const canvas: OffscreenCanvas = source instanceof ImageBitmap
-    ? bitmapToCanvas(source, toCanvasColorSpace(targetGamut))
+    ? bitmapToCanvas(source, tellCanvas2dGamut(targetGamut))
     : source as OffscreenCanvas;
 
   const baseBlob = await canvas.convertToBlob({

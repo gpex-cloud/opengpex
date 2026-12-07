@@ -17,8 +17,17 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-import type { GamutId, TRC } from '@opengpex/editor/core/types';
+import type { ColorIdentity } from '@opengpex/editor/core/types/primitives';
 import { AssetDriver } from '@opengpex/editor/core/storage/Driver';
+
+/**
+ * ColorIdentity — the flattened colour + format identity of one layer's
+ * pixels — moved to `core/types/primitives.ts` (the colour vocabulary's home,
+ * alongside `GamutId`). Re-exported here so every existing import path
+ * (`core/types` barrel via services, and the many direct `AssetStore`
+ * importers) is unchanged.
+ */
+export type { ColorIdentity };
 
 /**
  * Metadata schema version. Bumped whenever `StoredAsset`'s internal shape
@@ -42,49 +51,6 @@ const RAW_KEY_PREFIX = 'raw:';
  * pixel bytes are the only thing here that cannot be derived elsewhere.
  */
 const DEC_KEY_PREFIX = 'dec:';
-
-/**
- * ColorIdentity — the flattened colour + format identity of one layer's
- * pixels: physical gamut, transfer characteristic, source bit depth, and the
- * high-depth predicate. Previously `gamut`/`trc` were nested under a separate
- * `ColorSpace` value object while `bitDepth`/`dataFormat` sat beside it at the
- * parent level — one identity split across two shapes for no reason. All four
- * axes now live flat on the same object, and every caller passes/reads one
- * object instead of a nested one plus two loose siblings.
- *
- * NOTE: distinct from `files/types.ts`'s `ColorSpaceId` (a SOURCE-semantic tag
- * that also carries `cmyk`/`grayscale`/`unknown`, used at the import entry).
- * `ColorIdentity` here answers "what gamut + TRC + depth are THIS layer's
- * pixels right now" — the storage/render identity. The two are neighbours,
- * not interchangeable.
- */
-export interface ColorIdentity {
-  gamut: GamutId; // srgb | display-p3 | adobe-rgb | prophoto-rgb | rec2020
-  trc: TRC;       // srgb-trc | linear
-  bitDepth: 1 | 2 | 4 | 8 | 10 | 12 | 14 | 16 | 32; // source depth axis (1/2/4 = sub-8-bit PNG indexed/grayscale)
-  /** High-depth predicate: present ⟺ `dec:${id}` holds the f16 truth. */
-  dataFormat?: 'rgba16float' | 'rgba32float';
-  /**
-   * The filmic knee's PER-FILE white domain for this asset (decoded RAW only):
-   * the anchored-linear input the knee maps to display white, sampled by the
-   * decoder from the same luma histogram as the exposure-anchor median and
-   * clamped by `clampFilmicWhiteDomain` ([0.31, 0.95]). The median anchor
-   * places middle grey but not highlights, so a high-contrast capture needs a
-   * larger domain to keep its highlights off display white (probe 2026-10-14,
-   * IMG_1795: fixed 0.31 blew 14.6% of pixels to ≥224 vs Apple's 0.1%).
-   *
-   * ⚠️ ITS PRESENCE **IS** THE RENDERING INTENT (2026-10-15): the former
-   * `RenderIntent` string tag was deleted — 'filmic' was set by exactly the
-   * decode that produces this domain, so the tag was redundant. Present ⇒ the
-   * GPU sampling shader applies the filmic knee at composite via
-   * `resolveSourceRawWhiteDomain` → `normalize_source_components`; absent ⇒ SDR
-   * passthrough (every JPEG/PNG/TIFF/bitmap — they are display-referred already,
-   * their look was baked by whoever produced them, so a per-file display
-   * transform is meaningless by definition). Persisted alongside `trc`/`gamut`
-   * so a cold reload renders identically.
-   */
-  rawWhiteDomain?: number;
-}
 
 /**
  * ImageAssetInput — the single ingest shape: display bytes, geometry, the

@@ -148,7 +148,7 @@ export interface PaintBakeJob {
   /**
    * PRE-COMPOSED passthrough switch (GPU linear-composite track): when
    * present, `strokeBitmap` IS the already-composited product (the engine's
-   * `compositeLinear` output, transferred) and the job skips every compositing
+   * `compositePainting` output, transferred) and the job skips every compositing
    * / crop branch — it runs the verbatim passthrough encode at `rect`. No
    * master rides the job (the 16-bit track stays on the main thread).
    */

@@ -301,10 +301,12 @@ export interface SceneViewOptions {
   readonly vectorPreview?: VectorPreviewPayload;
 }
 
-// (proxyBitmapGamut moved to `translators/raster.ts` — the raster identity
-// adjudication's canvas-fold rule lives with the rest of the raster arm;
-// re-imported above for the TRANSFER-time upload tag below, whose SYNC
-// contract with the RENDER-time tag is documented there.)
+// (The 8-bit canvas fold is `tellDisplayProxyGamut`, living in the dependency-free
+// colour policy layer `core/color/policy.ts`; the raster translator's identity
+// adjudication applies it when building the source. The TRANSFER-time upload
+// tag below reads the ALREADY-FOLDED `source.gamut` off that built source, so
+// both channels share the one fold — the SYNC contract between the transfer
+// and render tags is documented there.)
 
 /**
  * Gain-map presentation eligibility — the view-pass single-source ruling. The
@@ -699,7 +701,7 @@ export class SceneAssembler {
 
       // ═══ STAGE 3 · UPLOAD PLAN ═══
       // In:  stage-2 resolutions (rasterArm probes — highDepth / bitmap),
-      //      proxyBitmapGamut via assets, getBitmapMaskOverride + bmask records.
+      //      the tellDisplayProxyGamut fold via the raster source, getBitmapMaskOverride + bmask records.
       // Out: uploads.push entries — the raw/bitmap source upload FIRST, then
       //      live-override mask uploads, then baked-record uploads. Push order
       //      is consumed by `syncAssets` verbatim; keep it stable.
@@ -727,11 +729,11 @@ export class SceneAssembler {
           // is an identity when the source is already in the working gamut.
           // SYNC ⚠️: this is the TRANSFER-time tag (steers copyExternalImageToTexture
           // into an identity copy). It MUST stay equal to the RENDER-time tag inside
-          // the built source — both come from the translator's
-          // `proxyBitmapGamut` fold (raster.ts documents the twin-channel
+          // the built source — both come from the
+          // `tellDisplayProxyGamut` fold (core/color/policy.ts documents the twin-channel
           // contract; diverging them double-converts or fails to align).
           // SYNC ⚠️: the TRANSFER-time tag = the RENDER-time source.gamut on this
-          // 8-bit path — both are the proxyBitmapGamut fold (raster.ts).
+          // 8-bit path — both are the tellDisplayProxyGamut fold (core/color/policy.ts).
           source: { kind: 'bitmap', data: rasterArm.bitmap, gamut: rasterSource.gamut },
         });
         }

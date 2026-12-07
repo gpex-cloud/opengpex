@@ -272,7 +272,7 @@ export class GpuDevice {
       // clamp only, linear out — the compositor encodes). Presenting on a P3
       // surface lets the OS map P3 pixels correctly on both P3 and sRGB
       // monitors. A gamut-following srgb swapchain would clip wide-gamut
-      // content; abolished (no `toCanvasColorSpace`).
+      // content; abolished (no `tellCanvas2dGamut`).
       colorSpace: 'display-p3',
       ...(this.surface.hdr ? { toneMapping: { mode: 'extended' as const } } : {}),
     });

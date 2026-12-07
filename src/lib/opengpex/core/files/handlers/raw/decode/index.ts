@@ -30,7 +30,7 @@
  * (the GPU does the source→working fold), tagged with the authoritative gamut.
  */
 
-import type { WorkingColorSpace, GamutId } from '@opengpex/editor/core/types';
+import type { GamutId } from '@opengpex/editor/core/types';
 import type { DecodedPayload, ImageMetadata } from '../../../types';
 import type { IngestDecision } from '../../../strategy';
 import { convertRawToBlob } from '../libraw';
@@ -114,7 +114,7 @@ async function decodeRawLegacy(
   // the CPU matrix fold on the 8-bit display copy; the naked f16 line is always
   // the unconverted source-gamut pixels (GPU folds source→working).
   const decoded = await convertRawToBlob(file, {
-    sourceColorSpace: gamut as WorkingColorSpace,
+    sourceColorSpace: gamut,
     targetColorSpace: gamut === 'srgb' ? 'srgb' : 'display-p3',
     conversion: isWideGamut8 ? 'matrix' : 'none',
     // Derive LibRaw output-colour from the probed gamut so pixels == tag (defect B).

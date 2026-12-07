@@ -77,7 +77,7 @@ import { linearFloatToFloat16 } from '@opengpex/editor/core/color/float16';
 import { getConversionMatrix } from '@opengpex/editor/core/color/matrices';
 import { linearToSrgb } from '@opengpex/editor/core/color/trc';
 import { LibRaw } from '../libraw';
-import type { WorkingColorSpace } from '@opengpex/editor/core/types';
+import type { GamutId } from '@opengpex/editor/core/types';
 
 /** Candidate gate: DNG files are the first-principles chain's inputs. */
 export function isDngFirstPrinciplesCandidate(file: File): boolean {
@@ -180,7 +180,7 @@ export async function decodeDngHybrid(
     // filmic knee (same constants as the GPU) → OETF. No style preset (the
     // decision: style stays a user-explicit toggle; the proxy bakes the
     // neutral default).
-    const target: WorkingColorSpace = 'display-p3';
+    const target: GamutId = 'display-p3';
     const fold = getConversionMatrix('prophoto-rgb', target);
     const rgba8 = new Uint8ClampedArray(px * 4);
     for (let j = 0; j < working.length; j += 4) {
@@ -239,7 +239,7 @@ async function encodeDisplayBlob(
   rgba8: Uint8ClampedArray<ArrayBuffer>,
   width: number,
   height: number,
-  targetColorSpace: WorkingColorSpace,
+  targetColorSpace: GamutId,
 ): Promise<Blob> {
   const canvasCS: PredefinedColorSpace = targetColorSpace === 'display-p3' ? 'display-p3' : 'srgb';
   const canvas = new OffscreenCanvas(width, height);
@@ -393,7 +393,7 @@ export async function decodeDngFirstPrinciples(
   const half = linearFloatToFloat16(working);
 
   // 8-bit proxy: display-referred ProPhoto → display target → OETF.
-  const target: WorkingColorSpace = 'display-p3';
+  const target: GamutId = 'display-p3';
   const fold = getConversionMatrix('prophoto-rgb', target);
   const rgba8 = new Uint8ClampedArray(outW * outH * 4);
   for (let j = 0; j < working.length; j += 4) {

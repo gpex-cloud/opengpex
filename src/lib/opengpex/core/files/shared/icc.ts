@@ -19,7 +19,7 @@
  * They are set once at import time and do not participate in undo/redo.
  */
 
-import type { WorkingColorSpace, GamutId } from '@opengpex/editor/core/types';
+import type { GamutId } from '@opengpex/editor/core/types';
 import type { ColorSpaceId } from '../types';
 
 // ─── Base64 Conversion ──────────────────────────────────────────────────────
@@ -176,12 +176,12 @@ const PROPHOTO_ICC_BASE64 = 'AAAB3AAAAAACEAAAbW50clJHQiBYWVogB+oAAQABAAAAAAAAYWN
  * preserve, and for wide-gamut export tagging where the encoder
  * embeds the stock profile matching the chosen `targetGamut`.
  *
- * Accepts the wider `GamutId` (a superset of `WorkingColorSpace`): `rec2020` has no
+ * Accepts any `GamutId`: `rec2020` has no
  * stock profile and returns null, exactly like any other unsupported space.
  *
  * @returns Stock profile data, or null for unsupported color spaces
  */
-export function getStockIccProfile(colorSpace: WorkingColorSpace | GamutId): { bytes: Uint8Array; name: string } | null {
+export function getStockIccProfile(colorSpace: GamutId): { bytes: Uint8Array; name: string } | null {
   switch (colorSpace) {
     case 'srgb':
       return { bytes: base64ToIcc(SRGB_ICC_BASE64), name: 'sRGB IEC61966-2.1' };

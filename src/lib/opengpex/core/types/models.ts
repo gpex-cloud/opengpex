@@ -31,24 +31,16 @@ import type { ColorValue } from '@opengpex/editor/core/color';
 // Color Management Types
 // ─────────────────────────────────────────────────────────────
 
-/**
- * Supported working color spaces — built-in RGB spaces that can be
- * exactly converted via 3×3 linear matrices (no ICC engine required).
- *
- * These are the color spaces the internal pixel pipeline can operate in.
- * For file-level metadata identification (including CMYK, grayscale, unknown),
- * see `ColorSpaceId` in `core/files/types.ts`.
- *
- */
-export type WorkingColorSpace = 'srgb' | 'display-p3' | 'adobe-rgb' | 'prophoto-rgb';
+// The historical four-member working-space union was removed: the working
+// gamut is the constant `WORKING_GAMUT` ('prophoto-rgb'), so gamut vocabulary
+// is `GamutId` alone (see `./primitives`). For file-level metadata
+// identification (including CMYK, grayscale, unknown), see `ColorSpaceId` in
+// `core/files/types.ts`.
 
-/**
- * Transfer Characteristic (TRC) — describes the gamma encoding of pixel values.
- *
- * - `'srgb-trc'`: Standard sRGB transfer curve (IEC 61966-2-1), ~gamma 2.2 with linear segment.
- * - `'linear'`: Linear-light encoding (gamma 1.0). Physically correct for compositing/blending.
- */
-export type TRC = 'srgb-trc' | 'linear';
+// `TRC` lives in `./primitives` (with `GamutId`/`ColorIdentity`, the leaf
+// color vocabulary); this module never re-exports it — the primitives
+// star-export in the types barrel already publishes it, and a re-export
+// here would collide (TS2308).
 
 export type RenderEngine = 'canvas' | 'webgpu';
 export const LAYER_ROLES = ['host', 'frag', 'exchange'] as const;

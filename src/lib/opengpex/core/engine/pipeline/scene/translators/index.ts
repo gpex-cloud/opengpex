@@ -49,7 +49,7 @@
  * @module core/engine/pipeline/scene/translators
  */
 
-import type { Layer, WorkingColorSpace, GamutId } from '@opengpex/editor/core/types';
+import type { Layer, GamutId } from '@opengpex/editor/core/types';
 import type { LayerSource } from '../Scene';
 import type { HighDepthSource } from '../../../sources/HighDepthCache';
 import { buildRasterSource } from './raster';
@@ -73,7 +73,7 @@ export type {
   VectorSourceOptions,
 } from './vector';
 export { layerToSolidSource } from './solid';
-export { buildRasterSource, proxyBitmapGamut } from './raster';
+export { buildRasterSource } from './raster';
 export type { RasterPoolRecord, RasterSourceInputs } from './raster';
 export type { LayerSource } from '../Scene';
 // EngineContribution lives in its OWN ownership-neutral module — the umbrella
@@ -94,7 +94,7 @@ export type { EngineContribution } from '../engineContribution';
  */
 export function translateLayerSource(
   layer: Layer,
-  workingSpace: WorkingColorSpace,
+  workingSpace: GamutId,
   dims: { readonly width: number; readonly height: number },
 ): Extract<LayerSource, { kind: 'vector' | 'solid' }> | undefined {
   // `layerToVectorSource` is typed against the whole LayerSource union
@@ -112,7 +112,7 @@ export function translateLayerSource(
  * (those layers carry no upload and render via their declarative fallbacks).
  */
 export interface TranslateLayerDeps {
-  readonly workingSpace: WorkingColorSpace;
+  readonly workingSpace: GamutId;
   readonly dims: { readonly width: number; readonly height: number };
   /** Resolve a layer's stored `src` into a fetchable URL (AssetService.resolve). */
   readonly resolveSrc?: (assetId: string, src: string) => string;

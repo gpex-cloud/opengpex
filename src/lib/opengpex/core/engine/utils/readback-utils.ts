@@ -63,7 +63,7 @@ import { floatToHalf } from '@opengpex/editor/core/color/float16';
 import { getConversionMatrix } from '@opengpex/editor/core/color/matrices';
 import { deriveMatrix64, WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
 import { sceneLinearToPq } from '@opengpex/editor/core/color/hdr/hdrTransfer';
-import type { WorkingColorSpace, GamutId } from '@opengpex/editor/core/types';
+import type { GamutId } from '@opengpex/editor/core/types';
 
 /**
  * Convert one row-major `rgba32float` buffer of PREMULTIPLIED LINEAR-light RGBA
@@ -173,7 +173,7 @@ export function unpremultiplyEncodeLinearF16(
   linearPremul: Float32Array,
   width: number,
   height: number,
-  gamut?: { readonly sourceGamut: WorkingColorSpace; readonly targetGamut: WorkingColorSpace },
+  gamut?: { readonly sourceGamut: GamutId; readonly targetGamut: GamutId },
   /**
    * WYSIWYG SDR clamp: when the per-document HDR switch is OFF, an HDR
    * container export must carry the SDR semantics the panel showed — RGB
@@ -319,7 +319,7 @@ function clamp01(x: number): number {
  */
 export interface GamutEncodeF32Options {
   /** See {@link GamutEncodeOptions.sourceGamut} — always `WORKING_GAMUT`. */
-  readonly sourceGamut: WorkingColorSpace;
+  readonly sourceGamut: GamutId;
   /** Desired output gamut (the encoded float channels agree on this). */
   readonly targetGamut: GamutId;
 }
@@ -376,7 +376,7 @@ export function unpremultiplyEncodeGamutF32(
   // rec2020 is a first-class SDR target since D4: f64 primaries derivation for
   // the matrix, BT.709/BT.2020 OETF for the TRC (mirrors unpremultiplyEncodeGamut).
   const isRec2020Target = targetGamut === 'rec2020';
-  const target: WorkingColorSpace = isRec2020Target ? 'prophoto-rgb' : targetGamut;
+  const target: GamutId = isRec2020Target ? 'prophoto-rgb' : targetGamut;
 
   // IDENTITY when source === target (the regression-safe default path).
   const matrix = isRec2020Target
@@ -446,7 +446,7 @@ export interface GamutEncodeOptions {
    * constant `WORKING_GAMUT`; never re-derive it and never plumb it through a
    * request object as if it were configurable.
    */
-  readonly sourceGamut: WorkingColorSpace;
+  readonly sourceGamut: GamutId;
   /** Desired output gamut (the encoded pixels + embedded ICC agree on this). */
   readonly targetGamut: GamutId;
   /** Output quantization: 8 → Uint8ClampedArray, 16 → Uint16Array. */
@@ -465,9 +465,9 @@ export interface GamutEncodeOptions {
  * write the container + the ICC matching `targetGamut`.
  *
  * The BAKE path (`CompositeDispatcher`) also calls this, with `targetGamut`
- * restricted to the two canvas-representable gamuts (`gamut.ts::
- * toDisplayTrackCanvasColorSpace` collapses everything beyond Display-P3 to
- * sRGB) and
+ * restricted to the two canvas-representable gamuts (`policy.ts::
+ * tellDisplayProxyGamut` folds every non-sRGB gamut onto Display-P3, the wider of
+ * the two) and
  * `sourceGamut` fixed to the working gamut. It converts for the same reason egest
  * does: the readback is always Linear ProPhoto (the working gamut), so an sRGB
  * document needs the real W→sRGB matrix — tagging the pixels `'srgb'` without it
@@ -518,10 +518,10 @@ export function unpremultiplyEncodeGamut(
   // + TRC + quantize contract as the working spaces, with the BT.709/BT.2020
   // OETF as the encode curve (the user-adjudicated SDR transfer). The matrix
   // comes from the f64 primaries derivation — `getConversionMatrix`'s registry
-  // only covers the four WorkingColorSpaces. Any OTHER mis-route still fails
-  // loudly below.
+  // only covers the four matrix-backed gamuts (srgb / display-p3 / adobe-rgb /
+  // prophoto-rgb). Any OTHER mis-route still fails loudly below.
   const isRec2020Target = targetGamut === 'rec2020';
-  const target: WorkingColorSpace = isRec2020Target ? 'prophoto-rgb' : targetGamut;
+  const target: GamutId = isRec2020Target ? 'prophoto-rgb' : targetGamut;
 
   // IDENTITY when source === target (the regression-safe default path).
   const matrix = isRec2020Target
@@ -726,7 +726,7 @@ export function unpremultiplyEncodePq10(
 /**
  * Blend a straight-alpha 8-bit sRGB-TRC stroke raster INTO a premultiplied
  * LINEAR working-gamut base buffer — the retouch commit chain's overwrite
- * composite (`compositeLinear`).
+ * composite (`compositePainting`).
  *
  * The stroke raster leaves the GPU/CPU session as an 8-bit raster encoded in
  * the DISPLAY-track canvas gamut with the sRGB transfer curve (both 'srgb'
@@ -780,7 +780,7 @@ export function blendStraightSrgb8IntoPremulLinear(
 
   // The display-track canvas gamuts always encode through the sRGB transfer
   // curve; only the gamut MATRIX differs between 'srgb' and 'display-p3'.
-  const matrix = getConversionMatrix(opts.canvasGamut as WorkingColorSpace, WORKING_GAMUT);
+  const matrix = getConversionMatrix(opts.canvasGamut, WORKING_GAMUT);
   if (!matrix) {
     throw new Error(`[blendStroke] no conversion matrix for ${opts.canvasGamut}→${WORKING_GAMUT}`);
   }

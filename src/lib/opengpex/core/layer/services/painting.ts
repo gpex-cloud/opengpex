@@ -57,7 +57,7 @@ import { Frame, Layer, asWorldShape } from '@opengpex/editor/core/types';
 import type { PixelService, AssetService, EditorActions } from '@opengpex/editor/core/types';
 import type { PaintBakeResult } from '@opengpex/editor/core/engine/protocol/results';
 import type { HighDepthSource } from '@opengpex/editor/core/engine/sources/HighDepthCache';
-import { resolveDepthBaseline, HIGH_DEPTH_MASTER_IDENTITY } from '@opengpex/editor/core/engine/utils/depthBaseline';
+import { tellIsHighDepth, HIGH_DEPTH_WORKING_IDENTITY } from '@opengpex/editor/core/color/policy';
 import { AA_MARGIN } from '@opengpex/editor/core/geometry/margins';
 import type { LayerService } from '../types';
 import { LayerFactory } from '../factory';
@@ -110,7 +110,7 @@ export interface PaintBakeRequest {
    * remains the display fallback (invariant A). Overwrite commits must NOT
    * supply one on this field: their 16-bit master, when the document depth
    * gate allows one, is produced by the GPU linear-composite track INSIDE
-   * this service (`compositeLinear`) and registered straight from there — a
+   * this service (`compositePainting`) and registered straight from there — a
    * session-supplied overwrite master is still dropped with a warning.
    */
   highDepthSource?: HighDepthSource;
@@ -171,23 +171,23 @@ export function createPaintOperations(
   async function commit(frame: Frame, request: PaintBakeRequest): Promise<void> {
     const { strokeBitmap, strokeOffset, targetLayer, isNewLayer, canvasSize, strokeDirtyRect, placement, highDepthSource } = request;
 
-    // ── Document depth-baseline gate (BOTH branches enforce it) ──
+    // ── Document depth gate (BOTH branches enforce it) ──
     // The document's OWN asset bit depth is the authority (same as export): a
-    // 16-bit document may register a 16-bit master; an 8-bit document only
-    // ever lands an 8-bit WebP product — a participating layer's format never
-    // inflates the product.
-    const gate = resolveDepthBaseline(frame.assetId ? assets.get(frame.assetId)?.bitDepth : undefined);
+    // document deeper than 8-bit (16 or 32) may register the f16 master; an
+    // 8-bit document only ever lands an 8-bit WebP product — a participating
+    // layer's format never inflates the product.
+    const highDepthAllowed = tellIsHighDepth(frame.assetId ? assets.get(frame.assetId)?.bitDepth : undefined);
 
     // ── Overwrite: GPU linear-composite track ──
     // The retouch overwrite composite runs in the premultiplied LINEAR domain
-    // (compositeLinear) when the GPU is available, so repeated overwrites keep
+    // (compositePainting) when the GPU is available, so repeated overwrites keep
     // a 16-bit linear master identity instead of compounding 8-bit sRGB
     // quantization. Unavailable (no WebGPU, stubbed facade) → the legacy
     // Worker 8-bit 2D track below, behavior unchanged.
     let result: PaintBakeResult;
     let gpuMaster: HighDepthSource | undefined;
     const gpuTrack = !isNewLayer && strokeDirtyRect
-      ? await commitOverwriteViaLinear(frame, request, gate)
+      ? await commitOverwriteViaLinear(frame, request, highDepthAllowed)
       : null;
     if (gpuTrack) {
       result = gpuTrack.result;
@@ -228,18 +228,18 @@ export function createPaintOperations(
 
     // ── Master gate (both tracks converge here) ──
     // High-depth masters stay on the main thread (no Worker round-trip). A
-    // master registers ONLY when: the document depth gate is open (16-bit
-    // document) AND its dimensions match the finalized product rect. Mismatch,
-    // overwrite-Worker-track, and 8-bit-document masters are dropped with a
-    // warning so the 8-bit display track and the 16-bit master can never
-    // disagree. The GPU overwrite track's master (a) was already gated by
-    // compositeLinear and (b) is re-checked here against the same gate — the
-    // gate is a contract at BOTH branches, not a patch on one of them.
+    // master registers ONLY when: the document depth gate is open (document
+    // deeper than 8-bit) AND its dimensions match the finalized product rect.
+    // Mismatch, overwrite-Worker-track, and 8-bit-document masters are dropped
+    // with a warning so the 8-bit display track and the 16-bit master can
+    // never disagree. The GPU overwrite track's master (a) was already gated
+    // by compositePainting and (b) is re-checked here against the same gate —
+    // the gate is a contract at BOTH branches, not a patch on one of them.
     let master: HighDepthSource | undefined;
     const candidate = gpuMaster ?? highDepthSource;
     if (candidate) {
-      if (!gate.registerHighDepth) {
-        console.warn('[paint] highDepthSource dropped: 8-bit document baseline registers no 16-bit master');
+      if (!highDepthAllowed) {
+        console.warn('[paint] highDepthSource dropped: 8-bit document registers no 16-bit master');
       } else if (!gpuMaster && !isNewLayer) {
         console.warn('[paint] highDepthSource dropped: Worker overwrite track has no 16-bit master');
       } else if (candidate.width !== result.cropW || candidate.height !== result.cropH) {
@@ -263,21 +263,21 @@ export function createPaintOperations(
 
   /**
    * The GPU overwrite track: composite target-layer ∪ stroke in the
-   * premultiplied LINEAR domain via `pixels.render.compositeLinear`, then send
+   * premultiplied LINEAR domain via `pixels.render.compositePainting`, then send
    * the finished product to the Worker as a PRE-COMPOSED passthrough job (the
    * Worker only re-encodes WebP + hash off the main thread — the 16-bit master
    * never rides it). Returns null when the GPU track is unavailable (no
-   * compositeLinear on the facade, no WebGPU, missing dirty rect, or a
+   * compositePainting on the facade, no WebGPU, missing dirty rect, or a
    * composite failure) — the caller then falls back to the legacy Worker 8-bit
    * 2D track with the stroke bitmap untouched.
    */
   async function commitOverwriteViaLinear(
     frame: Frame,
     request: PaintBakeRequest,
-    gate: ReturnType<typeof resolveDepthBaseline>,
+    highDepthAllowed: boolean,
   ): Promise<{ result: PaintBakeResult; master?: HighDepthSource } | null> {
-    const compositeLinear = pixels.render.compositeLinear;
-    if (typeof compositeLinear !== 'function') return null;
+    const compositePainting = pixels.render.compositePainting;
+    if (typeof compositePainting !== 'function') return null;
     const { strokeBitmap, strokeOffset, targetLayer, canvasSize, strokeDirtyRect } = request;
 
     // Commit box: stroke dirty rect ∪ target layer placement rect, AA-margin
@@ -295,7 +295,7 @@ export function createPaintOperations(
     // Canvas texels → world coordinates (canvas origin = world (-w/2, -h/2)).
     let out;
     try {
-      out = await compositeLinear({
+      out = await compositePainting({
         layers: [targetLayer],
         roi: asWorldShape({
           x: box.x - canvasSize.w / 2,
@@ -307,7 +307,7 @@ export function createPaintOperations(
         stroke: { bitmap: strokeBitmap, offset: strokeOffset ?? { x: 0, y: 0 } },
       });
     } catch (err) {
-      console.warn('[paint] compositeLinear failed, falling back to the Worker 2D track:', err);
+      console.warn('[paint] compositePainting failed, falling back to the Worker 2D track:', err);
       return null;
     }
     if (!out) return null;
@@ -339,10 +339,10 @@ export function createPaintOperations(
       },
     });
 
-    // Master: compositeLinear gated it on the document depth baseline (8-bit
+    // Master: compositePainting gated it on the document depth gate (8-bit
     // docs get none); re-check the gate here so the contract holds at this
     // branch explicitly, then let the shared master gate verify dimensions.
-    const master = out.highDepthSource && gate.registerHighDepth ? out.highDepthSource : undefined;
+    const master = out.highDepthSource && highDepthAllowed ? out.highDepthSource : undefined;
     return { result, ...(master ? { master } : {}) };
   }
 
@@ -380,7 +380,7 @@ export function createPaintOperations(
       precomputedHash: result.hash,
       ...(master
         ? {
-            colorIdentity: { ...HIGH_DEPTH_MASTER_IDENTITY },
+            colorIdentity: { ...HIGH_DEPTH_WORKING_IDENTITY },
             highDepthData: master.data,
           }
         : {}),

@@ -43,7 +43,7 @@
  * @module core/gpu/scene/Scene
  */
 
-import type { Rect, WorkingColorSpace, LayerBlendMode, GamutId, StrokeTipShape, FilterCategory, LayerFilterParams } from '@opengpex/editor/core/types';
+import type { Rect, LayerBlendMode, GamutId, StrokeTipShape, FilterCategory, LayerFilterParams } from '@opengpex/editor/core/types';
 import type { TextLayout } from '@opengpex/editor/core/engine/text/textLayout';
 import type { SdfSolverOutline } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/sdfPolygonSolver';
 
@@ -1271,7 +1271,7 @@ export const DISPLAY_CHANNEL_SIGNAL_KEY = 'engine.display_transform.channel_mask
 export interface DisplayConfig {
   readonly channelMask: SceneChannelMask;
   /** Working colour space; drives the swapchain's `colorSpace`. */
-  readonly colorSpace: WorkingColorSpace;
+  readonly colorSpace: GamutId;
   /** When true the swapchain requests `toneMapping: { mode: 'extended' }`. */
   readonly hdr: boolean;
   /**
@@ -1339,7 +1339,7 @@ export interface SceneContent {
    * `LayerNode.source.gamut`, and the sampling shader treats the working gamut as
    * the passthrough id. Do NOT re-derive it from the document.
    */
-  readonly colorSpace: WorkingColorSpace;
+  readonly colorSpace: GamutId;
   readonly hdr: boolean;
   /**
    * Gain-map eligibility verdict (see {@link DisplayConfig.gainMapAssetId}).

@@ -31,7 +31,8 @@
 
 import type { ResampleJob } from '../../protocol/jobs';
 import type { PixelResultData } from '../../protocol/results';
-import { calculateHash, canvasToBlob, toDisplayTrackCanvasColorSpace } from '../../utils/pixel-utils';
+import { calculateHash, canvasToBlob } from '../../utils/pixel-utils';
+import { tellDisplayProxyGamut } from '@opengpex/editor/core/color/policy';
 import type { RouterResult } from '../router';
 
 export class ResampleHandler {
@@ -55,10 +56,10 @@ export class ResampleHandler {
     // colorSpace MUST match the source's gamut — otherwise Canvas2D silently
     // clamps wide-gamut (Adobe RGB / ProPhoto RGB / Display P3) sources to sRGB.
     // Uses the display-track mapping (adobe-rgb/prophoto-rgb/rec2020 -> display-p3),
-    // NOT files/color.ts::toCanvasColorSpace (that one clamps everything to srgb —
+    // NOT `policy.ts::tellCanvas2dGamut` (that one clamps everything to srgb —
     // it serves the egest/export path, which routes wide gamuts around canvas
     // tagging entirely; this 8-bit resample output has no such detour).
-    const colorSpace = toDisplayTrackCanvasColorSpace(sourceGamut);
+    const colorSpace = tellDisplayProxyGamut(sourceGamut);
     const canvas = new OffscreenCanvas(targetWidth, targetHeight);
     const ctx = canvas.getContext('2d', { colorSpace })!;
     ctx.imageSmoothingEnabled = true;

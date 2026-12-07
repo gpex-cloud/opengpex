@@ -49,8 +49,8 @@ import type { LayerHistogramData } from '@opengpex/editor/core/color/histograms'
 import type {
   CompositeRequest,
   CompositedImage,
-  LinearCompositeRequest,
-  LinearCompositeResult,
+  PaintingCompositeRequest,
+  PaintingCompositeResult,
   SampledPixels,
 } from './types';
 import type { PaintBakeJob } from './protocol/jobs';
@@ -291,8 +291,8 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
         return exportDispatcher.export(request);
       },
       /** Premultiplied-linear internal composite, dual-track un-premultiplied exit. */
-      compositeLinear: (request: LinearCompositeRequest): Promise<LinearCompositeResult | null> => {
-        return compositeDispatcher.compositeLinear(request);
+      compositePainting: (request: PaintingCompositeRequest): Promise<PaintingCompositeResult | null> => {
+        return compositeDispatcher.compositePainting(request);
       },
     },
 

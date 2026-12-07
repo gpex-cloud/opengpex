@@ -46,7 +46,7 @@ import type { GamutId } from '@opengpex/editor/core/types';
 import type { EncodeOptions, EncodeSource } from '../../types';
 import { isRawPixelSource } from '../../types';
 import { bitmapToCanvas } from '../../index';
-import { toCanvasColorSpace } from '@opengpex/editor/core/color';
+import { tellCanvas2dGamut } from '@opengpex/editor/core/color';
 import { encodeAvifJsquash } from './worker';
 import { patchNclxCicp, HDR_AVIF_CICP, SDR_SRGB_AVIF_CICP, SDR_P3_AVIF_CICP } from './cicp';
 import { injectAvifColourProfile, injectAvifExifItem } from './tagger';
@@ -127,7 +127,7 @@ export async function encodeAvif(
   // to match so the browser round-trip does not reinterpret them. NO color
   // conversion here.
   const canvas: OffscreenCanvas | HTMLCanvasElement = source instanceof ImageBitmap
-    ? bitmapToCanvas(source, toCanvasColorSpace(targetGamut))
+    ? bitmapToCanvas(source, tellCanvas2dGamut(targetGamut))
     : source as OffscreenCanvas;
 
   const ctx = (canvas as OffscreenCanvas).getContext('2d')!;

@@ -53,7 +53,7 @@
  * @module core/engine/pipeline/scene/translators/vector
  */
 
-import type { Layer, StrokeData, WorkingColorSpace, DabStrokeData } from '@opengpex/editor/core/types';
+import type { Layer, StrokeData, GamutId, DabStrokeData } from '@opengpex/editor/core/types';
 import { toWorkingLinearRgba } from '@opengpex/editor/core/color';
 import { sampleDabStamps, packDabInstances } from '@opengpex/editor/core/brush/dab-sampler';
 import {
@@ -187,7 +187,7 @@ function packStrokePoints(
  */
 export function strokeToVectorSource(
   layer: Layer,
-  workingSpace: WorkingColorSpace,
+  workingSpace: GamutId,
 ): LayerSource | undefined {
   if (layer.type !== 'vector') return undefined;
   const strokesData: readonly StrokeData[] | undefined = layer.strokes ?? (layer.strokeData ? [layer.strokeData] : undefined);
@@ -344,7 +344,7 @@ function getMeasureContext(): TextMeasureContext | undefined {
  */
 export function textToVectorSource(
   layer: Layer,
-  workingSpace: WorkingColorSpace,
+  workingSpace: GamutId,
   measureContext?: TextMeasureContext,
 ): LayerSource | undefined {
   const data = layer.textData;
@@ -391,7 +391,7 @@ export function textToVectorSource(
  * stamps — preview/commit parity is a sampler property, not a coordination
  * effort.
  */
-export function dabToVectorSource(layer: Layer, workingSpace: WorkingColorSpace): LayerSource | undefined {
+export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSource | undefined {
   const data: DabStrokeData | undefined = layer.dabData;
   if (!data) return undefined;
 
@@ -492,7 +492,7 @@ export interface VectorSourceOptions {
 /** Everything a translator may need to translate one layer. */
 export interface VectorSourceContext {
   /** Document compositing gamut (always WORKING_GAMUT — see SceneAssembler invariant). */
-  readonly workingSpace: WorkingColorSpace;
+  readonly workingSpace: GamutId;
   /** Explicit bounding dims (required by SDF translators; missing ⇒ the caller
    *  silently misplaces the shape — SceneAssembler always supplies them). */
   readonly width?: number;
@@ -541,7 +541,7 @@ export function resetVectorSourceContributorsForTest(): void {
  */
 export function layerToVectorSource(
   layer: Layer,
-  workingSpace: WorkingColorSpace,
+  workingSpace: GamutId,
   opts?: VectorSourceOptions,
 ): LayerSource | undefined {
   const ctx: VectorSourceContext = { workingSpace, ...opts };

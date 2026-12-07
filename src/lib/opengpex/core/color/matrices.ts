@@ -52,7 +52,7 @@
  * @module core/color/matrices
  */
 
-import type { WorkingColorSpace } from '@opengpex/editor/core/types';
+import type { GamutId } from '@opengpex/editor/core/types';
 import { srgbToLinear, linearToSrgb } from './trc';
 import { deriveMatrix } from './gamut';
 
@@ -118,12 +118,14 @@ const IDENTITY = new Float32Array([
   0, 0, 1,
 ]);
 
-type MatrixKey = `${WorkingColorSpace}→${WorkingColorSpace}`;
+type MatrixKey = `${GamutId}→${GamutId}`;
 
 /**
  * Registry of all supported direct conversion matrices.
  * Key format: "source→target". Complete: all 12 ordered pairs among the four
- * working spaces (every pair is a free derivation from primaries.ts).
+ * matrix-backed builtin gamuts (every pair is a free derivation from
+ * primaries.ts). Pairs involving `rec2020` have NO key here — callers that
+ * need them derive via `deriveMatrix64` (f64 primaries) instead.
  */
 const MATRIX_REGISTRY: Record<string, Float32Array> = {
   'srgb→display-p3':         SRGB_TO_P3,
@@ -153,8 +155,8 @@ const MATRIX_REGISTRY: Record<string, Float32Array> = {
  * @returns 9-element Float32Array (row-major) or null if unsupported
  */
 export function getConversionMatrix(
-  source: WorkingColorSpace,
-  target: WorkingColorSpace,
+  source: GamutId,
+  target: GamutId,
 ): Float32Array | null {
   if (source === target) return IDENTITY;
   const key: MatrixKey = `${source}→${target}`;
@@ -199,8 +201,8 @@ export function applyMatrix3x3(
  */
 export function convertImageDataColorSpace(
   data: Uint8ClampedArray,
-  source: WorkingColorSpace,
-  target: WorkingColorSpace,
+  source: GamutId,
+  target: GamutId,
 ): void {
   if (source === target) return;
 
@@ -257,8 +259,8 @@ export function convertImageDataColorSpace(
  */
 export function convertImageDataColorSpace16(
   data: Uint16Array,
-  source: WorkingColorSpace,
-  target: WorkingColorSpace,
+  source: GamutId,
+  target: GamutId,
 ): void {
   if (source === target) return;
 
@@ -311,7 +313,7 @@ const BUILTIN_WORKING_SPACES: ReadonlySet<string> = new Set([
  * @param cs - Color space identifier (from file metadata)
  * @returns true if the space is supported as a working space
  */
-export function isBuiltinColorSpace(cs: string | undefined): cs is WorkingColorSpace {
+export function isBuiltinColorSpace(cs: string | undefined): cs is GamutId {
   if (!cs) return false;
   return BUILTIN_WORKING_SPACES.has(cs);
 }

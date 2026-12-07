@@ -53,6 +53,7 @@
 
 import type { GamutId } from '@opengpex/editor/core/types';
 import type { ColorIdentity } from '@opengpex/editor/core/storage/asset/AssetStore';
+import { colorSpaceToGamut } from '@opengpex/editor/core/color/policy';
 import type { ColorSpaceId, ImageMetadata } from '../types';
 import type { DecodeChannel, OrientationResponsibility, NormalizedMatchContext } from './engine/types';
 import { matchRule } from './engine/matcher';
@@ -66,40 +67,14 @@ import { INGEST_DECISION_RULES } from './engine/rules';
 export type { DecodeChannel, OrientationResponsibility } from './engine/types';
 
 /**
- * ColorSpaceId → GamutId, the ONLY mapping point.
- *
- * No `default` branch: when `ColorSpaceId` gains a member, this `switch` fails
- * to compile instead of silently returning a wrong gamut — the guarantee that
- * an inline `cs as GamutId` assertion could never give (the two are distinct
- * semantic axes, not a subset relation).
- *
- * `rec2020` maps to itself (D4, gap #8 closure): the primaries were already a
- * `GamutId` the render graph has a matrix for (shader `case 4u`); the SDR
- * transfer travels on `IngestDecision.transfer` ('bt709' for SDR BT.2020
- * containers), so the two axes stay orthogonal here.
- *
- * `cmyk`/`grayscale`/`unknown` are not gamuts. `cmyk` folds to 8-bit sRGB on
- * the vips-icc path; `unknown` routes to 'unsupported' (its identity is still
- * computed here but not consumed); `grayscale` takes the default path. All
- * three converge to 'srgb', and this function is the single place that lands.
+ * ColorSpaceId → GamutId, the ONLY mapping point. The implementation (and its
+ * exhaustive-switch contract) lives in the colour policy layer
+ * (`core/color/policy.ts`) — a pure vocabulary fold is a judgement primitive,
+ * not an ingest-orchestration concern. Re-exported here so the strategy
+ * barrel's and `tiff/decode.ts`'s historical import paths are unchanged;
+ * the decision assembly below consumes the policy primitive directly.
  */
-export function colorSpaceToGamut(cs: ColorSpaceId): GamutId {
-  switch (cs) {
-    case 'srgb':
-    case 'cmyk':
-    case 'grayscale':
-    case 'unknown':
-      return 'srgb';
-    case 'display-p3':
-      return 'display-p3';
-    case 'adobe-rgb':
-      return 'adobe-rgb';
-    case 'prophoto-rgb':
-      return 'prophoto-rgb';
-    case 'rec2020':
-      return 'rec2020';
-  }
-}
+export { colorSpaceToGamut };
 
 /**
  * Unified ingest decision output.

@@ -20,8 +20,8 @@
 import type {
   CompositeRequest,
   CompositedImage,
-  LinearCompositeRequest,
-  LinearCompositeResult,
+  PaintingCompositeRequest,
+  PaintingCompositeResult,
   ResampledImage,
   SampledPixels,
   GpuInfo,
@@ -50,12 +50,16 @@ import type { LayerPoseOverride } from './geometry';
 import { EditorData } from './state';
 import type { ImageMetadata, EncodeSource, GainMapData } from '../files/types';
 import type { ImageAssetPayload } from '../storage/asset/AssetStore';
-import type { ColorIdentity, AssetEntry } from '../storage/asset/AssetStore';
+// ColorIdentity is NOT re-exported from here: its definition moved to
+// `./primitives` (the colour vocabulary home) and the barrel already exports
+// it via `export * from './primitives'` — re-exporting it here too would make
+// the barrel's star exports ambiguous.
+import type { AssetEntry } from '../storage/asset/AssetStore';
 import type { InMemAsset, AssetBundle } from '../storage/asset/AssetService';
 import type { ImageAssetInput } from '../storage/asset/AssetStore';
 import type { GpexAssetManifest } from '../helpers/gpex-format';
 
-export type { ColorIdentity, AssetEntry, InMemAsset, AssetBundle };
+export type { AssetEntry, InMemAsset, AssetBundle };
 export type { ImageAssetInput } from '../storage/asset/AssetStore';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -597,7 +601,7 @@ export interface PixelService {
       sourceGainMap?: GainMapData | null;
     }) => Promise<{ encodeSource: EncodeSource; gainMap?: GainMapData }>;
     /**
-     * compositeLinear — Internal composite in FULLY PREMULTIPLIED LINEAR
+     * compositePainting — Internal composite in FULLY PREMULTIPLIED LINEAR
      * domain, exiting UN-premultiplied: an 8-bit display bitmap plus a
      * straight linear rgba16float master when (and only when) the document's
      * own depth baseline is > 8 (the depth-baseline gate — the same
@@ -605,7 +609,7 @@ export interface PixelService {
      * Returns null when WebGPU is unavailable (caller falls back to the
      * Worker 2D track).
      */
-    compositeLinear: (request: LinearCompositeRequest) => Promise<LinearCompositeResult | null>;
+    compositePainting: (request: PaintingCompositeRequest) => Promise<PaintingCompositeResult | null>;
   };
 
   utils: {

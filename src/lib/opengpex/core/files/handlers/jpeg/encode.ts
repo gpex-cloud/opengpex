@@ -44,7 +44,7 @@ import type { GamutId } from '@opengpex/editor/core/types';
 import type { EncodeOptions } from '../../types';
 import { bitmapToCanvas } from '../../index';
 import { base64ToIcc, canEmbedSourceIccVerbatim, getStockIccProfile } from '../../shared/icc';
-import { toCanvasColorSpace } from '@opengpex/editor/core/color';
+import { tellCanvas2dGamut } from '@opengpex/editor/core/color';
 import { getLibVips } from '../../shared/lib-vips';
 import { injectJpegExif, injectJpegIcc } from './jfif';
 import { blobToBase64, base64ToBlob } from '../../utils';
@@ -59,7 +59,7 @@ import { blobToBase64, base64ToBlob } from '../../utils';
  * performs ZERO internal color conversion: it only writes the JPEG container and
  * the EXIF/ICC metadata matching what the pixels now carry (the source ICC
  * verbatim on a same-gamut round-trip; a stock profile for `targetGamut`
- * otherwise). The canvas is tagged `toCanvasColorSpace(targetGamut)` so a
+ * otherwise). The canvas is tagged `tellCanvas2dGamut(targetGamut)` so a
  * potential browser-side read-back never reinterprets the already-correct
  * pixels; the canvas is now only the pixel SOURCE — the JPEG encoder itself is
  * the wasm-vips worker, which does no color conversion either.
@@ -87,7 +87,7 @@ export async function encodeJpeg(
   // Pixels already carry targetGamut + its TRC — tag the canvas to match so the
   // browser encoder does not reinterpret them. NO color conversion here.
   const canvas: OffscreenCanvas = source instanceof ImageBitmap
-    ? bitmapToCanvas(source, toCanvasColorSpace(targetGamut))
+    ? bitmapToCanvas(source, tellCanvas2dGamut(targetGamut))
     : source as OffscreenCanvas;
 
   // 1. Read the pixels back from the (already target-gamut-tagged) canvas and

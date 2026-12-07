@@ -43,7 +43,7 @@
  * @module core/files/shared/lib-custom
  */
 
-import type { WorkingColorSpace, GamutId } from '@opengpex/editor/core/types';
+import type { GamutId } from '@opengpex/editor/core/types';
 import {
   convertImageDataColorSpace,
   wideGamut8ToF16,
@@ -76,9 +76,8 @@ export async function renderDisplayProxy(
     // 8-bit proxy — the decode-side projection of the same W→display step
     // view.wgsl does at present. The compositing truth stays the UNCLAMPED
     // source-gamut f16 line (see wideGamut8ToF16); this fold only bounds the
-    // preview copy. The `as WorkingColorSpace` aligns the GamutId with the
-    // callee's input axis.
-    convertImageDataColorSpace(clamped, gamut as WorkingColorSpace, 'display-p3');
+    // preview copy.
+    convertImageDataColorSpace(clamped, gamut, 'display-p3');
     canvasCS = 'display-p3';
   }
 

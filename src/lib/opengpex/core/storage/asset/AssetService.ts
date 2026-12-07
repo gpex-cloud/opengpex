@@ -20,16 +20,21 @@
 import { AssetRef } from '@opengpex/editor/core/types';
 import { assetStore } from './AssetStore';
 import type { StoredAsset, AssetEntry, ColorIdentity } from './AssetStore';
+import { DEFAULT_COLOR_IDENTITY, normalizeIdentity } from '@opengpex/editor/core/color/policy';
 import { resourceTracker } from '@opengpex/editor/core/advanced/ResourceTracker';
 import { calculateContentHash } from '@opengpex/editor/core/helpers/hash';
 import { PERF_MON } from '@opengpex/editor/core/helpers/config';
 import type { ImageAssetInput, ImageAssetPayload } from './AssetStore';
 
 /**
- * The 8-bit sRGB colour-identity baseline applied when a caller supplies no
- * colour identity fields — an ordinary 8-bit sRGB display asset genuinely IS
- * sRGB / srgb-trc, so this is the correct identity, not a lossy fallback.
+ * The weak-identity baseline and its per-axis normalizer live in the
+ * dependency-free colour policy layer (`core/color/policy.ts`) — the default
+ * is a colour judgement, and the dispatch side needs the same default without
+ * importing this storage service. Re-exported here so the historical import
+ * path (`StateStorage` and friends) is unchanged.
  */
+export { DEFAULT_COLOR_IDENTITY };
+
 /** How long a birth-protection stamp stays fresh (see `pendingRegistrations`). */
 const PENDING_REGISTRATION_TTL_MS = 20_000;
 
@@ -43,23 +48,6 @@ const PENDING_REGISTRATION_TTL_MS = 20_000;
  * the gate (explicit user intent).
  */
 const DISPLAY_ORPHAN_RECLAIM_AGE_MS = 10 * 60_000;
-
-/**
- * THE shared 8-bit sRGB colour-identity baseline — every weak caller that
- * omits identity axes falls back to these exact values (register, and any
- * consumer importing the constant). An ordinary 8-bit display asset genuinely
- * IS sRGB / srgb-trc, so this is the correct identity, not a lossy fallback.
- */
-export const DEFAULT_COLOR_IDENTITY: ColorIdentity = {
-  gamut: 'srgb',
-  trc: 'srgb-trc',
-  bitDepth: 8,
-  dataFormat: undefined,
-  // Absent filmic-white intent = SDR passthrough. Explicit (not omitted) so
-  // the baseline enumerates EVERY ColorIdentity axis — its presence would be
-  // a rendering intent this baseline never carries.
-  rawWhiteDomain: undefined,
-};
 
 /**
  * Strips the `#pageIndex` suffix off a unified asset id to recover the physical
@@ -279,12 +267,11 @@ export class AssetService {
         height: input.height,
         dprScale: input.dprScale,
         sourceFileName: input.sourceFileName,
-        gamut: input.colorIdentity?.gamut ?? DEFAULT_COLOR_IDENTITY.gamut,
-        trc: input.colorIdentity?.trc ?? DEFAULT_COLOR_IDENTITY.trc,
-        bitDepth: input.colorIdentity?.bitDepth ?? DEFAULT_COLOR_IDENTITY.bitDepth,
+        // Per-axis weak-identity fallback: the policy layer's normalizer is
+        // the single source of this default (verbatim-extracted from the
+        // former inline per-axis `?? DEFAULT_COLOR_IDENTITY.x` chain).
+        ...normalizeIdentity(input.colorIdentity),
         blob: input.displayBlob,
-        dataFormat: input.colorIdentity?.dataFormat,
-        rawWhiteDomain: input.colorIdentity?.rawWhiteDomain,
         timestamp: Date.now(),
       };
       await assetStore.set(hash, record);

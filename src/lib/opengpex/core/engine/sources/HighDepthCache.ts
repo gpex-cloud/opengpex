@@ -71,7 +71,8 @@ export interface HighDepthSource {
    * ⚠️ NO IDENTITY FIELDS HERE (trc / gamut / rawWhiteDomain were removed —
    * 2026-11-15): colour identity belongs to the asset's `ColorIdentity` (the
    * pool record — the SINGLE authority), and the scene assembly reads it from
-   * there. `proxyBitmapGamut` derives the 8-bit proxy's canvas-representable
+   * there. `tellDisplayProxyGamut` (core/color/policy) derives the 8-bit proxy's
+   * canvas-representable
    * identity from the same record (the DNG proxy-cast lesson: identity is
    * PER-PIXEL-FORM — the proxy folds to Display P3, the master stays in its
    * source gamut). The entry carries only the attributes the naked bytes

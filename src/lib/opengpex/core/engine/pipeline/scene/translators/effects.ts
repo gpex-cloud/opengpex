@@ -49,7 +49,7 @@
 import type { Layer, StrokeParams, ShadowParams, ColorOverlayParams, OuterGlowParams, GradientOverlayParams, InnerGlowParams, InnerShadowParams, LayerBlendMode } from '@opengpex/editor/core/types';
 import type { ColorValue } from '@opengpex/editor/core/color/ColorValue';
 import { toWorkingLinearRgba } from '@opengpex/editor/core/color';
-import type { WorkingColorSpace } from '@opengpex/editor/core/types';
+import type { GamutId } from '@opengpex/editor/core/types';
 import { getEffectChain, sortEffectInstancesForRender } from '@opengpex/editor/core/layer/effects';
 import type { EffectStageDesc } from '../Scene';
 
@@ -100,7 +100,7 @@ function sanitizeBlendMode(mode: unknown, fallback: LayerBlendMode): LayerBlendM
  */
 export function translateLayerEffects(
   layer: Pick<Layer, 'effects'>,
-  workingSpace: WorkingColorSpace,
+  workingSpace: GamutId,
 ): { effects?: EffectStageDesc[] } {
   const chain = sortEffectInstancesForRender(getEffectChain(layer as Layer));
   const stages: EffectStageDesc[] = [];

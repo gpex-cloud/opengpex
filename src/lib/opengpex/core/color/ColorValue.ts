@@ -33,7 +33,6 @@
  */
 
 import type { GamutId } from '@opengpex/editor/core/types/primitives';
-import type { WorkingColorSpace } from '@opengpex/editor/core/types/models';
 import { gamutToCssSpace, deriveMatrix64 } from '@opengpex/editor/core/color/gamut';
 import { hexToRgb, hsvToRgbF, rgbToHex } from '@opengpex/editor/core/color/srgbHsv';
 import {
@@ -266,19 +265,20 @@ export function convertColorGamut(value: ColorValue, targetSpace: GamutId): Colo
 
 /**
  * Convert a {@link ColorValue} to the document WORKING colour space
- * ({@link WorkingColorSpace}) as LINEAR-light RGBA (0..1), the currency the GPU
- * compositor expects (premultiplied downstream).
+ * (`WORKING_GAMUT`, always 'prophoto-rgb' today) as LINEAR-light RGBA (0..1),
+ * the currency the GPU compositor expects (premultiplied downstream).
  *
  * Two steps: {@link convertColorGamut} moves the coords into `workingSpace`
  * (gamut matrix + Bradford), then the working-space TRC linearises each channel
  * via the shared {@link channelToLinear} (NOT a re-implementation — same private
  * oracle `convertColorGamut` uses internally). Alpha is never transfer-encoded.
  *
- * `WorkingColorSpace ⊂ GamutId`, so it is a valid `convertColorGamut` target.
+ * `workingSpace` is a `GamutId`, so it is always a valid `convertColorGamut`
+ * target.
  */
 export function toWorkingLinearRgba(
   value: ColorValue,
-  workingSpace: WorkingColorSpace,
+  workingSpace: GamutId,
 ): readonly [number, number, number, number] {
   const inWorking = convertColorGamut(value, workingSpace);
   const { r, g, b } = inWorking.coords;

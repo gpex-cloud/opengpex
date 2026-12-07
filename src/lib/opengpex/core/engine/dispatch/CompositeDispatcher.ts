@@ -59,12 +59,13 @@ import { unpremultiplyEncodeGamut, unpremultiplyEncodeLinearF16, blendStraightSr
 import { resampleBilinear } from '@opengpex/editor/core/color/resampleHighDepth';
 import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
 import { getSharedGpuDevice } from '@opengpex/editor/core/engine/gpu/device/GpuDevice';
-import { canvasToBlob, toDisplayTrackCanvasColorSpace } from '../utils/pixel-utils';
+import { canvasToBlob } from '../utils/pixel-utils';
+import { tellDisplayProxyGamut, tellIsHighDepth, hasHighDepthTruth } from '@opengpex/editor/core/color/policy';
 import type {
   CompositeRequest,
   CompositedImage,
-  LinearCompositeRequest,
-  LinearCompositeResult,
+  PaintingCompositeRequest,
+  PaintingCompositeResult,
   SampledPixels,
 } from '../types';
 import type { FileService } from '@opengpex/editor/core/files';
@@ -74,7 +75,6 @@ import type {
   Rect,
   ColorIdentity,
   GamutId,
-  WorkingColorSpace,
   WorldShape,
   AssetService,
   GeometryService,
@@ -99,37 +99,17 @@ import { snapWorldRectToLatticeExpanded } from '@opengpex/editor/core/geometry/o
  */
 
 /**
- * Display-track-specific canvas color space mapping — distinct from
- * `core/files/color.ts::toCanvasColorSpace`. That function serves export (egest)
- * scenarios where wide-gamut documents are routed to the 16-bit vips raw-pixel
- * channel by `resolveEgestDecision`, never reaching canvas tagging.
- *
- * The 8-bit displayBlob track here has no such detour: every docGamut (including
- * adobe-rgb / prophoto-rgb / rec2020) unconditionally emits an OffscreenCanvas
- * bitmap. Reusing the egest fallback would clamp all wide gamuts down to sRGB,
- * forfeiting the 'display-p3' option supported by 8-bit canvas that preserves
- * wider gamut boundaries. Hence this separate mapping: only exact 'srgb' falls
- * back to 'srgb'; all other wide gamuts map to 'display-p3'.
- *
- * Shared with `ResampleHandler` (same 8-bit OffscreenCanvas display-track
- * constraint) — see `pixel-utils.ts::toDisplayTrackCanvasColorSpace`.
+ * The 8-bit display-proxy canvas fold — `tellDisplayProxyGamut` in the
+ * dependency-free colour policy layer (`core/color/policy.ts`), shared with
+ * the Worker resample handler and the sampler (same 8-bit OffscreenCanvas
+ * display-proxy constraint): only exact 'srgb' stays 'srgb'; every wider
+ * gamut maps to 'display-p3', the closest canvas-representable superset —
+ * unlike the egest mapping `tellCanvas2dGamut`, which clamps to 'srgb'
+ * because the egest wide-gamut containers bypass canvas tagging entirely.
+ * The full contract (the DNG proxy-cast lesson, the transfer/render SYNC
+ * warning) lives on the function itself; both bake call sites below go
+ * through it.
  */
-
-// ─── Depth-baseline gate re-export ───
-
-/**
- * Document DEPTH-BASELINE GATE — the single authority deciding whether an
- * internal composite / stamp session / paint commit may register a 16-bit
- * master. The implementation lives in the dependency-free pure module
- * `engine/utils/depthBaseline.ts` so CORE services (painting.ts) enforce the
- * SAME gate without importing this dispatcher's render-graph module graph;
- * the names are re-exported here to keep the existing call sites and tests
- * stable.
- */
-export { resolveDepthBaseline, type DepthBaselineGate, HIGH_DEPTH_MASTER_IDENTITY } from '@opengpex/editor/core/engine/utils/depthBaseline';
-
-import { resolveDepthBaseline as _resolveDepthBaseline } from '@opengpex/editor/core/engine/utils/depthBaseline';
-
 
 // ─── CompositeDispatcher ───
 
@@ -304,13 +284,16 @@ export class CompositeDispatcher {
     const { fpixels, width, height, docGamut, docBitDepth, roiRect } =
       await this.renderReadback(request.layers, request.roi, request.frame, 1, request.poseOverrides);
 
-    const hasHighDepth = docBitDepth > 8 || !!(request.frame.assetId ? this.assets.get(request.frame.assetId)?.dataFormat : undefined);
+    // High-depth truth arbitration: does the document's OWN identity carry a
+    // high-depth track (depth > 8 or a naked-pixel container)? The same
+    // question the identity axes answer — pinned by `hasHighDepthTruth`.
+    const docAsset = request.frame.assetId ? this.assets.get(request.frame.assetId) : undefined;
+    const hasHighDepth = hasHighDepthTruth(docAsset);
     // `colorSpaceToGamut` never yields 'rec2020' today (no ingest path produces
-    // it), so every reachable `docGamut` already has a WorkingColorSpace-typed
-    // conversion matrix — this cast reflects that, it is not a runtime clamp.
-    const docGamutForEncode = docGamut as WorkingColorSpace;
+    // it), so every reachable `docGamut` already has a matrix-backed entry in
+    // the conversion registry.
     // 8-bit display track: clamp to what an OffscreenCanvas can actually tag.
-    const canvasColorSpace = toDisplayTrackCanvasColorSpace(docGamut);
+    const canvasColorSpace = tellDisplayProxyGamut(docGamut);
 
     // ── Terminal un-premultiply encode (single encode point) ──
     // 8-bit display bitmap: clamped canvas-representable gamut (Display track).
@@ -327,7 +310,7 @@ export class CompositeDispatcher {
     if (hasHighDepth) {
       const nativeHalf = unpremultiplyEncodeLinearF16(fpixels, width, height, {
         sourceGamut: WORKING_GAMUT,
-        targetGamut: docGamutForEncode,
+        targetGamut: docGamut,
       });
       if (request.outputSize) {
         const outW = Math.max(1, Math.round(request.outputSize.w));
@@ -442,17 +425,18 @@ export class CompositeDispatcher {
    * Internal composite fully in the PREMULTIPLIED LINEAR domain, exiting
    * UN-premultiplied dual-track ({ bitmap, highDepthSource }) — the same
    * commit shape the offscreen dab bake returns. The 16-bit master passes
-   * the DOCUMENT depth-baseline gate only; 8-bit documents get the 8-bit
-   * bitmap alone. Returns null when WebGPU is unavailable — the caller is
-   * expected to fall back to the Worker 2D compositor silently.
+   * the DOCUMENT depth gate only (`tellIsHighDepth` on the document's declared
+   * bit depth); documents at 8-bit or below get the 8-bit bitmap alone.
+   * Returns null when WebGPU is unavailable — the caller is expected to fall
+   * back to the Worker 2D compositor silently.
    */
-  async compositeLinear(request: LinearCompositeRequest): Promise<LinearCompositeResult | null> {
+  async compositePainting(request: PaintingCompositeRequest): Promise<PaintingCompositeResult | null> {
     if (!getSharedGpuDevice().getDevice()) return null;
     const { fpixels, width, height, docGamut, docBitDepth, roiRect } =
       await this.renderReadback(request.layers, request.roi, request.frame);
 
-    const gate = _resolveDepthBaseline(docBitDepth);
-    const canvasColorSpace = toDisplayTrackCanvasColorSpace(docGamut);
+    const allowHighDepth = tellIsHighDepth(docBitDepth);
+    const canvasColorSpace = tellDisplayProxyGamut(docGamut);
 
     // Stroke overlay blend — INSIDE the premultiplied linear domain, BEFORE
     // the terminal encode. The stroke arrives as the session exit's 8-bit
@@ -463,7 +447,7 @@ export class CompositeDispatcher {
       const { bitmap, offset } = request.stroke;
       const sCanvas = new OffscreenCanvas(bitmap.width, bitmap.height);
       const sCtx = sCanvas.getContext('2d', { colorSpace: canvasColorSpace, willReadFrequently: true });
-      if (!sCtx) throw new Error('compositeLinear: stroke decode 2d context unavailable');
+      if (!sCtx) throw new Error('compositePainting: stroke decode 2d context unavailable');
       // Same-gamut draw + read: values come back as stored (no implicit
       // browser conversion), matching the raster the session exit encoded.
       sCtx.drawImage(bitmap, 0, 0);
@@ -492,18 +476,18 @@ export class CompositeDispatcher {
     }) as Uint8ClampedArray;
     const composed = new OffscreenCanvas(width, height);
     const cctx = composed.getContext('2d', { colorSpace: canvasColorSpace });
-    if (!cctx) throw new Error('compositeLinear: OffscreenCanvas 2d context unavailable');
+    if (!cctx) throw new Error('compositePainting: OffscreenCanvas 2d context unavailable');
     const imgData = cctx.createImageData(width, height, { colorSpace: canvasColorSpace });
     imgData.data.set(encoded);
     cctx.putImageData(imgData, 0, 0);
     const bitmap = composed.transferToImageBitmap();
 
     let highDepthSource: HighDepthSource | undefined;
-    if (gate.registerHighDepth) {
+    if (allowHighDepth) {
       highDepthSource = {
         data: unpremultiplyEncodeLinearF16(fpixels, width, height, {
           sourceGamut: WORKING_GAMUT,
-          targetGamut: docGamut as WorkingColorSpace,
+          targetGamut: docGamut,
         }),
         width,
         height,

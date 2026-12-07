@@ -18,7 +18,7 @@
  * Color conversion is strategy-driven via RawColorConfig.
  */
 
-import type { WorkingColorSpace } from '@opengpex/editor/core/types';
+import type { GamutId } from '@opengpex/editor/core/types';
 import type { RawImageData, RawSensorData, LibRawSettings } from 'libraw-wasm';
 import {
   getConversionMatrix,
@@ -132,8 +132,8 @@ export class LibRaw {
  * Ensures convertRawToBlob stays in sync with strategy table changes.
  */
 export interface RawColorConfig {
-  sourceColorSpace: WorkingColorSpace;
-  targetColorSpace: WorkingColorSpace;
+  sourceColorSpace: GamutId;
+  targetColorSpace: GamutId;
   conversion: 'none' | 'matrix' | 'icc-engine';
   /**
    * LibRaw `-o` output-colour enum, DERIVED from the resolved source gamut in
@@ -600,7 +600,7 @@ async function encodeDisplayBlob(
   rgba8: Uint8ClampedArray<ArrayBuffer>,
   width: number,
   height: number,
-  targetColorSpace: WorkingColorSpace,
+  targetColorSpace: GamutId,
 ): Promise<Blob> {
   const canvasCS: PredefinedColorSpace = targetColorSpace === 'display-p3' ? 'display-p3' : 'srgb';
   const canvas = new OffscreenCanvas(width, height);

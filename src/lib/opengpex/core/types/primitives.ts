@@ -18,8 +18,10 @@
  */
 
 /**
- * Primitive Geometry Types: Bottom-most raw definitions of geometry engine
- * This is a leaf node file, depending on no other files in the project, used to break circular dependencies.
+ * Primitive Vocabulary Types: bottom-most raw definitions of the geometry and
+ * color vocabularies (points/rects/brands/polygons, GamutId, TRC,
+ * ColorIdentity). This is a LEAF node file: it imports nothing from the
+ * project, so every other type module can safely depend on it.
  */
 
 export interface Point2D { x: number; y: number; }
@@ -321,29 +323,58 @@ export function isPolygon(sel: Shape | Polygon): sel is Polygon {
 export type GamutId = 'srgb' | 'display-p3' | 'adobe-rgb' | 'prophoto-rgb' | 'rec2020';
 
 /**
- * Defensive type guard & mapper for color space strings.
- * Safely normalizes arbitrary ICC detected color spaces into canonical GamutId.
- * Fallback to 'srgb' if unrecognized or non-RGB (e.g. CMYK / grayscale / unknown).
+ * Transfer Characteristic (TRC) — describes the gamma encoding of pixel values.
+ *
+ * - `'srgb-trc'`: Standard sRGB transfer curve (IEC 61966-2-1), ~gamma 2.2 with linear segment.
+ * - `'linear'`: Linear-light encoding (gamma 1.0). Physically correct for compositing/blending.
  */
-export function toGamutId(val: string | null | undefined): GamutId {
-  switch (val) {
-    case 'display-p3':
-    case 'p3':
-      return 'display-p3';
-    case 'adobe-rgb':
-    case 'adobergb':
-      return 'adobe-rgb';
-    case 'prophoto-rgb':
-    case 'prophoto':
-    case 'romm-rgb':
-      return 'prophoto-rgb';
-    case 'rec2020':
-    case 'bt2020':
-      return 'rec2020';
-    case 'srgb':
-    default:
-      return 'srgb';
-  }
+export type TRC = 'srgb-trc' | 'linear';
+
+/**
+ * ColorIdentity — the flattened colour + format identity of one layer's
+ * pixels: physical gamut, transfer characteristic, source bit depth, and the
+ * high-depth predicate. Previously `gamut`/`trc` were nested under a separate
+ * `ColorSpace` value object while `bitDepth`/`dataFormat` sat beside it at the
+ * parent level — one identity split across two shapes for no reason. All four
+ * axes now live flat on the same object, and every caller passes/reads one
+ * object instead of a nested one plus two loose siblings.
+ *
+ * Home: this vocabulary file (moved from `storage/asset/AssetStore.ts`, which
+ * re-exports it) — it is colour vocabulary consumed across storage, files,
+ * engine and dispatch, so it belongs with `GamutId`/`TRC`, not with the
+ * persistence layer. The policy layer (`core/color/policy.ts`) builds on it
+ * for the identity-default and precision-gate judgements.
+ *
+ * NOTE: distinct from `files/types.ts`'s `ColorSpaceId` (a SOURCE-semantic tag
+ * that also carries `cmyk`/`grayscale`/`unknown`, used at the import entry).
+ * `ColorIdentity` here answers "what gamut + TRC + depth are THIS layer's
+ * pixels right now" — the storage/render identity. The two are neighbours,
+ * not interchangeable.
+ */
+export interface ColorIdentity {
+  gamut: GamutId; // srgb | display-p3 | adobe-rgb | prophoto-rgb | rec2020
+  trc: TRC;       // srgb-trc | linear
+  bitDepth: 1 | 2 | 4 | 8 | 10 | 12 | 14 | 16 | 32; // source depth axis (1/2/4 = sub-8-bit PNG indexed/grayscale)
+  /** High-depth predicate: present ⟺ `dec:${id}` holds the f16 truth. */
+  dataFormat?: 'rgba16float' | 'rgba32float';
+  /**
+   * The filmic knee's PER-FILE white domain for this asset (decoded RAW only):
+   * the anchored-linear input the knee maps to display white, sampled by the
+   * decoder from the same luma histogram as the exposure-anchor median and
+   * clamped by `clampFilmicWhiteDomain` ([0.31, 0.95]). The median anchor
+   * places middle grey but not highlights, so a high-contrast capture needs a
+   * larger domain to keep its highlights off display white (probe 2026-10-14,
+   * IMG_1795: fixed 0.31 blew 14.6% of pixels to ≥224 vs Apple's 0.1%).
+   *
+   * ⚠️ ITS PRESENCE **IS** THE RENDERING INTENT (2026-10-15): the former
+   * `RenderIntent` string tag was deleted — 'filmic' was set by exactly the
+   * decode that produces this domain, so the tag was redundant. Present ⇒ the
+   * GPU sampling shader applies the filmic knee at composite via
+   * `resolveSourceRawWhiteDomain` → `normalize_source_components`; absent ⇒ SDR
+   * passthrough (every JPEG/PNG/TIFF/bitmap — they are display-referred already,
+   * their look was baked by whoever produced them, so a per-file display
+   * transform is meaningless by definition). Persisted alongside `trc`/`gamut`
+   * so a cold reload renders identically.
+   */
+  rawWhiteDomain?: number;
 }
-
-

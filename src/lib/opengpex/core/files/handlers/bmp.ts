@@ -30,7 +30,7 @@ import type {
 import type { ImageMetadata } from '../types';
 import type { IngestDecision } from '../strategy';
 import { bitmapToCanvas } from '../index';
-import { toCanvasColorSpace } from '@opengpex/editor/core/color';
+import { tellCanvas2dGamut } from '@opengpex/editor/core/color';
 
 export class BmpHandler implements ImageFormatHandler {
   readonly format = 'bmp';
@@ -73,7 +73,7 @@ export class BmpHandler implements ImageFormatHandler {
     // so the browser performs no implicit conversion — no in-handler P3→sRGB step.
     const pixelGamut: GamutId = (config?.targetGamut as GamutId | undefined) ?? 'srgb';
     const canvas = source instanceof ImageBitmap
-      ? bitmapToCanvas(source, toCanvasColorSpace(pixelGamut))
+      ? bitmapToCanvas(source, tellCanvas2dGamut(pixelGamut))
       : source as OffscreenCanvas;
     const ctx = canvas.getContext('2d')!;
     const w = canvas.width;

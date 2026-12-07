@@ -49,7 +49,7 @@ import {
   unpremultiplyEncodeGamut,
   unpremultiplyEncodeGamutF32,
 } from '@opengpex/editor/core/engine/utils/readback-utils';
-import { toDisplayTrackCanvasColorSpace } from './pixel-utils';
+import { tellDisplayProxyGamut } from '@opengpex/editor/core/color/policy';
 import type { SampledPixels } from '../types';
 import { Point2D, Layer, StrokeData, PenPathData, PenLayerStyle } from '@opengpex/editor/core/types';
 import { isPointInPathRings } from '@opengpex/editor/core/geometry/operators/point2d';
@@ -153,8 +153,8 @@ export function sampleGpuRawData(
   });
   const rgb8 = unpremultiplyEncodeGamut(src, w, h, {
     sourceGamut: WORKING_GAMUT,
-    // Display track: clamp to what a canvas can actually tag (see pixel-utils).
-    targetGamut: toDisplayTrackCanvasColorSpace(gamut),
+    // Display track: clamp to what a canvas can actually tag (see core/color/policy).
+    targetGamut: tellDisplayProxyGamut(gamut),
     bitDepth: 8,
   }) as Uint8ClampedArray;
 
@@ -179,7 +179,7 @@ export function sampleGpuRawData(
 export function sampleImageData(cap: SampledPixels): ImageData {
   const rgb8 = unpremultiplyEncodeGamut(cap.linearPixels, cap.width, cap.height, {
     sourceGamut: WORKING_GAMUT,
-    targetGamut: toDisplayTrackCanvasColorSpace(cap.gamut),
+    targetGamut: tellDisplayProxyGamut(cap.gamut),
     bitDepth: 8,
   }) as Uint8ClampedArray;
   // Zero-copy re-view: the encoder's return type is `Uint8ClampedArray<ArrayBufferLike>`,
@@ -188,7 +188,7 @@ export function sampleImageData(cap: SampledPixels): ImageData {
   // touching the bytes.
   const bytes = new Uint8ClampedArray(rgb8.buffer as ArrayBuffer, rgb8.byteOffset, rgb8.length);
   return new ImageData(bytes, cap.width, cap.height, {
-    colorSpace: toDisplayTrackCanvasColorSpace(cap.gamut),
+    colorSpace: tellDisplayProxyGamut(cap.gamut),
   });
 }
 

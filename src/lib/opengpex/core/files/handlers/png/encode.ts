@@ -22,7 +22,7 @@ import { isRawPixelSource } from '../../types';
 import { bitmapToCanvas } from '../../index';
 import { base64ToIcc, canEmbedSourceIccVerbatim, getStockIccProfile } from '../../shared/icc';
 import { resetExifOrientation } from '../../metadata/tiff-ifd-reader';
-import { toCanvasColorSpace } from '@opengpex/editor/core/color';
+import { tellCanvas2dGamut } from '@opengpex/editor/core/color';
 import { getLibVips } from '../../shared/lib-vips';
 import { verifySignature, iterateChunks, concat } from './chunks';
 import { buildPhysChunk, buildSrgbChunk, buildIccpChunk, buildTextChunk, buildTimeChunk, buildExifChunk } from './writers';
@@ -87,7 +87,7 @@ export async function encodePng(
     // Pixels already carry targetGamut + its TRC — tag the canvas to match so the
     // browser encoder does not reinterpret them. NO color conversion here.
     const canvas: OffscreenCanvas = source instanceof ImageBitmap
-      ? bitmapToCanvas(source, toCanvasColorSpace(targetGamut))
+      ? bitmapToCanvas(source, tellCanvas2dGamut(targetGamut))
       : source as OffscreenCanvas;
 
     if (config?.pngCompression !== undefined) {

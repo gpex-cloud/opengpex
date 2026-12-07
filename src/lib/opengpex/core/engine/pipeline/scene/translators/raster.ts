@@ -34,21 +34,8 @@
  */
 
 import type { GamutId } from '@opengpex/editor/core/types';
+import { tellDisplayProxyGamut } from '@opengpex/editor/core/color/policy';
 import type { LayerSource } from '../Scene';
-
-/**
- * The gamut an asset's 8-bit display bitmap is ACTUALLY encoded in. Browser
- * canvases can only encode sRGB or Display P3, so every decoder writes its
- * 8-bit proxy as sRGB for sRGB assets and as Display P3 for everything wider
- * (Adobe RGB, ProPhoto, BT.2020 masters fold to P3 — the widest
- * canvas-representable gamut). The asset's own gamut describes its HIGH-DEPTH
- * master; tagging the bitmap with it would read P3 bytes as e.g. ProPhoto and
- * massively oversaturate the frame shown before the master is resident.
- */
-export function proxyBitmapGamut(assetGamut: GamutId | undefined): GamutId {
-  if (!assetGamut || assetGamut === 'srgb') return 'srgb';
-  return 'display-p3';
-}
 
 /** The pool-record color fields the raster identity adjudication reads. */
 export interface RasterPoolRecord {
@@ -121,7 +108,7 @@ export function buildRasterSource(inputs: RasterSourceInputs): Extract<LayerSour
     // the universal meaning of an untagged raster.
     // SYNC ⚠️ (8-bit): this RENDER-time tag must equal the TRANSFER-time
     // `UploadSource.gamut` the assembler stamps on the bitmap upload — both
-    // go through `proxyBitmapGamut`. They are two independent channels
+    // go through `tellDisplayProxyGamut`. They are two independent channels
     // (upload identity vs. shader gamut_to_working); diverging them
     // double-converts or fails to align.
     gamut: hasHighDepthEntry
@@ -129,7 +116,7 @@ export function buildRasterSource(inputs: RasterSourceInputs): Extract<LayerSour
       // PER-PIXEL-FORM identity (the DNG proxy-cast lesson): a resident
       // master samples its SOURCE gamut verbatim from the record; an
       // 8-bit/cold proxy derives its canvas-representable fold (P3).
-      : proxyBitmapGamut(poolRecord?.gamut),
+      : tellDisplayProxyGamut(poolRecord?.gamut),
     // Forwarding terminus: the per-asset raw white domain. Its PRESENCE is
     // the render intent — only scene-linear sources (camera RAW) carry a
     // high-depth entry with a domain; 8-bit bitmaps have no high-depth
