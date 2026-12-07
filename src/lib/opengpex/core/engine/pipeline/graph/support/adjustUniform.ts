@@ -28,7 +28,7 @@
  * the Rec.709 luma weights, the channelMix fusion and the fusion ORDER
  * (saturation → hueRotate → channelMix, left-multiplied) are line-for-line ports
  * of v1 `shared/filter2d.ts`; the matrices themselves now live in the shared
- * pure module `engine/color/adjustMatrices.ts` so CPU graders (filter-preset
+ * pure module `core/color/adjustMatrices.ts` so CPU graders (filter-preset
  * thumbnails) reuse the identical math. brightness/contrast/colorBalance are
  * evaluated IN-SHADER (adjust.wgsl); this packer only forwards their
  * scalars/offsets.
@@ -69,7 +69,7 @@ import {
   adjustSaturationMatrix,
   mulAdjustMat3,
   type Mat9,
-} from '@opengpex/editor/core/engine/color/adjustMatrices';
+} from '@opengpex/editor/core/color/adjustMatrices';
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;

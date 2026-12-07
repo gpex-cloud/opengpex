@@ -144,7 +144,7 @@ export interface IngestDecision {
  * (matrix #8), NOT covered here.
  *
  * Owned by this module (moved out of `color.ts`): it is an ingest-decision
- * judgement, reused by the f16 delinearizers in `core/engine/color/wideGamutF16.ts`
+ * judgement, reused by the f16 delinearizers in `core/color/wideGamutF16.ts`
  * (`wideGamut8ToF16` / `wideGamut16ToF16`).
  */
 export function isWideGamut(cs: ColorSpaceId): cs is 'adobe-rgb' | 'prophoto-rgb' {

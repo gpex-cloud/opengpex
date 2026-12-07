@@ -46,7 +46,7 @@ import { resolveLayerDrawGeometry } from '../build/support/resolveDrawSource';
 import { isSourceLinear } from '../support/sourceDomain';
 import { resolveSourceGamutId } from '../support/sourceGamut';
 import { resolveSourceRawIntentNibble, resolveSourceRawWhiteDomain } from '../support/sourceIntent';
-import { FILMIC_WHITE_DOMAIN } from '@opengpex/editor/core/engine/color/filmic';
+import { FILMIC_WHITE_DOMAIN } from '@opengpex/editor/core/color/filmic';
 import type { ExportViewport } from '../RenderGraph';
 import type { ClipBaseSampling } from '../support/clipMasking';
 

@@ -53,8 +53,8 @@
  * @module core/gpu/scene/lut3dPlan
  */
 
-import type { CubeLut } from '@opengpex/editor/core/engine/color/cubeLut';
-import { floatToHalf } from '@opengpex/editor/core/engine/color/float16';
+import type { CubeLut } from '@opengpex/editor/core/color/cubeLut';
+import { floatToHalf } from '@opengpex/editor/core/color/float16';
 
 /** Texture formats a 3D LUT can occupy (both filterable under their conditions). */
 export type Lut3dFormat = 'rgba16float' | 'rgba32float';

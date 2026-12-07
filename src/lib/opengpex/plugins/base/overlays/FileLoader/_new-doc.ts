@@ -27,8 +27,8 @@
  * testable in `tests/` without dragging the editor context along.
  */
 
-import { srgbToLinear, linearToSrgb } from '@opengpex/editor/core/engine/color/trc';
-import { applyMatrix3x3, getConversionMatrix } from '@opengpex/editor/core/engine/color/matrices';
+import { srgbToLinear, linearToSrgb } from '@opengpex/editor/core/color/trc';
+import { applyMatrix3x3, getConversionMatrix } from '@opengpex/editor/core/color/matrices';
 import { inchesToPx, cmToPx } from '@opengpex/editor/core/files/shared/dpi';
 
 // ═══════════════════════════════════════════════════════════════════════════════

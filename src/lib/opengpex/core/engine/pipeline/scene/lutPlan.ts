@@ -23,7 +23,7 @@
  *
  * HARD CONSTRAINT: the tone tables come EXCLUSIVELY from
  * `generateLevelsLUT` / `buildCurvesChannelTablesF32`
- * (`core/engine/color/luts.ts`) — the same functions the curve/levels UI panels
+ * (`core/color/luts.ts`) — the same functions the curve/levels UI panels
  * and the histogram derivation sample. This module only packs the normalized
  * f32 tables into half-float RGBA so `adjust.wgsl` can sample them at working
  * precision. Re-deriving any curve/level math here would silently diverge the
@@ -40,8 +40,8 @@
  */
 
 import type { CurvesState, LevelsState } from '@opengpex/editor/core/types';
-import { buildCurvesChannelTablesF32, generateLevelsLUT } from '@opengpex/editor/core/engine/color/luts';
-import { floatToHalf } from '@opengpex/editor/core/engine/color/float16';
+import { buildCurvesChannelTablesF32, generateLevelsLUT } from '@opengpex/editor/core/color/luts';
+import { floatToHalf } from '@opengpex/editor/core/color/float16';
 
 /** LUT resolution — matches generateCurveLUT/generateLevelsLUT default + v1. */
 export const LUT_ENTRIES = 256;

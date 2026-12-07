@@ -23,7 +23,7 @@
 import { Dimensions, LocalShape, LocalRect, LocalPolygon, Point2D } from './primitives';
 import type { LayerFilterInstance } from './filters';
 import type { ImageMetadata } from '../files/types';
-import type { ColorValue } from '@opengpex/editor/core/engine/color';
+import type { ColorValue } from '@opengpex/editor/core/color';
 // LocalShape is used by VectorMask, canvasClipBox, etc.
 // LocalPolygon is used by Frame.confinement (unified selection type after selection_layer_unification).
 

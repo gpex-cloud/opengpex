@@ -45,9 +45,9 @@ import {
   pqToSceneLinear,
   hlgToSceneLinear,
   deriveMatrix64,
-} from '@opengpex/editor/core/engine/color';
-import { renderSdrDown } from '@opengpex/editor/core/engine/color/hdr/shoulder';
-import { linearToSrgb } from '@opengpex/editor/core/engine/color/trc';
+} from '@opengpex/editor/core/color';
+import { renderSdrDown } from '@opengpex/editor/core/color/hdr/shoulder';
+import { linearToSrgb } from '@opengpex/editor/core/color/trc';
 import { readImageDimensions } from '../../utils';
 import { buildGamutProxy } from '../heic/transcode';
 import { decodeAvifJsquash } from './worker';

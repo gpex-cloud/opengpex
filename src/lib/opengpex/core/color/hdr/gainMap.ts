@@ -54,10 +54,36 @@
  * derived stand-in: a highlight-shouldered base is identity below white, which
  * zeroes every ratio and ships a dead map).
  *
- * @module core/engine/color/gainMap
+ * @module core/color/gainMap
  */
 
-import type { GainMapData } from '../../sources/GainMapCache';
+/**
+ * GainMapData — the carrier-agnostic decoded gain-map payload, the ONE shape
+ * every gain-map reader produces (HEIC `hdrgainmap` today; the JPEG
+ * UltraHDR/AGTM carriers later). Consumers (the presentation cache, future
+ * export lanes) never learn where the bytes came from. Defined here because
+ * this module owns the payload's application math; the files layer and the
+ * engine's gain-map source cache re-export it so their established import
+ * paths keep working.
+ *
+ * `map` is SINGLE-CHANNEL (0..255, row-major, tightly packed w×h): gain maps
+ * are luminance-axis metadata and every real-world writer emits one plane.
+ * The application math — `hdr = sdr_linear × 2^gain` with the affine
+ * `gain = gainMin + (byte/255)^(1/γ)·(gainMax−gainMin)` — is
+ * {@link decodeGainSample} below, mirrored in the view shader.
+ */
+export interface GainMapData {
+  /** Single-channel quantized map samples, 0..255, `width × height` row-major. */
+  readonly map: Uint8Array;
+  readonly width: number;
+  readonly height: number;
+  /** Map value at byte 0 (log2 HDR/SDR ratio; may be negative). */
+  readonly gainMin: number;
+  /** Map value at byte 255 (log2 HDR/SDR ratio). */
+  readonly gainMax: number;
+  /** Payload gamma (1 = log2-linear; Apple writes ≈1.15). */
+  readonly gamma: number;
+}
 
 /** Straight linear values at or below this are black for ratio purposes: the
  * log2 ratio diverges at 0 and both renditions are (near-)identical there, so

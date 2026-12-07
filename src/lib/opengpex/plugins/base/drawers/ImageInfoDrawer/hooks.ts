@@ -27,7 +27,7 @@ import {
    usePluginCommands,
 } from '@opengpex/editor/core/context';
 import type { GamutId } from '@opengpex/editor/core/types';
-import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color';
+import { WORKING_GAMUT } from '@opengpex/editor/core/color';
 import {
    supportsExifEmbed,
    mimeToFormat,

@@ -22,7 +22,7 @@
 import React, { useCallback, useEffect } from 'react';
 import { useEditorState, useEditorServices } from '@opengpex/editor/core/context';
 import { useFrameDraft } from '@opengpex/editor/core/state/drafts';
-import { toHex, type ColorValue } from '@opengpex/editor/core/engine/color';
+import { toHex, type ColorValue } from '@opengpex/editor/core/color';
 import { FancyButton } from '@opengpex/editor/widgets/FancyButton';
 import FancySvgSlider from '@opengpex/editor/widgets/FancySvgSlider';
 import ColorSwatchRow from '@opengpex/editor/widgets/ColorSwatchRow';

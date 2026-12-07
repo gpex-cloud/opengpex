@@ -86,7 +86,7 @@ import {
   SceneAssembler,
   SceneContentCache,
 } from '@opengpex/editor/core/engine';
-import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
+import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
 import { renderTickInputsChanged } from './renderTickInputs';
 import type { FileService } from '@opengpex/editor/core/files';
 

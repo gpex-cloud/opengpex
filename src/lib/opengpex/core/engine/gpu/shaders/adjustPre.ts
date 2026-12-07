@@ -61,7 +61,7 @@
 
 import { ADJUST_WGSL } from './adjust';
 import { SOURCENORMALIZE_WGSL } from './sourceNorm';
-import { FILMIC_WHITE_DOMAIN } from '@opengpex/editor/core/engine/color/filmic';
+import { FILMIC_WHITE_DOMAIN } from '@opengpex/editor/core/color/filmic';
 
 /**
  * `AdjustPreUniforms` size in bytes: `uv_rect` vec4 (16) + `flags` vec4 (16)

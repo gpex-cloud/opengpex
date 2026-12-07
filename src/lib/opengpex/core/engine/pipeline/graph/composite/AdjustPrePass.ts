@@ -42,7 +42,7 @@ import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/P
 import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
 import type { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { ADJUST_PRE_UNIFORM_BUFFER_SIZE, packAdjustPreUniform } from '@opengpex/editor/core/engine/gpu/shaders/adjustPre';
-import { FILMIC_WHITE_DOMAIN } from '@opengpex/editor/core/engine/color/filmic';
+import { FILMIC_WHITE_DOMAIN } from '@opengpex/editor/core/color/filmic';
 import {
   resolveAdjustBindGroup,
   type ResolveAdjustDeps,

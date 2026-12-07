@@ -36,7 +36,7 @@
  * @module plugins/base/overlays/MarkerOverlay/marker/types
  */
 
-import type { ColorValue } from '@opengpex/editor/core/engine/color';
+import type { ColorValue } from '@opengpex/editor/core/color';
 import type { SdfPrimitive } from '@opengpex/editor/core/engine/pipeline/scene/Scene';
 
 /** Marker primitive type identifier. */

@@ -21,7 +21,7 @@
 
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useEditorState, useEditorServices, usePluginConfig, useVolatileInteraction } from '@opengpex/editor/core/context';
-import { toCssColor4, type ColorValue } from '@opengpex/editor/core/engine/color';
+import { toCssColor4, type ColorValue } from '@opengpex/editor/core/color';
 import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
 import { ColorOptionsAPI } from '../../options/ColorOptions/protocols';
 import { BrushOverlayAPI, type BrushOverlayConfig } from './protocols';

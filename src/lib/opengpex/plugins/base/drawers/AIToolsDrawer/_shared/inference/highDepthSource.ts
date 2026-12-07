@@ -42,16 +42,16 @@
  * ⚠️ Pure pixel math — no DOM/engine deps beyond the colour primitives.
  *
  * PLACEMENT NOTE (20261124): `narrowRasterToSrgb` deliberately lives HERE,
- * not in `engine/color`: its contract is the AI model-feed shape (source-
+ * not in `core/color`: its contract is the AI model-feed shape (source-
  * encoded raster → sRGB model domain), distinct from the readback converter
  * family in `engine/utils/readback-utils.ts` (working-LINEAR premultiplied
  * input, export/sampler consumers) and from the per-colour/per-scalar
- * helpers in `engine/color`. Revisit only when a second consumer appears.
+ * helpers in `core/color`. Revisit only when a second consumer appears.
  */
 
-import { halfToFloat, floatToHalf } from '@opengpex/editor/core/engine/color/float16';
-import { srgbToLinear, linearToSrgb, ADOBE_RGB_GAMMA, gammaToLinear } from '@opengpex/editor/core/engine/color/trc';
-import { P3_TO_SRGB, ADOBE_RGB_TO_SRGB, applyMatrix3x3 } from '@opengpex/editor/core/engine/color/matrices';
+import { halfToFloat, floatToHalf } from '@opengpex/editor/core/color/float16';
+import { srgbToLinear, linearToSrgb, ADOBE_RGB_GAMMA, gammaToLinear } from '@opengpex/editor/core/color/trc';
+import { P3_TO_SRGB, ADOBE_RGB_TO_SRGB, applyMatrix3x3 } from '@opengpex/editor/core/color/matrices';
 
 /** Naked-pixel container declared by the light asset record. */
 type NakedDataFormat = 'rgba16float' | 'rgba32float';

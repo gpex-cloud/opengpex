@@ -99,7 +99,7 @@ export const PenOverlayAPI = {
     /** Patch a committed layer's penData (set null to clear) */
     updatePenData: { uid: _CMD_UPDATE_PEN_DATA_UID } as { uid: string; _payload: { frameId: string; layerId: string; penData: import('@opengpex/editor/core/types').PenPathData | null } },
     /** Patch a committed shape layer's penStyle colors (colors only; stroke width stays panel-pending) */
-    updatePenStyle: { uid: _CMD_UPDATE_PEN_STYLE_UID } as { uid: string; _payload: { frameId: string; layerId: string; patch: { fill?: import('@opengpex/editor/core/engine/color').ColorValue | null; strokeColor?: import('@opengpex/editor/core/engine/color').ColorValue; strokeWidth?: number } } },
+    updatePenStyle: { uid: _CMD_UPDATE_PEN_STYLE_UID } as { uid: string; _payload: { frameId: string; layerId: string; patch: { fill?: import('@opengpex/editor/core/color').ColorValue | null; strokeColor?: import('@opengpex/editor/core/color').ColorValue; strokeWidth?: number } } },
     /** Commit the session's paths as a new vector shape layer */
     createShape: { uid: _CMD_CREATE_SHAPE_UID } as { uid: string; _payload: import('./contribution').PenShapeStylePayload },
     /** Release a committed pen layer's path into the drawing session and remove the layer */

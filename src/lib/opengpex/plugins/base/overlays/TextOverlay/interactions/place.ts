@@ -33,7 +33,7 @@ import type {
   TextOverlayConfig,
 } from '../protocols';
 import { ColorOptionsAPI } from '../../../options/ColorOptions/protocols';
-import { fromHex, type ColorValue } from '@opengpex/editor/core/engine/color';
+import { fromHex, type ColorValue } from '@opengpex/editor/core/color';
 import { TEXT_DEFAULT_LINE_HEIGHT, TEXT_STYLE_DEFAULTS } from '../hooks/styling';
 import {
   ACTIVE_CRAFT_KEY,

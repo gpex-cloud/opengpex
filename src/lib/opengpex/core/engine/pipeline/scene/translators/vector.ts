@@ -54,7 +54,7 @@
  */
 
 import type { Layer, StrokeData, WorkingColorSpace, DabStrokeData } from '@opengpex/editor/core/types';
-import { toWorkingLinearRgba } from '@opengpex/editor/core/engine/color';
+import { toWorkingLinearRgba } from '@opengpex/editor/core/color';
 import { sampleDabStamps, packDabInstances } from '@opengpex/editor/core/brush/dab-sampler';
 import {
   computeTextLayout,

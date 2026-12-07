@@ -20,7 +20,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import type { LayerHistogramData } from '@opengpex/editor/core/engine/color/histograms';
+import type { LayerHistogramData } from '@opengpex/editor/core/color/histograms';
 import {
   useEditorState,
   useEditorServices,
@@ -38,7 +38,7 @@ import {
  * Rec.601. These are SOURCE histograms: they describe the layer's bitmap and
  * deliberately do NOT react to levels/curves edits — panels derive the output
  * distribution from them via `deriveLayerHistogram` (see
- * `core/engine/color/histograms.ts`). The hook is careful to:
+ * `core/color/histograms.ts`). The hook is careful to:
  *
  * 1. Only compute once per `layer.assetId` — swapping the active layer or
  *    replacing its bitmap invalidates the cache; a pure `layer.levels` or

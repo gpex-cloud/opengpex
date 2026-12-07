@@ -34,16 +34,16 @@
  * `sources/*` deep paths — avoiding direct deep imports across layers.
  *
  * Other public sub-paths:
- *   - engine/color               → Colour-science operator sub-domain barrel
- *                                  (kept as a sub-path deliberately; not folded
- *                                  into the top-level barrel to maintain separation)
  *   - engine/types               → Type-only exports (core/types layer)
  *   - engine/utils/sample-utils  → Lazy terminal encode + world→texel indexing
  *                                  for a `SampledPixels` (sampler/mosaic)
  *   - engine/utils/pixel-utils   → Pure pixel/colour-space helpers
  *
- * (The two LUT generators are imported directly by consumers from
- * `core/engine/color/luts`.)
+ * (The colour-science domain lives at `core/color` as a sibling of `engine`,
+ * not an engine sub-path. Its barrel `@opengpex/editor/core/color` is kept as
+ * a deliberate sub-path — not folded into any top-level barrel to maintain
+ * separation. The two LUT generators are imported directly by consumers from
+ * `core/color/luts`.)
  *
  * Internal modules (dispatchers, results, caches, worker handlers) are NOT
  * re-exported here; consumers should use the appropriate sub-path barrel

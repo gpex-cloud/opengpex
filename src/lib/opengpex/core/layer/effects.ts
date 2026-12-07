@@ -59,7 +59,7 @@ import type {
   ShadowParams,
   StrokeParams,
 } from '@opengpex/editor/core/types';
-import { fromHex } from '@opengpex/editor/core/engine/color';
+import { fromHex } from '@opengpex/editor/core/color';
 
 // ─── Shared vocabulary (display labels) ───────────────────────────────────────
 

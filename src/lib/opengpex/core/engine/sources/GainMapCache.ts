@@ -22,7 +22,7 @@
  * by asset id. The presentation-side sibling of `HighDepthCache`: where
  * that holds the resident f16 master pixels, this holds the low-resolution
  * log2 gain map the view pass samples to reconstruct the HDR rendition
- * (`engine/color/hdr/gainMap.ts` owns the math; the engine uploads the map to an
+ * (`core/color/hdr/gainMap.ts` owns the math; the engine uploads the map to an
  * r8unorm texture when a gain-eligible frame presents).
  *
  * The map is deliberately NOT persisted with the asset: it is presentation
@@ -44,19 +44,13 @@
  * @module core/engine/sources/GainMapCache
  */
 
-/** Decoded gain map — structurally the files layer's `GainMapData`. */
-export interface GainMapData {
-  /** Single-channel quantized samples, 0..255, row-major width × height. */
-  readonly map: Uint8Array;
-  readonly width: number;
-  readonly height: number;
-  /** Map value at byte 0 (log2 HDR/SDR ratio; may be negative). */
-  readonly gainMin: number;
-  /** Map value at byte 255 (log2 HDR/SDR ratio). */
-  readonly gainMax: number;
-  /** Payload gamma (1 = log2-linear). */
-  readonly gamma: number;
-}
+import type { GainMapData } from '@opengpex/editor/core/color/hdr/gainMap';
+
+// GainMapData has ONE definition — `core/color/hdr/gainMap.ts`, the module
+// that owns the payload's application math (`decodeGainSample`). Re-exported
+// here so engine-side consumers keep their established import path.
+// `GainMapFetcher` (the injected decode hook) stays engine-local.
+export type { GainMapData };
 
 export type GainMapFetcher = (assetId: string) => Promise<GainMapData | null>;
 

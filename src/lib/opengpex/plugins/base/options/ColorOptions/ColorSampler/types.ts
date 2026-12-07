@@ -19,7 +19,7 @@
 
 import type { Frame, CameraState, GeometryService } from "@opengpex/editor/core/types";
 import type { SampledPixels } from "@opengpex/editor/core/engine/types";
-import type { ColorValue } from "@opengpex/editor/core/engine/color";
+import type { ColorValue } from "@opengpex/editor/core/color";
 
 /** 8-bit RGB triplet (display track). */
 export interface Rgb {

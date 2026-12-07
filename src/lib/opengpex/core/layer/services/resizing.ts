@@ -26,7 +26,7 @@ import { LayerFactory } from '../factory';
 import { scaleFilterParams } from '../filters';
 import { scalePolygon } from '@opengpex/editor/core/geometry/operators/polygon';
 import { highDepthCache, type HighDepthSource } from '../../engine/sources/HighDepthCache';
-import { resampleBilinear } from '@opengpex/editor/core/engine/color';
+import { resampleBilinear } from '@opengpex/editor/core/color';
 
 /**
  * createResampleOperations: Factory that creates layer resampling operations

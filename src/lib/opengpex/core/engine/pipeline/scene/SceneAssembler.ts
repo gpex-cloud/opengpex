@@ -55,7 +55,7 @@ import { translateLayerAdjustments } from './adjustments';
 import { translateLayerEffects } from './translators/effects';
 import { translateLayerFilters, isFilterMaskLiveKey } from './translators/filters';
 import { translateLayer } from './translators';
-import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
+import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
 import { resolveCompositeDensity } from '@opengpex/editor/core/engine/pipeline/runtime/densityComposite';
 import type { VectorPreviewPayload } from '@opengpex/editor/core/state/volatile';
 

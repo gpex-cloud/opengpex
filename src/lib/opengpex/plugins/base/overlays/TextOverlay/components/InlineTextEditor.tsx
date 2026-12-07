@@ -21,8 +21,8 @@
 
 import React from "react";
 import { OUTER_CANVAS_PAN_IMMUNITY_ATTR } from "@opengpex/editor/stage/interaction/InteractionImmunity";
-import type { ColorValue } from "@opengpex/editor/core/engine/color";
-import { toCssColor4, toRgb8 } from "@opengpex/editor/core/engine/color";
+import type { ColorValue } from "@opengpex/editor/core/color";
+import { toCssColor4, toRgb8 } from "@opengpex/editor/core/color";
 import { useInlineTextEditing, getEditorMeasureContext } from "../hooks";
 import { getEditorMinWidth, safeCornerArmRatio } from "../geometry";
 import { TransformGizmo } from "@opengpex/editor/widgets/TransformGizmo";

@@ -46,7 +46,7 @@
  */
 
 import { GPUBufferUsage } from '@opengpex/editor/core/engine/gpu/constants';
-import { halfToFloat } from '@opengpex/editor/core/engine/color/float16';
+import { halfToFloat } from '@opengpex/editor/core/color/float16';
 
 export interface ReadbackRequest {
   readonly width: number;

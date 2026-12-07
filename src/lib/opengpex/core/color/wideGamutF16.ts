@@ -49,7 +49,7 @@
  *      through (super-P3 colours survive; the shader matrix later emits negatives);
  *   ③ requantization — packs to f16 bit patterns, no 8-bit round-trip.
  *
- * @module core/engine/color/wideGamutF16
+ * @module core/color/wideGamutF16
  */
 
 import { gammaToLinear, ADOBE_RGB_GAMMA, PROPHOTO_GAMMA, rec2020ToLinear } from './trc';

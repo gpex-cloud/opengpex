@@ -38,10 +38,36 @@
  * {@link invertDisplayCurve} to undo the demosaic library's baked curve on
  * already-linear (non-CFA) files.
  *
- * @module core/engine/color/dng-stages
+ * @module core/color/dng-stages
  */
 
-import type { DngLinearizationData } from '@opengpex/editor/core/files/handlers/raw/metadata/dng';
+/**
+ * DngLinearizationData — the raw-stage level facts the decode side needs to
+ * rebuild the reference pipeline's Stage2 exactly: sensor LUT, repeating
+ * black-level pattern, per-plane white levels, and the valid-image rectangle.
+ * All values are plain numbers — the stage math itself lives in this module
+ * ({@link linearizeStage2}); the TIFF-IFD parser
+ * (`files/handlers/raw/metadata/dng.ts`) reads these facts from the file bytes
+ * and re-exports the type for its callers.
+ */
+export interface DngLinearizationData {
+  /**
+   * Tag 50712, SHORT[] — sensor-response LUT indexed by the stored raw sample.
+   * Absent on most files (identity); phone linear-raw writers ship a real table.
+   */
+  linearizationTable?: readonly number[];
+  /** Tag 50714 — black level per (repeat row, repeat col, plane). */
+  blackLevel: {
+    rows: number;
+    cols: number;
+    /** `values[row * cols * planes + col * planes + plane]` — raw units. */
+    values: number[];
+  };
+  /** Tag 50717 — white level per plane (raw units). Single value repeats. */
+  whiteLevel: number[];
+  /** Tag 50829 — `[top, left, bottom, right]`; defaults to the full frame. */
+  activeArea?: readonly [number, number, number, number];
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Stage 2: linearize raw samples into the full-range [0, 65535] scale

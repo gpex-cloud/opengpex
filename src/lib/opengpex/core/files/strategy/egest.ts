@@ -63,7 +63,7 @@
  * WHAT STAYS OUT
  * --------------
  * The WORKING gamut is NOT on this decision. It is the engine invariant
- * `core/engine/color/gamut.ts::WORKING_GAMUT` ('prophoto-rgb'), and the only consumer that
+ * `core/color/gamut.ts::WORKING_GAMUT` ('prophoto-rgb'), and the only consumer that
  * needs it (`ExportDispatcher`, feeding `unpremultiplyEncodeGamut`'s `sourceGamut`)
  * imports the constant directly.
  *
@@ -71,7 +71,7 @@
  */
 
 import type { GamutId } from '@opengpex/editor/core/types';
-import { WORKING_GAMUT, toCanvasColorSpace } from '@opengpex/editor/core/engine/color';
+import { WORKING_GAMUT, toCanvasColorSpace } from '@opengpex/editor/core/color';
 import type { SourceFormat } from '../types';
 import {
   FORMAT_EGEST_CAPABILITIES,

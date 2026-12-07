@@ -26,7 +26,7 @@
  */
 
 import type { CurvePoints, CurvesState } from "@opengpex/editor/core/types/models";
-import { generateCurveLUT } from "@opengpex/editor/core/engine/color";
+import { generateCurveLUT } from "@opengpex/editor/core/color";
 import { clamp01 } from "../helpers";
 import { IDENTITY_CURVE_POINTS } from "../../protocols";
 

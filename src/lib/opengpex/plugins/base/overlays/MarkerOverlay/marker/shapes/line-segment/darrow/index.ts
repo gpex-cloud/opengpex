@@ -21,7 +21,7 @@
 
 import React from 'react';
 import { MoveDiagonal2 } from 'lucide-react';
-import { fromHex } from '@opengpex/editor/core/engine/color';
+import { fromHex } from '@opengpex/editor/core/color';
 import type { DarrowMarkerData } from '../../../types';
 import { defineLineSegmentKind } from '../definition';
 

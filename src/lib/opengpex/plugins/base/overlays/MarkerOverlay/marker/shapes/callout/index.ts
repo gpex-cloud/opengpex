@@ -22,7 +22,7 @@
 import React from 'react';
 import { MessageSquare } from 'lucide-react';
 import type { CalloutMarkerData } from '../../types';
-import { fromHex } from '@opengpex/editor/core/engine/color';
+import { fromHex } from '@opengpex/editor/core/color';
 import type { MarkerDefinition } from '../../registry';
 import { layoutCallout } from './geometry';
 import { createCalloutTailHandler } from './interactions';

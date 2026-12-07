@@ -27,7 +27,7 @@ import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import type { SampledPixels } from '@opengpex/editor/core/engine/types';
 import * as P from './protocols';
 import { ColorOptionsConfig } from './protocols';
-import { fromHex, convertColorGamut, WORKING_GAMUT, type ColorValue } from '@opengpex/editor/core/engine/color';
+import { fromHex, convertColorGamut, WORKING_GAMUT, type ColorValue } from '@opengpex/editor/core/color';
 import type { GamutId } from '@opengpex/editor/core/types/primitives';
 import type { ColorOptionsCommandsMap, ColorOptionsSignalsMap } from './commands.d';
 

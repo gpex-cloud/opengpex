@@ -48,9 +48,9 @@ import { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/Pipeli
 import { DAB_UNIFORM_BUFFER_SIZE } from '@opengpex/editor/core/engine/gpu/shaders/dab';
 import { getSharedGpuDevice } from '@opengpex/editor/core/engine/gpu/device/GpuDevice';
 import { readbackToPixels } from '@opengpex/editor/core/engine/gpu/readback';
-import { getConversionMatrix, linearToSrgb } from '@opengpex/editor/core/engine/color';
-import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
-import { linearFloatToFloat16 } from '@opengpex/editor/core/engine/color/float16';
+import { getConversionMatrix, linearToSrgb } from '@opengpex/editor/core/color';
+import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
+import { linearFloatToFloat16 } from '@opengpex/editor/core/color/float16';
 import type { HighDepthSource } from '@opengpex/editor/core/engine/sources/HighDepthCache';
 import type { DabParams } from '@opengpex/editor/core/engine/pipeline/scene/Scene';
 import {

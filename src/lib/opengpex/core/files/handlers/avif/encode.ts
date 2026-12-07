@@ -46,7 +46,7 @@ import type { GamutId } from '@opengpex/editor/core/types';
 import type { EncodeOptions, EncodeSource } from '../../types';
 import { isRawPixelSource } from '../../types';
 import { bitmapToCanvas } from '../../index';
-import { toCanvasColorSpace } from '@opengpex/editor/core/engine/color';
+import { toCanvasColorSpace } from '@opengpex/editor/core/color';
 import { encodeAvifJsquash } from './worker';
 import { patchNclxCicp, HDR_AVIF_CICP, SDR_SRGB_AVIF_CICP, SDR_P3_AVIF_CICP } from './cicp';
 import { injectAvifColourProfile, injectAvifExifItem } from './tagger';

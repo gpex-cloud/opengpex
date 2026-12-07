@@ -47,8 +47,8 @@
  */
 
 import type { Layer, PenPathData, PenSubPath } from '@opengpex/editor/core/types';
-import type { ColorValue } from '@opengpex/editor/core/engine/color/ColorValue';
-import { toWorkingLinearRgba } from '@opengpex/editor/core/engine/color';
+import type { ColorValue } from '@opengpex/editor/core/color/ColorValue';
+import { toWorkingLinearRgba } from '@opengpex/editor/core/color';
 import type {
   LayerSource,
   VectorSourceContributor,

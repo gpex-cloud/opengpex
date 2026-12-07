@@ -46,7 +46,7 @@
  * @module core/engine/gpu/shaders/maskTint
  */
 
-import { srgbToLinear } from '@opengpex/editor/core/engine/color/trc';
+import { srgbToLinear } from '@opengpex/editor/core/color/trc';
 import { COLORSPACE_WGSL } from './colorspace';
 import type { Mat3 } from '@opengpex/editor/core/engine/pipeline/scene/Scene';
 

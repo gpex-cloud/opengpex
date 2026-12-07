@@ -50,7 +50,7 @@
  * the constructor, whereas `Uint16Array` always reads back. Registered as a
  * "revisit when the baseline lands" item, not a defect.
  *
- * @module core/engine/color/float16
+ * @module core/color/float16
  */
 
 /**
@@ -142,7 +142,7 @@ export function floatToHalf(value: number): number {
  *
  * `gain` (default 1) is an optional linear-light exposure scale applied to the
  * RGB channels BEFORE packing — the RAW filmic stage-① anchor
- * (core/engine/color/filmic.ts). Alpha is never gained: an opaque 65535 must
+ * (core/color/filmic.ts). Alpha is never gained: an opaque 65535 must
  * stay opaque regardless of exposure. Values may exceed 65535·gain-free range —
  * packing is unclamped (f16 keeps over-range linear highlight headroom).
  */

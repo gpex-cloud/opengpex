@@ -50,7 +50,7 @@
  * Pure + dependency-free (only float16), so it runs identically in the browser
  * and under Node (vitest).
  *
- * @module core/engine/color/resampleHighDepth
+ * @module core/color/resampleHighDepth
  */
 
 import { halfToFloat, floatToHalf } from './float16';

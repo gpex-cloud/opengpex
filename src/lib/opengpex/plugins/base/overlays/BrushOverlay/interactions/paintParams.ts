@@ -26,7 +26,7 @@
  * @module plugins/base/overlays/BrushOverlay/interactions/paintParams
  */
 
-import { type ColorValue, fromHex } from '@opengpex/editor/core/engine/color';
+import { type ColorValue, fromHex } from '@opengpex/editor/core/color';
 import type { StrokeTipShape } from '@opengpex/editor/core/types';
 import type { BrushDefinition } from '@opengpex/editor/core/types/brush';
 import { tipShapeFromCraftKeys } from '../panel/brushKeyMap';

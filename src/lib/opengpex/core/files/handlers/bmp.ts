@@ -30,7 +30,7 @@ import type {
 import type { ImageMetadata } from '../types';
 import type { IngestDecision } from '../strategy';
 import { bitmapToCanvas } from '../index';
-import { toCanvasColorSpace } from '@opengpex/editor/core/engine/color';
+import { toCanvasColorSpace } from '@opengpex/editor/core/color';
 
 export class BmpHandler implements ImageFormatHandler {
   readonly format = 'bmp';

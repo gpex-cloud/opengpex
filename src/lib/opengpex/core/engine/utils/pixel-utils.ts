@@ -29,7 +29,7 @@
  * - All functions are async where browser APIs require it.
  */
 
-import { toCanvasColorSpace } from '@opengpex/editor/core/engine/color/gamut';
+import { toCanvasColorSpace } from '@opengpex/editor/core/color/gamut';
 import type { LocalRect, GamutId } from '@opengpex/editor/core/types';
 import type { CompositedImage } from '../types';
 

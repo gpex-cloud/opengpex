@@ -51,7 +51,7 @@
  *     no `TexturePool` bucket (whose key embeds the format) changes.
  *
  * NUMERICAL CONTRACT: these are line-for-line transcriptions of
- * `core/engine/color/trc.ts` (the IEC 61966-2-1 reference that codecs
+ * `core/color/trc.ts` (the IEC 61966-2-1 reference that codecs
  * already depend on), INCLUDING the behaviour below 0 — a negative input
  * takes the linear branch and stays negative in both implementations, so no
  * clamp is applied here (a clamp would diverge from the reference).
@@ -63,14 +63,14 @@
  */
 
 import type { GamutId } from '@opengpex/editor/core/types/primitives';
-import { deriveMatrix64, WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
+import { deriveMatrix64, WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
 import {
   FILMIC_LUMA_WEIGHTS,
   FILMIC_PIVOT,
   FILMIC_WHITE_DOMAIN,
   RAW_STYLE_BOOST,
   RAW_STYLE_K_MAX,
-} from '@opengpex/editor/core/engine/color/filmic';
+} from '@opengpex/editor/core/color/filmic';
 
 /**
  * Format an f64 matrix element as a fixed 7-decimal WGSL literal, collapsing the
@@ -98,7 +98,7 @@ export function wgslMat(m: readonly number[]): string {
 /**
  * Render a `<gamut> → WORKING_GAMUT` matrix as a COLUMN-MAJOR `mat3x3<f32>(...)`
  * literal, derived from `gamut.ts` (the single source of truth). The CPU path
- * (`core/engine/color/matrices.ts`) formats the SAME derivation into `Float32Array`s — the
+ * (`core/color/matrices.ts`) formats the SAME derivation into `Float32Array`s — the
  * two can never be independently edited.
  */
 function wgslMatToWorking(from: GamutId): string {
@@ -115,7 +115,7 @@ function wgslMatToWorking(from: GamutId): string {
  */
 export const COLORSPACE_WGSL = /* wgsl */ `
 // ────────────────────────────────────────────────────────────
-// sRGB transfer characteristics (IEC 61966-2-1) — see core/engine/color/trc.ts
+// sRGB transfer characteristics (IEC 61966-2-1) — see core/color/trc.ts
 // ────────────────────────────────────────────────────────────
 
 fn srgb_to_linear_channel(c : f32) -> f32 {
@@ -157,10 +157,10 @@ fn linear_to_srgb(c : vec3<f32>) -> vec3<f32> {
 // 3×3 Gamut Conversion Matrices to Working Space (ProPhoto RGB, D50)
 // Applied in LINEAR light AFTER srgb_to_linear.
 //
-// AUTO-DERIVED from core/engine/color/gamut.ts (xy primaries + white point) via
+// AUTO-DERIVED from core/color/gamut.ts (xy primaries + white point) via
 // deriveMatrix64(from, WORKING_GAMUT) — NOT hand-transcribed. Each matrix carries
 // Bradford adaptation automatically (only the D65→D50 hops need it). The identical
-// derivation feeds core/engine/color/matrices.ts on the CPU side; a golden test parses
+// derivation feeds core/color/matrices.ts on the CPU side; a golden test parses
 // these literals back out and asserts they equal the derivation.
 // WGSL mat3x3<f32>(col0, col1, col2) — COLUMN-MAJOR storage.
 //
@@ -200,7 +200,7 @@ fn gamut_to_working(c : vec3<f32>, gamut_id : u32) -> vec3<f32> {
 // bake in — the baseline strategy applied to every featureless RAW without
 // parsing a vendor curve.
 //
-// OPERATOR (see core/engine/color/filmic.ts for the full rationale + probe
+// OPERATOR (see core/color/filmic.ts for the full rationale + probe
 // evidence): the pixel's LUMA runs through a LINEAR KNEE — identity below
 // FILMIC_PIVOT, constant stretch above it so the anchored scene white lands
 // exactly on display white — and the whole RGB triple is scaled by that ONE

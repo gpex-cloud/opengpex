@@ -27,7 +27,7 @@
  */
 
 import type { LevelsState } from "@opengpex/editor/core/types/models";
-import { generateLevelsLUT } from "@opengpex/editor/core/engine/color";
+import { generateLevelsLUT } from "@opengpex/editor/core/color";
 import { clamp } from "../helpers";
 import { DEFAULT_LEVELS_STATE } from "../../protocols";
 

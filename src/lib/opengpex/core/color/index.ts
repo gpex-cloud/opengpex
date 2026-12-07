@@ -18,7 +18,7 @@
  */
 
 /**
- * engine/color — Unified color science domain.
+ * core/color — Unified color science domain.
  *
  * Gamut management, TRC, color space matrices, LUTs, HSV/hex conversions,
  * and high-precision resampling are built-in domain concerns of the engine
@@ -26,7 +26,7 @@
  * `AdjustmentDrawer`, `core/files`, etc.) import via this barrel using
  * subpath aliases instead of deep paths:
  *
- *   import { gamut, ColorValue, generateCurveLUT } from '@opengpex/editor/core/engine/color';
+ *   import { gamut, ColorValue, generateCurveLUT } from '@opengpex/editor/core/color';
  *
  * Dependency direction: color is a pure leaf layer at the bottom of the DAG,
  * borrowed upward only, strictly forbidden from reverse-depending on

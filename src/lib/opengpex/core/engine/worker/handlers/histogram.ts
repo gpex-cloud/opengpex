@@ -29,7 +29,7 @@
  *   composite[i] = histR[i] + histG[i] + histB[i]
  *
  * The counting math and the packed 5 × 256 × 4 B wire format live in
- * `core/engine/color/histograms.ts` (single source of truth, shared with the
+ * `core/color/histograms.ts` (single source of truth, shared with the
  * main-thread facade that unpacks the segments). This handler only wires the
  * WorkerCache bitmap → OffscreenCanvas pixels → packed buffer → transfer.
  *
@@ -39,7 +39,7 @@
  */
 
 import { workerCache } from '../cache/WorkerCache';
-import { countLayerHistograms, packLayerHistogramBuffer } from '@opengpex/editor/core/engine/color/histograms';
+import { countLayerHistograms, packLayerHistogramBuffer } from '@opengpex/editor/core/color/histograms';
 import type { HistogramJob } from '../../protocol/jobs';
 import type { RouterResult } from '../router';
 

@@ -22,7 +22,7 @@ import { isRawPixelSource } from '../../types';
 import { bitmapToCanvas } from '../../index';
 import { base64ToIcc, canEmbedSourceIccVerbatim, getStockIccProfile } from '../../shared/icc';
 import { resetExifOrientation } from '../../metadata/tiff-ifd-reader';
-import { toCanvasColorSpace } from '@opengpex/editor/core/engine/color';
+import { toCanvasColorSpace } from '@opengpex/editor/core/color';
 import { injectTiffIfd0Tags, TIFF_TAGS } from './ifd0-inject';
 import type { Ifd0StringTag } from './ifd0-inject';
 import { injectTiffExif } from './exif-inject';

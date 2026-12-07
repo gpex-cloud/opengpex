@@ -44,7 +44,7 @@ import type { GamutId } from '@opengpex/editor/core/types';
 import type { EncodeOptions } from '../../types';
 import { bitmapToCanvas } from '../../index';
 import { base64ToIcc, canEmbedSourceIccVerbatim, getStockIccProfile } from '../../shared/icc';
-import { toCanvasColorSpace } from '@opengpex/editor/core/engine/color';
+import { toCanvasColorSpace } from '@opengpex/editor/core/color';
 import { getLibVips } from '../../shared/lib-vips';
 import { injectJpegExif, injectJpegIcc } from './jfif';
 import { blobToBase64, base64ToBlob } from '../../utils';

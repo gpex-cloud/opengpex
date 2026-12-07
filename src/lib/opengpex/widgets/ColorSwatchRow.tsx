@@ -22,7 +22,7 @@
 import React, { useState } from 'react';
 import { ColorPickerPro } from '@opengpex/editor/widgets/ColorPickerPro';
 import Popover from '@opengpex/editor/widgets/Popover';
-import { toCssColor4, type ColorValue } from '@opengpex/editor/core/engine/color/ColorValue';
+import { toCssColor4, type ColorValue } from '@opengpex/editor/core/color/ColorValue';
 
 /**
  * Two binding modes:

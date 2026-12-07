@@ -49,7 +49,7 @@
  * - ICC.1:2004 (chromaticity-based matrix derivation)
  * - Bruce Lindbloom's chromatic adaptation math
  *
- * @module core/engine/color/matrices
+ * @module core/color/matrices
  */
 
 import type { WorkingColorSpace } from '@opengpex/editor/core/types';

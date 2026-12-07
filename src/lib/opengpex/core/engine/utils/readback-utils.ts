@@ -44,7 +44,7 @@
  * SINGLE ENCODE POINT (hard invariant)
  * ------------------------------------
  * The sRGB/target-TRC encode must reuse the SAME transfer curve as `view.wgsl`,
- * so we import `linearToSrgb` from `core/engine/color/trc.ts` — the shared reference
+ * so we import `linearToSrgb` from `core/color/trc.ts` — the shared reference
  * implementation that `tests/.../colorspace-golden.test.ts` proves is bit-equal
  * to the WGSL `linear_to_srgb`. We MUST NOT re-derive an sRGB formula here;
  * doing so would create a second, drift-prone encode point (forbidden).
@@ -58,11 +58,11 @@
  * @module core/engine/utils/readback-utils
  */
 
-import { linearToSrgb, linearToGamma, linearToRec2020, srgbToLinear } from '@opengpex/editor/core/engine/color/trc';
-import { floatToHalf } from '@opengpex/editor/core/engine/color/float16';
-import { getConversionMatrix } from '@opengpex/editor/core/engine/color/matrices';
-import { deriveMatrix64, WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
-import { sceneLinearToPq } from '@opengpex/editor/core/engine/color/hdr/hdrTransfer';
+import { linearToSrgb, linearToGamma, linearToRec2020, srgbToLinear } from '@opengpex/editor/core/color/trc';
+import { floatToHalf } from '@opengpex/editor/core/color/float16';
+import { getConversionMatrix } from '@opengpex/editor/core/color/matrices';
+import { deriveMatrix64, WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
+import { sceneLinearToPq } from '@opengpex/editor/core/color/hdr/hdrTransfer';
 import type { WorkingColorSpace, GamutId } from '@opengpex/editor/core/types';
 
 /**
@@ -440,7 +440,7 @@ export function unpremultiplyEncodeGamutF32(
 export interface GamutEncodeOptions {
   /**
    * Gamut of the readback buffer — in practice always
-   * `core/engine/color/gamut.ts::WORKING_GAMUT` ('prophoto-rgb'), an engine invariant
+   * `core/color/gamut.ts::WORKING_GAMUT` ('prophoto-rgb'), an engine invariant
    * rather than a document property. This is the gamut the un-premultiplied
    * LINEAR pixels are currently in; the matrix converts FROM here. Pass the
    * constant `WORKING_GAMUT`; never re-derive it and never plumb it through a
@@ -465,7 +465,9 @@ export interface GamutEncodeOptions {
  * write the container + the ICC matching `targetGamut`.
  *
  * The BAKE path (`CompositeDispatcher`) also calls this, with `targetGamut`
- * restricted to the two canvas-representable gamuts (`core/strategy/bake.ts`) and
+ * restricted to the two canvas-representable gamuts (`gamut.ts::
+ * toDisplayTrackCanvasColorSpace` collapses everything beyond Display-P3 to
+ * sRGB) and
  * `sourceGamut` fixed to the working gamut. It converts for the same reason egest
  * does: the readback is always Linear ProPhoto (the working gamut), so an sRGB
  * document needs the real W→sRGB matrix — tagging the pixels `'srgb'` without it
@@ -653,7 +655,7 @@ function workingToRec2020Matrix(): number[] {
  *      negative results floored at 0, headroom (> 1) preserved (see the matrix
  *      note above).
  *   3. PQ transfer — `sceneLinearToPq` (ST 2084 around the 203-nit scene-linear
- *      anchor from `core/engine/color/hdr/hdrTransfer.ts`), output already in [0,1].
+ *      anchor from `core/color/hdr/hdrTransfer.ts`), output already in [0,1].
  *   4. quantize — `Math.round(× 1023)` into `Uint16Array`; alpha is coverage, NOT
  *      light: `clamp01(a) × 1023`, NO matrix, NO PQ.
  *

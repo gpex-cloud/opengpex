@@ -29,13 +29,13 @@
  * Every constructor here emits `space: 'srgb'`; wide-gamut `ColorValue`s
  * arrive once the sampler forwards f32 + gamut.
  *
- * @module core/engine/color/ColorValue
+ * @module core/color/ColorValue
  */
 
 import type { GamutId } from '@opengpex/editor/core/types/primitives';
 import type { WorkingColorSpace } from '@opengpex/editor/core/types/models';
-import { gamutToCssSpace, deriveMatrix64 } from '@opengpex/editor/core/engine/color/gamut';
-import { hexToRgb, hsvToRgbF, rgbToHex } from '@opengpex/editor/core/engine/color/srgbHsv';
+import { gamutToCssSpace, deriveMatrix64 } from '@opengpex/editor/core/color/gamut';
+import { hexToRgb, hsvToRgbF, rgbToHex } from '@opengpex/editor/core/color/srgbHsv';
 import {
   srgbToLinear,
   linearToSrgb,
@@ -45,7 +45,7 @@ import {
   PROPHOTO_GAMMA,
   rec2020ToLinear,
   linearToRec2020,
-} from '@opengpex/editor/core/engine/color/trc';
+} from '@opengpex/editor/core/color/trc';
 
 /**
  * Structured colour value: the unified currency for palette / foreground / layer

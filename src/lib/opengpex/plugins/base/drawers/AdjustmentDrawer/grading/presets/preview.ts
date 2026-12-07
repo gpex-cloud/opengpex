@@ -38,7 +38,7 @@
  *   (nearest index here vs hardware linear filtering) — sub-code-value.
  * - saturation / hueRotate / channelMix — EXACT math source: the fused
  *   colour matrix is composed with the SAME pure matrices
- *   (`engine/color/adjustMatrices.ts`) the GPU packer fuses into
+ *   (`core/color/adjustMatrices.ts`) the GPU packer fuses into
  *   `color_matrix`, in the same left-multiply order, with the same channelMix
  *   constant offset.
  * - brightness / contrast / colorBalance — FORMULA MIRRORS, not shared code:
@@ -55,14 +55,14 @@
 import type { Frame, Layer } from '@opengpex/editor/core/types';
 import type { SampledPixels } from '@opengpex/editor/core/engine/types';
 import { sampleGpuRawData } from '@opengpex/editor/core/engine/utils/sample-utils';
-import { generateLevelsLUT, buildCurvesChannelTablesF32 } from '@opengpex/editor/core/engine/color/luts';
+import { generateLevelsLUT, buildCurvesChannelTablesF32 } from '@opengpex/editor/core/color/luts';
 import {
   ADJUST_IDENTITY_M9,
   adjustHueMatrix,
   adjustSaturationMatrix,
   mulAdjustMat3,
   type Mat9,
-} from '@opengpex/editor/core/engine/color/adjustMatrices';
+} from '@opengpex/editor/core/color/adjustMatrices';
 import type { PresetGradeState } from './preset-chain';
 import { PRESET_IDENTITY } from './preset-chain';
 

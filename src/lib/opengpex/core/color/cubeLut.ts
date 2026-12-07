@@ -44,7 +44,7 @@
  * to an identity LUT — a silently-identity "film look" is indistinguishable from
  * a bug and would waste a user's time hunting a no-op.
  *
- * @module core/engine/color/cubeLut
+ * @module core/color/cubeLut
  */
 
 /**

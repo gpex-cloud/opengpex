@@ -37,7 +37,7 @@
  *   pointer capture on `pointerdown`, so we standardized on right-click.)
  *
  * - The curve preview uses the SAME Fritsch-Carlson monotonic cubic-spline
- *   evaluator that powers the runtime LUT (`core/engine/color/luts.ts`),
+ *   evaluator that powers the runtime LUT (`core/color/luts.ts`),
  *   sampled at ~64 subdivisions for the SVG path. This means the preview
  *   line the user sees is byte-identical to the tone curve the GPU samples
  *   from the resident 1D LUT texture — no visual drift between
@@ -87,7 +87,7 @@ import React, {
   useState,
 } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { deriveChainHistogram } from "@opengpex/editor/core/engine/color";
+import { deriveChainHistogram } from "@opengpex/editor/core/color";
 import { usePluginCommands } from "@opengpex/editor/core/context";
 import type { CurvesState } from "@opengpex/editor/core/types/models";
 import type { AdjustmentDrawerCommandsMap } from "../../commands.d";

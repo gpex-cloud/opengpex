@@ -22,7 +22,7 @@ import { isRawPixelSource } from '../../types';
 import { bitmapToCanvas } from '../../index';
 import { base64ToIcc, canEmbedSourceIccVerbatim, getStockIccProfile } from '../../shared/icc';
 import { resetExifOrientation } from '../../metadata/tiff-ifd-reader';
-import { toCanvasColorSpace } from '@opengpex/editor/core/engine/color';
+import { toCanvasColorSpace } from '@opengpex/editor/core/color';
 import { getLibVips } from '../../shared/lib-vips';
 import { verifySignature, iterateChunks, concat } from './chunks';
 import { buildPhysChunk, buildSrgbChunk, buildIccpChunk, buildTextChunk, buildTimeChunk, buildExifChunk } from './writers';

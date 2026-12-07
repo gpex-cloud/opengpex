@@ -100,7 +100,7 @@ export interface ExtractPixelsJob {
  * Returns a single packed ArrayBuffer (5 × 256 × 4 B) holding per-channel
  * r/g/b, per-pixel Rec.601 luma, and the composite r+g+b sum (Photoshop's
  * Levels dialog "RGB" channel histogram). Segment layout + pack/unpack live
- * in `core/engine/color/histograms.ts`.
+ * in `core/color/histograms.ts`.
  */
 export interface HistogramJob {
   type: 'HISTOGRAM';

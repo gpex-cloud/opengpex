@@ -40,7 +40,7 @@
  *    (`generateLevelsLUT` + `buildCurvesChannelTablesF32`), keeping the
  *    histogram display and the canvas on one evaluator.
  *
- * @module core/engine/color/histograms
+ * @module core/color/histograms
  */
 
 import type { CurvesState, LevelsState } from '@opengpex/editor/core/types/models';

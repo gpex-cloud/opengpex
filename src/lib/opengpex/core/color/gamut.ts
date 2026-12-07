@@ -37,7 +37,7 @@
  * true Adobe(1998) primaries — and P3↔AdobeRGB round-tripped with ~0.6% error. A
  * single source makes that class of bug structurally impossible.)
  *
- * @module core/engine/color/gamut
+ * @module core/color/gamut
  */
 
 import type { GamutId } from '@opengpex/editor/core/types/primitives';

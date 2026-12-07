@@ -51,18 +51,18 @@ import {
   interpolateHueSatGridForProfile,
   type DngColorPipeline,
   type HueSatGrid,
-} from '@opengpex/editor/core/engine/color/raw/dng-spec';
-import { renderDngScene } from '@opengpex/editor/core/engine/color/raw/dng-render';
+} from '@opengpex/editor/core/color/raw/dng-spec';
+import { renderDngScene } from '@opengpex/editor/core/color/raw/dng-render';
 import {
   linearizeStage2,
   demosaicBilinearCfa,
   invertDisplayCurve,
-} from '@opengpex/editor/core/engine/color/raw/dng-stages';
+} from '@opengpex/editor/core/color/raw/dng-stages';
 import {
   filmicExposureGain,
   clampFilmicWhiteDomain,
   filmicToneMap,
-} from '@opengpex/editor/core/engine/color/filmic';
+} from '@opengpex/editor/core/color/filmic';
 import {
   parseDngCameraProfileData,
   parseDngGainTableMap,
@@ -73,9 +73,9 @@ import {
   parseDngRenderFacts,
   parseDngShadowScale,
 } from '../metadata/dng';
-import { linearFloatToFloat16 } from '@opengpex/editor/core/engine/color/float16';
-import { getConversionMatrix } from '@opengpex/editor/core/engine/color/matrices';
-import { linearToSrgb } from '@opengpex/editor/core/engine/color/trc';
+import { linearFloatToFloat16 } from '@opengpex/editor/core/color/float16';
+import { getConversionMatrix } from '@opengpex/editor/core/color/matrices';
+import { linearToSrgb } from '@opengpex/editor/core/color/trc';
 import { LibRaw } from '../libraw';
 import type { WorkingColorSpace } from '@opengpex/editor/core/types';
 

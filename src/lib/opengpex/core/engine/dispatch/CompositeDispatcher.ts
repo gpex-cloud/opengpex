@@ -56,8 +56,8 @@ import { highDepthCache } from '@opengpex/editor/core/engine/sources/HighDepthCa
 import { imageBitmapCache } from '@opengpex/editor/core/engine/sources/ImageBitmapCache';
 import type { HighDepthSource, HighDepthFetcher } from '@opengpex/editor/core/engine/sources/HighDepthCache';
 import { unpremultiplyEncodeGamut, unpremultiplyEncodeLinearF16, blendStraightSrgb8IntoPremulLinear } from '@opengpex/editor/core/engine/utils/readback-utils';
-import { resampleBilinear } from '@opengpex/editor/core/engine/color/resampleHighDepth';
-import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
+import { resampleBilinear } from '@opengpex/editor/core/color/resampleHighDepth';
+import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
 import { getSharedGpuDevice } from '@opengpex/editor/core/engine/gpu/device/GpuDevice';
 import { canvasToBlob, toDisplayTrackCanvasColorSpace } from '../utils/pixel-utils';
 import type {
@@ -87,7 +87,7 @@ import { snapWorldRectToLatticeExpanded } from '@opengpex/editor/core/geometry/o
 /**
  * The gamut of the GPU working buffer the readback comes out of.
  *
- * HARD INVARIANT, not a default (see `core/engine/color/gamut.ts::WORKING_GAMUT`):
+ * HARD INVARIANT, not a default (see `core/color/gamut.ts::WORKING_GAMUT`):
  * `GpuDevice.configureSurface` configures the swapchain as `display-p3`
  * unconditionally and `resolveSourceGamutId` treats display-p3 as the passthrough
  * id, so every composite readback — whatever the document's gamut — is Linear

@@ -44,7 +44,7 @@ import {
   normalizedUint16ToFloat16,
   wideGamut8ToF16,
   wideGamut16ToF16,
-} from '@opengpex/editor/core/engine/color';
+} from '@opengpex/editor/core/color';
 import { renderDisplayProxy } from './lib-custom';
 
 // ═══════════════════════════════════════════════════════════════════════════════

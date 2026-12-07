@@ -24,7 +24,7 @@ import { FileSearch, ArrowDownToLine, ArrowUpFromLine } from "lucide-react";
 import { FancyButton } from "@opengpex/editor/widgets/FancyButton";
 import { PopupPanel } from "@opengpex/editor/widgets/PopupPanel";
 import FunctionTabs from "@opengpex/editor/widgets/FunctionTabs";
-import { WORKING_GAMUT } from "@opengpex/editor/core/engine/color";
+import { WORKING_GAMUT } from "@opengpex/editor/core/color";
 import { INGEST_DECISION_RULES } from "@opengpex/editor/core/files/strategy/engine/rules";
 import { FORMAT_EGEST_CAPABILITIES } from "@opengpex/editor/core/files/strategy/engine/egest/capabilities";
 import { useStrategyConfig } from "./hooks";

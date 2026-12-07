@@ -40,7 +40,7 @@
  */
 
 import type { DecodedPayload } from '../types';
-import { srgbToLinear, linearFloatToFloat16 } from '@opengpex/editor/core/engine/color';
+import { srgbToLinear, linearFloatToFloat16 } from '@opengpex/editor/core/color';
 
 /**
  * sRGB-TRC-encoded RGBA-8 → straight linear f16 RGBA. Output geometry is the

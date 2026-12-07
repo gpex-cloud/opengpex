@@ -31,7 +31,7 @@
  * `srgbFromHsv` ({@link ColorValue}) builds on the float primitive so wide-gamut /
  * Pro f32 SV-Hue never collapses to 256 levels.
  *
- * @module core/engine/color/srgbHsv
+ * @module core/color/srgbHsv
  */
 
 /** RGB channel triple. Units are stated per function (0–1 float vs 0–255 int). */

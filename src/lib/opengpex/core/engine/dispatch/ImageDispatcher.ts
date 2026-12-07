@@ -217,7 +217,7 @@ export class ImageDispatcher {
    * Compute the full-resolution layer histograms via the Worker thread.
    *
    * Returns the raw transferred ArrayBuffer: five packed 256-bin segments
-   * (r / g / b / luma / composite, see `core/engine/color/histograms.ts` for
+   * (r / g / b / luma / composite, see `core/color/histograms.ts` for
    * the layout). `PixelFacade` unpacks it into views. The computation runs
    * entirely in the Worker (no main-thread pixel iteration, no downsampling).
    *

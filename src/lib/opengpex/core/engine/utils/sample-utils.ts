@@ -44,7 +44,7 @@
  * verbatim — block extraction is a pure re-indexing.
  */
 
-import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
+import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
 import {
   unpremultiplyEncodeGamut,
   unpremultiplyEncodeGamutF32,

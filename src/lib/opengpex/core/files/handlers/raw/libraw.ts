@@ -24,7 +24,7 @@ import {
   getConversionMatrix,
   linearFloatToFloat16,
   linearToSrgb,
-} from '@opengpex/editor/core/engine/color';
+} from '@opengpex/editor/core/color';
 import {
   filmicExposureGain,
   filmicToneMap,
@@ -32,8 +32,8 @@ import {
   filmicStyleDose,
   clampFilmicWhiteDomain,
   FILMIC_WHITE_DOMAIN,
-} from '@opengpex/editor/core/engine/color/filmic';
-import { applyGainTableMapF32, gainTableMapCentreCoords, gainTableMapGainAt, gainTableMapInput } from '@opengpex/editor/core/engine/color/raw/gainTableMap';
+} from '@opengpex/editor/core/color/filmic';
+import { applyGainTableMapF32, gainTableMapCentreCoords, gainTableMapGainAt, gainTableMapInput } from '@opengpex/editor/core/color/raw/gainTableMap';
 import { parseDngBaselineExposure, parseDngGainTableMap, type DngGainTableMap } from './metadata/dng';
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -182,7 +182,7 @@ export interface RawDecodeResult {
  *
  * Libraw emits LINEAR light (`gamm:[1,1]`), so the display proxy — a plain
  * sRGB/P3 preview with NO GPU gamut/TRC step behind it — must carry the whole
- * `filmic` display intent itself (`core/engine/color/filmic.ts`):
+ * `filmic` display intent itself (`core/color/filmic.ts`):
  *   1. `exposureGain` — the per-file scene-median anchor (stage ①);
  *   2. (optionally) the source→target gamut fold IN LINEAR LIGHT;
  *   3. the luma-referenced knee (stage ②, same constants the GPU
@@ -365,7 +365,7 @@ export function shouldApplyGainTableMap(
  *   source gamut (`outputColor` derived per-gamut), LINEAR light
  *     → expand to RGBA Uint16
  *     → stage-① filmic exposure anchor: K = 0.18/median(luma)
- *       (`core/engine/color/filmic.ts` — libraw normalizes SENSOR WHITE to 1.0
+ *       (`core/color/filmic.ts` — libraw normalizes SENSOR WHITE to 1.0
  *       with zero headroom, so scene placement must be anchored per capture)
  *     → highDepth: pack the source-gamut LINEAR pixels to half-float
  *       (`normalizedUint16ToFloat16`, /65535 × K) → `highDepth.data`, tagged

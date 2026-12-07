@@ -47,7 +47,7 @@
  *
  * - On top of the histogram we overlay the current levels-LUT curve, which
  *   is computed by the same `generateLevelsLUT` function the render path uses
- *   to build the resident 1D LUT texture (`core/engine/color/luts.ts`). Keeping the
+ *   to build the resident 1D LUT texture (`core/color/luts.ts`). Keeping the
  *   preview and the GPU on ONE evaluator eliminates the "editor says one
  *   thing, canvas shows another" class of bugs.
  *
@@ -93,7 +93,7 @@ import React, {
   useState,
 } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { deriveChainHistogram } from "@opengpex/editor/core/engine/color";
+import { deriveChainHistogram } from "@opengpex/editor/core/color";
 import { usePluginCommands } from "@opengpex/editor/core/context";
 import type { LevelsState } from "@opengpex/editor/core/types/models";
 import type { AdjustmentDrawerCommandsMap } from "../../commands.d";

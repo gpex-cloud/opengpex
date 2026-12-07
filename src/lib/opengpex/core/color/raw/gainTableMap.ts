@@ -37,7 +37,7 @@
  * the value the capture device's own rendering staged (the BE-adjusted linear
  * value), which is why every application shifts the input by 2^BE.
  *
- * @module core/engine/color/gainTableMap
+ * @module core/color/gainTableMap
  */
 
 /**

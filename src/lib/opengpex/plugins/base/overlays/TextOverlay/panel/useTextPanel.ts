@@ -43,7 +43,7 @@ import {
   convertColorGamut,
   WORKING_GAMUT,
   type ColorValue,
-} from '@opengpex/editor/core/engine/color';
+} from '@opengpex/editor/core/color';
 
 // ─── Legacy Migration Keys ─────────────────────────────────────────────────────
 

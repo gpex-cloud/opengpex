@@ -28,7 +28,7 @@ import type {
 } from '../engine/types';
 import type { PaintBakeJob } from '../engine/protocol/jobs';
 import type { PaintBakeResult } from '../engine/protocol/results';
-import type { LayerHistogramData } from '../engine/color/histograms';
+import type { LayerHistogramData } from '../color/histograms';
 import type { AssetStoreAuditEntry } from '../storage/asset/AssetService';
 
 import {

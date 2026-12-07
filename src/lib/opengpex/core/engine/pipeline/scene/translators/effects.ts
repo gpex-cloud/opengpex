@@ -47,8 +47,8 @@
  */
 
 import type { Layer, StrokeParams, ShadowParams, ColorOverlayParams, OuterGlowParams, GradientOverlayParams, InnerGlowParams, InnerShadowParams, LayerBlendMode } from '@opengpex/editor/core/types';
-import type { ColorValue } from '@opengpex/editor/core/engine/color/ColorValue';
-import { toWorkingLinearRgba } from '@opengpex/editor/core/engine/color';
+import type { ColorValue } from '@opengpex/editor/core/color/ColorValue';
+import { toWorkingLinearRgba } from '@opengpex/editor/core/color';
 import type { WorkingColorSpace } from '@opengpex/editor/core/types';
 import { getEffectChain, sortEffectInstancesForRender } from '@opengpex/editor/core/layer/effects';
 import type { EffectStageDesc } from '../Scene';

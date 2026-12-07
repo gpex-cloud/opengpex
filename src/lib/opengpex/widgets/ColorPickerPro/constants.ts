@@ -1,7 +1,7 @@
 import {
   colorFromHsv,
   type ColorValue,
-} from "@opengpex/editor/core/engine/color";
+} from "@opengpex/editor/core/color";
 import type { GamutId } from "@opengpex/editor/core/types/primitives";
 
 export const RECENT_COLORS_KEY = "gpex-recent-colors";

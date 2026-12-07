@@ -60,7 +60,7 @@ export {
   parseDngHueSatMap,
   parseDngLookTable,
   // The camera color-profile block feeds the render-side color math
-  // (engine/color/dng-spec): pure data, one interface away from TIFF bytes.
+  // (core/color/dng-spec): pure data, one interface away from TIFF bytes.
   parseDngCameraProfileData,
   DNG_TAG_PROFILE_NAME,
   DNG_TAG_PROFILE_TONE_CURVE,

@@ -32,7 +32,7 @@
 
 import type { Layer } from '@opengpex/editor/core/types';
 import type { MarkerData, MarkerBounding, SdfGeometry } from './marker/types';
-import { toWorkingLinearRgba } from '@opengpex/editor/core/engine/color';
+import { toWorkingLinearRgba } from '@opengpex/editor/core/color';
 import type {
   LayerSource,
   VectorSourceContributor,

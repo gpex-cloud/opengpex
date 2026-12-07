@@ -59,7 +59,7 @@ export class WebGpuUnavailableError extends Error {
  * ⚠️ There is NO `colorSpace` here. The swapchain gamut is a hard
  * invariant — `configureSurface` below configures `colorSpace:'display-p3'`
  * unconditionally, and `view.wgsl` projects `WORKING_GAMUT` (ProPhoto) →
- * display-p3 into it (see `core/engine/color/gamut.ts::WORKING_GAMUT`). The field this
+ * display-p3 into it (see `core/color/gamut.ts::WORKING_GAMUT`). The field this
  * interface used to carry was fed from the now-deleted `Frame.colorSpace`, which is
  * exactly the "document dictates the working space" inversion that this deletion
  * removes. `hdr` remains a genuine surface choice.

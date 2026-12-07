@@ -36,7 +36,7 @@
  * the browser with colour management off). Produces BOTH outputs a wide-gamut
  * import needs: the display proxy (delegated to `renderDisplayProxy`'s wide
  * branch, so the fold+canvas logic lives once) AND a CPU f16 lift of the source's
- * unclamped linear pixels (via the colour-layer kernel `core/engine/color/wideGamutF16`).
+ * unclamped linear pixels (via the colour-layer kernel `core/color/wideGamutF16`).
  * Unlike the `vips` channel, here the f16 high-depth line is produced on the CPU,
  * right beside the display proxy — hence both live in this one call.
  *
@@ -47,7 +47,7 @@ import type { WorkingColorSpace, GamutId } from '@opengpex/editor/core/types';
 import {
   convertImageDataColorSpace,
   wideGamut8ToF16,
-} from '@opengpex/editor/core/engine/color';
+} from '@opengpex/editor/core/color';
 import { readSourceEncodedRgba } from '../utils';
 
 /**

@@ -44,8 +44,8 @@ import type { ExportRequest } from './dispatch/ExportDispatcher';
 import { imageBitmapCache } from './sources/ImageBitmapCache';
 import { highDepthCache } from './sources/HighDepthCache';
 import { download } from './utils/pixel-utils';
-import { unpackLayerHistogramBuffer } from '@opengpex/editor/core/engine/color/histograms';
-import type { LayerHistogramData } from '@opengpex/editor/core/engine/color/histograms';
+import { unpackLayerHistogramBuffer } from '@opengpex/editor/core/color/histograms';
+import type { LayerHistogramData } from '@opengpex/editor/core/color/histograms';
 import type {
   CompositeRequest,
   CompositedImage,

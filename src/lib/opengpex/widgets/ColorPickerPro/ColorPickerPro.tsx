@@ -19,7 +19,7 @@ import {
   fromHex,
   toCssColor4,
   toHex,
-} from "@opengpex/editor/core/engine/color";
+} from "@opengpex/editor/core/color";
 import type { GamutId } from "@opengpex/editor/core/types/primitives";
 
 import type { ColorPickerProProps } from "./types";

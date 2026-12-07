@@ -21,7 +21,7 @@
 
 import { EditorCommand, EditorContextValue, LocalShape, asLocalShape } from '@opengpex/editor/core/types';
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
-import { fromHex, convertColorGamut, WORKING_GAMUT, type ColorValue } from '@opengpex/editor/core/engine/color';
+import { fromHex, convertColorGamut, WORKING_GAMUT, type ColorValue } from '@opengpex/editor/core/color';
 import { computeFragmentFeathering } from '@opengpex/editor/core/layer/factory';
 import { ClipOverlayAPI } from '@opengpex/editor/plugins/base/overlays/ClipOverlay/protocols';
 

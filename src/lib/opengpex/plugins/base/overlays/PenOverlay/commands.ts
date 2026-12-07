@@ -26,7 +26,7 @@ import {asLocalRect, asLocalPolygon, type LocalPolygon} from '@opengpex/editor/c
 import {getClipBox} from '@opengpex/editor/core/helpers/selection';
 import {penBoundsPad, rebasePenDataToBounds} from './pen/transform';
 import {CraftContainerAPI, resolveAutoGroupPlacement} from '../../drawers/CraftContainer/protocols';
-import type { ColorValue } from '@opengpex/editor/core/engine/color';
+import type { ColorValue } from '@opengpex/editor/core/color';
 import * as P from './protocols';
 import {committableSubpaths, draftToPenPathData} from './pen/penState';
 import {flattenSubPath, penDataToFrameSubPaths, ringsToPenSubPathsBudgeted} from './pen/geometry';

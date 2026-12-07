@@ -21,7 +21,7 @@
 
 import React from 'react';
 import { Triangle } from 'lucide-react';
-import { fromHex } from '@opengpex/editor/core/engine/color';
+import { fromHex } from '@opengpex/editor/core/color';
 import type { PolygonMarkerData } from '../../../types';
 import { defineRadialKind } from '../definition';
 

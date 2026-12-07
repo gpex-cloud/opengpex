@@ -8,7 +8,7 @@
  */
 
 import type { CommandInstance, InteractionSignalValue } from '@opengpex/editor/core/types';
-import type { ColorValue } from '@opengpex/editor/core/engine/color';
+import type { ColorValue } from '@opengpex/editor/core/color';
 import type { SamplerTool } from './protocols';
 
 /** Type map for usePluginCommands<ColorOptionsCommandsMap>() */

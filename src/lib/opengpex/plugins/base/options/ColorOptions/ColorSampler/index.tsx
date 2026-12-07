@@ -27,7 +27,7 @@ import { sampleGpuRawData } from "@opengpex/editor/core/engine/utils/sample-util
 import { SAMPLER_PICK_ATTR } from "./constants";
 import { inSamplerChrome, rgbToHex, gridInkFor } from "./helpers";
 import type { Rgb, GridInk, ColorSamplerProps } from "./types";
-import type { ColorValue } from "@opengpex/editor/core/engine/color";
+import type { ColorValue } from "@opengpex/editor/core/color";
 import { Crosshair } from "./Crosshair";
 import { SampleReadout, CapturingHint } from "./Readout";
 

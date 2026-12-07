@@ -63,7 +63,7 @@
  * pre-upload frame can never drift from the canvas because both consume these
  * exported constants, not copies.
  *
- * @module core/engine/color/filmic
+ * @module core/color/filmic
  */
 
 /** Display-linear target the scene median is anchored onto (18% grey). */

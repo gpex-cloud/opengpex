@@ -9,7 +9,7 @@
 
 import type { CommandInstance, InteractionSignalValue, PenPathData } from '@opengpex/editor/core/types';
 import type { PenShapeStylePayload } from './contribution';
-import type { ColorValue } from '@opengpex/editor/core/engine/color';
+import type { ColorValue } from '@opengpex/editor/core/color';
 
 /** Type map for usePluginCommands<PenOverlayCommandsMap>() */
 export interface PenOverlayCommandsMap {

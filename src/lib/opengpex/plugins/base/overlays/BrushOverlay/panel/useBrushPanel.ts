@@ -31,7 +31,7 @@ import {
   convertColorGamut,
   WORKING_GAMUT,
   type ColorValue,
-} from '@opengpex/editor/core/engine/color';
+} from '@opengpex/editor/core/color';
 import { BUILTIN_BRUSHES } from '@opengpex/editor/core/brush/builtins';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { BrushOverlayAPI, type BrushOverlayConfig } from '../protocols';

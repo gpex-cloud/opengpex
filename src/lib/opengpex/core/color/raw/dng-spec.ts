@@ -46,11 +46,51 @@
  * shipped) provides the golden-test oracle: tests spawn its CLI and compare
  * this module's white point and camera-to-PCS matrix digit for digit.
  *
- * @module core/engine/color/dng-spec
+ * @module core/color/dng-spec
  */
 
-import type { DngCameraProfileData } from '@opengpex/editor/core/files/handlers/raw/metadata/dng';
 import { GAMUT_PRIMARIES, mat3Inverse } from '../gamut';
+
+/**
+ * DngCameraProfileData — the DNG camera color profile as PURE DATA, one
+ * interface away from the file bytes so this module's color math never touches
+ * TIFF structure. The TIFF-IFD parser (`files/handlers/raw/metadata/dng.ts`)
+ * reads the profile tags and re-exports this type for its callers.
+ *
+ * All matrices are ROW-MAJOR 9-tuples; all channel vectors are 3-tuples. Writers
+ * store matrices as SRATIONAL (desktop DNG conversion tools) or FLOAT (phone
+ * vendor RAW writers); both spellings are accepted per member. A member
+ * whose tag is absent, mistyped, or out of bounds is `undefined` — the consumer
+ * applies the spec's documented defaults (identity calibration, unit analog
+ * balance, no forward matrix, illuminant 1 only).
+ */
+export interface DngCameraProfileData {
+  /** Tag 50728. Required by the spec chain; absent → no principled rendering. */
+  asShotNeutral?: readonly number[];
+  /** Tag 50721. The one mandatory color matrix. */
+  colorMatrix1?: readonly number[];
+  /** Tag 50722. Present on dual-illuminant profiles. */
+  colorMatrix2?: readonly number[];
+  /** Tag 50778, EXIF light-source code (17 = A, 21 = D65; 0 = unknown). */
+  calibrationIlluminant1?: number;
+  /** Tag 50779. */
+  calibrationIlluminant2?: number;
+  /** Tag 50723. Spec default: identity. */
+  cameraCalibration1?: readonly number[];
+  /** Tag 50724. Spec default: identity. */
+  cameraCalibration2?: readonly number[];
+  /** Tag 50727. Spec default: all ones. */
+  analogBalance?: readonly number[];
+  /** Tag 50964. Absent on most natural-camera profiles (the XYZ-adapt branch applies). */
+  forwardMatrix1?: readonly number[];
+  /** Tag 50965. */
+  forwardMatrix2?: readonly number[];
+  /**
+   * Tag 50730 via the handler's `parseDngBaselineExposure`, stops. The spec
+   * chain adds a fixed `2^BE` gain; absent = 0 stops.
+   */
+  baselineExposure?: number;
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Standard illuminants (xy chromaticity) and EXIF light-source codes

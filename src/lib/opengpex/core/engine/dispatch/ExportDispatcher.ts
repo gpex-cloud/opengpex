@@ -51,8 +51,8 @@ import { highDepthCache } from '@opengpex/editor/core/engine/sources/HighDepthCa
 import { imageBitmapCache } from '@opengpex/editor/core/engine/sources/ImageBitmapCache';
 import type { HighDepthFetcher } from '@opengpex/editor/core/engine/sources/HighDepthCache';
 import { unpremultiplyEncodeLinearF16, unpremultiplyEncodeGamut, unpremultiplyEncodePq10, unpremultiplyLinearF32 } from '@opengpex/editor/core/engine/utils/readback-utils';
-import { applyGainToF32, quantizeGainMapPair } from '@opengpex/editor/core/engine/color/hdr/gainMap';
-import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
+import { applyGainToF32, quantizeGainMapPair } from '@opengpex/editor/core/color/hdr/gainMap';
+import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
 import type { EncodeSource, FileService, GainMapData } from '@opengpex/editor/core/files';
 import type {
   Frame,

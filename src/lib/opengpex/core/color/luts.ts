@@ -29,7 +29,7 @@
  * that `Layer.curves` / `Layer.levels` already use.
  * The MATH here is untouched: rewriting it would silently change users' stored curves.
  *
- * @module core/engine/color/luts
+ * @module core/color/luts
  */
 
 import type { CurvePoints, CurvesState, LevelsState } from '@opengpex/editor/core/types/models';

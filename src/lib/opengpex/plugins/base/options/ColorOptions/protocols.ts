@@ -23,7 +23,7 @@ export const PLUGIN_AUTHOR = 'opengpex';
 import type { LucideIcon } from 'lucide-react';
 import { MonitorUp } from 'lucide-react';
 import { PipetteAllIcon, PipetteLayerIcon } from '@opengpex/editor/icons';
-import type { ColorValue } from '@opengpex/editor/core/engine/color';
+import type { ColorValue } from '@opengpex/editor/core/color';
 
 export const CMD_FILL_AS_LAYER = 'cmd.fill_as_layer';
 export const CMD_SAMPLE_COLOR = 'cmd.sample_color';

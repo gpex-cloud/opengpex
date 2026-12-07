@@ -22,7 +22,7 @@
  *
  * IEC 61966-2-1 reference formulas for color management and matrix conversions.
  *
- * @module core/engine/color/trc
+ * @module core/color/trc
  */
 
 /**

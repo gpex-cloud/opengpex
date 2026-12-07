@@ -34,7 +34,7 @@
  * scale; see dng-stages.ts) — the white balance lives in the matrix, which is
  * built from the file's real AsShotNeutral.
  *
- * @module core/engine/color/dng-render
+ * @module core/color/dng-render
  */
 
 import {

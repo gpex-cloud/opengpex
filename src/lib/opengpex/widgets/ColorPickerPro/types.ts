@@ -1,5 +1,5 @@
 import type React from "react";
-import type { ColorValue } from "@opengpex/editor/core/engine/color";
+import type { ColorValue } from "@opengpex/editor/core/color";
 import type { GamutId } from "@opengpex/editor/core/types/primitives";
 
 export interface ColorPickerProProps {

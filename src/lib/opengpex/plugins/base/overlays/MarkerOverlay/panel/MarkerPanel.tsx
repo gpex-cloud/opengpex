@@ -20,7 +20,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo } from 'react';
-import { fromHex } from '@opengpex/editor/core/engine/color';
+import { fromHex } from '@opengpex/editor/core/color';
 import FunctionTabs from '@opengpex/editor/widgets/FunctionTabs';
 import {
   buildParamDefaults,

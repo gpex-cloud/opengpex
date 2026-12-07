@@ -24,7 +24,7 @@
  */
 
 import { validateTiffHeader, readU16, readU32, TYPE_SIZES } from '../../../metadata/tiff-ifd-reader';
-import type { DngGainTableMap } from '@opengpex/editor/core/engine/color/raw/gainTableMap';
+import type { DngGainTableMap } from '@opengpex/editor/core/color/raw/gainTableMap';
 
 /** DNG tag 50936 — `ProfileName`, the camera profile's human-readable name. */
 export const DNG_TAG_PROFILE_NAME = 0xC6F8;
@@ -367,10 +367,10 @@ function findTiffEntry(
 
 // ─── ProfileGainTableMap (DNG 1.5+, tag 52525) ────────────────────────────────
 
-// The map's TYPE and application math live in engine/color/raw/gainTableMap (the
+// The map's TYPE and application math live in core/color/raw/gainTableMap (the
 // render side owns the math; this module owns the bytes). Re-exported here so
 // existing `metadata/dng` import sites keep resolving.
-export type { DngGainTableMap } from '@opengpex/editor/core/engine/color/raw/gainTableMap';
+export type { DngGainTableMap } from '@opengpex/editor/core/color/raw/gainTableMap';
 
 /**
  * Sanity gate for a candidate header decode: a real map has a sane grid, a
@@ -497,30 +497,14 @@ function valueLocation(
 }
 
 
+import type { DngLinearizationData } from '@opengpex/editor/core/color/raw/dng-stages';
+
 /**
- * The raw-stage level facts the decode side needs to rebuild the reference
- * pipeline's Stage2 exactly: sensor LUT, repeating black-level pattern, per-
- * plane white levels, and the valid-image rectangle. All values are plain
- * numbers — the stage math itself lives in `engine/color/raw/dng-stages.ts`.
+ * DngLinearizationData has ONE definition — `core/color/raw/dng-stages.ts`,
+ * its only mathematical consumer (the Stage2 level math). Re-exported here so
+ * the parser's established import surface is unchanged.
  */
-export interface DngLinearizationData {
-  /**
-   * Tag 50712, SHORT[] — sensor-response LUT indexed by the stored raw sample.
-   * Absent on most files (identity); phone linear-raw writers ship a real table.
-   */
-  linearizationTable?: readonly number[];
-  /** Tag 50714 — black level per (repeat row, repeat col, plane). */
-  blackLevel: {
-    rows: number;
-    cols: number;
-    /** `values[row * cols * planes + col * planes + plane]` — raw units. */
-    values: number[];
-  };
-  /** Tag 50717 — white level per plane (raw units). Single value repeats. */
-  whiteLevel: number[];
-  /** Tag 50829 — `[top, left, bottom, right]`; defaults to the full frame. */
-  activeArea?: readonly [number, number, number, number];
-}
+export type { DngLinearizationData };
 
 /**
  * Parse the raw-stage linearization tags (50712/50713/50714/50717/50829) in
@@ -897,45 +881,14 @@ export const DNG_TAG_FORWARD_MATRIX_1 = 0xC714;
 /** Tag 50965 (0xC715) — `ForwardMatrix2`. */
 export const DNG_TAG_FORWARD_MATRIX_2 = 0xC715;
 
+import type { DngCameraProfileData } from '@opengpex/editor/core/color/raw/dng-spec';
+
 /**
- * The DNG camera color profile as PURE DATA, one interface away from the file
- * bytes so the render-side color math (`engine/color/raw/dng-spec.ts`, P2) never
- * touches TIFF structure.
- *
- * All matrices are ROW-MAJOR 9-tuples; all channel vectors are 3-tuples. Writers
- * store matrices as SRATIONAL (desktop DNG conversion tools) or FLOAT (phone
- * vendor RAW writers); both spellings are accepted per member. A member
- * whose tag is absent, mistyped, or out of bounds is `undefined` — the consumer
- * applies the spec's documented defaults (identity calibration, unit analog
- * balance, no forward matrix, illuminant 1 only).
+ * DngCameraProfileData has ONE definition — `core/color/raw/dng-spec.ts`, its
+ * only mathematical consumer (the camera color-profile render chain).
+ * Re-exported here so the parser's established import surface is unchanged.
  */
-export interface DngCameraProfileData {
-  /** Tag 50728. Required by the spec chain; absent → no principled rendering. */
-  asShotNeutral?: readonly number[];
-  /** Tag 50721. The one mandatory color matrix. */
-  colorMatrix1?: readonly number[];
-  /** Tag 50722. Present on dual-illuminant profiles. */
-  colorMatrix2?: readonly number[];
-  /** Tag 50778, EXIF light-source code (17 = A, 21 = D65; 0 = unknown). */
-  calibrationIlluminant1?: number;
-  /** Tag 50779. */
-  calibrationIlluminant2?: number;
-  /** Tag 50723. Spec default: identity. */
-  cameraCalibration1?: readonly number[];
-  /** Tag 50724. Spec default: identity. */
-  cameraCalibration2?: readonly number[];
-  /** Tag 50727. Spec default: all ones. */
-  analogBalance?: readonly number[];
-  /** Tag 50964. Absent on most natural-camera profiles (the XYZ-adapt branch applies). */
-  forwardMatrix1?: readonly number[];
-  /** Tag 50965. */
-  forwardMatrix2?: readonly number[];
-  /**
-   * Tag 50730 via {@link parseDngBaselineExposure}, stops. The spec chain adds
-   * a fixed `2^BE` gain; absent = 0 stops.
-   */
-  baselineExposure?: number;
-}
+export type { DngCameraProfileData };
 
 /** TIFF IFD entry type 3 = SHORT (the illuminant tags' storage type). */
 const TIFF_TYPE_SHORT = 3;

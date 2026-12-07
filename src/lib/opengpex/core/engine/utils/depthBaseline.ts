@@ -36,7 +36,7 @@
  * without any service wiring.
  */
 
-import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
+import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
 
 export interface DepthBaselineGate {
   /** Whether the 16-bit master track is allowed for this document. */

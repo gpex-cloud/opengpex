@@ -8,4 +8,4 @@ export {
   hslToRgb,
   rgbToHex,
   hexToRgb,
-} from "@opengpex/editor/core/engine/color";
+} from "@opengpex/editor/core/color";

@@ -38,7 +38,7 @@
 
 import type { ImageMetadata, DecodedPayload } from '../../types';
 import type { IngestDecision } from '../../strategy';
-import { wideGamut8ToF16 } from '@opengpex/editor/core/engine/color';
+import { wideGamut8ToF16 } from '@opengpex/editor/core/color';
 import { liftBaseToF16 } from '../../shared/gain-map';
 import { parseHeicContainer } from './metadata/container';
 import { convertHeicToBlob, buildGamutProxy } from './transcode';

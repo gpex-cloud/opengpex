@@ -50,8 +50,8 @@ import type { DabStrokeData } from '@opengpex/editor/core/types';
 import { LayerFactory } from '@opengpex/editor/core/layer';
 import { AA_MARGIN } from '@opengpex/editor/core/geometry/margins';
 import { VECTOR_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/vector';
-import { toWorkingLinearRgba } from '@opengpex/editor/core/engine/color';
-import { WORKING_GAMUT } from '@opengpex/editor/core/engine/color/gamut';
+import { toWorkingLinearRgba } from '@opengpex/editor/core/color';
+import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
 import { InteractionTransaction } from '@opengpex/editor/stage/interaction/Transaction';
 import {
   ensureBuiltinTipsReady,

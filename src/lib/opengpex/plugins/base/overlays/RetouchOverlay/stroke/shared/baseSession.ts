@@ -27,7 +27,7 @@
 
 import type { Frame, InteractionEvent, Layer, LocalPolygon } from '@opengpex/editor/core/types';
 import type { LayerService } from '@opengpex/editor/core/layer/types';
-import { linearToSrgb, srgbToLinear } from '@opengpex/editor/core/engine/color/trc';
+import { linearToSrgb, srgbToLinear } from '@opengpex/editor/core/color/trc';
 import type { ArcLengthFollower } from './follow';
 import { TiledFloatBuffer, TILE_SIZE, type FloatPatch } from './tiledBuffer';
 import type { BakeRequest, PaintBakeRequest, Point2D, RetouchMode, StrokeSession } from '../types';

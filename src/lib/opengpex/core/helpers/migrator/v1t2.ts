@@ -20,7 +20,7 @@
 import { ASSET_VERSION, type StoredAsset } from '@opengpex/editor/core/storage/asset/AssetStore';
 import { AssetDriver, LegacyAssetDriver, LegacyStateDriver, ShardedStateDriver, StateDriver } from '@opengpex/editor/core/storage/Driver';
 import { GlobalHistoryState, UIConfig } from '@opengpex/editor/core/types';
-import { fromHex, type ColorValue } from '@opengpex/editor/core/engine/color';
+import { fromHex, type ColorValue } from '@opengpex/editor/core/color';
 import { Hydrating } from '@opengpex/editor/core/storage/state/Hydrating';
 
 /** Structure of persistent project metadata */

@@ -20,7 +20,7 @@
 "use client";
 
 import { EditorPlugin } from "@opengpex/editor/core/types";
-import { fromHex, convertColorGamut, WORKING_GAMUT } from "@opengpex/editor/core/engine/color";
+import { fromHex, convertColorGamut, WORKING_GAMUT } from "@opengpex/editor/core/color";
 import { ColorOptionsComponent } from "./components";
 import { COLOR_OPTIONS_COMMANDS } from "./commands";
 import * as P from "./protocols";

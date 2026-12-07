@@ -22,7 +22,7 @@
 import React from 'react';
 import { Circle } from 'lucide-react';
 import type { EllipseMarkerData } from '../../types';
-import { fromHex } from '@opengpex/editor/core/engine/color';
+import { fromHex } from '@opengpex/editor/core/color';
 import type { MarkerDefinition } from '../../registry';
 
 /**
