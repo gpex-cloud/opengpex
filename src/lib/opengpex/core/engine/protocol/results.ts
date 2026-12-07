@@ -57,8 +57,9 @@ export interface PixelResultData {
 
   /**
    * Colour identity of the product pixels — the SOLE authority a consumer needs
-   * (`core/strategy/bake.ts::resolveBakeColorIdentity` produced the gamut; the
-   * dispatcher settled the depth axis against the readback it actually emitted).
+   * (the dispatcher bakes it: `gamut` from the document's working gamut;
+   * `trc`/`bitDepth`/`dataFormat` settled by the document depth gate against
+   * the readback it actually emitted — see `CompositeDispatcher`'s bake wrap).
    *
    * `PixelResult.toAsset()` forwards it to `assets.inject`, so a baked layer is
    * registered with the gamut its pixels are really in. Without it every bake

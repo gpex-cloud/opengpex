@@ -44,11 +44,21 @@ const PENDING_REGISTRATION_TTL_MS = 20_000;
  */
 const DISPLAY_ORPHAN_RECLAIM_AGE_MS = 10 * 60_000;
 
-const DEFAULT_COLOR_IDENTITY: ColorIdentity = {
+/**
+ * THE shared 8-bit sRGB colour-identity baseline — every weak caller that
+ * omits identity axes falls back to these exact values (register, and any
+ * consumer importing the constant). An ordinary 8-bit display asset genuinely
+ * IS sRGB / srgb-trc, so this is the correct identity, not a lossy fallback.
+ */
+export const DEFAULT_COLOR_IDENTITY: ColorIdentity = {
   gamut: 'srgb',
   trc: 'srgb-trc',
   bitDepth: 8,
   dataFormat: undefined,
+  // Absent filmic-white intent = SDR passthrough. Explicit (not omitted) so
+  // the baseline enumerates EVERY ColorIdentity axis — its presence would be
+  // a rendering intent this baseline never carries.
+  rawWhiteDomain: undefined,
 };
 
 /**

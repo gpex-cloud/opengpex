@@ -17,27 +17,13 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-import { AssetService } from '@opengpex/editor/core/storage/asset/AssetService';
-import { type ColorIdentity } from '@opengpex/editor/core/storage/asset/AssetStore';
+import { AssetService, DEFAULT_COLOR_IDENTITY } from '@opengpex/editor/core/storage/asset/AssetService';
 import { Hydrating, type DehydratedAssetPool } from './Hydrating';
 import { ShardedStateDriver, StateDriver } from '@opengpex/editor/core/storage/Driver';
 import { EditorData, Frame, GlobalHistoryState, UIConfig } from '@opengpex/editor/core/types';
 import type { FrameExportResult } from '@opengpex/editor/core/types';
 import type { GpexAssetManifest, GpexAssetMeta } from '@opengpex/editor/core/helpers/gpex-format';
 import { PERF_MON } from '@opengpex/editor/core/helpers/config';
-
-/**
- * The 8-bit sRGB baseline used when a pooled asset yielded no colour identity
- * (only possible for the `src`-blob fallback branch of `dehydrate`, which has
- * no light record to read). An ordinary 8-bit display bitmap genuinely IS
- * sRGB / srgb-trc, so this is the correct identity, not a lossy guess.
- */
-const EXPORT_FALLBACK_IDENTITY: ColorIdentity = {
-  gamut: 'srgb',
-  trc: 'srgb-trc',
-  bitDepth: 8,
-  dataFormat: undefined,
-};
 
 /** Sharded structure of persistent project metadata */
 interface ProjectMeta {
@@ -378,7 +364,10 @@ export class StateStorage {
         width: collected.width ?? 0,
         height: collected.height ?? 0,
         dprScale: collected.dprScale,
-        colorIdentity: collected.colorIdentity ?? EXPORT_FALLBACK_IDENTITY,
+        // Pooled asset yielded no identity (only possible for the src-blob
+        // fallback branch, which has no light record) — the shared 8-bit sRGB
+        // baseline is the correct identity there, not a lossy guess.
+        colorIdentity: collected.colorIdentity ?? DEFAULT_COLOR_IDENTITY,
         mimeType: collected.mimeType || collected.blob.type || 'image/png',
         sourceFileName: collected.sourceFileName,
       };

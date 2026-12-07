@@ -154,6 +154,36 @@ export function AlphaIcon({ size = 12, className }: { size?: number; className?:
 }
 
 /**
+ * ClipMaskIcon: clipping-base badge — a black up-arrow sticker on a yellow
+ * rounded square. Shown on a layer's thumbnail slot while the layers directly
+ * above it are clipped to it; the arrow points up at the clipped members.
+ * Deliberately theme-independent (fixed yellow/black) so it reads as a
+ * physical marker in both light and dark mode.
+ */
+export function ClipMaskIcon({ size = 24, className }: { size?: number; className?: string }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      className={className}
+      aria-hidden="true"
+    >
+      <rect x="0" y="0" width="24" height="24" rx="6" fill="#FACC15" />
+      <path
+        d="M12 18.5V6.5M12 6.5L7.5 11M12 6.5L16.5 11"
+        stroke="#000000"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
  * PremiumCloud: Cyber Neon Cloud Icon
  * Used as trigger button for CloudMenu plugin
  */
