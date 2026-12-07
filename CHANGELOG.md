@@ -2,6 +2,10 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.2.14
+
+- Fixed: long dab-brush strokes no longer fall behind the cursor mid-stroke and snap back toward the start — the stroke now tracks the pointer all the way through the drag.
+
 ## 2.2.13
 
 - Masks: new tint toggle on mask rows — see where a mask paints, colored on canvas (filter/eraser red, restore blue).

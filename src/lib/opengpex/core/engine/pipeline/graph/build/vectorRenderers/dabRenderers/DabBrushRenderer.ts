@@ -326,8 +326,9 @@ export class DabBrushRenderer implements VectorRenderer {
         { texture: args.targetTexture },
         [entry.width, entry.height, 1],
       );
+      // `pending` stays alive for the main pass: `render` consumes it and its
+      // tail-count guard skips the fully-stamped stream.
       this.pendingTailStart = pending.instanceCount;
-      this.pending = null;
       return true;
     }
 
@@ -366,8 +367,12 @@ export class DabBrushRenderer implements VectorRenderer {
       [entry.width, entry.height, 1],
     );
     // The live copy is the frame's base; `render` draws only the dynamic tail.
+    // `pending` MUST survive until `render` — it carries this frame's tail
+    // instances, and the ring slot it references is only valid for this
+    // frame's synchronous encodePrepass -> prepareTransient -> render window.
+    // Nulling it here would starve the main pass and permanently hide the
+    // guard band behind the committed prefix.
     this.pendingTailStart = entry.committedInstanceCount;
-    this.pending = null;
     return true;
   }
 
@@ -383,12 +388,17 @@ export class DabBrushRenderer implements VectorRenderer {
     const dab = pending.dab;
     const tip = this.resolveTipTexture(ctx.device, ctx.pipelineCache, dab.tipAssetId);
     if (!tip) return;
-    pass.setPipeline(ctx.pipelineCache.getDabPipeline(ctx.targetFormat));
     // Live frame: the committed prefix is already in the target via the live
     // copy — draw only the guarded tail. Export / first frames: full stream.
+    // A frame that stamped its WHOLE stream in prepareTransient (full-restamp
+    // escape hatch, or a tail guard larger than the stream) leaves zero tail
+    // instances — that must skip the draw entirely, not issue a zero-count one.
     const firstInstance = tailStart > 0 ? Math.min(tailStart, pending.instanceCount) : 0;
+    const tailCount = pending.instanceCount - firstInstance;
+    if (tailCount <= 0) return;
+    pass.setPipeline(ctx.pipelineCache.getDabPipeline(ctx.targetFormat));
     this.drawInstances(
-      pass, ctx, dab, pending.instances, pending.instanceCount - firstInstance, tip.bindGroup,
+      pass, ctx, dab, pending.instances, tailCount, tip.bindGroup,
       args.confinementCoverages?.[0], firstInstance,
     );
   }
