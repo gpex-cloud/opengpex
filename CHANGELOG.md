@@ -2,6 +2,11 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.2.15
+
+- AI Upscaler: Replace mode now preserves the document's color profile and depth, and keeps the source so replaced content can be restored.
+- Internal: the color engine modules (engine/color) moved to a dedicated top-level color module (core/color) — no functional changes.
+
 ## 2.2.14
 
 - Fixed: long dab-brush strokes no longer fall behind the cursor mid-stroke and snap back toward the start — the stroke now tracks the pointer all the way through the drag.

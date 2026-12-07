@@ -137,7 +137,7 @@ export const FrameResizeCommands = {
    *
    * Semantics:
    *   - Finds the primary image layer (first host layer with `type === 'image'`)
-   *   - Replaces its `src` with the new file (registered as asset)
+   *   - Replaces its `src` with the new file (ingested as a first-class asset)
    *   - Updates canvas dimensions from the new image
    *   - Scales non-primary layers proportionally to fit new canvas
    *   - Preserves undo history
@@ -147,24 +147,41 @@ export const FrameResizeCommands = {
     name: 'Replace Frame Content',
     undoable: true,
     execute: async (ctx: EditorContextValue, payload: { source: File; dpi?: number }): Promise<void> => {
-      const { activeFrame, state, actions, geometry, layers, assets } = ctx;
+      const { activeFrame, state, actions, geometry, layers, assets, files } = ctx;
       if (!activeFrame) return;
 
       const { source, dpi } = payload;
 
-      // 1. Decode the source file to get dimensions
-      const bitmap = await createImageBitmap(source);
-      const newW = bitmap.width;
-      const newH = bitmap.height;
-      bitmap.close();
+      // 1. Decode through the shared ingest pipeline (same FileService entry
+      // a normal file import uses). Dimensions come from the decoded page —
+      // never from a raw createImageBitmap measurement, which knows nothing
+      // about colour identity or bit depth. A multi-page / animated source
+      // takes page 0: replace commits one static image, and the first page is
+      // exactly the image a browser would have rendered for it anyway.
+      // Decode failures (including a declared UnsupportedIngestError terminus)
+      // propagate: the command fails fast BEFORE any store mutation, and the
+      // caller surfaces the error through its own reporting path.
+      const decoded = await files.decode(source);
+      const page = decoded.pages[0];
+      const newW = page.width;
+      const newH = page.height;
 
       const oldW = activeFrame.canvas.w;
       const oldH = activeFrame.canvas.h;
       const scaleX = newW / oldW;
       const scaleY = newH / oldH;
 
-      // 2. Register the source as an asset (creates blob URL + cache entry)
-      const { assetId, url: assetUrl } = await assets.register({ displayBlob: source, width: newW, height: newH });
+      // 2. Ingest the page via storeBundle (NOT a bare display-blob register).
+      // This is the pipeline's contract, and bypassing it silently degrades
+      // the document: storeBundle pins the Stage-4 colour identity (gamut /
+      // trc / bitDepth / dataFormat) onto the light record, retains the
+      // original source bytes under `raw:` so Revert and cold recovery can
+      // rebuild the frame, and lands high-depth sources under `dec:` so the
+      // >8-bit truth survives. A direct `assets.register({ displayBlob })`
+      // would stamp every wide-gamut / high-depth replacement source with the
+      // default srgb / srgb-trc / 8-bit identity and drop the decoded truth
+      // for good.
+      const { assetId, url: assetUrl } = await assets.storeBundle(page, source);
 
       // 3. Find primary image layer (first host image layer)
       const primaryLayer = activeFrame.layers.order
