@@ -341,15 +341,13 @@ export class ImageDispatcher {
   }
 
   /**
-   * Composite a paint-stroke increment into a target layer's pixels in the
-   * Worker (composite → content bounds → crop → WebP encode → hash), returning
-   * the ready-to-register PaintBakeResult. Both bitmaps are TRANSFERRED
-   * (zero-copy, consumed by the job) — callers must not reuse them.
+   * Encode a paint-stroke increment (new-layer crop or pre-composed GPU
+   * overwrite product) in the Worker (content bounds → crop → WebP encode →
+   * hash), returning the ready-to-register PaintBakeResult. `strokeBitmap` is
+   * TRANSFERRED (zero-copy, consumed by the job) — callers must not reuse it.
    */
   async paintBake(job: PaintBakeJob): Promise<PaintBakeResult> {
-    const transfer: Transferable[] = [job.strokeBitmap];
-    if (job.existingBitmap) transfer.push(job.existingBitmap);
-    return this.bridge.request<PaintBakeResult>(job, transfer);
+    return this.bridge.request<PaintBakeResult>(job, [job.strokeBitmap]);
   }
 
   // ── Private helpers ──

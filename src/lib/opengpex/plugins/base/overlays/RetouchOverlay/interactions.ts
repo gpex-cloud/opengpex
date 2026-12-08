@@ -208,6 +208,7 @@ export const createRetouchStrokeHandler = (): InteractionHandler => ({
         }
       } catch (err) {
         console.error('[RetouchOverlay] Bake failed:', err);
+        e.actions.notifyHUD('Retouch commit failed — layer was not modified; please try again', 'error');
       } finally {
         pendingBake = null;
 

@@ -48,6 +48,10 @@
 
 import type { Frame, Layer, PixelService } from '@opengpex/editor/core/types';
 import type { LayerService } from '@opengpex/editor/core/layer/types';
+import type { HighDepthSource } from '@opengpex/editor/core/engine/sources/HighDepthCache';
+import { getConversionMatrix, srgbToLinear } from '@opengpex/editor/core/color';
+import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
+import { linearFloatToFloat16 } from '@opengpex/editor/core/color/float16';
 import { LayerFactory } from '@opengpex/editor/core/layer';
 import type { RgbaBuffer } from '../heal/healKernel';
 import { RETOUCH_MODE_DESCRIPTORS } from '../modes';
@@ -133,20 +137,91 @@ export async function runFullFrameDustRemoval(deps: DustRemovalDeps, sensitivity
   const ctx = canvas.getContext('2d');
   if (!ctx) return { healed: 0, skipReason: 'no-specks' };
   ctx.putImageData(new ImageData(patch as unknown as ImageDataArray, canvasW, canvasH), 0, 0);
-  const strokeBitmap = await createImageBitmap(canvas);
-  const request: PaintBakeRequest = {
-    type: 'image',
-    strokeBitmap,
-    targetLayer: target.layer,
-    isNewLayer: target.isNew,
-    canvasSize: { w: canvasW, h: canvasH },
-    strokeDirtyRect: dirtyRect,
-  };
+  let request: PaintBakeRequest;
+  if (target.isNew) {
+    // Pre-cropped new-layer commit: tight bitmap plus matching strokeOffset
+    // hits PaintBakeHandler's verbatim pre-cropped passthrough so the product
+    // rect equals dirtyRect and matches the f16 master 1:1.
+    const highDepthSource = encodeDustPatchMaster(patch, canvasW, dirtyRect);
+    const strokeBitmap = await createImageBitmap(
+      canvas,
+      dirtyRect.x,
+      dirtyRect.y,
+      dirtyRect.w,
+      dirtyRect.h,
+    );
+    request = {
+      type: 'image',
+      strokeBitmap,
+      strokeOffset: { x: dirtyRect.x, y: dirtyRect.y },
+      targetLayer: target.layer,
+      isNewLayer: true,
+      canvasSize: { w: canvasW, h: canvasH },
+      strokeDirtyRect: dirtyRect,
+      highDepthSource,
+    };
+  } else {
+    const strokeBitmap = await createImageBitmap(canvas);
+    request = {
+      type: 'image',
+      strokeBitmap,
+      targetLayer: target.layer,
+      isNewLayer: false,
+      canvasSize: { w: canvasW, h: canvasH },
+      strokeDirtyRect: dirtyRect,
+    };
+  }
   await deps.layers.paint.commit(frame, request);
   return { healed: replaced };
 }
 
 // ─── Phase helpers ─────────────────────────────────────────────────────────────
+
+/**
+ * Encodes the `dirtyRect` sub-region of an 8-bit sRGB dust-replacement patch
+ * into a straight-alpha working-gamut `rgba16float` master for new-layer
+ * commits.
+ *
+ * `rasterizeLayerToCanvasBuffer` reads from an untagged 2D canvas (default
+ * sRGB domain), so each patch pixel is linearized via `srgbToLinear`, lifted
+ * to `WORKING_GAMUT` via the linear 3×3 matrix (unclamped RGB, verbatim
+ * straight alpha), and packed to binary16 bit patterns.
+ */
+function encodeDustPatchMaster(
+  patch: Uint8ClampedArray,
+  canvasW: number,
+  rect: { x: number; y: number; w: number; h: number },
+): HighDepthSource {
+  const matrix = getConversionMatrix('srgb', WORKING_GAMUT);
+  if (!matrix) {
+    throw new Error(`[RemoveDust] No conversion matrix srgb→${WORKING_GAMUT}`);
+  }
+  const m0 = matrix[0], m1 = matrix[1], m2 = matrix[2];
+  const m3 = matrix[3], m4 = matrix[4], m5 = matrix[5];
+  const m6 = matrix[6], m7 = matrix[7], m8 = matrix[8];
+  const linear = new Float32Array(rect.w * rect.h * 4);
+  for (let ly = 0; ly < rect.h; ly++) {
+    const srcRow = (rect.y + ly) * canvasW + rect.x;
+    const dstRow = ly * rect.w;
+    for (let lx = 0; lx < rect.w; lx++) {
+      const si = (srcRow + lx) * 4;
+      const di = (dstRow + lx) * 4;
+      const r = srgbToLinear(patch[si] / 255);
+      const g = srgbToLinear(patch[si + 1] / 255);
+      const b = srgbToLinear(patch[si + 2] / 255);
+      linear[di] = m0 * r + m1 * g + m2 * b;
+      linear[di + 1] = m3 * r + m4 * g + m5 * b;
+      linear[di + 2] = m6 * r + m7 * g + m8 * b;
+      linear[di + 3] = patch[si + 3] / 255;
+    }
+  }
+  return {
+    data: linearFloatToFloat16(linear),
+    width: rect.w,
+    height: rect.h,
+    dataFormat: 'rgba16float',
+  };
+}
 
 /** Yields one macrotask so the UI paints between compute phases. */
 function yieldToUi(): Promise<void> {

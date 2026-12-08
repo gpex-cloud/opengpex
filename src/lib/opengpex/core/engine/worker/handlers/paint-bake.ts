@@ -20,11 +20,11 @@
 /**
  * PaintBakeHandler — Worker-side paint-stroke incremental commit.
  *
- * Receives two transferable ImageBitmaps (existing layer + stroke), composites
- * them onto a full-canvas OffscreenCanvas, detects content bounds around the
- * stroke's dirty rect, crops, encodes to WebP (quality 1.0), and returns the
- * storage blob plus a transferable ImageBitmap of the cropped product (the
- * main thread warms its bitmap cache with it, skipping a blob decode).
+ * Receives a transferable stroke ImageBitmap (either a new-layer stroke or a
+ * pre-composed GPU overwrite product), crops when needed, encodes to WebP
+ * (quality 1.0), and returns the storage blob plus a transferable ImageBitmap
+ * of the cropped product (the main thread warms its bitmap cache with it,
+ * skipping a blob decode).
  *
  * All utilities used here are Worker-safe (no DOM, no side effects).
  */
@@ -38,12 +38,11 @@ import type { PaintBakeResult } from '../../protocol/results';
 export class PaintBakeHandler {
   async handle(job: PaintBakeJob): Promise<{ result: PaintBakeResult; transfer: Transferable[] }> {
     // PRE-COMPOSED passthrough (GPU linear-composite track): the bitmap is
-    // already the finished product at `rect` — encode verbatim, no compositing
-    // on either branch.
+    // already the finished product at `rect` — encode verbatim, no compositing.
     if (job.preComposed) {
       return this.encodePreCroppedPassthrough(job.strokeBitmap, job.preComposed.rect);
     }
-    return job.isNewLayer ? this.handleCreateNewLayer(job) : this.handleOverwriteLayer(job);
+    return this.handleCreateNewLayer(job);
   }
 
   /**
@@ -60,8 +59,7 @@ export class PaintBakeHandler {
    *    scan when no dirty rect was supplied).
    */
   private async handleCreateNewLayer(job: PaintBakeJob): Promise<{ result: PaintBakeResult; transfer: Transferable[] }> {
-    const { existingBitmap, strokeBitmap, strokeOffset, canvasSize, strokeDirtyRect } = job;
-    existingBitmap?.close();
+    const { strokeBitmap, strokeOffset, canvasSize, strokeDirtyRect } = job;
 
     const offX = strokeOffset?.x ?? 0;
     const offY = strokeOffset?.y ?? 0;
@@ -119,53 +117,6 @@ export class PaintBakeHandler {
       hash,
     };
     return { result, transfer: [strokeBitmap] };
-  }
-
-  /**
-   * Overwrite-layer path: composites the new stroke over the existing layer's
-   * bitmap in 2D, scans the union bounds (or lets cropAndEncode fall back to a
-   * full-canvas scan when no dirty rect is provided), crops, and encodes.
-   */
-  private async handleOverwriteLayer(job: PaintBakeJob): Promise<{ result: PaintBakeResult; transfer: Transferable[] }> {
-    const {
-      existingBitmap, existingLayerRect, strokeBitmap, strokeOffset,
-      canvasSize, strokeDirtyRect, existingLayerBounding,
-    } = job;
-
-    const compositeCanvas = new OffscreenCanvas(canvasSize.w, canvasSize.h);
-    const compositeCtx = compositeCanvas.getContext('2d');
-    if (!compositeCtx) throw new Error('Failed to get composite canvas context');
-
-    if (existingBitmap && existingLayerRect) {
-      compositeCtx.drawImage(existingBitmap, existingLayerRect.x, existingLayerRect.y);
-      existingBitmap.close();
-    }
-    compositeCtx.globalCompositeOperation = 'source-over';
-    compositeCtx.drawImage(strokeBitmap, strokeOffset?.x ?? 0, strokeOffset?.y ?? 0);
-    strokeBitmap.close();
-
-    let contentBounds: { x: number; y: number; w: number; h: number } | null = null;
-    if (strokeDirtyRect && existingLayerBounding && existingLayerRect) {
-      const drawX = existingLayerRect.x;
-      const drawY = existingLayerRect.y;
-      const scanX = Math.max(0, Math.floor(Math.min(drawX, strokeDirtyRect.x)) - AA_MARGIN);
-      const scanY = Math.max(0, Math.floor(Math.min(drawY, strokeDirtyRect.y)) - AA_MARGIN);
-      const scanR = Math.min(canvasSize.w, Math.ceil(Math.max(drawX + existingLayerBounding.w, strokeDirtyRect.x + strokeDirtyRect.w)) + AA_MARGIN);
-      const scanB = Math.min(canvasSize.h, Math.ceil(Math.max(drawY + existingLayerBounding.h, strokeDirtyRect.y + strokeDirtyRect.h)) + AA_MARGIN);
-      const scanW = scanR - scanX;
-      const scanH = scanB - scanY;
-
-      const regionImageData = compositeCtx.getImageData(scanX, scanY, scanW, scanH);
-      const localBounds = calculateContentBoundsFromImageData(regionImageData, scanW, scanH);
-      contentBounds = {
-        x: scanX + localBounds.x,
-        y: scanY + localBounds.y,
-        w: localBounds.w,
-        h: localBounds.h,
-      };
-    }
-
-    return this.cropAndEncode(compositeCanvas, compositeCtx, canvasSize, contentBounds);
   }
 
   /**

@@ -21,6 +21,7 @@
 
 import { asLocalShape } from '@opengpex/editor/core/types';
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
+import type { PaintBakeRequest } from '@opengpex/editor/core/layer/services/painting';
 import { createToolCommand } from '../../_shared/control/createToolCommand';
 import type { ProcessResultOutcome } from '../../_shared/control/createToolCommand';
 import { getToolConfig } from '../../_shared/useToolConfig';
@@ -132,46 +133,87 @@ const { runCommand, abortCommand } = createToolCommand<
 
     const { patchData, offsetX = 0, offsetY = 0, width: patchW, height: patchH } = workerResult;
 
-    // Convert patch ArrayBuffer → PNG Blob
-    const patchCanvas = new OffscreenCanvas(patchW, patchH);
-    const pctx = patchCanvas.getContext('2d')!;
     const patchImgData = new ImageData(new Uint8ClampedArray(patchData), patchW, patchH);
-    pctx.putImageData(patchImgData, 0, 0);
-    const blob = await patchCanvas.convertToBlob({ type: 'image/png' });
-
-    // Register as Asset
-    const { assetId, url } = await ctx.assets.register({ displayBlob: blob, width: patchW, height: patchH });
 
     // Read output mode from config
     const inpaintConfig = getInpaintConfig(ctx);
     const outputMode = inpaintConfig.outputMode ?? 'new-layer';
 
     if (outputMode === 'replace') {
-      // ── Replace mode: composite patch onto source layer in-place ──────────
-      // Draw the original layer pixels, then overlay the patch at the correct offset.
-      const srcW = targetLayer.bounding.w;
-      const srcH = targetLayer.bounding.h;
-      const compositeCanvas = new OffscreenCanvas(srcW, srcH);
-      const cctx = compositeCanvas.getContext('2d')!;
+      // ── Replace mode: land the patch through the paint-commit overwrite track ──
+      // Same mechanism as the retouch family (heal/clone): the 8-bit
+      // straight-alpha AI patch is an incremental overlay on an existing
+      // layer, so it goes to `layers.paint.commit` instead of an 8-bit canvas
+      // re-composite. The service reads the target back at master precision
+      // and composites source-over in the linear domain — 16-bit documents
+      // keep their f16 master identity (no dec: orphaning), wide-gamut
+      // documents keep their display gamut, and registration is owned by the
+      // commit pipeline itself (no orphan patch asset, no updateLayer patch).
+      const patchBitmap = await createImageBitmap(patchImgData);
 
-      // Draw source layer image
-      const srcBitmap = await fetch(targetLayer.src).then(r => r.blob()).then(b => createImageBitmap(b));
-      cctx.drawImage(srcBitmap, 0, 0);
-      srcBitmap.close();
+      // The patch offset is layer-local; paint commit needs canvas space.
+      // Same placement formula as the layer draw path in painting.ts.
+      const canvasW = targetFrame.canvas.w;
+      const canvasH = targetFrame.canvas.h;
+      const drawX = canvasW / 2 + targetLayer.cx - targetLayer.bounding.w / 2;
+      const drawY = canvasH / 2 + targetLayer.cy - targetLayer.bounding.h / 2;
+      const strokeOffset = { x: drawX + offsetX, y: drawY + offsetY };
 
-      // Overlay patch at the correct layer-local offset
-      const patchBitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(patchData), patchW, patchH));
-      cctx.drawImage(patchBitmap, offsetX, offsetY);
-      patchBitmap.close();
+      // Clamp the patch rect to the canvas via the geometry service. With
+      // minSize=0, degenerate results become null iff the patch lies strictly
+      // outside (negative width or height); an exact edge-tangent zero-width/
+      // zero-height intersection passes through as non-null and is absorbed by
+      // commit box derivation and layer rect union.
+      const strokeDirtyRect = ctx.geometry.space.getRectIntersection(
+        { x: strokeOffset.x, y: strokeOffset.y, w: patchW, h: patchH },
+        { x: 0, y: 0, w: canvasW, h: canvasH },
+        0,
+      );
 
-      // Convert composited result to a new asset
-      const compositeBlob = await compositeCanvas.convertToBlob({ type: 'image/png' });
-      const compositeAsset = await ctx.assets.register({ displayBlob: compositeBlob, width: srcW, height: srcH });
+      if (!strokeDirtyRect) {
+        patchBitmap.close();
+        if (workerResult.debug) {
+          console.log(`[InpaintEraser] ${workerResult.debug.deviceUsed} | inference: ${workerResult.debug.inferenceMs.toFixed(0)}ms | total: ${workerResult.debug.totalMs.toFixed(0)}ms`);
+        }
+        return {
+          result: {
+            deviceUsed: workerResult.debug?.deviceUsed ?? 'wasm',
+            inferenceMs: workerResult.debug?.inferenceMs ?? elapsedMs,
+            totalMs: workerResult.debug?.totalMs ?? elapsedMs,
+            outputWidth: patchW,
+            outputHeight: patchH,
+            frameId,
+          },
+          hudMessage: 'Smart Erase complete — selection lies entirely outside the canvas; nothing to replace',
+          hudType: 'info',
+        };
+      }
 
-      // Update source layer in-place
-      actions.updateLayer(frameId, layerId, { src: compositeAsset.url, assetId: compositeAsset.assetId });
+      const request: PaintBakeRequest = {
+        type: 'image',
+        strokeBitmap: patchBitmap,
+        targetLayer,
+        isNewLayer: false,
+        canvasSize: { w: canvasW, h: canvasH },
+        strokeDirtyRect,
+        strokeOffset,
+      };
+      await ctx.layers.paint.commit(targetFrame, request);
+      // Application-layer undo policy (retouch precedent): close one
+      // checkpoint over the commit, so one Undo removes exactly one replace.
+      actions.history.commitCheckpoint(frameId);
     } else {
       // ── New Layer mode (default): create patch layer above source ────────
+      // Convert patch ImageData → PNG Blob (only this branch needs a patch
+      // asset; replace mode never registers one).
+      const patchCanvas = new OffscreenCanvas(patchW, patchH);
+      const pctx = patchCanvas.getContext('2d')!;
+      pctx.putImageData(patchImgData, 0, 0);
+      const blob = await patchCanvas.convertToBlob({ type: 'image/png' });
+
+      // Register as Asset
+      const { assetId, url } = await ctx.assets.register({ displayBlob: blob, width: patchW, height: patchH });
+
       // Calculate world coordinates (cx, cy) for patch center
       const canvasW = targetFrame.canvas.w;
       const canvasH = targetFrame.canvas.h;

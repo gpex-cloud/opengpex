@@ -495,6 +495,35 @@ export function getRectUnion<T extends Rect>(r1: T, r2: T): T {
 }
 
 /**
+ * inflateRect — edge-based rect inflation: each of the four edges moves
+ * OUTWARD by `margin`, so width and height each grow by `2 * margin` while
+ * the center stays pinned. A negative `margin` DEflates (edges move inward);
+ * a margin larger than half the extent pushes the rect through its own
+ * center, which is a legal (if usually useless) negative-sized result —
+ * this operator is pure geometry and does NOT police it.
+ *
+ * Purity contract (same stance as `getRectUnion`): no clamping, no rounding,
+ * no degeneracy checks, no null return — clamping, lattice snapping and
+ * degenerate-to-null decisions are the CALLER's composition responsibility.
+ *
+ * The canonical composition is with `snapLocalRectToLatticeExpanded`
+ * (floor origin / ceil extent): with an INTEGER margin the two operations
+ * commute — floor(a − m) = floor(a) − m and ceil(b + m) = ceil(b) + m — so
+ * inflate-then-snap is bit-identical to snap the raw rect's floor/ceil first
+ * and shift by the margin afterwards. That identity is what lets the paint
+ * commit-box derivation replace its hand-rolled floor/ceil + margin
+ * arithmetic with this operator without moving a single pixel.
+ */
+export function inflateRect<T extends Rect>(rect: T, margin: number): T {
+  return {
+    x: rect.x - margin,
+    y: rect.y - margin,
+    w: rect.w + 2 * margin,
+    h: rect.h + 2 * margin,
+  } as T;
+}
+
+/**
  * Calculate unified minimum bounding box of multiple rectangles (Multi-Rect Union)
  */
 export function getMultiRectUnion<T extends Rect>(rects: T[]): T | null {

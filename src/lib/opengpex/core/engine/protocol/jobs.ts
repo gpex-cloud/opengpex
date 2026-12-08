@@ -116,24 +116,19 @@ export interface CachePerfSnapshotJob {
 // ─── PaintBakeJob ───
 
 /**
- * Composite a freshly painted stroke increment into a target layer's pixels,
- * entirely in the Worker: draw existing layer + stroke onto a full-canvas
- * OffscreenCanvas, detect the content bounds around the stroke's dirty rect,
- * crop, and encode the product to its storage blob — all off the main thread
- * (the composite + WebP encode measured 80-220ms on the main thread, which is
+ * Encode a freshly painted new-layer stroke increment (or a pre-composed GPU
+ * overwrite product) in the Worker: detect content bounds around the stroke's
+ * dirty rect, crop, and encode the product to its storage blob — all off the
+ * main thread (WebP encode measured 80-220ms on the main thread, which is
  * per-stroke latency on the gesture hot path).
  *
  * Consumers: every retouch-family stroke (heal/mosaic/clone/blur/sharpen),
- * the dab brush stroke, and programmatic paint commits (Remove Dust). The
- * stroke/existing bitmaps are TRANSFERRED (zero-copy, consumed by the job).
+ * the dab brush stroke, and programmatic paint commits (Remove Dust / Inpaint).
+ * `strokeBitmap` is TRANSFERRED (zero-copy, consumed by the job).
  */
 export interface PaintBakeJob {
   type: 'PAINT_BAKE';
-  /** Existing target layer bitmap (null for a brand-new layer). Transferred. */
-  existingBitmap: ImageBitmap | null;
-  /** Canvas-space origin where `existingBitmap` draws (null with it). */
-  existingLayerRect: { x: number; y: number; w: number; h: number } | null;
-  /** The stroke's own pixels. Transferred. */
+  /** The stroke's own pixels (or pre-composed product). Transferred. */
   strokeBitmap: ImageBitmap;
   /** Canvas-space origin where `strokeBitmap` draws. */
   strokeOffset: { x: number; y: number };
@@ -143,8 +138,6 @@ export interface PaintBakeJob {
   isNewLayer: boolean;
   /** Tight bounding box of all processed stroke blocks (null = full scan). */
   strokeDirtyRect: { x: number; y: number; w: number; h: number } | null;
-  /** Existing layer's pose box, used to bound the union scan region. */
-  existingLayerBounding: { w: number; h: number; cx: number; cy: number } | null;
   /**
    * PRE-COMPOSED passthrough switch (GPU linear-composite track): when
    * present, `strokeBitmap` IS the already-composited product (the engine's

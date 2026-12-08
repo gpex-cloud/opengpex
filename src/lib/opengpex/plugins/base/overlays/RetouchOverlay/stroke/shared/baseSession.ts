@@ -27,6 +27,10 @@
 
 import type { Frame, InteractionEvent, Layer, LocalPolygon } from '@opengpex/editor/core/types';
 import type { LayerService } from '@opengpex/editor/core/layer/types';
+import type { HighDepthSource } from '@opengpex/editor/core/engine/sources/HighDepthCache';
+import { getConversionMatrix } from '@opengpex/editor/core/color';
+import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
+import { linearFloatToFloat16 } from '@opengpex/editor/core/color/float16';
 import { linearToSrgb, srgbToLinear } from '@opengpex/editor/core/color/trc';
 import type { ArcLengthFollower } from './follow';
 import { TiledFloatBuffer, TILE_SIZE, type FloatPatch } from './tiledBuffer';
@@ -283,6 +287,24 @@ export abstract class BaseTiledStrokeSession implements StrokeSession {
     if (!this.buffer.hasAlphaInRect(sx, sy, sw, sh)) return null;
 
     const targetInfo = this.findOrCreatePaintLayer(frame);
+    if (targetInfo.isNew) {
+      // Pre-cropped new-layer commit: tight bitmap plus matching strokeOffset
+      // hits PaintBakeHandler's verbatim pre-cropped passthrough so the
+      // product rect equals the dirty rect and matches the f16 master 1:1.
+      const highDepthSource = this.encodeHighDepthMaster(sx, sy, sw, sh);
+      const strokeBitmap = await createImageBitmap(this.canvas, sx, sy, sw, sh);
+      return {
+        type: 'image',
+        strokeBitmap,
+        strokeOffset: { x: sx, y: sy },
+        targetLayer: targetInfo.layer,
+        isNewLayer: true,
+        canvasSize: this.baseConfig.canvasSize,
+        strokeDirtyRect: { x: sx, y: sy, w: sw, h: sh },
+        highDepthSource,
+      };
+    }
+
     const strokeBitmap = await createImageBitmap(this.canvas);
 
     const request: PaintBakeRequest = {
@@ -300,6 +322,43 @@ export abstract class BaseTiledStrokeSession implements StrokeSession {
     };
 
     return request;
+  }
+
+  /**
+   * Encodes the accumulated straight-alpha linear buffer rect into a
+   * working-gamut `rgba16float` master for new-layer commits.
+   *
+   * The tiled buffer holds straight linear-light values decoded by
+   * `srgbToLinear` without a gamut matrix, so its primaries match the captured
+   * source ImageData's proxy space (`'display-p3'` or `'srgb'`, defaulting to
+   * `'srgb'`). Multiplying by the linear proxy-to-working matrix lifts RGB into
+   * the engine's working gamut without clamping (preserving linear headroom),
+   * while straight alpha passes through verbatim before f16 packing.
+   */
+  private encodeHighDepthMaster(sx: number, sy: number, sw: number, sh: number): HighDepthSource {
+    const linear = this.buffer.readRect(sx, sy, sw, sh);
+    const proxyGamut = this.sourceImageData?.colorSpace === 'display-p3' ? 'display-p3' : 'srgb';
+    const matrix = getConversionMatrix(proxyGamut, WORKING_GAMUT);
+    if (!matrix) {
+      throw new Error(`[RetouchStrokeSession] No conversion matrix ${proxyGamut}→${WORKING_GAMUT}`);
+    }
+    const m0 = matrix[0], m1 = matrix[1], m2 = matrix[2];
+    const m3 = matrix[3], m4 = matrix[4], m5 = matrix[5];
+    const m6 = matrix[6], m7 = matrix[7], m8 = matrix[8];
+    for (let i = 0; i < linear.length; i += 4) {
+      const r = linear[i];
+      const g = linear[i + 1];
+      const b = linear[i + 2];
+      linear[i] = m0 * r + m1 * g + m2 * b;
+      linear[i + 1] = m3 * r + m4 * g + m5 * b;
+      linear[i + 2] = m6 * r + m7 * g + m8 * b;
+    }
+    return {
+      data: linearFloatToFloat16(linear),
+      width: sw,
+      height: sh,
+      dataFormat: 'rgba16float',
+    };
   }
 
   private findOrCreatePaintLayer(frame: Frame): { layer: Layer; isNew: boolean } {
