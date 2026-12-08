@@ -36,14 +36,9 @@ import type { GamutId } from '@opengpex/editor/core/types/primitives';
 import { gamutToCssSpace, deriveMatrix64 } from '@opengpex/editor/core/color/gamut';
 import { hexToRgb, hsvToRgbF, rgbToHex } from '@opengpex/editor/core/color/srgbHsv';
 import {
-  srgbToLinear,
   linearToSrgb,
-  gammaToLinear,
-  linearToGamma,
-  ADOBE_RGB_GAMMA,
-  PROPHOTO_GAMMA,
-  rec2020ToLinear,
-  linearToRec2020,
+  decodeTrcForGamut,
+  encodeTrcForGamut,
 } from '@opengpex/editor/core/color/trc';
 
 /**
@@ -197,19 +192,11 @@ export function srgbFromHsv(h: number, s: number, v: number, alpha = 1): ColorVa
 }
 
 function channelToLinear(c: number, space: GamutId): number {
-  if (space === 'srgb' || space === 'display-p3') return srgbToLinear(c);
-  if (space === 'adobe-rgb') return gammaToLinear(c, ADOBE_RGB_GAMMA);
-  if (space === 'prophoto-rgb') return gammaToLinear(c, PROPHOTO_GAMMA);
-  if (space === 'rec2020') return rec2020ToLinear(c);
-  return srgbToLinear(c);
+  return decodeTrcForGamut(space)(c);
 }
 
 function linearToChannel(L: number, space: GamutId): number {
-  if (space === 'srgb' || space === 'display-p3') return linearToSrgb(L);
-  if (space === 'adobe-rgb') return linearToGamma(L, 1 / ADOBE_RGB_GAMMA);
-  if (space === 'prophoto-rgb') return linearToGamma(L, 1 / PROPHOTO_GAMMA);
-  if (space === 'rec2020') return linearToRec2020(L);
-  return linearToSrgb(L);
+  return encodeTrcForGamut(space)(L);
 }
 
 /**

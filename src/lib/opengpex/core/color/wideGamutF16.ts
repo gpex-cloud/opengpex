@@ -52,7 +52,7 @@
  * @module core/color/wideGamutF16
  */
 
-import { gammaToLinear, ADOBE_RGB_GAMMA, PROPHOTO_GAMMA, rec2020ToLinear } from './trc';
+import { decodeTrcForGamut } from './trc';
 import { linearFloatToFloat16 } from './float16';
 import { pqToSceneLinear, hlgToSceneLinear } from './hdr/hdrTransfer';
 
@@ -77,13 +77,14 @@ export interface WideGamutHighDepth {
 function degammaToF16Linear(
   naked: Uint8ClampedArray | Uint16Array,
   inv: number,
-  gamma: number,
+  gamut: 'adobe-rgb' | 'prophoto-rgb' | 'rec2020',
 ): Uint16Array {
+  const decode = decodeTrcForGamut(gamut);
   const linear = new Float32Array(naked.length);
   for (let i = 0; i < naked.length; i += 4) {
-    linear[i] = gammaToLinear(naked[i] * inv, gamma);
-    linear[i + 1] = gammaToLinear(naked[i + 1] * inv, gamma);
-    linear[i + 2] = gammaToLinear(naked[i + 2] * inv, gamma);
+    linear[i] = decode(naked[i] * inv);
+    linear[i + 1] = decode(naked[i + 1] * inv);
+    linear[i + 2] = decode(naked[i + 2] * inv);
     linear[i + 3] = naked[i + 3] * inv; // alpha: linear coverage, no TRC
   }
   return linearFloatToFloat16(linear);
@@ -114,9 +115,8 @@ export function wideGamut8ToF16(
   height: number,
   srcGamut: 'adobe-rgb' | 'prophoto-rgb',
 ): WideGamutHighDepth {
-  const gamma = srcGamut === 'adobe-rgb' ? ADOBE_RGB_GAMMA : PROPHOTO_GAMMA;
   return {
-    data: degammaToF16Linear(readback, 1 / 255, gamma),
+    data: degammaToF16Linear(readback, 1 / 255, srcGamut),
     width,
     height,
     format: 'rgba16float',
@@ -149,30 +149,8 @@ export function wideGamut16ToF16(
   height: number,
   srcGamut: 'adobe-rgb' | 'prophoto-rgb' | 'rec2020',
 ): WideGamutHighDepth {
-  if (srcGamut === 'rec2020') {
-    // SDR BT.2020 (phase D4, gap #8): the container's transfer IS the ITU
-    // BT.709/BT.2020 OETF (α/β piecewise — the same constants both standards
-    // publish; `rec2020ToLinear` is its exact inverse). Same f16-linear
-    // contract as the gamma siblings: source-gamut linear, no matrix, no clamp.
-    const linear = new Float32Array(naked.length);
-    for (let i = 0; i < naked.length; i += 4) {
-      linear[i] = rec2020ToLinear(naked[i] / 65535);
-      linear[i + 1] = rec2020ToLinear(naked[i + 1] / 65535);
-      linear[i + 2] = rec2020ToLinear(naked[i + 2] / 65535);
-      linear[i + 3] = naked[i + 3] / 65535; // alpha: coverage, no TRC
-    }
-    return {
-      data: linearFloatToFloat16(linear),
-      width,
-      height,
-      format: 'rgba16float',
-      trc: 'linear',
-      gamut: srcGamut,
-    };
-  }
-  const gamma = srcGamut === 'adobe-rgb' ? ADOBE_RGB_GAMMA : PROPHOTO_GAMMA;
   return {
-    data: degammaToF16Linear(naked, 1 / 65535, gamma),
+    data: degammaToF16Linear(naked, 1 / 65535, srcGamut),
     width,
     height,
     format: 'rgba16float',

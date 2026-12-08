@@ -18,12 +18,15 @@
  */
 
 /**
- * trc.ts — sRGB ⇄ linear-light transfer-characteristic scalars.
+ * trc.ts — Per-gamut transfer-characteristic (TRC) scalars and selectors.
  *
- * IEC 61966-2-1 reference formulas for color management and matrix conversions.
+ * IEC 61966-2-1 sRGB, ICC power-law gammas (Adobe RGB 563/256, ProPhoto 461/256),
+ * and ITU-R BT.2020-2 transfer functions for color management and matrix conversions.
  *
  * @module core/color/trc
  */
+
+import type { GamutId } from '@opengpex/editor/core/types/primitives';
 
 /**
  * Convert a single sRGB-encoded channel value [0, 1] to linear-light.
@@ -130,4 +133,60 @@ export function rec2020ToLinear(E: number): number {
   return E < 4.5 * REC2020_BETA
     ? E / 4.5
     : Math.pow((Math.min(1, E) + (REC2020_ALPHA - 1)) / REC2020_ALPHA, 1 / 0.45);
+}
+
+const INV_ADOBE_RGB_GAMMA = 1 / ADOBE_RGB_GAMMA;
+const INV_PROPHOTO_GAMMA = 1 / PROPHOTO_GAMMA;
+
+/**
+ * Select the native ingest transfer-curve decoder (encoded [0, 1] → linear [0, 1])
+ * for a {@link GamutId}.
+ *
+ * Contract — maps each gamut to its native ingest encoding curve:
+ *   - `srgb` / `display-p3`: IEC 61966-2-1 sRGB piecewise curve ({@link srgbToLinear})
+ *   - `adobe-rgb`:           pure power law `ADOBE_RGB_GAMMA` (563/256 = 2.19921875)
+ *   - `prophoto-rgb`:        pure power law `PROPHOTO_GAMMA` (461/256 = 1.80078125)
+ *   - `rec2020`:             ITU-R BT.2020-2 piecewise curve ({@link rec2020ToLinear})
+ *
+ * Callers must pass pixels encoded in the gamut's native TRC; linear-light sources
+ * (such as scene-linear EXR) are outside this contract.
+ */
+export function decodeTrcForGamut(gamut: GamutId): (c: number) => number {
+  switch (gamut) {
+    case 'adobe-rgb':
+      return (c: number) => gammaToLinear(c, ADOBE_RGB_GAMMA);
+    case 'prophoto-rgb':
+      return (c: number) => gammaToLinear(c, PROPHOTO_GAMMA);
+    case 'rec2020':
+      return rec2020ToLinear;
+    case 'srgb':
+    case 'display-p3':
+    default:
+      return srgbToLinear;
+  }
+}
+
+/**
+ * Select the symmetric native transfer-curve encoder (linear [0, 1] → encoded [0, 1])
+ * for a target {@link GamutId} — exact inverse of {@link decodeTrcForGamut}.
+ *
+ * Contract — maps each gamut to its native encoding curve:
+ *   - `srgb` / `display-p3`: IEC 61966-2-1 sRGB piecewise curve ({@link linearToSrgb})
+ *   - `adobe-rgb`:           pure power law `1 / ADOBE_RGB_GAMMA` via {@link linearToGamma}
+ *   - `prophoto-rgb`:        pure power law `1 / PROPHOTO_GAMMA` via {@link linearToGamma}
+ *   - `rec2020`:             ITU-R BT.2020-2 piecewise curve ({@link linearToRec2020})
+ */
+export function encodeTrcForGamut(gamut: GamutId): (c: number) => number {
+  switch (gamut) {
+    case 'adobe-rgb':
+      return (c: number) => linearToGamma(c, INV_ADOBE_RGB_GAMMA);
+    case 'prophoto-rgb':
+      return (c: number) => linearToGamma(c, INV_PROPHOTO_GAMMA);
+    case 'rec2020':
+      return linearToRec2020;
+    case 'srgb':
+    case 'display-p3':
+    default:
+      return linearToSrgb;
+  }
 }

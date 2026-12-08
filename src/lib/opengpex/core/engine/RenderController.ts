@@ -458,9 +458,30 @@ export class RenderController {
           getLayerPoseOverride: (layerId: string) =>
             straighten.poseOverride(layerId, input.frame) ??
             fragment.poseOverride(layerId, input.frame),
-          // High-depth precision probe — straight off the cache singleton
-          // (the former seam factory was a pure passthrough and is gone).
-          getHighDepthSource: (assetId: string) => highDepthCache.get(assetId),
+          // High-depth read seam — mirrors `getBitmapSource`'s `getOrFetch`
+          // below and `CompositeDispatcher.warmHighDepth`'s `dataFormat` gate:
+          // hits return synchronously; cold misses for high-depth assets kick
+          // off a one-shot async `files.recover` so `notify()` upgrades the
+          // next frame from the 8-bit proxy to the float master.
+          getHighDepthSource: (assetId: string) => {
+            // Sync contract: return the resident truth, or undefined to render
+            // the 8-bit proxy this frame. Never return null — the negative
+            // cache stores null and the consumer treats `!== undefined` as
+            // master-track.
+            const cached = highDepthCache.get(assetId);
+            if (cached) return cached;
+            // Miss: kick off cold recovery fire-and-forget (deduped by
+            // HighDepthCache's pending map); `.catch(() => null)` converts
+            // recovery errors into a negative-cache entry to prevent retry
+            // storms. Pure 8-bit assets and not-yet-hydrated records never fetch.
+            if (input.assets.get(assetId)?.dataFormat && input.files?.recover) {
+              void highDepthCache.getOrFetch(
+                assetId,
+                (id) => input.files.recover(id).catch(() => null),
+              );
+            }
+            return undefined;
+          },
           // 8-bit read seam — the ImageBitmapCache's own door (kept out of
           // the high-depth seam factory: separate caches, separate seams).
           getBitmapSource: (src: string) => imageBitmapCache.getOrFetch(src),

@@ -34,9 +34,9 @@
  *   formats the SAME derivation into its WGSL string)
  *
  * Usage:
- *   1. Linearize source pixels (srgbToLinear per-channel)
+ *   1. Linearize source pixels using the source gamut's native TRC
  *   2. Apply matrix: [R_out, G_out, B_out] = M × [R_in, G_in, B_in]
- *   3. Apply target TRC encoding (linearToSrgb per-channel)
+ *   3. Apply the target gamut's native TRC encoding
  *
  * Matrix layout: Row-major, 3×3 (9 elements).
  *   Index mapping: [m00, m01, m02, m10, m11, m12, m20, m21, m22]
@@ -53,8 +53,8 @@
  */
 
 import type { GamutId } from '@opengpex/editor/core/types';
-import { srgbToLinear, linearToSrgb } from './trc';
-import { deriveMatrix } from './gamut';
+import { decodeTrcForGamut, encodeTrcForGamut } from './trc';
+import { deriveMatrix, GAMUT_PRIMARIES } from './gamut';
 
 // ────────────────────────────────────────────────────────────────────────────────
 // 3×3 Conversion Matrices (row-major, linear-light domain)
@@ -187,13 +187,58 @@ export function applyMatrix3x3(
   ];
 }
 
+/** Cached 256-entry f64 decode LUTs for the 8-bit pixel conversion path (bit-exact with decodeTrcForGamut(gamut)(b / 255)). */
+const DECODE_LUT_8: Partial<Record<GamutId, Float64Array>> = {};
+
+function getDecodeLut8(gamut: GamutId): Float64Array {
+  const cached = DECODE_LUT_8[gamut];
+  if (cached) return cached;
+  const decode = decodeTrcForGamut(gamut);
+  const lut = new Float64Array(256);
+  for (let i = 0; i < 256; i++) {
+    lut[i] = decode(i / 255);
+  }
+  DECODE_LUT_8[gamut] = lut;
+  return lut;
+}
+
 /**
- * Convert an 8-bit RGBA ImageData buffer between two working color spaces in-place.
+ * Resolve the 3×3 linear conversion matrix for pixel conversion.
+ * Uses `getConversionMatrix` for the four pre-registered working gamuts, and
+ * derives on demand from `GAMUT_PRIMARIES` when either endpoint is `rec2020`.
+ */
+function resolvePixelConversionMatrix(
+  source: GamutId,
+  target: GamutId,
+): Float32Array | null {
+  const direct = getConversionMatrix(source, target);
+  if (direct) return direct;
+  if (
+    (source === 'rec2020' || target === 'rec2020') &&
+    source in GAMUT_PRIMARIES &&
+    target in GAMUT_PRIMARIES
+  ) {
+    return deriveMatrix(source, target);
+  }
+  return null;
+}
+
+/**
+ * Convert an 8-bit RGBA ImageData buffer between two color spaces in-place.
  *
- * Full pipeline: sRGB-TRC decode → linearize → matrix → re-encode to sRGB-TRC.
+ * Pipeline: source native TRC decode (256-entry f64 LUT) → 3×3 linear matrix
+ * (clamped to [0, 1]) → target native TRC encode → round to 0..255.
  * Alpha channel is preserved unchanged.
  *
- * Performance: ~4ms for a 1920×1080 image on modern hardware (single-threaded).
+ * Contract: source bytes are assumed to be encoded in the source gamut's native
+ * ingest TRC (matching `wideGamut16ToF16` / `wideGamut8ToF16`):
+ *   - `srgb` / `display-p3`: IEC 61966-2-1 sRGB TRC (bit-identical to prior behavior)
+ *   - `adobe-rgb`:           gamma 2.19921875 (563/256)
+ *   - `prophoto-rgb`:        gamma 1.80078125 (461/256)
+ *   - `rec2020`:             ITU-R BT.2020 TRC
+ * Target bytes are symmetrically re-encoded into the target gamut's native TRC.
+ * Linear-TRC sources (such as scene-linear EXR) are outside this function's
+ * contract and must not be passed here (EXR ingest is not supported on this path).
  *
  * @param data   - Uint8ClampedArray of RGBA pixel data (ImageData.data)
  * @param source - Source color space of the pixel values
@@ -206,7 +251,7 @@ export function convertImageDataColorSpace(
 ): void {
   if (source === target) return;
 
-  const matrix = getConversionMatrix(source, target);
+  const matrix = resolvePixelConversionMatrix(source, target);
   if (!matrix) {
     console.warn(`[ColorMgmt] No conversion matrix for ${source}→${target}, skipping`);
     return;
@@ -218,44 +263,53 @@ export function convertImageDataColorSpace(
   const m3 = matrix[3], m4 = matrix[4], m5 = matrix[5];
   const m6 = matrix[6], m7 = matrix[7], m8 = matrix[8];
 
+  const decodeLut = getDecodeLut8(source);
+  const encode = encodeTrcForGamut(target);
+
   const len = data.length;
   for (let i = 0; i < len; i += 4) {
-    // 1. Linearize (sRGB TRC → linear)
-    const lr = srgbToLinear(data[i] / 255);
-    const lg = srgbToLinear(data[i + 1] / 255);
-    const lb = srgbToLinear(data[i + 2] / 255);
+    // 1. Linearize via the source gamut's native TRC (256-entry f64 LUT)
+    const lr = decodeLut[data[i]];
+    const lg = decodeLut[data[i + 1]];
+    const lb = decodeLut[data[i + 2]];
 
     // 2. Apply conversion matrix (inlined, no tuple allocation)
     const outR = Math.max(0, Math.min(1, m0 * lr + m1 * lg + m2 * lb));
     const outG = Math.max(0, Math.min(1, m3 * lr + m4 * lg + m5 * lb));
     const outB = Math.max(0, Math.min(1, m6 * lr + m7 * lg + m8 * lb));
 
-    // 3. Re-encode to sRGB TRC
-    data[i]     = Math.round(linearToSrgb(outR) * 255);
-    data[i + 1] = Math.round(linearToSrgb(outG) * 255);
-    data[i + 2] = Math.round(linearToSrgb(outB) * 255);
+    // 3. Re-encode into the target gamut's native TRC
+    data[i]     = Math.round(encode(outR) * 255);
+    data[i + 1] = Math.round(encode(outG) * 255);
+    data[i + 2] = Math.round(encode(outB) * 255);
     // data[i + 3] — alpha unchanged
   }
 }
 
 /**
- * Convert a 16-bit RGBA `Uint16Array` buffer between two working color spaces
- * in-place (used for RAW 16-bit ingest, ProPhoto→working gamut on CPU).
+ * Convert a 16-bit RGBA `Uint16Array` buffer between two color spaces in-place.
  *
  * This is the 16-bit sibling of {@link convertImageDataColorSpace}. Identical
- * math (linearize → 3×3 matrix → re-encode), but the channel range is 0..65535
- * and ALL intermediate arithmetic runs in `number` (f64) precision — the matrix
- * is NEVER applied to the integer directly. Rounding to the 16-bit grid happens
- * ONCE, at the very end, so a wide ProPhoto→P3 conversion keeps its precision
- * (the whole point of the 16-bit path vs the 8-bit one).
+ * math (source TRC linearize → 3×3 matrix → target TRC re-encode), with channel
+ * range 0..65535 and all intermediate arithmetic in `number` (f64) precision —
+ * rounding to the 16-bit grid happens once at the very end so wide conversions
+ * preserve full precision.
  *
- * TRC assumption: pixels are sRGB-TRC encoded (matches libraw's `gamm:[2.4,12.92]`
- * output). Alpha (channel 3) is preserved unchanged. Out-of-gamut linear values
- * are clamped to [0,1] before re-encode (same as the 8-bit path / applyMatrix3x3).
+ * Contract: source samples are assumed to be encoded in the source gamut's native
+ * ingest TRC (matching `wideGamut16ToF16`):
+ *   - `srgb` / `display-p3`: IEC 61966-2-1 sRGB TRC (bit-identical to prior behavior)
+ *   - `adobe-rgb`:           gamma 2.19921875 (563/256)
+ *   - `prophoto-rgb`:        gamma 1.80078125 (461/256)
+ *   - `rec2020`:             ITU-R BT.2020 TRC
+ * Target samples are symmetrically re-encoded into the target gamut's native TRC.
+ * Linear-TRC sources (such as scene-linear EXR) are outside this function's
+ * contract and must not be passed here (EXR ingest is not supported on this path).
+ * Alpha (channel 3) is preserved unchanged. Out-of-gamut linear values are clamped
+ * to [0, 1] before target TRC encoding.
  *
  * @param data   - Uint16Array of RGBA pixels (length multiple of 4), 0..65535
- * @param source - Source working color space of the pixel values
- * @param target - Target working color space
+ * @param source - Source color space of the pixel values
+ * @param target - Target color space
  */
 export function convertImageDataColorSpace16(
   data: Uint16Array,
@@ -264,7 +318,7 @@ export function convertImageDataColorSpace16(
 ): void {
   if (source === target) return;
 
-  const matrix = getConversionMatrix(source, target);
+  const matrix = resolvePixelConversionMatrix(source, target);
   if (!matrix) {
     console.warn(`[ColorMgmt] No 16-bit conversion matrix for ${source}→${target}, skipping`);
     return;
@@ -274,23 +328,26 @@ export function convertImageDataColorSpace16(
   const m3 = matrix[3], m4 = matrix[4], m5 = matrix[5];
   const m6 = matrix[6], m7 = matrix[7], m8 = matrix[8];
 
+  const decode = decodeTrcForGamut(source);
+  const encode = encodeTrcForGamut(target);
+
   const INV = 1 / 65535;
   const len = data.length;
   for (let i = 0; i < len; i += 4) {
-    // 1. Normalize to [0,1] then linearize (sRGB TRC → linear), all in f64.
-    const lr = srgbToLinear(data[i] * INV);
-    const lg = srgbToLinear(data[i + 1] * INV);
-    const lb = srgbToLinear(data[i + 2] * INV);
+    // 1. Normalize to [0, 1] then linearize via the source gamut's native TRC in f64.
+    const lr = decode(data[i] * INV);
+    const lg = decode(data[i + 1] * INV);
+    const lb = decode(data[i + 2] * INV);
 
     // 2. Apply conversion matrix in linear light (f64 accumulation).
     const outR = Math.max(0, Math.min(1, m0 * lr + m1 * lg + m2 * lb));
     const outG = Math.max(0, Math.min(1, m3 * lr + m4 * lg + m5 * lb));
     const outB = Math.max(0, Math.min(1, m6 * lr + m7 * lg + m8 * lb));
 
-    // 3. Re-encode to sRGB TRC, then quantize to the 16-bit grid ONCE.
-    data[i]     = Math.round(linearToSrgb(outR) * 65535);
-    data[i + 1] = Math.round(linearToSrgb(outG) * 65535);
-    data[i + 2] = Math.round(linearToSrgb(outB) * 65535);
+    // 3. Re-encode into the target gamut's native TRC, then quantize to 16-bit once.
+    data[i]     = Math.round(encode(outR) * 65535);
+    data[i + 1] = Math.round(encode(outG) * 65535);
+    data[i + 2] = Math.round(encode(outB) * 65535);
     // data[i + 3] — alpha unchanged
   }
 }

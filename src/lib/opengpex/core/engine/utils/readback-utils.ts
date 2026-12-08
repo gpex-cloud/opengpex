@@ -58,7 +58,7 @@
  * @module core/engine/utils/readback-utils
  */
 
-import { linearToSrgb, linearToGamma, linearToRec2020, srgbToLinear } from '@opengpex/editor/core/color/trc';
+import { linearToSrgb, encodeTrcForGamut, srgbToLinear } from '@opengpex/editor/core/color/trc';
 import { floatToHalf } from '@opengpex/editor/core/color/float16';
 import { getConversionMatrix } from '@opengpex/editor/core/color/matrices';
 import { deriveMatrix64, WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
@@ -390,14 +390,9 @@ export function unpremultiplyEncodeGamutF32(
   const m6 = matrix[6], m7 = matrix[7], m8 = matrix[8];
 
   // Per-target encode TRC — identical selection to unpremultiplyEncodeGamut.
-  const encode: (c: number) => number =
-    isRec2020Target
-      ? linearToRec2020
-      : target === 'adobe-rgb'
-      ? (c) => linearToGamma(c, 1 / 2.2)
-      : target === 'prophoto-rgb'
-        ? (c) => linearToGamma(c, 1 / 1.8)
-        : linearToSrgb; // srgb & display-p3
+  // Matches the stock ICC `curv` gamma tags written into exported files
+  // (Adobe RGB 563/256 = 2.19921875, ProPhoto 461/256 = 1.80078125).
+  const encode = encodeTrcForGamut(targetGamut);
 
   const out = new Float32Array(expected);
   for (let i = 0; i < expected; i += 4) {
@@ -481,8 +476,10 @@ export interface GamutEncodeOptions {
  *   2. gamut matrix in linear light — `applyMatrix3x3(getConversionMatrix(source,
  *      target))`. `getConversionMatrix` returns IDENTITY when source === target,
  *      and `applyMatrix3x3` clamps its output to [0, 1].
- *   3. target TRC — srgb & display-p3 → `linearToSrgb`; adobe-rgb → `linearToGamma
- *      (·, 1/2.2)`; prophoto-rgb → `linearToGamma(·, 1/1.8)`.
+ *   3. target TRC — selected via `encodeTrcForGamut(targetGamut)` so encoded
+ *      pixels strictly agree with the stock ICC `curv` gamma tags written into
+ *      exported files (Adobe RGB 563/256 = 2.19921875, ProPhoto 461/256 =
+ *      1.80078125, Rec.2020 ITU-R BT.2020-2 OETF, sRGB/Display-P3 IEC 61966-2-1).
  *   4. quantize — bitDepth 8 → `×255` into Uint8ClampedArray (round+clamp on
  *      assignment); bitDepth 16 → `Math.round(×65535)` into Uint16Array.
  *   • alpha — coverage, NOT light: `clamp01(a)` quantized, NO TRC, NO matrix.
@@ -536,15 +533,9 @@ export function unpremultiplyEncodeGamut(
   const m3 = matrix[3], m4 = matrix[4], m5 = matrix[5];
   const m6 = matrix[6], m7 = matrix[7], m8 = matrix[8];
 
-  // Per-target encode TRC (agrees with the stock ICC `curv` gamma).
-  const encode: (c: number) => number =
-    isRec2020Target
-      ? linearToRec2020 // BT.709/BT.2020 OETF (D4: the SDR BT.2020 transfer)
-      : target === 'adobe-rgb'
-        ? (c) => linearToGamma(c, 1 / 2.2)
-        : target === 'prophoto-rgb'
-          ? (c) => linearToGamma(c, 1 / 1.8)
-          : linearToSrgb; // srgb & display-p3
+  // Per-target encode TRC (agrees with the stock ICC `curv` gamma:
+  // Adobe RGB 563/256 = 2.19921875, ProPhoto 461/256 = 1.80078125).
+  const encode = encodeTrcForGamut(targetGamut);
 
   const bits8 = bitDepth === 8;
   const out: Uint8ClampedArray | Uint16Array = bits8
