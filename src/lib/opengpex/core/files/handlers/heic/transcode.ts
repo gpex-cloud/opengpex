@@ -97,7 +97,11 @@ export async function encodeTaggedPng(
 
 /**
  * Encode RGBA-8 pixels to PNG with NO colour management — the canvas is purely
- * a dumb encoder (`putImageData` copies values verbatim; it never converts).
+ * a dumb encoder. Verbatim by PAIRING, not by API: both the default 2D context
+ * and the default `ImageData` constructor carry the 'srgb' tag, so the labels
+ * match and `putImageData` copies the bytes without conversion. Tagging either
+ * side alone would break that pairing and trigger an implicit sRGB↔P3
+ * conversion (see the canvas colour-space write guard test).
  * The colour identity enters the container afterwards, via iCCP injection.
  */
 async function encodePngRaw(rgba: Uint8ClampedArray, width: number, height: number): Promise<Uint8Array> {

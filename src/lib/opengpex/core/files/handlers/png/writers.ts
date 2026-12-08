@@ -19,6 +19,54 @@
 import { buildChunk } from './chunks';
 import { compressZlib } from './zlib';
 
+/**
+ * CICP code points (ITU-T H.273) declaring the rec2020 SDR export colour space.
+ *
+ * The transfer code point is 1 (ITU-R BT.709 OETF) because the curve the export
+ * pipeline actually applies for rec2020 (`trc.ts linearToRec2020`, constants
+ * REC2020_ALPHA/BETA) is the BT.709/BT.2020 OETF shape (α = 1.0993, β = 0.018,
+ * exponent 0.45) — H.273 defines code point 1 as that functional form. The
+ * PQ (transfer 16) form of the same primaries belongs exclusively to the HDR
+ * AVIF lane, never to an SDR PNG.
+ */
+export const REC2020_CICP = {
+  /** 9 = ITU-R BT.2020 colour primaries. */
+  primaries: 9,
+  /** 1 = ITU-R BT.709 OETF (functionally the BT.2020 SDR OETF this export applies). */
+  transfer: 1,
+  /** 0 = RGB identity matrix — PNG Third Edition requires 0 (RGB is the only colour model). */
+  matrixCoefficients: 0,
+  /** 1 = full-range quantization (PNG samples: 0 = reference black, max = nominal peak). */
+  fullRange: 1,
+} as const;
+
+/** The four 1-byte CICP fields of a cICP payload, in wire order. */
+export interface CicpValues {
+  readonly primaries: number;
+  readonly transfer: number;
+  readonly matrixCoefficients: number;
+  readonly fullRange: number;
+}
+
+/**
+ * Build cICP chunk (PNG Third Edition): four 1-byte unsigned H.273 code points
+ * (colour primaries, transfer function, matrix coefficients, video full-range
+ * flag), exactly in that wire order.
+ *
+ * Per the PNG Third Edition: the chunk MUST sit before PLTE and IDAT; it is the
+ * highest-precedence colour chunk, and the legacy colour declarations (iCCP /
+ * sRGB / gAMA / cHRM) must not be emitted alongside it — the encoder owns that
+ * suppression, this builder only produces the bytes. Applicability: the values
+ * describe RGB samples, so the chunk is only meaningful on truecolour images
+ * (colour types 2 and 6); greyscale and indexed images must not carry it.
+ */
+export function buildCicpChunk(cicp: CicpValues = REC2020_CICP): Uint8Array {
+  return buildChunk(
+    'cICP',
+    Uint8Array.of(cicp.primaries, cicp.transfer, cicp.matrixCoefficients, cicp.fullRange),
+  );
+}
+
 /** Build pHYs chunk for DPI injection */
 export function buildPhysChunk(dpi: number): Uint8Array {
   const ppm = Math.round(dpi / 0.0254); // DPI → pixels per meter

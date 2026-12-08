@@ -110,7 +110,7 @@ import {
 import type { AdjustmentDrawerCommandsMap } from "../../commands.d";
 import type { AdjustmentDrawerConfig } from "../../protocols";
 import { useAdjustmentDrawer, useFilterGesture } from "../../hooks";
-import { baselineCaptureLayers, captureThumbSource, renderPresetChainThumb } from "../../grading/presets/preview";
+import { baselineCaptureLayers, captureThumbSource, renderPresetChainThumb, type ThumbSource } from "../../grading/presets/preview";
 import FunctionTabs from "@opengpex/editor/widgets/FunctionTabs";
 import FancyButton from "@opengpex/editor/widgets/FancyButton";
 import { SavePreset } from "./SavePreset";
@@ -188,8 +188,10 @@ export function PresetsPanel() {
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
   // The captured base miniature shared by every card. `null` while the first
   // capture is in flight (or retrying) — cards render a neutral pulse instead
-  // of an empty canvas until a base lands.
-  const [baseCanvas, setBaseCanvas] = useState<HTMLCanvasElement | null>(null);
+  // of an empty canvas until a base lands. The thumb source carries its
+  // canvas colour space alongside the bytes (sRGB for sRGB documents,
+  // Display-P3 for wider ones) so every graded card stays in that same space.
+  const [thumbSource, setThumbSource] = useState<ThumbSource | null>(null);
   const canvasesRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
 
   const registerCanvas = useCallback((id: string, el: HTMLCanvasElement | null) => {
@@ -366,10 +368,10 @@ export function PresetsPanel() {
     const layers = baselineCaptureLayers(activeFrame, activeLayer?.id);
     const attempt = (remaining: number) => {
       captureThumbSource(activeFrame, (frame, opts) => pixels.render.capture(frame, opts), layers)
-        .then((canvas) => {
+        .then((source) => {
           if (cancelled) return;
-          if (canvas) {
-            setBaseCanvas(canvas);
+          if (source) {
+            setThumbSource(source);
           } else if (remaining > 0) {
             timer = setTimeout(() => attempt(remaining - 1), CAPTURE_RETRY_DELAY_MS);
           }
@@ -393,16 +395,16 @@ export function PresetsPanel() {
   // preset's stages are graded sequentially so the thumbnail shows the
   // compounded look, exactly what application writes to the layer.
   useEffect(() => {
-    if (!baseCanvas) return;
+    if (!thumbSource) return;
     for (const preset of allPresets) {
       const el = canvasesRef.current.get(preset.id);
       if (!el) continue;
-      renderPresetChainThumb(baseCanvas, el, resolvePresetChain(preset));
+      renderPresetChainThumb(thumbSource.canvas, el, resolvePresetChain(preset), thumbSource.colorSpace);
     }
     // `allPresets` is a fresh array each render; keyed on the identities the
     // thumbnails actually depend on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [baseCanvas, customPresets]);
+  }, [thumbSource, customPresets]);
 
   const handleSelect = useCallback(
     (preset: FilterPreset) => {
@@ -457,7 +459,7 @@ export function PresetsPanel() {
           key={preset.id}
           preset={preset}
           selected={selectedId === preset.id}
-          pending={!baseCanvas}
+          pending={!thumbSource}
           onSelect={handleSelect}
           registerCanvas={registerCanvas}
           onDelete={isCustom ? deleteCustomPreset : undefined}

@@ -27,8 +27,8 @@
  *
  * FIDELITY CONTRACT (what matches the applied-layer grade exactly vs what is
  * an approximation). The engine's `apply_adjust_chain` (adjust.wgsl) runs the
- * whole grade TRC-WRAPPED in the ENCODED sRGB domain, and so does this CPU
- * grader on the captured sRGB pixels — same space, same stage order
+ * whole grade TRC-WRAPPED in the ENCODED display domain, and so does this CPU
+ * grader on the captured display-track pixels — same space, same stage order
  * (brightness/contrast -> levels -> curves -> colorBalance -> fused colour
  * matrix). Per arm:
  *
@@ -55,6 +55,7 @@
 import type { Frame, Layer } from '@opengpex/editor/core/types';
 import type { SampledPixels } from '@opengpex/editor/core/engine/types';
 import { sampleGpuRawData } from '@opengpex/editor/core/engine/utils/sample-utils';
+import { tellDisplayProxyGamut } from '@opengpex/editor/core/color/policy';
 import { generateLevelsLUT, buildCurvesChannelTablesF32 } from '@opengpex/editor/core/color/luts';
 import {
   ADJUST_IDENTITY_M9,
@@ -68,6 +69,24 @@ import { PRESET_IDENTITY } from './preset-chain';
 
 /** Longest-edge cap for the captured source miniature. */
 export const THUMB_SOURCE_MAX = 256;
+
+/**
+ * A captured thumb base plus the canvas colour space its pixels are encoded in.
+ *
+ * The bytes come from `sampleGpuRawData`, which encodes the display track into
+ * `tellDisplayProxyGamut(docGamut)` — `'srgb'` for an sRGB document,
+ * `'display-p3'` for any wider document. Every canvas and ImageData the thumb
+ * pipeline touches MUST carry that same tag: the `ImageData` constructor
+ * defaults to `'srgb'`, so untagged construction would mislabel P3-encoded
+ * bytes, and `putImageData` of a mislabeled buffer silently shifts colour
+ * (measured ~40/255 on saturated colours in Chrome 158). `renderPresetThumb`
+ * and `renderPresetChainThumb` take the tag as an argument to keep every
+ * stage of the chain in one space.
+ */
+export interface ThumbSource {
+  readonly canvas: HTMLCanvasElement;
+  readonly colorSpace: PredefinedColorSpace;
+}
 
 /** Snapshot scale that keeps the longest edge within `THUMB_SOURCE_MAX`. */
 export function thumbCaptureScale(frame: Frame): number {
@@ -95,34 +114,52 @@ export function baselineCaptureLayers(frame: Frame, activeLayerId: string | unde
 }
 
 /**
- * Capture the current composite as a display-space sRGB canvas. One round
- * trip; call once when the panel opens (or the active layer/frame changes),
- * never per frame.
+ * Capture the current composite as a display-track canvas. One round trip;
+ * call once when the panel opens (or the active layer/frame changes), never
+ * per frame. Returns the canvas together with the colour space its pixels
+ * are encoded in — see {@link ThumbSource} for why the tag must travel with
+ * the bytes.
  */
 export async function captureThumbSource(
   frame: Frame,
   capture: (frame: Frame, opts: { layers: Layer[]; scale?: number }) => Promise<SampledPixels>,
   layers: Layer[],
-): Promise<HTMLCanvasElement | null> {
+): Promise<ThumbSource | null> {
   const snap = await capture(frame, { scale: thumbCaptureScale(frame), layers });
   // sampleGpuRawData converts the raw premultiplied-linear readback into the
-  // display track (straight sRGB 8-bit). Sampling one oversized block centered
-  // on the coverage returns the whole snapshot (clipped to its own bounds).
+  // display track: sRGB 8-bit for an sRGB document, Display-P3 8-bit for any
+  // wider document (the same fold the viewport shows). Sampling one oversized
+  // block centered on the coverage returns the whole snapshot (clipped to its
+  // own bounds).
   const cx = snap.bounds.x + snap.bounds.w / 2;
   const cy = snap.bounds.y + snap.bounds.h / 2;
   const radius = Math.ceil(Math.max(snap.bounds.w, snap.bounds.h) * snap.scale) + 1;
   const block = sampleGpuRawData(snap, cx, cy, radius);
   if (!block || block.w <= 0 || block.h <= 0) return null;
 
+  const rgb8 = block.rgb8;
+  if (!rgb8) return null;
+
+  // Tag canvas AND ImageData with the bytes' own space. The ImageData
+  // constructor defaults to 'srgb'; leaving it off would mislabel P3-encoded
+  // bytes and putImageData would hand the browser a wrong label.
+  const colorSpace = tellDisplayProxyGamut(snap.gamut);
   const canvas = document.createElement('canvas');
   canvas.width = block.w;
   canvas.height = block.h;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { colorSpace });
   if (!ctx) return null;
-  const rgb8 = block.rgb8;
-  if (!rgb8) return null;
-  ctx.putImageData(new ImageData(new Uint8ClampedArray(rgb8.buffer as ArrayBuffer, rgb8.byteOffset, block.w * block.h * 4), block.w, block.h), 0, 0);
-  return canvas;
+  ctx.putImageData(
+    new ImageData(
+      new Uint8ClampedArray(rgb8.buffer as ArrayBuffer, rgb8.byteOffset, block.w * block.h * 4),
+      block.w,
+      block.h,
+      { colorSpace },
+    ),
+    0,
+    0,
+  );
+  return { canvas, colorSpace };
 }
 
 // ─── CPU grade application ─────────────────────────────────────────────────────
@@ -172,25 +209,32 @@ function balanceWeights(r: number, g: number, b: number): { ws: number; wm: numb
 
 /**
  * Apply a strength-resolved preset grade to `target`, sampling pixels from
- * `base`. Both canvases are display-space sRGB. A neutral grade is a plain
- * blit. Stage order mirrors the engine's `apply_stage` exactly:
- * brightness/contrast (basic point-ops) -> levels -> curves -> colorBalance
- * -> fused colour matrix (saturation·hue·channelMix + constant).
+ * `base`. Both canvases hold display-track pixels in the SAME colour space —
+ * pass the `colorSpace` the base was captured with (`ThumbSource.colorSpace`):
+ * `target`'s 2D context is created here (first `getContext` call wins), and an
+ * untagged context would default to sRGB and mislabel P3-encoded bytes. A
+ * neutral grade is a plain blit. Stage order mirrors the engine's
+ * `apply_stage` exactly: brightness/contrast (basic point-ops) -> levels ->
+ * curves -> colorBalance -> fused colour matrix (saturation·hue·channelMix +
+ * constant).
  */
 export function renderPresetThumb(
   base: HTMLCanvasElement,
   target: HTMLCanvasElement,
   state: PresetGradeState,
+  colorSpace: PredefinedColorSpace,
 ): void {
   const w = base.width;
   const h = base.height;
   target.width = w;
   target.height = h;
-  const tctx = target.getContext('2d');
+  const tctx = target.getContext('2d', { colorSpace });
   if (!tctx) return;
-  const bctx = base.getContext('2d');
+  // `base`'s context already exists (created by the capture); the tag here
+  // returns that same context and documents the space the bytes live in.
+  const bctx = base.getContext('2d', { colorSpace });
   if (!bctx) return;
-  const img = bctx.getImageData(0, 0, w, h);
+  const img = bctx.getImageData(0, 0, w, h, { colorSpace });
   const d = img.data;
 
   const adj = state.adjustments;
@@ -332,19 +376,22 @@ export function renderPresetThumb(
  * Render a preset's full grade CHAIN onto one thumbnail: each stage is graded
  * sequentially (the output canvas of one stage feeds the next, mirroring the
  * renderer's stage order), then the final composite is blitted into `target`
- * at its size. An empty or all-disabled chain is a plain blit of `base`.
+ * at its size. Every canvas (intermediate stages included) is tagged with the
+ * base's colour space — see {@link renderPresetThumb}. An empty or
+ * all-disabled chain is a plain blit of `base`.
  */
 export function renderPresetChainThumb(
   base: HTMLCanvasElement,
   target: HTMLCanvasElement,
   chain: ReadonlyArray<{ grade: PresetGradeState; enabled?: boolean }>,
+  colorSpace: PredefinedColorSpace,
 ): void {
   let src = base;
   for (const entry of chain) {
     if (entry.enabled === false) continue;
     const stage = document.createElement('canvas');
-    renderPresetThumb(src, stage, entry.grade);
+    renderPresetThumb(src, stage, entry.grade, colorSpace);
     src = stage;
   }
-  renderPresetThumb(src, target, {});
+  renderPresetThumb(src, target, {}, colorSpace);
 }

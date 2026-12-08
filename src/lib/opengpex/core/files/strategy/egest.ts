@@ -292,7 +292,12 @@ export function resolveEgestDecision(request: EgestRequest): EgestDecision {
   // 4. Post-process: assemble output contract. A rec2020 target ships WITHOUT
   //    an ICC profile — no stock BT.2020 profile exists (J4), and a fabricated
   //    one would be worse than a clean gamut-tagged raw container. The user
-  //    toggle cannot override a physical absence.
+  //    toggle cannot override a physical absence. Container self-description
+  //    per format: PNG carries a cICP chunk (BT.2020 primaries / BT.709 OETF
+  //    transfer / RGB identity / full range — handlers/png/writers.ts), AVIF
+  //    carries nclx CICP, EXR carries chromaticities; TIFF has no standard
+  //    CICP slot, so its rec2020 output stays untagged BY DESIGN — a known,
+  //    documented limitation, not an omission to be fixed with a fake profile.
   return {
     sourceGamut,
     requestedGamut,

@@ -13,7 +13,8 @@
  * PNG encode — color pipeline + chunk reassembly.
  *
  * Uses the centralized ColorPipeline strategy for export pixel conversion,
- * then reassembles chunks with metadata injection (pHYs, iCCP/sRGB, tEXt, tIME).
+ * then reassembles chunks with metadata injection (pHYs, iCCP/sRGB/cICP,
+ * tEXt, tIME).
  */
 
 import type { GamutId } from '@opengpex/editor/core/types';
@@ -25,7 +26,8 @@ import { resetExifOrientation } from '../../metadata/tiff-ifd-reader';
 import { tellCanvas2dGamut } from '@opengpex/editor/core/color';
 import { getLibVips } from '../../shared/lib-vips';
 import { verifySignature, iterateChunks, concat } from './chunks';
-import { buildPhysChunk, buildSrgbChunk, buildIccpChunk, buildTextChunk, buildTimeChunk, buildExifChunk } from './writers';
+import { readIHDR } from './readers';
+import { buildPhysChunk, buildSrgbChunk, buildIccpChunk, buildTextChunk, buildTimeChunk, buildExifChunk, buildCicpChunk } from './writers';
 
 /**
  * Encode a canvas/bitmap to PNG with metadata injection.
@@ -38,11 +40,14 @@ import { buildPhysChunk, buildSrgbChunk, buildIccpChunk, buildTextChunk, buildTi
  * level: choosing sRGB now yields true sRGB, so `FileService.encode()` hands the
  * pixels straight to this handler untouched).
  * This encoder performs ZERO internal color conversion — it writes the PNG
- * container and the color chunks (iCCP / sRGB / pHYs / tEXt) matching what the
- * pixels now carry. The RawPixelSource path (8-bit `raw-8` or 16-bit `raw-16`)
- * is exactly how wide-gamut Adobe RGB / ProPhoto output ships: naked pixels
- * straight to vips + a stock `targetGamut` iCCP chunk, at the source's own bit
- * depth, with no browser canvas reinterpretation.
+ * container and the color chunks (iCCP / sRGB / cICP / pHYs / tEXt) matching
+ * what the pixels now carry. The RawPixelSource path (8-bit `raw-8` or 16-bit
+ * `raw-16`) is exactly how wide-gamut Adobe RGB / ProPhoto output ships: naked
+ * pixels straight to vips + a stock `targetGamut` iCCP chunk, at the source's
+ * own bit depth, with no browser canvas reinterpretation. rec2020 ships the
+ * same way but with a cICP chunk (PNG Third Edition) instead of a profile —
+ * no stock BT.2020 ICC exists, and the cICP code points describe the pixels
+ * exactly.
  */
 export async function encodePng(
   source: EncodeSource,
@@ -55,6 +60,9 @@ export async function encodePng(
   // The terminal encode already converted into it upstream, so it drives ONLY the
   // canvas tag + colour-chunk selection here.
   const targetGamut: GamutId = (config?.targetGamut as GamutId | undefined) ?? 'srgb';
+  // rec2020 declares itself through the PNG Third Edition cICP chunk instead of
+  // any ICC-based colour declaration (see the colour-chunk selection below).
+  const isRec2020Target = targetGamut === 'rec2020';
   // Embed the SOURCE profile verbatim ONLY when the output gamut still equals the
   // source file's gamut (exact round-trip): the pixels are then in the source's
   // numeric space, so a stock `targetGamut` profile would mislabel them.
@@ -121,7 +129,9 @@ export async function encodePng(
   const hasCopyright = !!(config?.author?.copyright || meta?.author?.copyright);
   const writeSoftware = config?.writeSoftwareTag !== false;
 
-  if (!dpi && !hasAuthor && !hasCopyright && !writeSoftware && !config?.embedIcc) {
+  // A rec2020 export must always reach reassembly: the cICP colour declaration
+  // is the whole point of that target and cannot ride on the base encoder.
+  if (!dpi && !hasAuthor && !hasCopyright && !writeSoftware && !config?.embedIcc && !isRec2020Target) {
     return baseBlob;
   }
 
@@ -145,8 +155,23 @@ export async function encodePng(
       chunks.push(buildPhysChunk(dpi));
     }
 
-    // Insert color profile declaration (iCCP or sRGB chunk, mutually exclusive per PNG spec)
-    if (config?.embedIcc && embedSourceIccVerbatim) {
+    // Insert color profile declaration (iCCP / sRGB / cICP — mutually exclusive per PNG spec)
+    if (isRec2020Target) {
+      // rec2020 declares itself with a cICP chunk (PNG Third Edition, H.273 code
+      // points 9/1/0/1 = BT.2020 primaries, BT.709 OETF transfer, RGB identity,
+      // full range) instead of a profile: no stock BT.2020 ICC exists, and cICP
+      // is the spec-native compact declaration. Per the same spec the legacy
+      // colour chunks (iCCP / sRGB / gAMA / cHRM) are suppressed rather than
+      // duplicated as approximations — cICP is the highest-precedence colour
+      // chunk and coexistence is at best redundant. The chunk describes RGB
+      // samples, so it is only written for truecolour images (colour types 2
+      // and 6); greyscale/indexed output (never produced by this pipeline)
+      // would have to stay untagged.
+      const ihdr = readIHDR(bytes.subarray(16, 16 + 13)); // first chunk after the 8-byte signature
+      if (ihdr.colorType === 2 || ihdr.colorType === 6) {
+        chunks.push(buildCicpChunk());
+      }
+    } else if (config?.embedIcc && embedSourceIccVerbatim) {
       // Round-trip (output gamut == source gamut) → embed the source's own profile.
       const iccBytes = base64ToIcc(meta!.raw!.icc!.data);
       chunks.push(await buildIccpChunk(iccBytes, meta!.raw!.icc!.name));
@@ -203,6 +228,15 @@ export async function encodePng(
       if (chunk.type === 'pHYs' || chunk.type === 'sRGB' || chunk.type === 'tEXt'
           || chunk.type === 'iCCP' || chunk.type === 'tIME' || chunk.type === 'iTXt'
           || chunk.type === 'eXIf') {
+        continue;
+      }
+      // rec2020 additionally strips every legacy colour declaration (and any
+      // duplicate cICP) the base encoder could have emitted — exactly one
+      // colour chunk (ours) may survive. Non-rec2020 targets never hit this:
+      // their own encoders never emit gAMA/cHRM/cICP, so behaviour there is
+      // byte-identical to before.
+      if (isRec2020Target
+          && (chunk.type === 'cICP' || chunk.type === 'gAMA' || chunk.type === 'cHRM')) {
         continue;
       }
       // Keep everything else (IDAT, IEND, etc.)
