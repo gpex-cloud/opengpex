@@ -198,9 +198,11 @@ const { runCommand, abortCommand } = createToolCommand<
         strokeDirtyRect,
         strokeOffset,
       };
+      // Baseline anchor: seed a fresh frame's null checkpoint before raw paint writes
+      // so the post-commit diff captures the first replace as an undoable step.
+      actions.history.commitCheckpoint(frameId);
       await ctx.layers.paint.commit(targetFrame, request);
-      // Application-layer undo policy (retouch precedent): close one
-      // checkpoint over the commit, so one Undo removes exactly one replace.
+      // Diff step: close one undoable checkpoint over the commit so one Undo removes one replace.
       actions.history.commitCheckpoint(frameId);
     } else {
       // ── New Layer mode (default): create patch layer above source ────────

@@ -202,8 +202,11 @@ export const createRetouchStrokeHandler = (): InteractionHandler => ({
       try {
         const request = await current.end(e.activeFrame);
         if (request) {
+          // Baseline anchor: seed a fresh frame's null checkpoint before raw paint writes
+          // so the post-commit diff captures the first stroke as an undoable step.
+          e.actions.history.commitCheckpoint(e.activeFrame.id);
           await e.layers.paint.commit(e.activeFrame, request);
-          // Application-layer undo policy: close one checkpoint over the bake.
+          // Diff step: close one undoable checkpoint over the baked stroke.
           e.actions.history.commitCheckpoint(e.activeFrame.id);
         }
       } catch (err) {

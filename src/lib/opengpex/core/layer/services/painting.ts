@@ -52,10 +52,10 @@
  *
  * Layering: this is CORE mechanism — it performs preparation and raw writes,
  * and knows nothing about the undo system. History is APPLICATION policy:
- * the caller closes ONE `actions.history.commitCheckpoint(frameId)` over the
- * whole commit (the diff-based equivalent of an undoable command's
- * pre-execution checkpoint), so one Undo removes exactly one stroke together
- * with any container it formed.
+ * the caller brackets the raw write with `actions.history.commitCheckpoint(frameId)`
+ * — a baseline anchor BEFORE the write (seeding a fresh frame's null checkpoint,
+ * so the first stroke is undoable) and the diff step AFTER it — so one Undo
+ * removes exactly one stroke together with any container it formed.
  */
 
 import { Frame, Layer, asWorldShape, asLocalRect } from '@opengpex/editor/core/types';
@@ -243,6 +243,8 @@ export function createPaintOperations(
     //     composite-produced master, never an uncomposited stroke buffer.
     //   - New-layer track: trusts `request.highDepthSource` after enforcing the
     //     document depth gate and exact product dimensions.
+    //   - 8-bit documents silently drop any supplied 16-bit master (fail-closed
+    //     normal design path: new-layer producers always supply an f16 master).
     let master: HighDepthSource | undefined;
     if (gpuTrack) {
       if (request.highDepthSource) {
@@ -251,10 +253,8 @@ export function createPaintOperations(
         );
       }
       const gpuCandidate = gpuTrack.master;
-      if (gpuCandidate) {
-        if (!highDepthAllowed) {
-          console.warn('[paint] highDepthSource dropped: 8-bit document registers no 16-bit master');
-        } else if (gpuCandidate.width !== result.cropW || gpuCandidate.height !== result.cropH) {
+      if (gpuCandidate && highDepthAllowed) {
+        if (gpuCandidate.width !== result.cropW || gpuCandidate.height !== result.cropH) {
           console.warn(
             `[paint] highDepthSource dropped: dimension mismatch (${gpuCandidate.width}x${gpuCandidate.height} vs ${result.cropW}x${result.cropH})`,
           );
@@ -264,10 +264,8 @@ export function createPaintOperations(
       }
     } else {
       const sessionCandidate = request.highDepthSource;
-      if (sessionCandidate) {
-        if (!highDepthAllowed) {
-          console.warn('[paint] highDepthSource dropped: 8-bit document registers no 16-bit master');
-        } else if (sessionCandidate.width !== result.cropW || sessionCandidate.height !== result.cropH) {
+      if (sessionCandidate && highDepthAllowed) {
+        if (sessionCandidate.width !== result.cropW || sessionCandidate.height !== result.cropH) {
           console.warn(
             `[paint] highDepthSource dropped: dimension mismatch (${sessionCandidate.width}x${sessionCandidate.height} vs ${result.cropW}x${result.cropH})`,
           );

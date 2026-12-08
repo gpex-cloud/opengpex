@@ -436,6 +436,9 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             });
           }
 
+          // Baseline anchor: seed a fresh frame's null checkpoint before raw paint writes
+          // so the post-commit diff captures the first dab stroke as an undoable step.
+          e.actions.history.commitCheckpoint(e.activeFrame.id);
           await e.layers.paint.commit(e.activeFrame, {
             type: 'image',
             strokeBitmap,
@@ -447,8 +450,7 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             placement: autoGroupPlacement,
             highDepthSource,
           });
-          // Undo policy lives at the application layer: one checkpoint closes
-          // the whole commit (stroke + its auto group) as a single Edit step.
+          // Diff step: close one undoable checkpoint over the whole commit (stroke + auto group).
           e.actions.history.commitCheckpoint(e.activeFrame.id);
         } catch (err) {
           console.warn('[BrushOverlay] Dab stroke bake failed:', err);

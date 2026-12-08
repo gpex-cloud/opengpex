@@ -159,11 +159,14 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
     if (!activeFrame || dustRunning) return;
     setDustRunning(true);
     try {
+      // Baseline anchor: seed a fresh frame's null checkpoint before raw paint writes
+      // so the post-commit diff captures the first dust removal as an undoable step.
+      actions.history.commitCheckpoint(activeFrame.id);
       const result = await runFullFrameDustRemoval(
         { layers, pixels, activeFrame },
         dustSensitivity,
       );
-      // Application-layer undo policy: close one checkpoint over the bake.
+      // Diff step: close one undoable checkpoint over the baked dust-removal layer.
       actions.history.commitCheckpoint(activeFrame.id);
       if (result.healed > 0) return;
       // Nothing changed — pick the message from the skip reason so a blank
