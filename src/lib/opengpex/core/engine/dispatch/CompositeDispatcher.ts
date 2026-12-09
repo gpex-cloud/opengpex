@@ -484,11 +484,16 @@ export class CompositeDispatcher {
 
     let highDepthSource: HighDepthSource | undefined;
     if (allowHighDepth) {
+      // The master STAYS in the working gamut — no document-gamut hop. The
+      // registration identity (painting.ts HIGH_DEPTH_WORKING_IDENTITY) and
+      // the new-layer session master are both working-gamut linear, so a
+      // docGamut encode here was registered under the WRONG identity and
+      // re-converted on every subsequent overwrite stroke: each commit
+      // shifted the ENTIRE layer's color once more (accumulating drift).
+      // The 8-bit display track above keeps its own doc-proxy encode —
+      // that contract is separate and correct.
       highDepthSource = {
-        data: unpremultiplyEncodeLinearF16(fpixels, width, height, {
-          sourceGamut: WORKING_GAMUT,
-          targetGamut: docGamut,
-        }),
+        data: unpremultiplyEncodeLinearF16(fpixels, width, height),
         width,
         height,
         dataFormat: 'rgba16float',

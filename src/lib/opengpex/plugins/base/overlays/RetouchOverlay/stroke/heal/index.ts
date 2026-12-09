@@ -18,26 +18,96 @@
  */
 
 import { sampleImageData } from '@opengpex/editor/core/engine/utils/sample-utils';
+import { unpremultiplyEncodeGamutF32 } from '@opengpex/editor/core/engine/utils/readback-utils';
+import {
+  derivePoolBudget, POOL_BUDGET_DISCRETE,
+} from '@opengpex/editor/core/engine/gpu/resources/poolBudget';
+import { tellDisplayProxyGamut, tellIsHighDepth } from '@opengpex/editor/core/color/policy';
+import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
+import type { SampledPixels } from '@opengpex/editor/core/engine/types';
 import type { RetouchToolContext } from '../shared/context';
 import type { StrokeSession } from '../types';
+import type { RetouchSourceWindow } from '../shared/baseSession';
 import { HealStrokeSession } from './healSession';
 
-const HEAL_SAMPLE_TARGET_DIM = 1280;
+/**
+ * Whole-composite heal capture caps, per the repo's single device-tier
+ * precedent (`derivePoolBudget`): discrete/large-VRAM adapters heal from up
+ * to a 2048px window (~67MB retained f32), integrated/low-VRAM ones from
+ * 1280px (~26MB). Beyond the cap the capture downsamples and the session
+ * upscales patches back — heal fills are smooth, so that costs detail, not
+ * correctness.
+ */
+const HEAL_SAMPLE_TARGET_DIM_DISCRETE = 2048;
+const HEAL_SAMPLE_TARGET_DIM_INTEGRATED = 1280;
+
+/** The subset of the system diagnostics snapshot the tier decision reads. */
+interface GpuTierFacts {
+  readonly adapterInfo: { readonly vendor: string; readonly architecture: string };
+  readonly limits: { readonly maxBufferSize: number };
+}
+
+/** Exported for the tier golden test — pure, no device access. */
+export function resolveHealSampleTargetDim(info: GpuTierFacts | null | undefined): number {
+  // Absent diagnostics (engine not init'ed, or a minimal embed) fall to the
+  // discrete (larger) default, matching the tier helper's own unknown-adapter
+  // posture (`derivePoolBudget` never starves an unknown adapter).
+  if (!info) return HEAL_SAMPLE_TARGET_DIM_DISCRETE;
+  return derivePoolBudget({
+    adapterInfo: { vendor: info.adapterInfo.vendor, architecture: info.adapterInfo.architecture },
+    limits: { maxBufferSize: info.limits.maxBufferSize },
+  }) === POOL_BUDGET_DISCRETE
+    ? HEAL_SAMPLE_TARGET_DIM_DISCRETE
+    : HEAL_SAMPLE_TARGET_DIM_INTEGRATED;
+}
+
+/**
+ * High-depth producer: the capture's premultiplied linear working-gamut
+ * readback becomes a straight, NATIVE-document-gamut, TRC-encoded 0..255-scale
+ * f32 window — full precision end to end, no byte floor. Un-premultiply and
+ * the gamut matrix happen here so the kernel never touches them.
+ */
+function encodeHighDepthSourceWindow(snap: SampledPixels): RetouchSourceWindow {
+  const encoded = unpremultiplyEncodeGamutF32(snap.linearPixels, snap.width, snap.height, {
+    sourceGamut: WORKING_GAMUT,
+    targetGamut: snap.gamut,
+  });
+  const data = new Float32Array(encoded.length);
+  for (let i = 0; i < encoded.length; i++) data[i] = encoded[i] * 255;
+  return { data, width: snap.width, height: snap.height, sourceGamut: snap.gamut };
+}
 
 export function createHealSession(ctx: RetouchToolContext): StrokeSession | null {
   const { e, frame, brushDiameter, hardness, captureLayers, confinement } = ctx;
   const maxDim = Math.max(frame.canvas.w, frame.canvas.h);
+  const targetDim = resolveHealSampleTargetDim(e.pixels.system?.gpuInfo?.());
   let sampleScale = 1;
-  if (maxDim > HEAL_SAMPLE_TARGET_DIM) {
-    const targetScale = HEAL_SAMPLE_TARGET_DIM / maxDim;
+  if (maxDim > targetDim) {
+    const targetScale = targetDim / maxDim;
     const minScale = Math.min(1, Math.max(0.25, 6 / brushDiameter));
     sampleScale = Math.min(1, Math.max(targetScale, minScale));
   }
 
+  // Depth gate on the DOCUMENT's own identity (the export/commit authority):
+  // 8-bit documents keep their already-encoded bytes as the kernel source;
+  // deeper documents take the full-precision f32 producer.
+  const docHighDepth = tellIsHighDepth(
+    frame.assetId ? e.assets.get(frame.assetId)?.bitDepth : undefined,
+  );
+
   try {
     const compositePromise = e.pixels.render
       .capture(frame, { scale: sampleScale, layers: captureLayers })
-      .then(sampleImageData);
+      .then((snap) => {
+        if (docHighDepth) return encodeHighDepthSourceWindow(snap);
+        const imageData = sampleImageData(snap);
+        return {
+          data: imageData.data,
+          width: imageData.width,
+          height: imageData.height,
+          sourceGamut: tellDisplayProxyGamut(snap.gamut),
+        };
+      });
     return new HealStrokeSession(
       {
         brushDiameter,

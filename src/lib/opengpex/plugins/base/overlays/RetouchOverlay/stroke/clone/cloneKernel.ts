@@ -40,6 +40,17 @@
  * - The outer-rim smoothstep feather (opaque inside 0.6r, ramping to exactly
  *   0 at r) matches the family kernels so overlapping stamps chain into the
  *   working buffer without visible seams.
+ *
+ * PIXEL DOMAIN CONTRACT: a clone stamp is a VERBATIM pixel copy, which is a
+ * domain-agnostic operation — the kernel deliberately applies NO transfer
+ * curve and NO gamut matrix on either side (no encode/decode sandwich). The
+ * session hands the source window over in whatever domain the commit path
+ * needs (working-gamut linear f32 since the source-sampling upgrade: a TRC
+ * round trip through the kernel would break the bit-exact "cloned pixels
+ * equal source pixels" guarantee on high-depth documents). The only domain
+ * rule the kernel itself owns is alpha scale: both the source's alpha and the
+ * emitted patch alpha are straight coverage in 0..1, and the emitted RGB
+ * values are the copied source values untouched — no clamp, no round.
  */
 
 import type { RgbaBuffer } from '../heal/healKernel';
@@ -53,13 +64,17 @@ const DEFAULT_FEATHER_INNER = 0.75;
 export interface CloneStampParams {
   /** Composited source pixels the stamp copies FROM (the session-start snapshot). */
   source: RgbaBuffer;
-  /** Stamp center (destination position), in the SOURCE buffer's coordinate space. */
+  /** Stamp center (destination position), in the DESTINATION coordinate
+   * space clamped by {@link destBounds} (the document canvas for the session;
+   * falls back to the source buffer's space when destBounds is omitted). */
   cx: number;
   cy: number;
-  /** Sample center (source position the pixels are copied from), same coordinate space. */
+  /** Sample center (source position the pixels are copied from), in the
+   * SOURCE window's own coordinate space — independent of the destination
+   * space above. */
   sx: number;
   sy: number;
-  /** Stamp (brush) radius in source-buffer pixels. */
+  /** Stamp (brush) radius in source-window pixels (the sample grid's scale). */
   radius: number;
   /**
    * Hardness fraction [0..1]: fraction of the radius that stays fully opaque
@@ -75,11 +90,25 @@ export interface CloneStampParams {
    * mismatch with the patch, = legacy pure radial profile, bit-identical.
    */
   footprint?: { data: Float32Array; side: number };
+  /**
+   * The bounds of the DESTINATION coordinate space (the space `cx`/`cy`
+   * live in — for the session that is the document canvas). The destination
+   * boundary check clamps the patch to this rect; pixels landing outside are
+   * canvas-off and stay transparent. When omitted it defaults to the source
+   * window's own size (the historical full-canvas-snapshot behaviour, where
+   * destination space and window space coincided). Decoupling these two is
+   * what lets the caller capture a small SAMPLE-ONLY window regardless of
+   * how far the destination sits from the source.
+   */
+  destBounds?: { w: number; h: number };
 }
 
 export interface CloneStampResult {
-  /** Square straight-alpha RGBA patch covering the stamp bounding box, side = size. */
-  data: Uint8ClampedArray;
+  /** Square straight-alpha RGBA patch covering the stamp bounding box, side = size.
+   * RGB holds the copied source values verbatim in the source's own domain
+   * (no clamp/round — verbatim is what keeps high-depth clones bit-exact);
+   * alpha is straight coverage in 0..1. */
+  data: Float32Array;
   /** Side length of the square patch in pixels (2 * ceil(radius)). */
   size: number;
 }
@@ -104,7 +133,11 @@ export function cloneStamp(params: CloneStampParams): CloneStampResult {
     : undefined;
   const half = Math.ceil(radius);
   const size = half * 2;
-  const out = new Uint8ClampedArray(size * size * 4);
+  const out = new Float32Array(size * size * 4);
+  // Destination space bounds: explicit (canvas) when provided, otherwise the
+  // source window's own size (the historical snapshot-window behaviour).
+  const destW = params.destBounds ? params.destBounds.w : source.width;
+  const destH = params.destBounds ? params.destBounds.h : source.height;
 
   if (!(radius > 0.5) || size <= 0) {
     return { data: out, size };
@@ -129,21 +162,25 @@ export function cloneStamp(params: CloneStampParams): CloneStampResult {
       // vector strokes). Guard the smoothstep's zero-width ramp explicitly.
       const fp = footprint ? footprint.data[y * footprint.side + x] : 1;
       const a = d >= radius || inner >= radius
-        ? (d < radius ? 255 * fp : 0)
-        : 255 * (1 - smoothstep(inner, radius, d)) * fp;
+        ? (d < radius ? fp : 0)
+        : (1 - smoothstep(inner, radius, d)) * fp;
       if (a <= 0) continue; // leave RGB at 0 where alpha is 0
 
       // Patch pixel (x,y) maps to source stamp position (cx-half+x, cy-half+y)
       // and sample position (sx-half+x, sy-half+y).
       const px = Math.round(cx) - half + x;
       const py = Math.round(cy) - half + y;
-      if (px < 0 || py < 0 || px >= sW || py >= sH) continue;
+      if (px < 0 || py < 0 || px >= destW || py >= destH) continue;
       const sxp = Math.round(sx) - half + x;
       const syp = Math.round(sy) - half + y;
       if (sxp < 0 || syp < 0 || sxp >= sW || syp >= sH) continue;
 
       const si = (syp * sW + sxp) * 4;
       const oi = (y * size + x) * 4;
+      // Verbatim copy: RGB values (and the source's own alpha) pass through
+      // in the source's domain, so a 1:1 clone is bit-exact end to end. The
+      // only derived number is the coverage min against the feather alpha
+      // (both straight alpha, 0..1).
       out[oi] = source.data[si];
       out[oi + 1] = source.data[si + 1];
       out[oi + 2] = source.data[si + 2];

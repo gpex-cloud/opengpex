@@ -20,7 +20,7 @@
 import type { LocalPolygon } from '@opengpex/editor/core/types';
 import type { LayerService } from '@opengpex/editor/core/layer/types';
 import { ArcLengthFollower } from '../shared/follow';
-import { BaseTiledStrokeSession } from '../shared/baseSession';
+import { BaseTiledStrokeSession, type RetouchSourceWindow } from '../shared/baseSession';
 import { RETOUCH_HARD_SPACING_RATIO, RETOUCH_SPACING_RATIO } from '../types';
 import { healStamp } from './healKernel';
 
@@ -38,7 +38,7 @@ export class HealStrokeSession extends BaseTiledStrokeSession {
 
   constructor(
     config: HealSessionConfig,
-    compositePromise: Promise<ImageData>,
+    compositePromise: Promise<RetouchSourceWindow | ImageData>,
     confinement: LocalPolygon | null = null,
   ) {
     const hard = (config.hardness ?? 75) / 100 >= 0.9;
@@ -62,10 +62,14 @@ export class HealStrokeSession extends BaseTiledStrokeSession {
     const radius = this.brushDiameter / 2;
     if (this.outsideConfinement(cx, cy, radius)) return;
 
-    const sourceData = this.sourceImageData!;
+    const sourceData = this.sourceWindow!;
     const targetSize = Math.ceil(radius) * 2;
     if (targetSize <= 0) return;
 
+    // Perceptual sandwich: the kernel runs its calibrated math on the
+    // transfer-encoded source (8-bit bytes feed verbatim — they are already
+    // encoded), and this exit leg decodes the patch into the buffer's
+    // working-gamut linear domain.
     const patch = healStamp({
       source: sourceData,
       cx: cx * this.sampleScale,
@@ -75,7 +79,7 @@ export class HealStrokeSession extends BaseTiledStrokeSession {
     if (patch.size <= 0) return;
 
     const linearPatch = BaseTiledStrokeSession.upscalePatchBilinear(
-      BaseTiledStrokeSession.decodeSrgbPatch(patch.data, patch.size),
+      BaseTiledStrokeSession.decodePerceptualPatch(patch.data, patch.size, this.sourceGamut),
       targetSize,
     );
     this.blendPatch(cx - targetSize / 2, cy - targetSize / 2, linearPatch);

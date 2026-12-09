@@ -50,6 +50,27 @@
  * composited with tent-weight voting — which keeps seams soft while
  * preserving more structured band texture than the mirrored residual.
  *
+ * PIXEL DOMAIN CONTRACT (the source-sampling upgrade — kernel-internal math is
+ * calibrated in the PERCEPTUAL (transfer-encoded) domain, so the domain book
+ *keeping is split around it):
+ * - INPUT (source window): straight alpha, transfer-encoded (perceptual)
+ *   pixels in the document's proxy gamut, scaled 0..255. Storage is u8 (8-bit
+ *   documents feed their already-encoded bytes directly — re-encoding them
+ *   would double-apply the curve) or f32 (high-depth documents feed a full
+ *   precision producer encode). The kernel only does numeric loads, so it is
+ *   storage-type agnostic.
+ * - INTERNAL MATH: unchanged perceptual-domain linear combinations (ambient
+ *   mean, Gauss-Seidel solve, residual transfer). Every constant is either a
+ *   dimensionless ratio (TEXTURE_STRENGTH self-scales with the 0..255 range)
+ *   or a geometric fraction of the radius, so nothing binds to a specific
+ *   dynamic range and the math below needs no edits when the source is f32.
+ * - OUTPUT (patch): straight RGBA in a Float32Array. RGB stays in the SAME
+ *   perceptual 0..255 scale as the input (the session's exit decode turns it
+ *   into working-gamut linear); alpha is normalized to 0..1. The historical
+ *   implicit Uint8ClampedArray clamp+round is gone: the value clamp moved to
+ *   the session's exit decode (clamp01), and the byte round WAS the 8-bit
+ *   precision floor this contract removes.
+ *
  * Constraints honored by the implementation:
  * - Fully deterministic: no RNG anywhere; identical inputs produce identical
  *   patches, so undo replay and tests are stable.
@@ -109,9 +130,11 @@ const FEATHER_INNER = 0.6;
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
-/** RGBA pixel buffer view (structurally identical to ImageData, DOM-free). */
+/** RGBA pixel buffer view (structurally identical to ImageData, DOM-free).
+ * `data` accepts u8 stores (8-bit document bytes) and f32 stores (high-depth
+ * producer encodes); every read in this module is a numeric load. */
 export interface RgbaBuffer {
-  data: Uint8ClampedArray | Uint8Array;
+  data: Uint8ClampedArray | Uint8Array | Float32Array;
   width: number;
   height: number;
 }
@@ -127,8 +150,11 @@ export interface HealStampParams {
 }
 
 export interface HealStampResult {
-  /** Square straight-alpha RGBA patch covering the stamp bounding box, side = size. */
-  data: Uint8ClampedArray;
+  /** Square straight-alpha RGBA patch covering the stamp bounding box, side = size.
+   * RGB carries the input's perceptual 0..255 scale verbatim (no clamp/round);
+   * alpha is normalized to 0..1. The session's exit decode owns the clamp and
+   * the linear/gamut conversion. */
+  data: Float32Array;
   /** Side length of the square patch in pixels (2 * ceil(radius)). */
   size: number;
 }
@@ -208,7 +234,7 @@ export function healStamp(params: HealStampParams): HealStampResult {
   const { source, cx, cy, radius } = params;
   const half = Math.ceil(radius);
   const size = half * 2;
-  const out = new Uint8ClampedArray(size * size * 4);
+  const out = new Float32Array(size * size * 4);
 
   // Degenerate stamps (zero/negative radius, sub-pixel disk) produce a fully
   // transparent patch so the caller's composite stays untouched.
@@ -405,13 +431,16 @@ export function healStamp(params: HealStampParams): HealStampResult {
   }
 
   // ── 4. Emit patch with the unchanged outer-rim smoothstep feather ──
-  // alpha = 255 inside 0.6r, smoothsteps to exactly 0 at r; pixels at and
+  // alpha = 1 inside 0.6r, smoothsteps to exactly 0 at r; pixels at and
   // beyond r stay fully transparent so the caller's source-over composite
-  // melts the stamp into the backdrop without a hard seam.
+  // melts the stamp into the backdrop without a hard seam. RGB keeps the
+  // input's perceptual 0..255 scale verbatim — no clamp, no byte round; both
+  // are the exit decode's job (clamp01 there preserves the value clamp, and
+  // dropping the round removes the 8-bit precision floor).
   const inner = radius * FEATHER_INNER;
   for (let i = 0; i < n; i++) {
     const d = dist[i];
-    const a = d >= radius ? 0 : 255 * (1 - smoothstep(inner, radius, d));
+    const a = d >= radius ? 0 : 1 - smoothstep(inner, radius, d);
     const oi = i * 4;
     if (a <= 0) continue; // leave RGB at 0 where alpha is 0
     out[oi] = values[i * 3];
