@@ -21,6 +21,13 @@
  * Channels (2026-10-13 avif pipeline, probe-backed — gpex-cloud/probes/avif):
  *   - `'image-bitmap'` (15a): 8-bit SDR verbatim passthrough, browser-native.
  *   - `'wide-gamut-8'` (17): 8-bit wide-gamut CPU lift + P3 fold (unchanged).
+ *
+ * Orientation: AVIF carries container transforms (irot/imir), not an EXIF
+ * Orientation tag in the classic sense. The browser applies them at decode
+ * (`from-image`), so the verbatim image-bitmap lane needs no code; the wasm
+ * lane does NOT — jSquash/libavif ignores image->irotAngle/imirMode — so
+ * `avif-proxy` maps the container transform to the EXIF equivalent
+ * (`avifTransformToExifOrientation`) and uprights the naked buffer itself.
  *   - `'avif-proxy'` (15b / 16-r2020, NEW): the old >8→8-bit clamp is gone — the
  *     isolated jsquash/libavif wasm decoder delivers bit-exact NATIVE-depth
  *     pixels (ramp probes round-trip with zero error; 12MP ≈ 0.57s). ONE
@@ -49,6 +56,8 @@ import {
 import { renderSdrDown } from '@opengpex/editor/core/color/hdr/shoulder';
 import { linearToSrgb } from '@opengpex/editor/core/color/trc';
 import { readImageDimensions } from '../../utils';
+import { rotateNakedRgba } from '../../shared/orientation';
+import { avifTransformToExifOrientation } from './metadata/container';
 import { buildGamutProxy } from '../heic/transcode';
 import { decodeAvifJsquash } from './worker';
 
@@ -78,13 +87,35 @@ export async function decodeAvif(
       // TRUE depth — the metadata already declares it honestly (no clamp).
       const gamut = decision.colorIdentity.gamut;
       const requestedDepth = metadata.bitDepth >= 12 ? 12 : 10;
-      const native = await decodeAvifJsquash(await file.arrayBuffer(), requestedDepth);
-      dimensions = { w: native.width, h: native.height };
-      if (!(native.pixels instanceof Uint16Array)) {
+      const decoded = await decodeAvifJsquash(await file.arrayBuffer(), requestedDepth);
+      if (!(decoded.pixels instanceof Uint16Array)) {
         // jsquash contract: bitDepth 10/12 ⇒ Uint16Array; anything else is a
         // decoder/decision mismatch and must fail loudly.
         throw new Error(`decodeAvif: avif-proxy expected Uint16Array at depth ${requestedDepth}`);
       }
+
+      // ── Container orientation (irot/imir): jsquash does NOT apply it ──
+      // The browser lane above relies on createImageBitmap honouring irot/imir
+      // at decode; the wasm lane does not — jSquash's decode calls
+      // avifImageYUVToRGB straight on the decoded frame and never reads
+      // image->irotAngle/imirMode (nor exposes them), so the pixels arrive in
+      // STORED geometry. Map the container transform (non-zero container wins
+      // over the EXIF tag — same precedence the HEIC lane documents) onto the
+      // EXIF value and rotate the naked buffer BEFORE any downstream product,
+      // so the f16 lift, the 8-bit truncation proxy and the record dims all
+      // share the upright geometry (dims swap for orientations 5-8). Pure
+      // geometric remap: each RGBA pixel moves as a unit, channel semantics
+      // and code values untouched.
+      const orientation = avifTransformToExifOrientation(
+        metadata.raw?.avifOrientation,
+        metadata.capture?.orientation,
+      );
+      let native = decoded;
+      if (orientation !== 1) {
+        const rotated = rotateNakedRgba(decoded.pixels, decoded.width, decoded.height, orientation);
+        native = { ...decoded, pixels: rotated.data, width: rotated.width, height: rotated.height };
+      }
+      dimensions = { w: native.width, h: native.height };
 
       // Exact pre-scale onto the 65535 scale: v × 65535/(2^bit − 1), so the
       // downstream /65535 normalizations yield exactly v/(2^bit − 1). (A bare

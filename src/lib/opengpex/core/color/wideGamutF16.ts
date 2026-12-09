@@ -107,13 +107,13 @@ function degammaToF16Linear(
  * @param readback - interleaved RGBA8 source-encoded pixels (length = w*h*4)
  * @param width    - pixel width
  * @param height   - pixel height
- * @param srcGamut - the source gamut (adobe-rgb / prophoto-rgb)
+ * @param srcGamut - the source gamut (adobe-rgb / prophoto-rgb / rec2020-SDR)
  */
 export function wideGamut8ToF16(
   readback: Uint8ClampedArray,
   width: number,
   height: number,
-  srcGamut: 'adobe-rgb' | 'prophoto-rgb',
+  srcGamut: 'adobe-rgb' | 'prophoto-rgb' | 'rec2020',
 ): WideGamutHighDepth {
   return {
     data: degammaToF16Linear(readback, 1 / 255, srcGamut),

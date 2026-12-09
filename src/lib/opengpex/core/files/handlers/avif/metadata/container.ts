@@ -97,6 +97,69 @@ export interface AvifFileView {
   warnings: string[];
 }
 
+/**
+ * The container orientation vocabulary of the primary item, as consumed by the
+ * decode lanes: the parsed `irot`/`imir` values plus an optional EXIF
+ * Orientation tag carried in the Exif item. Mirrors the shape stored on
+ * `metadata.raw.avifOrientation` + `metadata.capture.orientation`.
+ */
+export interface AvifContainerOrientation {
+  readonly irotQuarterTurns: 0 | 1 | 2 | 3;
+  readonly imirAxis: 0 | 1 | null;
+}
+
+/**
+ * Map this container's transform (irot + imir, the boxes parsed above) onto
+ * the equivalent EXIF Orientation value, so the AVIF decode lanes can reuse
+ * the format-agnostic `shared/orientation.ts` machinery (canvas affine +
+ * naked index remap). Lives HERE — beside the box byte layout it translates —
+ * mirroring `metadata/isobmff-reader.ts::nclxToColorSpace`: container
+ * metadata mapping lives in the container layer.
+ *
+ * AVIF spec (ISO/IEC 23000-12) semantics, both mirrored in libheif/Chromium:
+ *   • `imir` mirrors the image BEFORE `irot` rotates it (mirror-then-rotate);
+ *   • `irot` angle N = N × 90° ANTICLOCKWISE (0..3 quarter turns CCW);
+ *   • `imir` axis 0 = vertical axis (left-right flip), 1 = horizontal axis
+ *     (top-bottom flip).
+ *
+ * Derivation of the table (EXIF value per [irot][imirAxis], imir null first):
+ *   - EXIF 8 = 90° CCW, 3 = 180°, 6 = 90° CW: the plain rotations (irot 1/2/3).
+ *   - EXIF 5 ("mirrored horizontal then rotated 90° CCW") = LR mirror + 90° CCW
+ *     = irot 1 + imir 0; EXIF 7 ("mirrored horizontal then rotated 90° CW")
+ *     = LR mirror + 90° CW = irot 3 + imir 0; irot 2 + imir 0 = LR + 180° = TB
+ *     mirror = EXIF 4.
+ *   - The imir-1 column mirrors the imir-0 relationships (TB mirror instead of
+ *     LR): irot 0 → EXIF 4, irot 1 → EXIF 7, irot 2 → EXIF 2, irot 3 → EXIF 5.
+ *
+ * Precedence (same rule the HEIC lane documents): a NON-ZERO container
+ * transform is spec-authoritative and WINS over any EXIF Orientation tag; only
+ * when both are absent/identity do we fall back to the EXIF tag (writers may
+ * tag the transform in EXIF without container boxes). This prevents the Apple
+ * "tag the same rotation twice" pattern from rotating TWICE. `exifOrientation`
+ * defaults to 1 (identity) when absent.
+ */
+export function avifTransformToExifOrientation(
+  avifOrientation?: AvifContainerOrientation | null,
+  exifOrientation?: number,
+): number {
+  const irot = avifOrientation?.irotQuarterTurns ?? 0;
+  const imir = avifOrientation?.imirAxis ?? null;
+  if (irot === 0 && imir === null) {
+    // No container transform: honour the EXIF tag if present (defaults to 1).
+    return exifOrientation && exifOrientation >= 1 && exifOrientation <= 8
+      ? exifOrientation
+      : 1;
+  }
+  // Indexed [irot][imir]: imir null | 0 (LR mirror) | 1 (TB mirror).
+  const TABLE: ReadonlyArray<readonly [number, number, number]> = [
+    [1, 2, 4], // irot 0 — plain mirror only
+    [8, 5, 7], // irot 1 (90° CCW)
+    [3, 4, 2], // irot 2 (180°)
+    [6, 7, 5], // irot 3 (270° CCW = 90° CW)
+  ];
+  return TABLE[irot][imir === null ? 0 : imir + 1];
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // Parsing
 // ═══════════════════════════════════════════════════════════════════════════════

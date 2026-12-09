@@ -16,7 +16,7 @@
  * 1. ExifReader full-file parse — extracts Orientation from any source
  *    (eXIf chunk, XMP in iTXt, etc.). Some PNGs (e.g. Gemini-generated)
  *    store Orientation only in XMP, not in a standard eXIf chunk.
- * 2. Chunk iteration — reads IHDR, pHYs, iCCP, eXIf, tEXt, iTXt, tIME, gAMA
+ * 2. Chunk iteration — reads IHDR, pHYs, iCCP, cICP, eXIf, tEXt, iTXt, tIME, gAMA
  *    for dimensions, DPI, ICC, raw EXIF bytes, and other metadata.
  *
  * Does NOT decompress IDAT (no pixel decode).
@@ -25,7 +25,7 @@
 import ExifReader from 'exifreader';
 import type { ImageMetadata } from '../../types';
 import { iterateChunks, verifySignature } from './chunks';
-import { readIHDR, readpHYs, readiCCP, readeXIf, readtEXt, readiTXt, readtIME, readgAMA } from './readers';
+import { readIHDR, readpHYs, readiCCP, readcICP, readeXIf, readtEXt, readiTXt, readtIME, readgAMA } from './readers';
 import { iccToBase64, parseIccProfileName, inferColorSpaceFromIcc } from '../../shared/icc';
 
 /**
@@ -97,6 +97,48 @@ export async function extractPngMetadata(file: File): Promise<ImageMetadata> {
 
       case 'sRGB': {
         meta.colorSpace = 'srgb';
+        break;
+      }
+
+      case 'cICP': {
+        // PNG Third Edition compact colour declaration (H.273 code points) —
+        // the same colour vocabulary the AVIF/HEIC nclx box carries. The
+        // mapping mirrors `metadata/isobmff-reader.ts::nclxToColorSpace`:
+        // PQ/HLG gate BEFORE primaries (HDR is out of the SDR gamut
+        // vocabulary and reports 'unknown' + the transfer seam), then
+        // primaries 1/12/9 map onto srgb / display-p3 / rec2020. Unspecified
+        // primaries (code 2) with an SDR transfer follow the lenient
+        // untagged convention (assume sRGB); any other code point is honest
+        // 'unknown' — a guessed gamut is worse than an honest one. An
+        // unreadable chunk (non-identity matrix, non-full range) is ignored
+        // and the file stays untagged.
+        const cicp = readcICP(chunk.data);
+        if (!cicp) break;
+        if (cicp.transfer === 16 || cicp.transfer === 18) {
+          meta.raw.transfer = cicp.transfer === 16 ? 'pq' : 'hlg';
+          meta.colorSpace = 'unknown';
+          break;
+        }
+        switch (cicp.primaries) {
+          case 1:
+            meta.colorSpace = 'srgb';
+            break;
+          case 12:
+            meta.colorSpace = 'display-p3';
+            break;
+          case 9:
+            // BT.2020 SDR: the gamut id exists and the ingest matrix routes
+            // it onto the wide-gamut linear-f16 rows; the SDR transfer (the
+            // BT.709/BT.2020 OETF, code 1 or 13) is inverted by the decode
+            // channel, so no transfer seam is needed here.
+            meta.colorSpace = 'rec2020';
+            break;
+          case 2:
+            meta.colorSpace = 'srgb';
+            break;
+          default:
+            meta.colorSpace = 'unknown';
+        }
         break;
       }
 

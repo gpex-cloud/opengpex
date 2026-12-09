@@ -179,6 +179,43 @@ export function readtIME(data: Uint8Array): string | null {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// cICP
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/** H.273 / ISO 23091-2 code points carried by the PNG Third Edition cICP chunk. */
+export interface CicpInfo {
+  /** Colour primaries code point (1 = BT.709, 9 = BT.2020, 12 = Display P3). */
+  primaries: number;
+  /** Transfer characteristics code point (1 = BT.709 OETF, 13 = sRGB, 16 = PQ, 18 = HLG). */
+  transfer: number;
+  /** Matrix coefficients (0 = RGB identity — the only valid value for PNG). */
+  matrixCoefficients: number;
+  /** Full-range flag (1 = full — the only valid value for PNG). */
+  fullRange: number;
+}
+
+/**
+ * Read cICP chunk (4 bytes): primaries(1) + transfer(1) + matrix(1) + fullRange(1).
+ *
+ * Structural validation only (payload length + PNG-only code points: the matrix
+ * MUST be the RGB identity 0 and the range MUST be full 1 — a non-identity
+ * matrix describes YCbCr-derived samples a PNG can never carry). The H.273
+ * semantic mapping to a colour space happens in the metadata layer, mirroring
+ * the nclx conventions of `metadata/isobmff-reader.ts`.
+ */
+export function readcICP(data: Uint8Array): CicpInfo | null {
+  if (data.length < 4) return null;
+  const primaries = data[0];
+  const transfer = data[1];
+  const matrixCoefficients = data[2];
+  const fullRange = data[3];
+  // PNG samples are always RGB and full-range: any other matrix/range code
+  // point contradicts the container and must not be interpreted as colour.
+  if (matrixCoefficients !== 0 || fullRange !== 1) return null;
+  return { primaries, transfer, matrixCoefficients, fullRange };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // gAMA
 // ═══════════════════════════════════════════════════════════════════════════════
 

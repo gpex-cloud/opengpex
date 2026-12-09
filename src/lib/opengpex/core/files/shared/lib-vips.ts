@@ -390,9 +390,11 @@ class LibVips {
   async decode(bytes: Uint8Array, opts?: LibVipsDecodeOptions): Promise<LibVipsDecodeResult> {
     const out = (await this.call('decode', bytes, opts || {})) as WorkerDecodeOut;
 
-    const wideGamutTarget: 'adobe-rgb' | 'prophoto-rgb' | undefined =
+    const wideGamutTarget: 'adobe-rgb' | 'prophoto-rgb' | 'rec2020' | undefined =
       opts?.wideGamutDegamma ??
-      (opts?.gamut === 'adobe-rgb' || opts?.gamut === 'prophoto-rgb' ? opts.gamut : undefined);
+      (opts?.gamut === 'adobe-rgb' || opts?.gamut === 'prophoto-rgb' || opts?.gamut === 'rec2020'
+        ? opts.gamut
+        : undefined);
 
     let highDepth: LibVipsHighDepth | undefined;
     if (out.highDepth) {

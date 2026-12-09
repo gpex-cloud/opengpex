@@ -25,6 +25,7 @@ import type { ImageMetadata, DecodedPayload } from '../../types';
 import type { IngestDecision } from '../../strategy';
 import { iccToBase64, parseIccProfileName } from '../../shared/icc';
 import { getLibVips } from '../../shared/lib-vips';
+import { applyExifOrientation } from '../../shared/orientation';
 import { decodeWideGamut8 } from '../../shared/lib-custom';
 import { liftBaseToF16 } from '../../shared/gain-map';
 import { readImageDimensions, rgbaToBlob } from '../../utils';
@@ -106,6 +107,23 @@ export async function decodeJpeg(
         };
       }
       displayBlob = await rgbaToBlob(data, width, height);
+
+      // ── EXIF Orientation correction (vips-icc resolves applyOrientation: 'explicit') ──
+      // Every other JPEG lane is auto-uprighted by the browser (verbatim bytes
+      // honoured `from-image` at view time, or an explicit `from-image` decode
+      // in jpeg-hdr / wide-gamut-8). THIS lane is the exception: vips produces
+      // CONVERTED pixels (the Little-CMS sRGB re-encode) and applies no EXIF
+      // rotation, so an Orientation≠1 file would ingest sideways. Rotate the
+      // produced blob here; record dims become the upright (post-rotation)
+      // geometry — the StoredAsset geometric authority. The re-encoded blob is
+      // a fresh PNG carrying no orientation tag, which IS the reset semantics
+      // (nothing left for a consumer or the export path to double-apply).
+      const orientation = metadata.capture?.orientation;
+      if (orientation && orientation !== 1) {
+        const rotated = await applyExifOrientation(displayBlob, dimensions, orientation);
+        displayBlob = rotated.blob;
+        dimensions = rotated.dimensions;
+      }
       break;
     }
 

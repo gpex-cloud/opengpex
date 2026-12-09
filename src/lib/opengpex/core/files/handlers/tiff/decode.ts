@@ -27,6 +27,11 @@
  *     pixels (no `highDepth`), then reuses the SAME shared wide-gamut-8 decode the
  *     `wide-gamut-8` channel uses (f16 lift + P3 proxy).
  *   - CMYK TIFF routes to `vips-icc` (LibVips ICC engine, Little CMS).
+ *   - Every TIFF rule resolves `applyOrientation: 'explicit'` and vips never
+ *     auto-rotates for IFD0 tag 274, so BOTH channels end in the shared
+ *     `applyExifOrientation` / `rotateNakedRgba` pass (single-page tail and
+ *     per-page in the multi-page helper) — an Orientation≠1 file must ingest
+ *     upright, with the record dims being the upright (post-rotation) geometry.
  *   - Multi-page TIFF (below): probed FIRST, so a multi-page file never runs the
  *     single-page decode. Each page then resolves its OWN colour identity and its
  *     OWN high-depth pixels from its OWN IFD tags, through the same
@@ -44,6 +49,7 @@ import type { IngestDecision } from '../../strategy';
 import { colorSpaceToGamut } from '../../strategy';
 import { iccToBase64, parseIccProfileName } from '../../shared/icc';
 import { getLibVips } from '../../shared/lib-vips';
+import { applyExifOrientation, rotateNakedRgba } from '../../shared/orientation';
 import { probeTiffPages, readTiffPageColorInfo } from '../../metadata/tiff-ifd-reader';
 import { photometricToColorSpace, inferColorSpaceFromIcc } from './metadata';
 import { rgbaToBlob } from '../../utils';
@@ -85,7 +91,10 @@ export async function decodeTiff(
     const bytes = new Uint8Array(await file.arrayBuffer());
     const { pageCount } = probeTiffPages(bytes);
     if (pageCount > 1) {
-      return decodeAllPages(bytes, pageCount, gamut);
+      // IFD0 Orientation applies file-wide (every page), same as the file-level
+      // capture metadata the single-page path uses — pass it through so the
+      // explicit-orientation contract holds for multi-page documents too.
+      return decodeAllPages(bytes, pageCount, gamut, metadata.capture?.orientation);
     }
   }
 
@@ -137,6 +146,35 @@ export async function decodeTiff(
         // the entry-injected sibling `colorIdentity` (Path B).
         highDepthData = highDepth.data;
       }
+    }
+  }
+
+  // ── EXIF Orientation correction (TIFF resolves applyOrientation: 'explicit') ──
+  // Both TIFF channels produce CONVERTED pixels (a preserve-mode vips proxy or
+  // an Little-CMS sRGB re-encode) — neither vips nor this handler auto-rotates
+  // for IFD0 tag 274, so the pipeline must upright the pixels itself or an
+  // Orientation≠1 file ingests sideways (display, record dims and canvas all
+  // wrong vs. the system viewer). Rotate the produced displayBlob through the
+  // shared canvas affine and the naked high-depth buffer with the SAME
+  // orientation value; record dims become the upright (post-rotation) geometry,
+  // which is the StoredAsset geometric authority. The upright re-encode is a
+  // fresh PNG carrying no orientation tag — the reset semantics (nothing left
+  // for any consumer or export to double-apply). Orientation 1 / absent: the
+  // helpers are zero-cost identities, so a clean file pays nothing.
+  const orientation = metadata.capture?.orientation;
+  if (orientation && orientation !== 1) {
+    const rotated = await applyExifOrientation(displayBlob, dimensions, orientation);
+    // The naked buffer is still in PRE-rotation geometry — capture it before
+    // `dimensions` is swapped to the post-EXIF (possibly transposed) dims.
+    const nakedW = dimensions.w;
+    const nakedH = dimensions.h;
+    displayBlob = rotated.blob;
+    dimensions = rotated.dimensions;
+    if (highDepthData) {
+      // Pure geometric remap: each 4-element pixel moves as a unit, so the
+      // naked channel semantics (RGB/f16 or the CMYK-as-RGBA interim layout)
+      // are untouched — only the geometry turns upright.
+      highDepthData = rotateNakedRgba(highDepthData, nakedW, nakedH, orientation).data;
     }
   }
 
@@ -192,6 +230,7 @@ async function decodeAllPages(
   bytes: Uint8Array,
   pageCount: number,
   fallbackGamut: GamutId,
+  fileOrientation?: number,
 ): Promise<DecodedPayload[]> {
   const pages: DecodedPayload[] = [];
 
@@ -264,7 +303,28 @@ async function decodeAllPages(
       colorIdentity = { gamut, trc: 'srgb-trc', bitDepth: 8, dataFormat: undefined };
     }
 
-    pages.push({ displayBlob, width, height, index: i, highDepthData, colorIdentity });
+    // ── 6. EXIF Orientation: file-wide IFD0 tag 274 applied per page ──
+    // Same contract as the single-page tail: the vips pass never auto-rotates,
+    // so an Orientation≠1 document must be uprighted here. Per-IFD orientation
+    // values are vanishingly rare (scanners write one file-level tag), so the
+    // file-level value governs every page — matching the single-page path,
+    // which reads the same `metadata.capture.orientation`.
+    let pageW = width;
+    let pageH = height;
+    let pageBlob = displayBlob;
+    if (fileOrientation && fileOrientation !== 1) {
+      const rotated = await applyExifOrientation(pageBlob, { w: width, h: height }, fileOrientation);
+      const nakedW = width;
+      const nakedH = height;
+      pageBlob = rotated.blob;
+      pageW = rotated.dimensions.w;
+      pageH = rotated.dimensions.h;
+      if (highDepthData) {
+        highDepthData = rotateNakedRgba(highDepthData, nakedW, nakedH, fileOrientation).data;
+      }
+    }
+
+    pages.push({ displayBlob: pageBlob, width: pageW, height: pageH, index: i, highDepthData, colorIdentity });
   }
 
   return pages;

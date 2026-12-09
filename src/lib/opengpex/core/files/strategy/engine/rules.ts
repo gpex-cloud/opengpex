@@ -262,7 +262,7 @@ export const INGEST_DECISION_RULES: readonly DecisionRule[] = [
     condition: {
       format: 'png',
       bitDepth: 16,
-      colorSpace: ['adobe-rgb', 'prophoto-rgb'],
+      colorSpace: ['adobe-rgb', 'prophoto-rgb', 'rec2020'],
     },
     action: {
       decodeChannel: 'vips',

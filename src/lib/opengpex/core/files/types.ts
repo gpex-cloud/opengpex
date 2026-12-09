@@ -294,9 +294,14 @@ export interface RawBinaryData {
 
   /**
    * AVIF container orientation record (irot low-2-bit angle + imir axis) —
-   * informational, parity with `heicOrientation`. Browser/libavif decoders
-   * apply these transforms as part of item derivation, so the ingest matrix
-   * keeps `applyOrientation: 'explicit'` for the EXIF tag only.
+   * parity with `heicOrientation`. Application precedence (as implemented):
+   *   • the browser lane honours irot/imir at createImageBitmap, so its
+   *     verbatim displayBlob needs no code;
+   *   • the wasm avif-proxy lane must apply them itself — jSquash/libavif
+   *     ignores `image->irotAngle`/`imirMode` and returns STORED-geometry
+   *     pixels — via `avifTransformToExifOrientation` (container layer,
+   *     `handlers/avif/metadata/container.ts`; non-zero container transform
+   *     wins over the EXIF tag, same rule as HEIC).
    */
   avifOrientation?: {
     irotQuarterTurns: 0 | 1 | 2 | 3;

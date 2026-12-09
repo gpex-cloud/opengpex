@@ -20,12 +20,17 @@
  * its 8-bit proxy. The golden test cross-checks the two paths agree.
  *
  * Aligned with `shared/lib-custom.ts` and `shared/lib-vips.ts` as decode
- * infrastructure. Actually consumed only by the PNG and WebP handlers
- * (`png/decode.ts`, `webp/decode.ts`) — the sole call sites of
- * `applyExifOrientation`. AVIF and TIFF also resolve `applyOrientation:
- * 'explicit'` but NO handler calls into here for them, so their displayBlob is
- * still left un-uprighted; that is a separate, unfulfilled gap, not a user of
- * this module.
+ * infrastructure. Every decode lane that resolves `applyOrientation:
+ * 'explicit'` must end in one of the two paths below:
+ *   • conversion-product displayBlobs rotate the produced blob AND the naked
+ *     buffer here (`png/decode.ts`, `webp/decode.ts`, `tiff/decode.ts`,
+ *     `jpeg/decode.ts` vips-icc, `avif/decode.ts` avif-proxy) — the upright
+ *     re-encode carries no orientation tag, which IS the reset semantics
+ *     (nothing left to double-apply at view or export time);
+ *   • verbatim original-byte displayBlobs (image-bitmap lanes) stay raw and
+ *     rely on every consumer decoding `imageOrientation: 'from-image'`
+ *     (the browser honors the embedded orientation at decode), with the
+ *     StoredAsset record carrying the from-image (upright) dims.
  *
  * @module core/files/shared/orientation
  */
