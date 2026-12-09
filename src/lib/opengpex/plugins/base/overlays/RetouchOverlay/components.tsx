@@ -133,8 +133,11 @@ const CloneSourceMarker = React.memo(function CloneSourceMarker() {
       >
         <div style={{ transform: 'translate(-50%, -50%)' }}>
           <svg width={brushDiameter} height={brushDiameter} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            {/* Concentric with the anchor marker above: dashed white outer /
+                dashed dark inner — an offset pseudo-shadow here reads as a
+                misaligned ring pair at brush scale, so no translate. */}
             <circle cx="12" cy="12" r="10" stroke="rgba(255,255,255,0.95)" strokeWidth="0.7" strokeDasharray="3 2.5" />
-            <circle cx="12" cy="12" r="10" stroke="rgba(0,0,0,0.65)" strokeWidth="0.5" strokeDasharray="3 2.5" transform="translate(0.6 0.6)" />
+            <circle cx="12" cy="12" r="8.4" stroke="rgba(0,0,0,0.65)" strokeWidth="0.5" strokeDasharray="3 2.5" />
             <circle cx="12" cy="12" r="0.9" fill="rgba(255,255,255,0.95)" />
           </svg>
         </div>
