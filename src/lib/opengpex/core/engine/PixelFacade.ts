@@ -54,7 +54,7 @@ import type {
   SampledPixels,
 } from './types';
 import type { PaintBakeJob } from './protocol/jobs';
-import type { PaintBakeResult } from './protocol/results';
+import type { PaintBakeHandoff } from './protocol/results';
 import type {
   PixelService,
   GeometryService,
@@ -158,6 +158,12 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
     onReleased: (assetId) => {
       imageDispatcher.evict(assetId).catch(() => { /* non-fatal */ });
       highDepthCache.delete(assetId);
+      // The painting-side wiring only unpins a deferred-encode bitmap when its
+      // persist settles; a revoke (GC sweep / clear / force purge) landing
+      // MID-window must release the pin too, or the bitmap leaks for the whole
+      // session. Unknown keys are a silent no-op, so non-paint assets pay
+      // nothing here. Key shape matches `registerDeferred`'s `paint:${id}` URL.
+      imageBitmapCache.unpin(`paint:${assetId}`);
     },
   });
 
@@ -217,8 +223,20 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
       writeBitmap(src: string, bitmap: ImageBitmap): void {
         imageBitmapCache.set(src, bitmap);
       },
-      /** Composite a paint-stroke increment into a layer in the Worker (per-stroke commit path). */
-      async paintBake(job: PaintBakeJob): Promise<PaintBakeResult> {
+      /**
+       * Protect a cache entry from eviction (+1 refcount) while its encoded
+       * bytes are not yet on disk (deferred-encode window). Pins guard against
+       * eviction, not overwrite, and are honored before the entry exists.
+       */
+      pinBitmap(src: string): void {
+        imageBitmapCache.pin(src);
+      },
+      /** Release one pinBitmap refcount (unknown keys are a silent no-op). */
+      unpinBitmap(src: string): void {
+        imageBitmapCache.unpin(src);
+      },
+      /** Two-phase paint-stroke commit (immediate bitmap + deferred-bytes promise). */
+      async paintBake(job: PaintBakeJob): Promise<PaintBakeHandoff> {
         return imageDispatcher.paintBake(job);
       },
       /**

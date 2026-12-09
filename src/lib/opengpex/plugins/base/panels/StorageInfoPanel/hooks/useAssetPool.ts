@@ -119,8 +119,10 @@ export const useAssetPool = (isEnabled: boolean, refreshKey: number) => {
         id,
         blob: entry.blob,
         url: assets.getURL(id) || '',
-        size: entry.blob.size,
-        type: entry.blob.type,
+        // A deferred-encode pool entry carries no Blob yet — size falls back to
+        // -1 (the auditStore "non-Blob" sentinel) and type to ''.
+        size: entry.blob?.size ?? -1,
+        type: entry.blob?.type ?? '',
         refCount: usages.length,
         usages,
         tags,

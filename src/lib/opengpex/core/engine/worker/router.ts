@@ -59,7 +59,11 @@ import { DecoderHandler } from './handlers/decoder';
 import { ResampleHandler } from './handlers/resample';
 import { ExtractPixelsHandler } from './handlers/extract-pixels';
 import { HistogramHandler } from './handlers/histogram';
-import { PaintBakeHandler } from './handlers/paint-bake';
+import {
+  PaintBakeHandler,
+  runDeferredEncode,
+  takeDeferredEncode,
+} from './handlers/paint-bake';
 
 // ─── Handler singletons (instantiated once per Worker lifetime) ───
 
@@ -99,7 +103,22 @@ export async function router(job: Job): Promise<RouterResult> {
       return histogramHandler.handle(job);
 
     case 'PAINT_BAKE':
+      // Deferred mode only PARKS a handle here — the encode happens later,
+      // driven by the main thread's own ENCODE_DEFERRED job.
       return paintBakeHandler.handle(job);
+
+    case 'ENCODE_DEFERRED': {
+      const handle = takeDeferredEncode(job.id);
+      if (!handle) throw new Error(`[router] no parked deferred encode for ${job.id}`);
+      return { result: await runDeferredEncode(handle) };
+    }
+
+    case 'DROP_DEFERRED': {
+      // Discard without encoding: the take alone releases the registry entry;
+      // the dropped handle's ImageBitmap source is garbage-collected.
+      takeDeferredEncode(job.id);
+      return { result: true };
+    }
 
     case 'CACHE_PERF_SNAPSHOT':
       return { result: cachePerfSnapshot() };

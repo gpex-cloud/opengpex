@@ -49,7 +49,8 @@ export interface AssetUsage {
 
 export interface AssetMetric {
   id: string;
-  blob: Blob;
+  /** Display bytes; absent while a deferred-encode window is open (`size` is -1 then). */
+  blob?: Blob;
   url: string;
   size: number;
   type: string;

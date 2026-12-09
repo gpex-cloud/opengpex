@@ -146,6 +146,45 @@ export interface PaintBakeJob {
    * master rides the job (the 16-bit track stays on the main thread).
    */
   preComposed?: { rect: { x: number; y: number; w: number; h: number } };
+  /**
+   * Deferred blob encoding (8-bit documents, Phase 1): when true the handler
+   * skips the synchronous WebP encode and the content hash entirely — the two
+   * dominant costs of a paint bake (measured 47-152ms) — and instead returns
+   * the ready bitmap immediately plus a Worker-side deferred-encode handle
+   * (see `PaintBakeResult.deferredEncodeId`). The bytes are produced later
+   * when the main thread sends the follow-up ENCODE_DEFERRED job carrying
+   * that same id. 16-bit documents keep this unset (Phase 2): their commits
+   * still encode synchronously.
+   */
+  deferBlobEncode?: boolean;
+}
+
+// ─── DeferredEncodeJob ───
+
+/**
+ * Main-driven background encode of one parked paint-bake handle (correlated
+ * by `id`). The dispatcher sends this only after the previous deferred encode
+ * settled (a serial main-thread chain), so the Worker holds at most one
+ * encode in flight and hot-path PAINT_BAKE jobs naturally overtake queued
+ * background encodes.
+ */
+export interface DeferredEncodeJob {
+  type: 'ENCODE_DEFERRED';
+  /** Handle id minted by the PAINT_BAKE handler (equals the result hash). */
+  id: string;
+}
+
+// ─── DropDeferredJob ───
+
+/**
+ * Discard one parked handle WITHOUT encoding — sent when the asset was
+ * revoked before its turn, so the Worker registry cannot leak the bitmap
+ * (the handle owns the last ImageBitmap reference).
+ */
+export interface DropDeferredJob {
+  type: 'DROP_DEFERRED';
+  /** Handle id minted by the PAINT_BAKE handler (equals the result hash). */
+  id: string;
 }
 
 // ─── Job union ───
@@ -158,4 +197,6 @@ export type Job =
   | ExtractPixelsJob
   | HistogramJob
   | CachePerfSnapshotJob
-  | PaintBakeJob;
+  | PaintBakeJob
+  | DeferredEncodeJob
+  | DropDeferredJob;

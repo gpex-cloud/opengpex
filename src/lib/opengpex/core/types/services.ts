@@ -27,7 +27,7 @@ import type {
   GpuInfo,
 } from '../engine/types';
 import type { PaintBakeJob } from '../engine/protocol/jobs';
-import type { PaintBakeResult } from '../engine/protocol/results';
+import type { PaintBakeHandoff } from '../engine/protocol/results';
 import type { LayerHistogramData } from '../color/histograms';
 import type { AssetStoreAuditEntry } from '../storage/asset/AssetService';
 
@@ -55,11 +55,11 @@ import type { ImageAssetPayload } from '../storage/asset/AssetStore';
 // it via `export * from './primitives'` — re-exporting it here too would make
 // the barrel's star exports ambiguous.
 import type { AssetEntry } from '../storage/asset/AssetStore';
-import type { InMemAsset, AssetBundle } from '../storage/asset/AssetService';
+import type { InMemAsset, AssetBundle, DeferredAssetInput } from '../storage/asset/AssetService';
 import type { ImageAssetInput } from '../storage/asset/AssetStore';
 import type { GpexAssetManifest } from '../helpers/gpex-format';
 
-export type { AssetEntry, InMemAsset, AssetBundle };
+export type { AssetEntry, InMemAsset, AssetBundle, DeferredAssetInput };
 export type { ImageAssetInput } from '../storage/asset/AssetStore';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -303,6 +303,40 @@ export interface AssetService {
    */
   inject: (assetId: string, input: ImageAssetInput) => Promise<AssetRef>;
   /**
+   * Registers a paint bake DEFERRED (pen-up hot path): creates the pool entry
+   * memory-only with `blob: undefined` and a virtual `paint:${id}` URL — no
+   * IDB write, no ObjectURL, no onLoaded. The in-memory bitmap is the only
+   * pixel copy during this window. `id` is caller-minted (Phase 1: a UUID —
+   * brush bakes have no content-dedup scenario, so the hot path skips
+   * SHA-256). Land the bytes later with `commitDeferred`.
+   */
+  registerDeferred: (input: DeferredAssetInput) => AssetRef;
+  /**
+   * Lands the background-encoded display bytes for a deferred bake: backfills
+   * the pool entry (the `paint:` URL stays stable for existing layer.src /
+   * cache keys), persists the light record to IDB, and fires `onLoaded`.
+   * Resolves immediately as a no-op when the asset was revoked in the meantime
+   * (no orphan blob is persisted). On a revoke racing the IDB write, the just
+   * written record is removed before resolve.
+   */
+  commitDeferred: (id: string, blob: Blob) => Promise<void>;
+  /**
+   * Settles a deferred bake as FAILED (encode error). The pool entry survives
+   * (its in-memory bitmap is still the only pixel copy — no white screen);
+   * the failure is surfaced to the user by the upper layer.
+   */
+  failDeferred: (id: string, err: unknown) => void;
+  /**
+   * Resolves when the asset has a persisted record (or never will): shares the
+   * in-flight deferred persist's promise, or resolves immediately when none is
+   * in flight. Awaiters gate on disk-truth without polling.
+   */
+  ensureStored: (id: string) => Promise<void>;
+  /** Synchronous probe: is a deferred persist still in flight for this id? */
+  isDeferring: (id: string) => boolean;
+  /** Aggregate probe for the beforeunload guard: true while ANY deferred persist is in flight. */
+  hasPendingPersists: () => boolean;
+  /**
    * One-shot ingest of a single image asset payload (the Golden Path): register
    * the display asset, store the shared raw source blob, and warm the high-depth
    * cache if the payload carries pre-decoded naked pixels. Takes the general
@@ -466,9 +500,26 @@ export interface PixelService {
     writeBitmap: (src: string, bitmap: ImageBitmap) => void;
 
     /**
+     * Pin a cache entry against eviction (+1 refcount) while its encoded bytes
+     * are not yet on disk (deferred-encode window — the pinned bitmap is the
+     * only pixel copy in existence). Pins guard against eviction, not
+     * overwrite, and are honored before the entry exists (pin first, write
+     * later).
+     */
+    pinBitmap: (src: string) => void;
+
+    /** Release one pinBitmap refcount (unknown keys are a silent no-op). */
+    unpinBitmap: (src: string) => void;
+
+    /**
      * Composite a paint-stroke increment into a target layer's pixels entirely
      * in the Worker: existing layer + stroke composite, content-bounds crop,
-     * WebP encode, content hash. Returns a ready-to-register PaintBakeResult.
+     * WebP encode, content hash. Returns a two-phase PaintBakeHandoff:
+     * `immediateResult` is the ready bitmap + crop geometry available right
+     * now (the gesture hot path stops here), and `blobPromise` settles with
+     * the encoded storage bytes — immediately for synchronous bakes, or when
+     * the Worker's background deferred encode lands for `deferBlobEncode`
+     * jobs (rejected with the encode error on failure).
      *
      * Both bitmaps are TRANSFERRED (zero-copy, consumed by the job) — callers
      * must not reuse them afterwards. This is the per-stroke gesture commit
@@ -476,7 +527,7 @@ export interface PixelService {
      * blocking is unacceptable; it is NOT the merge/rasterize pipeline, which
      * composites whole layers through the main-thread 16-bit render spine.
      */
-    paintBake: (job: PaintBakeJob) => Promise<PaintBakeResult>;
+    paintBake: (job: PaintBakeJob) => Promise<PaintBakeHandoff>;
 
     /**
      * Read-only borrow of an asset's hot bitmap from the main-thread

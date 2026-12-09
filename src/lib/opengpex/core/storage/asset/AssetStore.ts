@@ -127,7 +127,16 @@ export interface ImageAssetPayload extends ImageAssetInput {
  */
 export interface AssetEntry extends ColorIdentity {
   id: string; // content address. Imported assets: `${sha256(sourceFile)}#${pageIndex}` — the (file, page) content address; `raw:` keys off only the `#` prefix. Non-import assets (bake / thumbnail / composite): a plain display-content hash, no `#`.
-  blob: Blob; // 8-bit display representation
+  /**
+   * 8-bit display representation. ABSENT in two cases: (1) during the
+   * deferred-encode window of an 8-bit paint bake — the pool entry is
+   * registered memory-only first (`paint:` virtual URL) and the encoded bytes
+   * are backfilled when the background WebP encode lands; (2) for future
+   * `master:` records that hold only high-depth pixels with no 8-bit display
+   * proxy at all. Every consumer must treat a missing blob as "bytes still in
+   * flight / never materialized", never as a corrupt record.
+   */
+  blob?: Blob;
   width: number;
   height: number;
   dprScale?: number; // HiDPI physical/logical pixel ratio

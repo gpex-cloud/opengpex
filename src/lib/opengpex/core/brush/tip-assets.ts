@@ -230,8 +230,13 @@ export function tipBitmapPeek(assetId: string): ImageBitmap | undefined {
 /** Facade over the editor's AssetService that bootstrap needs. */
 export interface TipAssetService {
   register(input: TipAssetRegisterInput): Promise<unknown>;
-  /** The registered display blob for an asset id, or undefined when absent. */
-  get(assetId: string): { blob: Blob } | undefined;
+  /**
+   * The registered display blob for an asset id, or undefined when absent.
+   * The blob itself is optional too: an asset inside its deferred-encode
+   * window has no bytes yet, and the consumer (`getBlob` → `tipBitmapCpu`)
+   * already treats absence as "decode later".
+   */
+  get(assetId: string): { blob?: Blob } | undefined;
 }
 
 let bootstrapPromise: Promise<void> | null = null;

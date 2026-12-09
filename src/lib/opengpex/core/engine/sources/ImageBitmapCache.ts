@@ -52,6 +52,15 @@ class ImageBitmapCache {
   private static instance: ImageBitmapCache;
   private cache: Map<string, ImageBitmap> = new Map();
   private pending: Map<string, Promise<ImageBitmap>> = new Map();
+  /**
+   * Pin refcounts per source key. A pinned entry is protected from eviction:
+   * during a deferred-encode window the in-memory ImageBitmap is the ONLY
+   * complete pixel copy (the encoded bytes have been released and re-encoding
+   * is pending), so dropping it would leave every later fetch of the virtual
+   * URL missing forever. Pins guard against eviction, not against overwrite —
+   * `set` may still replace the bitmap underneath a pin.
+   */
+  private pinned: Map<string, number> = new Map();
   private listeners: Set<() => void> = new Set();
 
   private constructor() {}
@@ -186,7 +195,47 @@ class ImageBitmapCache {
   // Eviction
   // ────────────────────────────────────────────────────────────
 
-  public delete(src: string): void {
+  /**
+   * Pin a source key with +1 refcount so `delete` refuses to evict it.
+   *
+   * Why pins exist: during a deferred-encode window the in-memory
+   * ImageBitmap is the only complete pixel copy — the encoded bytes were
+   * released and a re-encode is still pending — so evicting the bitmap here
+   * would make every later fetch of the (virtual) URL miss permanently, with
+   * no bytes on disk to recover from. Pinning is therefore allowed before the
+   * entry exists (pin first, write later) and does NOT block `set`: pins
+   * prevent eviction, not overwrite, so the writeBitmap overwrite path stays
+   * fully usable while a pin is held.
+   */
+  public pin(src: string): void {
+    this.pinned.set(src, (this.pinned.get(src) ?? 0) + 1);
+  }
+
+  /**
+   * Release one pin refcount. Unknown keys are a silent no-op (no error, no
+   * negative counts); reaching zero removes the key so the pin map cannot
+   * accumulate stale entries.
+   */
+  public unpin(src: string): void {
+    const count = this.pinned.get(src) ?? 0;
+    if (count <= 0) return;
+    if (count === 1) {
+      this.pinned.delete(src);
+    } else {
+      this.pinned.set(src, count - 1);
+    }
+  }
+
+  /**
+   * Evict one entry, unless it is pinned (and `force` is not set). A refused
+   * delete is a complete no-op: the bitmap is not closed, pending loads are
+   * not cancelled, and subscribers are not notified. `force === true` deletes
+   * unconditionally and drops the pin record too — once the bitmap is gone a
+   * leftover pin is meaningless and would silently block future deletes.
+   */
+  public delete(src: string, force = false): void {
+    if ((this.pinned.get(src) ?? 0) > 0 && !force) return;
+    this.pinned.delete(src);
     const prev = this.cache.get(src);
     if (prev) {
       try { prev.close(); } catch { /* ignore */ }
@@ -196,12 +245,19 @@ class ImageBitmapCache {
     this.notify();
   }
 
+  /**
+   * Full reset: close every bitmap, drop pending loads AND pin state. `clear`
+   * is the user-driven "empty everything" reset (sole caller:
+   * PixelFacade.clearCache), so pins must not survive it — otherwise a
+   * cleared-then-repopulated entry could never be deleted again.
+   */
   public clear(): void {
     for (const bmp of this.cache.values()) {
       try { bmp.close(); } catch { /* ignore */ }
     }
     this.cache.clear();
     this.pending.clear();
+    this.pinned.clear();
     this.notify();
   }
 

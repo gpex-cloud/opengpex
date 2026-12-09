@@ -360,6 +360,28 @@ export function EditorProvider({ children }: { children: ReactNode }) {
     };
   }, [pixels.image, contextValueRef]);
 
+  // 4.4 Deferred-persist close guard (beforeunload)
+  // While a paint stroke's background WebP encode is still in flight, the last
+  // strokes' bytes exist ONLY in memory — IndexedDB does not hold them yet, so
+  // a silent close would lose user pixels. The guard is registered once
+  // (assets is a mount-stable singleton) and probes the live pending-persist
+  // set at close time, so it costs nothing outside the deferred window.
+  // Note: this is the browser-standard beforeunload prompt — the browser owns
+  // the dialog text and it cannot be customized.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const guardPendingPersists = (e: BeforeUnloadEvent) => {
+      // The deferred-encode window means IndexedDB may not yet hold the last
+      // strokes' bytes — block the silent close so the browser can ask the user.
+      if (assets.hasPendingPersists()) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", guardPendingPersists);
+    return () => window.removeEventListener("beforeunload", guardPendingPersists);
+  }, [assets]);
+
   return (
     <EditorServiceContext.Provider value={serviceContextValue}>
       <EditorStateContext.Provider value={stateContextValue}>

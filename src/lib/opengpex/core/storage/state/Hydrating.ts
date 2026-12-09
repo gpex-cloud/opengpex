@@ -19,6 +19,13 @@
 
 import { AssetService } from '@opengpex/editor/core/storage/asset/AssetService';
 import type { ColorIdentity } from '@opengpex/editor/core/storage/asset/AssetStore';
+// The ONE sanctioned storage→engine seam: packing is the last reader of an
+// asset's pixels. When the store holds no bytes (a deferred bake whose WebP
+// encode failed or whose asset was revoked) the in-memory bitmap behind the
+// virtual `paint:` URL is the only pixel copy left, and dehydrate must be
+// able to reach it — otherwise a save would ship a layer that renders white
+// after reload.
+import { imageBitmapCache } from '@opengpex/editor/core/engine/sources/ImageBitmapCache';
 import { Frame, HistoryStep } from '@opengpex/editor/core/types';
 import { sanitizeFrameDrafts } from '@opengpex/editor/core/state/drafts';
 import {
@@ -83,6 +90,22 @@ function fileHashOf(id: string): string {
 
 const ASSET_ID_HANDLE = 'assetId';
 const IMG_SRC_HANDLE = 'src';
+/** Virtual URL scheme minted ONLY by `AssetService.registerDeferred`. */
+const PAINT_URL_SCHEME = 'paint:';
+
+/**
+ * Emergency re-encode of an in-memory bitmap into display bytes, used when a
+ * deferred bake's WebP never reached the store: draw the bitmap onto an
+ * offscreen canvas and ask it for lossless WebP. Throws when no 2d context
+ * can be created (the caller wraps this into an asset-id-bearing pack error).
+ */
+async function encodeBitmapToBlob(bitmap: ImageBitmap): Promise<Blob> {
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('OffscreenCanvas 2d context unavailable');
+  ctx.drawImage(bitmap, 0, 0);
+  return canvas.convertToBlob({ type: 'image/webp', quality: 1.0 });
+}
 
 async function ensureBlob(data: unknown): Promise<Blob | unknown> {
   if (data instanceof Blob) return data;
@@ -161,6 +184,25 @@ export const Hydrating = {
 
       // Extract physical assets into the pool
       if (!assetsPool[assetId]) {
+        // Deferred-encode gate. For a non-deferred asset there is no in-flight
+        // persist, so `ensureStored` hands back an already-resolved promise and
+        // this await costs nothing. While a deferred bake's WebP encode is in
+        // flight, though, this await suspends packing until the window settles
+        // (commit / fail / revoke). Skipping the gate would let autosave persist
+        // a state whose layers point at the virtual `paint:` URL while IndexedDB
+        // holds no record for the id — a reload would then render those layers
+        // blank. The catch deliberately swallows both failure shapes: a rejected
+        // gate (the background encode failed) and a revoke-cancelled resolve
+        // (the asset was torn down) must not kill the whole pack, because the
+        // in-memory salvage branch below can still recover the pixels.
+        try {
+          await assets.ensureStored(assetId);
+        } catch {
+          // Fall through to the paint: salvage path.
+        }
+
+        // Re-read AFTER the gate: a commit that settled during the await
+        // backfills the display bytes onto this same pool entry.
         const entry = assets.get(assetId);
         if (entry?.blob) {
           const collected: DehydratedAsset = {
@@ -193,6 +235,46 @@ export const Hydrating = {
           }
 
           assetsPool[assetId] = collected;
+        } else if (typeof record[IMG_SRC_HANDLE] === 'string' && record[IMG_SRC_HANDLE].startsWith(PAINT_URL_SCHEME)) {
+          // Deferred-vocabulary asset with no bytes anywhere persistent: only
+          // `registerDeferred` mints `paint:` URLs, so this layer points at a
+          // bake whose encode failed (pool entry still present, blob still
+          // missing) or whose asset was revoked (entry gone). The in-memory
+          // bitmap behind the virtual URL is the last pixel copy — re-encode
+          // it on the spot rather than shipping a layer that reloads blank.
+          const src = record[IMG_SRC_HANDLE];
+          const bitmap = imageBitmapCache.get(src);
+          if (!bitmap) {
+            throw new Error(`[Hydrating] Asset ${assetId} references virtual ${PAINT_URL_SCHEME} URL with no stored bytes and no in-memory bitmap; refusing to pack a blank layer`);
+          }
+          try {
+            const blob = await encodeBitmapToBlob(bitmap);
+            assetsPool[assetId] = {
+              blob,
+              mimeType: 'image/webp',
+              // Geometry and identity prefer the pool entry — a failed encode
+              // leaves it intact, only blob-less. After a revoke the entry is
+              // gone, so the bitmap's own dimensions stand in and identity is
+              // omitted (an 8-bit WebP re-encode is sRGB by construction).
+              width: entry?.width ?? bitmap.width,
+              height: entry?.height ?? bitmap.height,
+              dprScale: entry?.dprScale,
+              sourceFileName: entry?.sourceFileName,
+              ...(entry
+                ? {
+                    colorIdentity: {
+                      gamut: entry.gamut,
+                      trc: entry.trc,
+                      bitDepth: entry.bitDepth,
+                      dataFormat: entry.dataFormat,
+                      rawWhiteDomain: entry.rawWhiteDomain,
+                    },
+                  }
+                : {}),
+            };
+          } catch (err) {
+            throw new Error(`[Hydrating] Asset ${assetId} could not be re-encoded from its in-memory bitmap while packing`, { cause: err });
+          }
         } else if (record[IMG_SRC_HANDLE]) {
           const blob = await ensureBlob(record[IMG_SRC_HANDLE]);
           if (blob instanceof Blob) assetsPool[assetId] = { blob, mimeType: blob.type };

@@ -103,6 +103,42 @@ export interface InMemAsset extends AssetEntry {
 }
 
 /**
+ * DeferredAssetInput — the input shape for `registerDeferred`: a paint
+ * bake whose display bytes are still being encoded in the background. Derives
+ * from `ImageAssetInput` minus the three fields a deferred bake structurally
+ * cannot supply: `displayBlob` (the bytes do not exist yet — that is the whole
+ * point of the window), `precomputedHash` (the caller-minted `id` replaces
+ * content addressing — brush bake products have no dedup scenario, so the
+ * pen-up hot path must not pay a SHA-256 over the bitmap), and `highDepthData`
+ * (Phase 1 defers 8-bit only; the high-depth track stays on the synchronous
+ * register path until the Phase 2 `master:` channel exists). Geometry and the
+ * optional partial colour identity inherit the base's contracts verbatim —
+ * omitted identity axes normalize to the 8-bit sRGB baseline exactly like
+ * `register`'s weak form, which a plain 8-bit paint bake genuinely is.
+ */
+export interface DeferredAssetInput extends Omit<ImageAssetInput, 'displayBlob' | 'precomputedHash' | 'highDepthData'> {
+  /** Caller-minted id (UUID in Phase 1); the virtual URL is `paint:${id}`. */
+  readonly id: string;
+}
+
+/**
+ * DeferredAssetEntry — one in-flight deferred persistence. The promise is
+ * resolved MANUALLY (out of band, from `commitDeferred` / `failDeferred`
+ * / `revoke`), so every `ensureStored` awaiter shares one settle point
+ * whether it subscribed before or after the background encode lands.
+ * `cancelled` is the revoke-side flag: it lets an encode that lands AFTER the
+ * asset was torn down detect the race and avoid writing an orphan blob to IDB.
+ */
+interface DeferredAssetEntry {
+  promise: Promise<void>;
+  resolve: () => void;
+  reject: (err: unknown) => void;
+  cancelled: boolean;
+  /** The encode-side failure, recorded only for diagnostics before rejection. */
+  failedError?: unknown;
+}
+
+/**
  * One audited entry of the persistent asset store (see {@link AssetService.auditStore}).
  * `kind: 'display'` keys by content hash and carries the light-record metadata;
  * `raw:` (encoded source file) / `dec:` (decoded high-depth pixels) carry only
@@ -163,6 +199,13 @@ export class AssetService {
   // two orders of magnitude of margin; a genuinely committed asset leaves the
   // stamp's protection the moment the document references it (activeIds).
   private pendingRegistrations: Map<string, number> = new Map();
+  // In-flight deferred persists: assetId → the settle handle. An entry exists
+  // from `registerDeferred` until the background encode lands
+  // (`commitDeferred`), fails (`failDeferred`), or the asset is torn
+  // down (`revoke` flips `cancelled` first). `ensureStored` hands out
+  // the shared promise so upper layers can await disk-truth without knowing
+  // whether the encode already finished.
+  private pendingPersists: Map<string, DeferredAssetEntry> = new Map();
   private activeSessions = 0; // Atomic session counter (used to suspend GC)
   private memoryClass: 'low' | 'mid' | 'high' = 'mid';
   private scanWarmTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -464,6 +507,177 @@ export class AssetService {
   }
 
   /**
+   * Creates the manually-settled persist handle for `id` and registers it.
+   * Split out so both `registerDeferred` paths (fresh + idempotent repair)
+   * build the exact same shape.
+   */
+  private createPersistHandle(id: string): DeferredAssetEntry {
+    let resolve!: () => void;
+    let reject!: (err: unknown) => void;
+    const promise = new Promise<void>((res, rej) => { resolve = res; reject = rej; });
+    // A rejected persist with no awaiter must not surface as an unhandled
+    // rejection: the background encode can fail while nothing is gating on
+    // this asset (no export, no preview in flight). The no-op handler marks
+    // the promise handled; real awaiters via `ensureStored` still receive the
+    // throw — attaching a catch handler does not consume the rejection, it
+    // only silences the "no handler" bookkeeping on the shared promise.
+    promise.catch(() => {});
+    const entry: DeferredAssetEntry = { promise, resolve, reject, cancelled: false };
+    this.pendingPersists.set(id, entry);
+    return entry;
+  }
+
+  /**
+   * Registers a paint bake DEFERRED: the pool entry lands immediately with
+   * `blob: undefined` and a virtual `paint:${id}` URL, but NOTHING touches
+   * IndexedDB and no ObjectURL is minted. This is the pen-up fast path — the
+   * caller points the layer at the returned URL in the same frame the stroke
+   * ends, while the WebP encode runs in the background; `commitDeferred`
+   * backfills the bytes onto the SAME pool entry and persists the record.
+   *
+   * Why memory-only is safe: during this window the in-memory bitmap the
+   * caller holds is the only pixel copy in existence, and the pool slot is
+   * what anchors the asset against the GC/revoke pipeline (the fresh
+   * birth-protection stamp below covers the register→commit gap the same way
+   * it covers register→dispatch). The virtual URL is stable by construction:
+   * downstream layer.src values and render cache keys were minted against it
+   * at registration and are never rewritten when real bytes land later.
+   */
+  registerDeferred(input: DeferredAssetInput): AssetRef {
+    // Birth protection identical to `register`: the asset exists on the pool
+    // but the document does not reference it yet, so a concurrent sweep must
+    // not reclaim it mid-window (TTL-bounded like every other stamp).
+    this.pendingRegistrations.set(input.id, Date.now());
+
+    // Idempotent defense: a caller re-registering the same id (a UUID
+    // collision is not a real scenario) must never clobber a live entry.
+    // A missing persist handle is rebuilt so a late `ensureStored`
+    // caller can never wait on a promise that does not exist.
+    const existing = this.pool.get(input.id);
+    if (existing) {
+      if (!this.pendingPersists.has(input.id)) this.createPersistHandle(input.id);
+      return { assetId: input.id, url: existing.url, dimensions: { w: existing.width, h: existing.height } };
+    }
+
+    this.pool.set(input.id, {
+      id: input.id,
+      url: `paint:${input.id}`,
+      blob: undefined,
+      width: input.width,
+      height: input.height,
+      dprScale: input.dprScale,
+      sourceFileName: input.sourceFileName,
+      // Per-axis weak-identity fallback — same normalizer, same default, as
+      // the synchronous `register` path (an 8-bit paint bake IS sRGB).
+      ...normalizeIdentity(input.colorIdentity),
+      state: AssetState.READY,
+      owners: new Set(),
+      lastUsedAt: Date.now(),
+    });
+
+    this.createPersistHandle(input.id);
+
+    return { assetId: input.id, url: `paint:${input.id}`, dimensions: { w: input.width, h: input.height } };
+  }
+
+  /**
+   * Lands the background-encoded display bytes for a deferred bake: backfill
+   * the pool entry (the `paint:` URL STAYS — downstream consumers hold it),
+   * persist the light record to IDB, and fire `onLoaded` so the engine caches
+   * warm off the gesture path. Resolve order matters for the race below.
+   */
+  async commitDeferred(id: string, blob: Blob): Promise<void> {
+    const pending = this.pendingPersists.get(id);
+    const mem = this.pool.get(id);
+    if (!pending || pending.cancelled || !mem) {
+      // The revoke pipeline already tore this asset down: persisting now would
+      // write an orphan blob nothing references. Drop the handle and settle
+      // idempotently — never touch the store on a cancelled window.
+      this.pendingPersists.delete(id);
+      pending?.resolve();
+      return;
+    }
+
+    mem.blob = blob;
+
+    // Explicit per-field construction: NEVER spread `mem` into the record —
+    // the in-memory entry carries runtime-only fields (`state`, `owners`,
+    // `lastUsedAt`, the virtual `url`) that must not leak into IDB; a later
+    // hydrate of such a record would resurrect dead GC bookkeeping.
+    const record: StoredAsset = {
+      id,
+      width: mem.width,
+      height: mem.height,
+      dprScale: mem.dprScale,
+      sourceFileName: mem.sourceFileName,
+      gamut: mem.gamut,
+      trc: mem.trc,
+      bitDepth: mem.bitDepth,
+      dataFormat: mem.dataFormat,
+      rawWhiteDomain: mem.rawWhiteDomain,
+      blob,
+      timestamp: Date.now(),
+    };
+    await assetStore.set(id, record);
+
+    // Post-write double check — the revoke may have run WHILE the IDB write
+    // was in flight. The bytes that just landed would be an orphan on disk
+    // (nothing references the id anymore), so remove them and settle. This
+    // check-after-write is what closes the check-before-write gap: the two
+    // guards together make commit vs revoke safe in either interleaving.
+    if (pending.cancelled || !this.pool.has(id)) {
+      await assetStore.remove(id);
+      this.pendingPersists.delete(id);
+      pending.resolve();
+      return;
+    }
+
+    resourceTracker.track(`asset:${id}`, 'image_decoded', blob.size, `Deferred-encoded ${id.slice(0, 8)}`);
+    // Background cache-warm seam: fires AFTER persistence, off the pen-up
+    // frame — the handler may warm its decode caches without competing with
+    // the gesture that produced the stroke.
+    this.callbacks.onLoaded?.(id, blob, undefined);
+
+    this.pendingPersists.delete(id);
+    pending.resolve();
+  }
+
+  /**
+   * Settles a deferred bake as FAILED (encode error, worker crash). The pool
+   * entry is deliberately left untouched: the in-memory bitmap is still the
+   * only pixel copy, and dropping it would white-screen the layer — the upper
+   * layer owns surfacing the failure to the user.
+   */
+  failDeferred(id: string, err: unknown): void {
+    const pending = this.pendingPersists.get(id);
+    if (!pending) return; // Already settled/cancelled — a late failure is a no-op.
+    pending.failedError = err;
+    console.error('[AssetService] Deferred blob encode failed for', id, err);
+    this.pendingPersists.delete(id);
+    pending.reject(err);
+  }
+
+  /**
+   * Resolves when the named asset has a persisted record (or never will):
+   * the in-flight deferred persist's promise while one exists, an
+   * already-resolved promise otherwise. Awaiters (export/pack paths) use this
+   * to gate on disk-truth without polling.
+   */
+  ensureStored(id: string): Promise<void> {
+    return this.pendingPersists.get(id)?.promise ?? Promise.resolve();
+  }
+
+  /** Synchronous probe: is a deferred persist still in flight for this id? */
+  isDeferring(id: string): boolean {
+    return this.pendingPersists.has(id);
+  }
+
+  /** Aggregate probe for the beforeunload guard: is ANY deferred persist still in flight? */
+  hasPendingPersists(): boolean {
+    return this.pendingPersists.size > 0;
+  }
+
+  /**
    * Warms up the assets named by `activeIds` (the document-referenced set the
    * caller derives from frames + history). IDENTITY SEMANTIC: the caller's set
    * is authoritative in BOTH directions — an EMPTY set warms NOTHING (an empty
@@ -515,7 +729,14 @@ export class AssetService {
     // dataFormat) is inherited straight off the persisted record — no
     // TileMetadata to rebuild (it is abolished; the WebGPU renderer has no
     // use for tiling).
-    const url = URL.createObjectURL(item.blob);
+    // A record may legitimately lack display bytes (blob optional): a deferred
+    // bake read mid-window, or the future `master:` records that never carry
+    // an 8-bit proxy. Those keep the virtual `paint:` URL as the pool URL —
+    // there is no ObjectURL to mint, no bytes to track, and no payload to
+    // warm the engine caches with, so the notification is skipped entirely
+    // (onLoaded IS the cache-warm seam; firing it without bytes would lie).
+    const blob = item.blob instanceof Blob ? item.blob : undefined;
+    const url = blob ? URL.createObjectURL(blob) : `paint:${item.id}`;
     this.pool.set(item.id, {
       ...item,
       url,
@@ -523,10 +744,12 @@ export class AssetService {
       owners: new Set(),
       lastUsedAt: Date.now()
     });
-    resourceTracker.track(`asset:${item.id}`, 'image_decoded', item.blob.size, `Hydrated ${item.id.slice(0, 8)}`);
+    if (!blob) return;
+
+    resourceTracker.track(`asset:${item.id}`, 'image_decoded', blob.size, `Hydrated ${item.id.slice(0, 8)}`);
 
     if (options?.notify === false) return;
-    this.callbacks.onLoaded?.(item.id, item.blob, highDepthData);
+    this.callbacks.onLoaded?.(item.id, blob, highDepthData);
   }
 
   /**
@@ -618,7 +841,25 @@ export class AssetService {
   private revoke(id: string) {
     const asset = this.pool.get(id);
     if (asset) {
-      URL.revokeObjectURL(asset.url);
+      // Cancel any in-flight deferred persist FIRST: a background encode may
+      // still be running against pixels this revoke is dropping. Resolving
+      // (not rejecting) is deliberate — a teardown is not an error, and a
+      // rejection would hang-or-noise every external `ensureStored`
+      // waiter with an unhandled rejection. `commitDeferred`'s guards
+      // observe `cancelled` (or the missing pool entry) and skip/remove the
+      // store write, so no orphan blob lands on disk after this point.
+      const pending = this.pendingPersists.get(id);
+      if (pending) {
+        pending.cancelled = true;
+        this.pendingPersists.delete(id);
+        pending.resolve();
+      }
+      // Only a real ObjectURL can (and must) be revoked — virtual scheme URLs
+      // (`paint:${id}`) never had an object URL minted for them, and revoking
+      // a string that is not an ObjectURL is a silent no-op at best.
+      if (asset.url.startsWith('blob:')) {
+        URL.revokeObjectURL(asset.url);
+      }
       this.pool.delete(id);
       resourceTracker.release(`asset:${id}`);
       // Notify engine layer to evict its caches (Worker cache + high-depth
@@ -907,6 +1148,14 @@ export class AssetService {
         const blob = await assetStore.getRaw(key.slice(4));
         return blob ? URL.createObjectURL(blob) : null;
       }
+      // Display key: wait out a deferred-encode window first — without the
+      // gate, the store read below would see no record yet and report a false
+      // "no preview" for an asset whose bytes are still being encoded. A
+      // rejected gate (failed encode) falls into the catch → null, which the
+      // diagnostics UI already treats as "no preview available".
+      await this.ensureStored(key);
+      const pooled = this.pool.get(key);
+      if (pooled?.blob instanceof Blob) return URL.createObjectURL(pooled.blob);
       const record = await assetStore.get(key);
       return record?.blob instanceof Blob ? URL.createObjectURL(record.blob) : null;
     } catch {

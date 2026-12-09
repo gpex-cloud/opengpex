@@ -86,6 +86,8 @@ export class WorkerBridge {
 
   /**
    * Terminate the underlying Worker. After this, the bridge is unusable.
+   * Every pending request is rejected so no caller can hang on a dead
+   * channel; later `request` calls simply never resolve.
    */
   terminate(): void {
     this.worker.terminate();

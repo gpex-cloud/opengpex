@@ -20,7 +20,8 @@
 /**
  * entry.worker.ts — Engine V2 Web Worker entry point.
  *
- * Message protocol:
+ * Message protocol (pure request/response — the Worker never posts
+ * proactively):
  *   Main → Worker: { id: number, job: Job }
  *   Worker → Main: { id: number, result?: unknown, error?: string }
  *

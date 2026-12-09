@@ -39,7 +39,7 @@ import { imageBitmapCache } from '../sources/ImageBitmapCache';
 import { WorkerBridge } from './bridge/WorkerBridge';
 import { normalizeIdentity } from '@opengpex/editor/core/color/policy';
 import type { ResampledImage } from '../types';
-import type { PixelResultData, PaintBakeResult } from '../protocol/results';
+import type { PixelResultData, PaintBakeResult, PaintBakeHandoff } from '../protocol/results';
 import type { PaintBakeJob } from '../protocol/jobs';
 import type { AssetService, ColorIdentity, GamutId, Rect } from '@opengpex/editor/core/types';
 
@@ -89,6 +89,15 @@ export interface ResampleOptions {
 
 export class ImageDispatcher {
   private inflight = new Map<string, Promise<ImageBitmap>>();
+
+  /**
+   * Serial chain for deferred paint-bake encodes. Every deferred blobPromise
+   * appends onto this chain, so only ONE `ENCODE_DEFERRED` request is ever in
+   * flight on the Worker and queued encodes run strictly in stroke order. The
+   * chain itself never rejects (each link catches), so one failed encode does
+   * not poison the ones queued behind it.
+   */
+  private encodeChain: Promise<unknown> = Promise.resolve();
 
   constructor(
     private cache: ImageBitmapCache,
@@ -196,14 +205,7 @@ export class ImageDispatcher {
    * @param rect - Optional crop region. Omit for full image extraction.
    */
   async imageData(hash: string, rect?: Rect): Promise<ImageData> {
-    // Ensure the Worker has this asset in its cache.
-    // AssetService.onLoaded → ensureAsset warms WorkerCache on register,
-    // but the bitmap may have been LRU-evicted during long sessions.
-    // workerCache.ingest() is idempotent — immediate no-op on cache hit.
-    const entry = this.assets.get(hash);
-    if (entry) {
-      await this.ensureAsset(hash, entry.blob);
-    }
+    await this.ensureWorkerAssetReady(hash);
 
     const result = await this.bridge.request<{ data: ArrayBuffer; width: number; height: number }>({
       type: 'EXTRACT_PIXELS',
@@ -225,11 +227,7 @@ export class ImageDispatcher {
    * @param hash - Content hash (AssetService ID / WorkerCache key).
    */
   async histogram(hash: string): Promise<ArrayBuffer> {
-    // Ensure the Worker has this asset in its cache.
-    const entry = this.assets.get(hash);
-    if (entry) {
-      await this.ensureAsset(hash, entry.blob);
-    }
+    await this.ensureWorkerAssetReady(hash);
 
     const result = await this.bridge.request<{ histogramBuffer: ArrayBuffer }>({
       type: 'HISTOGRAM',
@@ -311,9 +309,7 @@ export class ImageDispatcher {
       }
     }
 
-    const data = await this.bridge.request<PixelResultData>({
-      type: 'RESAMPLE',
-      src,
+    const data = await this.dispatchResampleJob(src, {
       targetWidth: target.w,
       targetHeight: target.h,
       sourceGamut,
@@ -343,14 +339,133 @@ export class ImageDispatcher {
   /**
    * Encode a paint-stroke increment (new-layer crop or pre-composed GPU
    * overwrite product) in the Worker (content bounds → crop → WebP encode →
-   * hash), returning the ready-to-register PaintBakeResult. `strokeBitmap` is
+   * hash), returning a two-phase PaintBakeHandoff. `strokeBitmap` is
    * TRANSFERRED (zero-copy, consumed by the job) — callers must not reuse it.
+   *
+   * Deferred jobs (`deferBlobEncode`) settle `blobPromise` when THIS
+   * dispatcher later drives the encode: it sends `ENCODE_DEFERRED` (the
+   * Worker encodes the parked handle and the blob rides the job's response).
+   * Encodes are serialized on `encodeChain`, which yields the preemption
+   * model: an encode request is only POSTED after the previous chain link
+   * settles, so it always enters the Worker's event loop AFTER any hot-path
+   * PAINT_BAKE that arrived in the meantime — background encodes can never
+   * delay a gesture, and at most one encode is ever in flight on the Worker.
+   * Non-deferred jobs resolve `blobPromise` with the synchronous blob
+   * immediately and never touch the chain.
    */
-  async paintBake(job: PaintBakeJob): Promise<PaintBakeResult> {
-    return this.bridge.request<PaintBakeResult>(job, [job.strokeBitmap]);
+  async paintBake(job: PaintBakeJob): Promise<PaintBakeHandoff> {
+    const immediateResult = await this.bridge.request<PaintBakeResult>(job, [job.strokeBitmap]);
+    const deferredId = immediateResult.deferredEncodeId;
+    if (!deferredId) {
+      // Protocol invariant: a non-deferred result ALWAYS carries the encoded
+      // bytes — a missing blob is a broken response, never a legal state.
+      if (!immediateResult.blob) {
+        throw new Error('[ImageDispatcher] paintBake: non-deferred result is missing its blob');
+      }
+      return { immediateResult, blobPromise: Promise.resolve(immediateResult.blob) };
+    }
+    const blobPromise = this.encodeChain.then(
+      () => this.encodeOneDeferred(deferredId),
+      // A failed predecessor must not interrupt the queue: this link still
+      // runs (its own guards decide whether to encode or skip).
+      () => this.encodeOneDeferred(deferredId),
+    );
+    // Keep the chain itself permanently resolved — it is pure scheduling
+    // state; the encode result (and its failure) belongs to `blobPromise`.
+    this.encodeChain = blobPromise.catch(() => {});
+    return { immediateResult, blobPromise };
   }
 
   // ── Private helpers ──
+
+  /**
+   * One link of the deferred encode chain: send `ENCODE_DEFERRED` for a
+   * parked Worker handle, or drop it when the asset no longer exists.
+   *
+   * Cancellation short-circuit: an asset revoked before its turn would have
+   * its blob discarded by the persist guards anyway — drop the parked handle
+   * instead of paying the encode, and fail this blobPromise with a clear
+   * reason (the persist side already settled via revoke; no waiter is harmed).
+   */
+  private async encodeOneDeferred(id: string): Promise<Blob> {
+    if (!this.assets.get(id)) {
+      void this.bridge.request({ type: 'DROP_DEFERRED', id }).catch(() => {});
+      throw new Error(`[ImageDispatcher] deferred encode skipped: asset ${id} was revoked before its turn`);
+    }
+    return this.bridge.request<Blob>({ type: 'ENCODE_DEFERRED', id });
+  }
+
+  /**
+   * Bring one content-hashed asset to a readable state in the Worker cache:
+   * first gate on the AssetService persist (`ensureStored`), then warm the
+   * Worker cache from the entry's display bytes when they exist.
+   *
+   * Deferred-window gate: for a deferred-registered paint asset the Worker
+   * cache is still cold (its warm rides the commit-time onLoaded seam, once
+   * the background WebP lands), so reading pixels without this gate would
+   * fast-fail with "bitmap not found" mid-window. Awaiting disk-truth turns
+   * that into "wait a moment, then get the correct result". For non-deferred
+   * assets no persist is in flight — this resolves immediately at zero cost.
+   *
+   * Warm semantics: `AssetService.onLoaded → ensureAsset` warms WorkerCache
+   * on register, but the bitmap may have been LRU-evicted during long
+   * sessions, so the warm re-runs whenever display bytes exist —
+   * `workerCache.ingest()` is idempotent (immediate no-op on cache hit). A
+   * deferred-encode pool entry has NO display bytes yet — the warm is skipped
+   * there; the commit-time onLoaded seam naturally re-warms the cache once
+   * the encoded blob lands.
+   */
+  private async ensureWorkerAssetReady(hash: string): Promise<void> {
+    await this.assets.ensureStored(hash);
+    const entry = this.assets.get(hash);
+    if (entry?.blob) {
+      await this.ensureAsset(hash, entry.blob);
+    }
+  }
+
+  /**
+   * Send one RESAMPLE job, bridging the `paint:` virtual URL scheme.
+   *
+   * A deferred-registered paint bake owns a virtual `paint:${id}` src (its
+   * URL stays stable across the deferred window and the commit), but the
+   * Worker's ResampleHandler resolves sources with plain `fetch(src)` — a
+   * virtual URL is unfetchable both mid-window (no bytes exist yet) and
+   * after the commit (the pool URL STAYS `paint:` forever; there is no
+   * ObjectURL to hand over). Bridge it: gate on the deferred persist, mint
+   * a temporary ObjectURL over the committed blob, and send THAT as the job
+   * src. try/finally guarantees the temporary URL is revoked on every path,
+   * including a failed or rejected job. Non-`paint:` sources dispatch
+   * unchanged.
+   */
+  private async dispatchResampleJob(
+    src: string,
+    job: {
+      targetWidth: number;
+      targetHeight: number;
+      sourceGamut?: GamutId;
+      targetRect?: Rect;
+      format?: 'image/png' | 'image/webp';
+      quality?: number;
+    },
+  ): Promise<PixelResultData> {
+    if (!src.startsWith('paint:')) {
+      return this.bridge.request<PixelResultData>({ type: 'RESAMPLE', src, ...job });
+    }
+    const assetId = src.slice('paint:'.length);
+    // Deferred-window gate: wait until the background encode has landed (or
+    // learn about its failure right here — the shared persist promise rejects).
+    await this.assets.ensureStored(assetId);
+    const blob = this.assets.get(assetId)?.blob;
+    if (!blob) {
+      throw new Error(`[ImageDispatcher] resample: deferred paint asset ${assetId} has no encoded bytes`);
+    }
+    const borrowedUrl = URL.createObjectURL(blob);
+    try {
+      return await this.bridge.request<PixelResultData>({ type: 'RESAMPLE', src: borrowedUrl, ...job });
+    } finally {
+      URL.revokeObjectURL(borrowedUrl);
+    }
+  }
 
   /** Sync probe: returns cached bitmap or null (zero cost). */
   private resolveSourceDimensions(src: string): ImageBitmap | null {

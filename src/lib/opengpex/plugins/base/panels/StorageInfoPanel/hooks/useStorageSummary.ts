@@ -68,7 +68,7 @@ export const useStorageMetrics = () => {
       .sort((a, b) => b.size - a.size);
 
     return {
-      totalBytes: Object.values(pool).reduce((sum, entry) => sum + entry.blob.size, 0),
+      totalBytes: Object.values(pool).reduce((sum, entry) => sum + (entry.blob?.size ?? 0), 0),
       assetCount: Object.keys(pool).length,
       stateBytes,
       shards,

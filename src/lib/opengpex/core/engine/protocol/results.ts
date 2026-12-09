@@ -81,13 +81,62 @@ export interface PixelResultData {
  * the bitmap cache with it, skipping a blob decode), the crop origin in
  * canvas space, and the content hash computed from the FINAL blob.
  * The bitmap is TRANSFERRED back (zero-copy, consumed by the receiver).
+ *
+ * Deferred mode (`job.deferBlobEncode`): the synchronous encode is skipped and
+ * `blob` is ABSENT (its bytes do not exist yet) while `deferredEncodeId`
+ * carries the Worker-minted id of the pending encode. The main thread later
+ * uses that id to settle the deferred asset once the background encode lands.
  */
 export interface PaintBakeResult {
-  blob: Blob;
+  /**
+   * The WebP storage blob. Present on the synchronous path only; absent in
+   * deferred mode, where the bytes are still being encoded off-thread.
+   */
+  blob?: Blob;
   bitmap: ImageBitmap;
   cropX: number;
   cropY: number;
   cropW: number;
   cropH: number;
+  /**
+   * Dual semantics:
+   * - Synchronous mode: the content hash computed from the FINAL blob
+   *   (the asset registry key, as before).
+   * - Deferred mode: the `deferredEncodeId` itself. Waiters only need id
+   *   consistency to correlate the pending encode with the settled bytes —
+   *   no hash cost is paid for bytes that do not exist yet.
+   */
   hash: string;
+  /**
+   * Deferred mode only: the id of the Worker-side pending encode handle
+   * minted via `crypto.randomUUID`. The main thread registers its deferred
+   * asset under this id; its serial encode chain later sends an
+   * `ENCODE_DEFERRED` job with the same id, and the Worker takes the parked
+   * handle to run the encode.
+   */
+  deferredEncodeId?: string;
+}
+
+/**
+ * Two-phase paint-bake hand-off between the Worker and the main thread.
+ *
+ * The immediate phase crosses the wire synchronously with the PAINT_BAKE
+ * response (the gesture hot path pays only composite + crop + transfer);
+ * the bytes phase arrives later, as the response of the `ENCODE_DEFERRED`
+ * job the main thread's serial encode chain sends once this stroke's turn
+ * comes (correlated by `deferredEncodeId`).
+ * `ImageDispatcher.paintBake` wraps both into this shape so callers stay
+ * uniform: every paint bake yields the ready bitmap right away plus a
+ * promise for the encoded bytes, whether or not deferral was requested.
+ */
+export interface PaintBakeHandoff {
+  /** The hot-path product: ready bitmap + crop geometry + correlation id. Transferred on the wire. */
+  readonly immediateResult: PaintBakeResult;
+  /**
+   * Settles when the background WebP lands (the `ENCODE_DEFERRED` response) —
+   * resolved with the encoded blob, rejected with the encode error.
+   * Non-deferred jobs resolve immediately with the synchronous blob so
+   * callers stay uniform.
+   */
+  readonly blobPromise: Promise<Blob>;
 }
