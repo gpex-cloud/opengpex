@@ -36,7 +36,6 @@ export interface CloneSessionConfig {
   readonly layers: LayerService;
   /** The incremental GPU source surface (ROI capture + LRU cache + throttle). */
   readonly sourceSurface: CloneSourceSurface;
-  readonly tipFootprint?: { data: Float32Array; side: number };
 }
 
 /**
@@ -182,7 +181,6 @@ export class CloneStrokeSession extends BaseTiledStrokeSession {
       sy: srcY - window.originY,
       radius: Math.max(1, radius),
       hardness: (hardness ?? 75) / 100,
-      footprint: this.config.tipFootprint,
       destBounds: { w: this.canvasSize.w, h: this.canvasSize.h },
     });
     if (patch.size <= 0) return;

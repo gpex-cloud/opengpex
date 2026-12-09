@@ -19,7 +19,7 @@
 
 import type { SampledPixels } from '@opengpex/editor/core/engine/types';
 import { asWorldShape } from '@opengpex/editor/core/types';
-import { buildRetouchFootprint, type RetouchToolContext } from '../shared/context';
+import type { RetouchToolContext } from '../shared/context';
 import type { StrokeSession } from '../types';
 import { CloneStrokeSession } from './cloneSession';
 import { getCloneSourceFor } from './cloneSource';
@@ -63,7 +63,7 @@ function buildCaptureFn(ctx: RetouchToolContext): CaptureFn {
 }
 
 export function createCloneSession(ctx: RetouchToolContext): StrokeSession | null {
-  const { e, frame, brushDiameter, hardness, activeDef, confinement } = ctx;
+  const { e, frame, brushDiameter, hardness, confinement } = ctx;
   const cloneSource = getCloneSourceFor(frame.id)?.anchor ?? null;
   if (!cloneSource) {
     e.actions.notifyHUD('Clone needs a source: Alt+Click to pick one', 'error');
@@ -89,7 +89,6 @@ export function createCloneSession(ctx: RetouchToolContext): StrokeSession | nul
         canvasSize: { w: frame.canvas.w, h: frame.canvas.h },
         layers: e.layers,
         sourceSurface: surface,
-        tipFootprint: buildRetouchFootprint(e, activeDef, brushDiameter, 1),
       },
       confinement,
     );

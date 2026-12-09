@@ -2,6 +2,27 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.2.16
+
+- Retouch: The Clone Stamp is now always a clean round brush — it no longer takes on the shape of the brush selected in the Brush tool.
+- Retouch: Clicking a tool in the Retouch panel now switches to the Retouch tool when it isn't active yet.
+- Retouch: Clone Stamp now copies at full resolution and full bit depth — cloned texture stays sharp on large canvases, and 16-bit documents clone bit-exact.
+- Retouch: cloning far away from the sampled anchor — or across very large canvases — no longer slows down or reserves extra memory; capture cost stays proportional to the stroked area.
+- Retouch: Fixed a color shift when a heal or clone stroke covered strokes made earlier in the same drag.
+- Retouch: Fixed heal strokes on 16-bit documents (sRGB, Display P3, Adobe RGB) shifting the color of the entire layer — every additional stroke no longer drifts strokes that were already placed.
+- Retouch: Fixed the Clone Stamp's outline rings not lining up.
+- Retouch: Results that heal or clone place on a new layer keep 16-bit quality.
+- Retouch: Heal now samples 16-bit documents at full precision and captures sharper detail on large canvases.
+- Color: Fixed dark or wrongly tinted brush and retouch results on wide-gamut documents (ProPhoto, Adobe RGB, Rec.2020).
+- Color: Wide-gamut documents (ProPhoto, Adobe RGB) no longer open too dark, and their brightness no longer jumps after a refresh.
+- Color: Heal and Clone strokes now keep accurate colors on wide-gamut documents instead of shifting toward the document profile.
+- Image Formats: Rec.2020 PNG files now import and export with correct colors.
+- Image Formats: TIFF, JPEG and AVIF files carrying a rotation tag or box now open upright instead of sideways.
+- AI Tools: The AI Eraser's Replace mode no longer flattens 16-bit documents to 8-bit — the edited layer keeps its full color depth.
+- Export: 16-bit Adobe RGB and ProPhoto exports now match their embedded ICC profiles exactly.
+- Color: Fixed the color mismatch in effect preset thumbnails.
+- Workspace: Fixed undo behaving incorrectly when the first edit on a freshly opened document was a paint stroke.
+
 ## 2.2.15
 
 - AI Upscaler: Replace mode now preserves the document's color profile and depth, and keeps the source so replaced content can be restored.

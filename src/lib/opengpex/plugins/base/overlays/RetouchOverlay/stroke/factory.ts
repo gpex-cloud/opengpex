@@ -92,7 +92,6 @@ export function createRetouchSession(e: InteractionEvent): StrokeSession | null 
     RETOUCH_SIZE_PRESETS[preset as keyof typeof RETOUCH_SIZE_PRESETS] ?? RETOUCH_SIZE_PRESETS['M'];
   const customDiameter = retouchConfig.retouchStampDiameter;
   const isCustomDiameter = customDiameter != null && customDiameter > 0;
-  const activeDef = e.brushes.resolveActiveBrushForTool('retouch');
   const brushDiameter = isCustomDiameter ? customDiameter : presetData.brushDiameter;
   const derivedBlockSize = isCustomDiameter
     ? Math.max(2, Math.round(brushDiameter / 2.5))
@@ -140,7 +139,6 @@ export function createRetouchSession(e: InteractionEvent): StrokeSession | null 
     hardness,
     maskAction,
     captureLayers,
-    activeDef,
     confinement,
   });
 }

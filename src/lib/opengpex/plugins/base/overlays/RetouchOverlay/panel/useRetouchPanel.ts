@@ -46,6 +46,7 @@ import {
   resolveMaskedFilterPanelTarget,
 } from './maskedFilterParams';
 import { normalizeRetouchMode, type RetouchMode } from '../stroke/types';
+import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 
 /**
  * Normalizes a persisted retouch sampling scope value against the supported
@@ -318,8 +319,21 @@ export function useRetouchPanel() {
   const setToolMode = useCallback(
     (mode: RetouchMode) => {
       setOwnConfig({ retouchToolMode: mode });
+      // A tool-row click must also ARM the retouch tool when it is not armed
+      // yet (the O-key state). activateCraft is a TOGGLE: calling it while
+      // retouch is already armed would deactivate, so only fire when the
+      // craft signal says otherwise. The 'restore' sub-mode (eraser rescue)
+      // also arms retouch through this same command.
+      const activeCraft =
+        (state.interaction.signals[CraftContainerAPI.signals.activeCraft] as
+          | string
+          | null
+          | undefined) ?? null;
+      if (activeCraft !== 'retouch') {
+        actions.executeCommand(CraftContainerAPI.commands.activateRetouch.uid);
+      }
     },
-    [setOwnConfig],
+    [setOwnConfig, state, actions],
   );
 
   const setSampleScope = useCallback(

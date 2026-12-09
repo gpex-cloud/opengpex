@@ -18,13 +18,6 @@
  */
 
 import type { Frame, InteractionEvent, Layer, LocalPolygon } from '@opengpex/editor/core/types';
-import type { BrushDefinition } from '@opengpex/editor/core/types/brush';
-import {
-  buildTipFootprint,
-  ensureBuiltinTipsReady,
-  tipBitmapPeek,
-  type TipAssetService,
-} from '@opengpex/editor/core/brush/tip-assets';
 import type { RetouchMode } from '../types';
 
 /** Shared read-only gesture context passed by factory.ts to each retouch tool module. */
@@ -47,25 +40,5 @@ export interface RetouchToolContext {
    */
   readonly maskAction?: 'add' | 'remove';
   readonly captureLayers: Layer[];
-  readonly activeDef: BrushDefinition | null;
   readonly confinement: LocalPolygon | null;
-}
-
-/**
- * Builds the texture-stamp brush footprint for blur / sharpen / clone when the
- * active retouch-slot brush is a dab-engine definition and its tip bitmap is
- * already decoded.
- */
-export function buildRetouchFootprint(
-  e: InteractionEvent,
-  def: BrushDefinition | null,
-  brushDiameter: number,
-  sampleScale: number,
-): { data: Float32Array; side: number } | undefined {
-  if (!def || def.engineMode !== 'dab' || def.tip.kind !== 'bitmap') return undefined;
-  void ensureBuiltinTipsReady(e.assets as unknown as TipAssetService);
-  const bitmap = tipBitmapPeek(def.tip.tipAssetId);
-  if (!bitmap) return undefined;
-  const side = Math.ceil((brushDiameter / 2) * sampleScale) * 2;
-  return { data: buildTipFootprint(bitmap, side), side };
 }
