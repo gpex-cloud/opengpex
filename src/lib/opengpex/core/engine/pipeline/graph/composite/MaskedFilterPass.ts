@@ -173,10 +173,13 @@
  * once per frame and hands it in as `params.strokeDirtyRect`. When every
  * safety gate holds — incremental frame, the stage's mask is a live override
  * key, the record's `fromVersion` is exactly one past the version the slot
- * last composed (`lastLiveVersion`), its `toVersion` equals this frame's mask
- * version, and the stage is not mosaic — the compose rect is the scaled,
- * outward-rounded, content-clamped dirty rect instead of the whole union, and
- * the read window is `expandTexelRectClamped(composeRoi, reach)` as always.
+ * last composed (`lastLiveVersion`), and its `toVersion` equals this frame's
+ * mask version — the compose rect is the scaled, outward-rounded,
+ * content-clamped dirty rect instead of the whole union, and the read window
+ * is `expandTexelRectClamped(composeRoi, reach)` as always. Mosaic qualifies
+ * with reach 0: its block value is a deterministic function of the stage
+ * texel (no convolution window), so its local compose needs no read
+ * expansion at all.
  * Pointwise compose + full-kernel read window ⇒ the local result is texel-
  * identical to what the union path would have written inside the rect, and
  * the slot's pixels outside it are already current. `lastWriteRoi` still
@@ -484,8 +487,8 @@ export interface MaskedFilterChainParams {
    * mid-stroke filter mask. NEVER part of the scene, the slot key, or any
    * signature: it only steers WHICH rect this frame composes. The Pass uses
    * it when every safety gate holds (incremental frame, live-key mask,
-   * version chain contiguous with the slot's last composed version,
-   * non-mosaic stage); any failed gate — or its absence — takes the existing
+   * version chain contiguous with the slot's last composed version); any
+   * failed gate — or its absence — takes the existing
    * `union(lastWriteRoi, writeRoi)` path unchanged. `bounds` is a per-frame
    * snapshot: stale records are harmless (the version gates reject them).
    */
@@ -837,7 +840,10 @@ export class MaskedFilterPass {
     // and the mask fetch on the stage texel itself), so composing exactly
     // `dirtyRect` with a read window of `expandTexelRectClamped(dirtyRect,
     // reach)` produces — texel for texel inside the rect — the same result
-    // the union compose would have written there. Texels OUTSIDE the rect are
+    // the union compose would have written there. Mosaic is the degenerate
+    // case (reach 0): its block value is a deterministic function of the
+    // stage texel alone, so no read expansion is needed at all. Texels
+    // OUTSIDE the rect are
     // simply not rewritten: the slot's existing pixels there are already
     // exactly this stage's output (that is the invariant `lastWriteRoi`
     // tracks), and this frame's stamps cannot have changed their inputs (the
@@ -856,7 +862,6 @@ export class MaskedFilterPass {
       existing !== undefined &&
       dirty !== undefined &&
       dirty.instanceId === stage.instanceId &&
-      stage.category !== 'mosaic' &&
       stage.mask !== undefined &&
       isFilterMaskLiveKey(stage.mask.assetId) &&
       existing.lastLiveVersion !== undefined &&
