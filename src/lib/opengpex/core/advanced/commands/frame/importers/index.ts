@@ -27,7 +27,7 @@
 import type { EditorContextValue } from '@opengpex/editor/core/types';
 import type { DecodeResult, DecodeOptions } from '@opengpex/editor/core/files/types';
 import { toFile, needsRasterSize, classifyDecode } from '@opengpex/editor/core/files';
-import { createFrameThumbnail } from '@opengpex/editor/core/helpers/thumbnail';
+import { createThumbnail } from '@opengpex/editor/core/helpers/thumbnail';
 import type { ImportOptions } from './_types';
 import { promptVectorDpi } from './vector';
 
@@ -343,7 +343,7 @@ export async function createFrameFromAsset(
   const { assets, actions, state, geometry, pixels } = ctx;
   const { assetId, bounding, visibleShape, displayName } = params;
 
-  const asset = assets.get(assetId);
+  const asset = assets.getPooled(assetId);
   if (!asset) return undefined;
 
   const canvas = { w: bounding.w, h: bounding.h };
@@ -354,9 +354,9 @@ export async function createFrameFromAsset(
   // would picture a different document than the frame opens. One Worker pass
   // via resample's targetRect (crop + scale + WebP encode together); no
   // main-thread decode of the (possibly huge) shared asset.
-  const { assetId: thumbAssetId, src: thumbAssetUrl } = await createFrameThumbnail(
+  const { assetId: thumbAssetId, src: thumbAssetUrl } = await createThumbnail(
     { pixels, assets },
-    { url: asset.url, gamut: asset.gamut, width: asset.width, height: asset.height },
+    { assetId, gamut: asset.gamut, width: asset.width, height: asset.height },
     { rect: visibleShape },
   );
 
@@ -400,7 +400,6 @@ export async function createFrameFromAsset(
   );
   const baseLayer = LayerFactory.createLayer('image', {
     name: 'Background',
-    src: asset.url,
     assetId,
     cx: pose.x,
     cy: pose.y,

@@ -22,7 +22,6 @@ import {
   Frame, Layer, VectorMask, BitmapMask, LocalRect,
   asLocalShape, asLocalRect
 } from '@opengpex/editor/core/types';
-import { LayerFactory } from '../factory';
 import { scaleFilterParams } from '../filters';
 import { scalePolygon } from '@opengpex/editor/core/geometry/operators/polygon';
 import { highDepthCache, type HighDepthSource } from '../../engine/sources/HighDepthCache';
@@ -63,12 +62,15 @@ export function createResampleOperations(
     layer: Layer,
     scaleX: number,
     scaleY: number
-  ): Promise<{ newUrl: string; newAssetId: string; patch: Partial<Layer> } | null> {
-    const hasContent = layer.src && layer.src !== LayerFactory.TRANSPARENT_PIXEL;
+  ): Promise<{ newAssetId: string; patch: Partial<Layer> } | null> {
+    // Content existence keys off the persistent asset id: the one id that
+    // names "no real pixels" is the built-in transparent-pixel placeholder
+    // solid layers carry.
+    const hasContent = !!layer.assetId && layer.assetId !== 'asset-transparent-pixel';
     const isUniform = Math.abs(scaleX - scaleY) < 0.001;
 
     // ── Non-uniform scale / uniform fallback: bake (flatten) then resample ──
-    async function flattenResample(): Promise<{ newUrl: string; newAssetId: string; patch: Partial<Layer> }> {
+    async function flattenResample(): Promise<{ newAssetId: string; patch: Partial<Layer> }> {
       // getLayerBoundingBox is exact-continuous (pure geometry, no lattice
       // snap); the composite below publishes a lattice-snapped window, so the
       // placement center must be derived from the SAME snap (single source)
@@ -81,15 +83,15 @@ export function createResampleOperations(
       const targetH = Math.max(1, Math.round(aabb.h * scaleY));
 
       let assetId = layer.assetId;
-      let url = layer.src;
 
       if (hasContent) {
         const composited = await pixels.render.compositeResizedLayers([layer], frame, { w: targetW, h: targetH });
-        ({ assetId, url } = await assets.storeBundle(composited));
+        const bundle = await assets.storeBundle(composited);
+        assetId = bundle.assetId;
       }
 
       const patch: Partial<Layer> = {
-        src: url, assetId,
+        assetId,
         cx: (aabb.x + aabb.w / 2) * scaleX,
         cy: (aabb.y + aabb.h / 2) * scaleY,
         bounding: { w: targetW, h: targetH },
@@ -99,7 +101,7 @@ export function createResampleOperations(
         filters: undefined,
       };
 
-      return { newUrl: url, newAssetId: assetId || '', patch };
+      return { newAssetId: assetId || '', patch };
     }
 
     try {
@@ -125,7 +127,7 @@ export function createResampleOperations(
     }
 
     // ── Uniform scale: non-destructive resample of the shared source ──
-    async function resampleUniform(): Promise<{ newUrl: string; newAssetId: string; patch: Partial<Layer> }> {
+    async function resampleUniform(): Promise<{ newAssetId: string; patch: Partial<Layer> }> {
       // Bounding is the "selection window" size — scale it independently of the
       // source's true pixel dimensions (they are two distinct quantities). Bitmaps
       // must have integer sizes, so round + clamp (matches prior behavior).
@@ -137,7 +139,6 @@ export function createResampleOperations(
       const featherScale = scaleX;
 
       let assetId = layer.assetId;
-      let url = layer.src;
       // The resampled raster's width in texels (undefined when the layer has
       // no pixel content) — the basis for the filter-mask bitmap density.
       let newRasterWidth: number | undefined;
@@ -155,7 +156,7 @@ export function createResampleOperations(
         // Light record lookup (sync, near-zero cost): needed for BOTH the cold-reload
         // high-depth recovery below AND the 8-bit path's source gamut (so the Worker's
         // OffscreenCanvas colorSpace matches instead of clamping wide-gamut sources).
-        const lightRecord = layer.assetId ? assets.get(layer.assetId) : undefined;
+        const lightRecord = layer.assetId ? assets.getPooled(layer.assetId) : undefined;
         if (!hdSource && lightRecord?.dataFormat && layer.assetId) {
           // Cold reload (this session never warmed the in-memory cache): the light
           // record's `dataFormat` is the persisted "a dec: truth exists" predicate,
@@ -179,7 +180,9 @@ export function createResampleOperations(
           }
         }
 
-        let resampled = await pixels.image.resample(layer.src, { scale: scaleX, sourceGamut: lightRecord?.gamut });
+        // The dispatcher routes internal ids through the Worker's resident
+        // cache (no blob: fetch round-trip).
+        let resampled = await pixels.image.resample(layer.assetId, { scale: scaleX, sourceGamut: lightRecord?.gamut });
         newRasterWidth = resampled.dimensions.w;
 
         if (hdSource) {
@@ -211,7 +214,8 @@ export function createResampleOperations(
           };
         }
 
-        ({ assetId, url } = await assets.storeBundle(resampled));
+        const bundle = await assets.storeBundle(resampled);
+        assetId = bundle.assetId;
       }
 
       // Snap "positioning" quantities (rect / bounds) to the integer pixel grid to
@@ -254,22 +258,23 @@ export function createResampleOperations(
         };
       }
 
-      // bitmapMasks: bounds (scale + snap) + feather (scale) + grayscale src resample.
-      // The grayscale src is independent (not shared), so it must be resampled to
-      // match the new bounds size. All other fields (inverted / enabled / tag / id) preserved.
+      // bitmapMasks: bounds (scale + snap) + feather (scale) + grayscale resample.
+      // The grayscale bitmap is per-record (not shared), so it must be resampled
+      // to match the new bounds size. All other fields (inverted / enabled / tag / id) preserved.
       let bitmapMasksPatch: Partial<Layer> = {};
       if (layer.bitmapMasks && layer.bitmapMasks.length > 0) {
         const nextBitmapMasks = await Promise.all(
           layer.bitmapMasks.map(async (bm: BitmapMask) => {
             const scaledBounds = scaleRectSnap(bm.bounds);
             const targetSize = { w: Math.max(1, scaledBounds.w), h: Math.max(1, scaledBounds.h) };
-            const bmResampled = await pixels.image.resample(bm.src, { targetSize });
-            const { assetId: bmAssetId, url: bmUrl } = await assets.storeBundle(bmResampled);
+            // Bitmap masks are assetId-only: the content-addressed id keys the
+            // Worker's resident cache copy (no blob: URL resolution at all).
+            const bmResampled = await pixels.image.resample(bm.assetId, { targetSize });
+            const { assetId: bmAssetId } = await assets.storeBundle(bmResampled);
             return {
               ...bm,
               bounds: scaledBounds,
               feather: bm.feather * featherScale,
-              src: bmUrl,
               assetId: bmAssetId,
             };
           })
@@ -315,8 +320,10 @@ export function createResampleOperations(
             }
 
             const scaledBounds = scaleRectSnap(filter.mask.bounds);
-            const maskSrc = filter.mask.src ?? assets.getURL(filter.mask.assetId);
-            if (!maskSrc) {
+            // The mask's registered asset id keys the internal WorkerCache
+            // channel — no blob: URL resolution at all.
+            const maskKey = filter.mask.assetId;
+            if (!maskKey) {
               return {
                 ...filter,
                 params: nextParams,
@@ -345,15 +352,14 @@ export function createResampleOperations(
               w: Math.max(1, Math.ceil(scaledBounds.w * maskDensity)),
               h: Math.max(1, Math.ceil(scaledBounds.h * maskDensity)),
             };
-            const maskResampled = await pixels.image.resample(maskSrc, { targetSize });
-            const { assetId: maskAssetId, url: maskUrl } = await assets.storeBundle(maskResampled);
+            const maskResampled = await pixels.image.resample(maskKey, { targetSize });
+            const { assetId: maskAssetId } = await assets.storeBundle(maskResampled);
             return {
               ...filter,
               params: nextParams,
               mask: {
                 ...filter.mask,
                 bounds: scaledBounds,
-                src: maskUrl,
                 assetId: maskAssetId,
               },
             };
@@ -382,7 +388,7 @@ export function createResampleOperations(
       }
 
       const patch: Partial<Layer> = {
-        src: url, assetId,
+        assetId,
         cx: snapHalf(layer.cx * scaleX),
         cy: snapHalf(layer.cy * scaleY),
         bounding: { w: boundingW, h: boundingH },
@@ -395,7 +401,7 @@ export function createResampleOperations(
         ...textDataPatch,
       };
 
-      return { newUrl: url, newAssetId: assetId || '', patch };
+      return { newAssetId: assetId || '', patch };
     }
   }
 

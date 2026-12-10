@@ -59,8 +59,8 @@ export interface MaskSessionRecordDesc {
    */
   maskId: string;
   existingMaskId: string | undefined;
-  /** Existing record content source (undefined for a new record). */
-  src: string | undefined;
+  /** Existing record content key: the mask asset's id (undefined for a new record). */
+  assetId: string | undefined;
   /** Record FAMILY (see `BitmapMask.inverted`). Fixed at record birth. */
   inverted: boolean;
   /** HARD edge flag — the record's own flag for existing records, the current AA toggle for new ones. */
@@ -206,7 +206,7 @@ export class MaskStrokeSession implements StrokeSession {
       const synthetic: SessionRecord = {
         maskId: `mask-${inverted ? 'restore' : 'erase'}-placeholder`,
         existingMaskId: undefined,
-        src: undefined,
+        assetId: undefined,
         inverted,
         hard: this.config.hard,
         painted: false,
@@ -428,7 +428,11 @@ export class MaskStrokeSession implements StrokeSession {
       entry.ctx = ctx;
       entry.version = 0;
 
-      if (!entry.existingMaskId || !entry.src) {
+      // An existing record boots from its committed content: the mask asset's
+      // id is the sole content key (records are assetId-only — there is no
+      // stored URL leg). A brand-new record boots white.
+      const contentKey = entry.assetId;
+      if (!entry.existingMaskId || !contentKey) {
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, this.maskW, this.maskH);
         // Snapshot only when a selection actually constrains this stroke —
@@ -437,12 +441,12 @@ export class MaskStrokeSession implements StrokeSession {
         return;
       }
 
-      const bmp = e?.pixels.image.ensureBitmap(entry.src);
+      const bmp = e?.pixels.image.ensureBitmap(contentKey);
       if (bmp) {
         ctx.drawImage(bmp, 0, 0, this.maskW, this.maskH);
         if (this.confinement) entry.initialSnapshot = snapshotCanvas(canvas);
       } else {
-        loadImageBitmap(entry.src).then(bitmap => {
+        loadImageBitmap(contentKey).then(bitmap => {
           if (entry.ctx) {
             entry.ctx.save();
             entry.ctx.globalCompositeOperation = 'destination-over';

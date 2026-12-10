@@ -6,6 +6,14 @@
  * it under the terms of the GNU General Public License as published by
  * the Free Software Foundation, version 3 of the License.
  *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
@@ -143,8 +151,9 @@ interface FrameTreeNodesProps {
   selectedNodeId: string | null;
   toggleNode: (key: string) => void;
   handleSelectFrame: (frameId: string) => void;
-  setSelectedNode: (node: { type: "frame" | "layer" | "asset" | "history"; id: string; data: unknown } | null) => void;
-  setHoveredAsset: (asset: Prot.AssetMetric | null) => void;
+  setSelectedNode: (
+    node: { type: "frame" | "layer" | "asset" | "history" | "store"; id: string; data: unknown } | null,
+  ) => void;
 }
 
 /**
@@ -158,7 +167,6 @@ export function FrameTreeNodes({
   toggleNode,
   handleSelectFrame,
   setSelectedNode,
-  setHoveredAsset,
 }: FrameTreeNodesProps) {
   return (
     <>
@@ -174,9 +182,9 @@ export function FrameTreeNodes({
             >
               <div className="flex items-center gap-2 min-w-0">
                 {isFrameExpanded ? (
-                  <ChevronDown size={11} className="text-[var(--text-muted)]" />
+                  <ChevronDown size={11} className="text-[var(--text-muted)] " />
                 ) : (
-                  <ChevronRight size={11} className="text-[var(--text-muted)]" />
+                  <ChevronRight size={11} className="text-[var(--text-muted)] " />
                 )}
                 <Monitor size={11} className="text-emerald-500 " />
                 <span className="font-bold truncate">{frame.name}</span>
@@ -209,13 +217,11 @@ export function FrameTreeNodes({
                     onClick={() =>
                       setSelectedNode({ type: "asset", id: frame.thumbnail!.id, data: frame.thumbnail })
                     }
-                    onMouseEnter={() => setHoveredAsset(frame.thumbnail || null)}
-                    onMouseLeave={() => setHoveredAsset(null)}
                     className="flex items-center justify-between py-0.5 px-2 rounded hover cursor-pointer text-[var(--text-muted)] "
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <FileCode size={10} className="text-[var(--text-muted)] " />
-                      <span className="truncate">thumbnail.raw</span>
+                      <span className="truncate">thumbnail</span>
                     </div>
                     <span className="text-[8px] opacity-60">
                       {formatBytes(frame.thumbnail.size)}
@@ -243,18 +249,17 @@ export function FrameTreeNodes({
                       {frame.layers.map((layer) => (
                         <div
                           key={layer.id}
+                          data-tree-node={layer.id}
                           onClick={() =>
                             setSelectedNode({ type: "layer", id: layer.id, data: { ...layer, frameId: frame.id } })
                           }
                           className={`flex items-center justify-between py-0.5 px-2 rounded hover cursor-pointer transition-colors ${selectedNodeId === layer.id ? "bg-indigo-500/10 text-indigo-500 font-bold" : "text-[var(--text-muted)]"}`}
-                          onMouseEnter={() => layer.asset && setHoveredAsset(layer.asset)}
-                          onMouseLeave={() => setHoveredAsset(null)}
                         >
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span className="text-[var(--text-muted)] ">•</span>
                             <span className="truncate">{layer.name}</span>
                           </div>
-                            <div className="flex items-center gap-2 flex-shrink-0">
+                          <div className="flex items-center gap-2 flex-shrink-0">
                             <div className="flex items-center gap-1">
                               {layer.visible ? (
                                 <Eye size={9} className="text-[var(--text-muted)] " />
@@ -262,9 +267,9 @@ export function FrameTreeNodes({
                                 <EyeOff size={9} className="text-rose-500" />
                               )}
                               {layer.locked ? (
-                                <Lock size={9} className="text-rose-500" />
+                                <Lock size={9} className="text-[var(--text-muted)] " />
                               ) : (
-                                <Unlock size={9} className="text-[var(--text-muted)] " />
+                                <Unlock size={9} className="text-rose-500" />
                               )}
                             </div>
                           </div>

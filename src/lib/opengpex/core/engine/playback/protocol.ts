@@ -63,8 +63,6 @@ export interface PlaybackFrameSpec {
   /** Owning layer id (drives the seek→layer-selection mapping). */
   readonly layerId: string;
   readonly assetId: string;
-  /** Layer src token — resolved through AssetService.resolve before decode. */
-  readonly src: string;
   /** Frame delay in ms (already includes the user FPS override). */
   readonly delay: number;
 }

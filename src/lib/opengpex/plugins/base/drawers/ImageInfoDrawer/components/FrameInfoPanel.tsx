@@ -181,7 +181,7 @@ function useHoverTargetLayerInfo(activeFrame: Frame, baseW: number, baseH: numbe
     if (targetLayer.type !== 'image') {
       chipLabel = targetLayer.type;
     } else if (targetLayer.assetId && targetLayer.assetId !== 'asset-transparent-pixel') {
-      const bitDepth = assets.get(targetLayer.assetId)?.bitDepth;
+      const bitDepth = assets.getPooled(targetLayer.assetId)?.bitDepth;
       if (bitDepth != null) chipLabel = `${bitDepth}-bit`;
     }
   }

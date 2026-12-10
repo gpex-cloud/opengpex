@@ -114,6 +114,38 @@ function filterTreeMetrics(
 }
 
 /**
+ * Resolve the FIRST layer in the opened frames whose linked asset owns a store
+ * entry key. Key→id matching follows the store's keyspace: `dec:<assetId>`
+ * matches the full unified id, `raw:<fileHash>` matches the assetId's pre-`#`
+ * file-hash prefix, and a bare display key IS its asset id. Returns null when
+ * no opened frame references the payload (orphan or foreign document).
+ */
+function findStoreOwnerLayer(
+  storeKey: string,
+  frames: Prot.FrameMetric[],
+): { frame: Prot.FrameMetric; layer: Prot.LayerMetric } | null {
+  let needle = storeKey;
+  let matchHashOnly = false;
+  if (storeKey.startsWith("dec:")) {
+    needle = storeKey.slice(4);
+  } else if (storeKey.startsWith("raw:")) {
+    needle = storeKey.slice(4);
+    matchHashOnly = true;
+  }
+  for (const frame of frames) {
+    const layer = frame.layers.find(
+      (l) =>
+        l.asset &&
+        (matchHashOnly
+          ? l.asset.id.split("#")[0] === needle
+          : l.asset.id === needle),
+    );
+    if (layer) return { frame, layer };
+  }
+  return null;
+}
+
+/**
  * StorageInfoComponent (Outer Controller):
  * Lightweight wrapper that subscribes to config/metrics.
  * Strictly delegates heavy UI rendering to a Memoized inner panel,
@@ -257,8 +289,27 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
     data: any;
   } | null>(null);
 
-  // Active hover preview card for assets
-  const [hoveredAsset, setHoveredAsset] = useState<Prot.AssetMetric | null>(null);
+
+  const { assets } = useEditorServices();
+
+  // Details-pane derived state for the selected LAYER node: its display-blob
+  // preview plus the persisted store payloads (dec:/raw:) the asset owns.
+  const detailAsset =
+    selectedNode?.type === "layer" && selectedNode.data.asset
+      ? (selectedNode.data.asset as Prot.AssetMetric)
+      : null;
+  const detailAssetId = detailAsset?.id ?? null;
+  const detailDecEntry = detailAssetId
+    ? metrics.storeAudit?.entries.find((e) => e.key === `dec:${detailAssetId}`)
+    : undefined;
+  const detailRawEntry = detailAssetId
+    ? metrics.storeAudit?.entries.find(
+        (e) => e.key === `raw:${detailAssetId.split("#")[0]}`,
+      )
+    : undefined;
+  const detailPreviewUrl = detailAssetId
+    ? assets.getObjectURL(detailAssetId)
+    : undefined;
 
   // Orphan tree nodes default to EXPANDED: the orphan triage is this panel's
   // reason to exist, so its triage view must not hide behind a second click.
@@ -299,6 +350,35 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
       decCount: entries.filter((e) => e.kind === "dec").length,
     };
   }, [metrics.storeAudit, treeQuery]);
+
+  // Goto wiring for store entries: resolve the owning layer of the selected
+  // store payload (raw:/dec:/display) once per selection, so the Details
+  // inspector knows upfront whether the jump is possible.
+  const storeOwnerTarget = useMemo(() => {
+    if (selectedNode?.type !== "store") return null;
+    const entry = selectedNode.data as Prot.StoreAuditEntryView;
+    return findStoreOwnerLayer(entry.key, metrics.frames);
+  }, [selectedNode, metrics.frames]);
+
+  const gotoStoreOwner = useCallback(() => {
+    if (!storeOwnerTarget) return;
+    const { frame, layer } = storeOwnerTarget;
+    setSelectedNode({ type: "layer", id: layer.id, data: { ...layer, frameId: frame.id } });
+    // Force-open the frame and its layers collection so the target row is on
+    // screen even when the tree was collapsed.
+    setExpandedNodes((prev) => ({
+      ...prev,
+      [`frame:${frame.id}`]: true,
+      [`frame:${frame.id}:layers`]: true,
+    }));
+    // Wait one frame for the expansion + selection commit, then bring the row
+    // (tagged with data-tree-node in FrameTreeNodes) into view.
+    requestAnimationFrame(() => {
+      document
+        .querySelector(`[data-tree-node="${layer.id}"]`)
+        ?.scrollIntoView({ block: "nearest" });
+    });
+  }, [storeOwnerTarget]);
 
   // Downloaded models filter: keep a group wholesale on model-id match,
   // otherwise subset its files by name/url; aggregates recompute from the
@@ -829,7 +909,6 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
                             toggleNode={toggleNode}
                             handleSelectFrame={handleSelectFrame}
                             setSelectedNode={setSelectedNode}
-                            setHoveredAsset={setHoveredAsset}
                           />
                         </div>
                       )}
@@ -847,7 +926,6 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
                       selectedNodeId={selectedNode?.id || null}
                       toggleNode={toggleNode}
                       setSelectedNode={setSelectedNode}
-                      setHoveredAsset={setHoveredAsset}
                     />
                     <StoreAuditTreeNode
                       storeAudit={filteredStoreAudit}
@@ -1018,6 +1096,15 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
                                 <div className="text-[8px] font-black uppercase text-[var(--text-muted)] ">
                                   Linked Physical Asset
                                 </div>
+                                {detailPreviewUrl ? (
+                                  <div className="w-full h-24 rounded-lg bg-[var(--bg-stage)] border border-[var(--border-subtle)] dark:border-white/[0.08] overflow-hidden flex items-center justify-center">
+                                    <img
+                                      src={detailPreviewUrl}
+                                      alt=""
+                                      className="max-w-full max-h-full object-contain"
+                                    />
+                                  </div>
+                                ) : null}
                                 <div className="flex justify-between py-1 border-b border-[var(--border-subtle)] dark:border-b-white/[0.06] ">
                                   <span className="text-[var(--text-muted)] ">
                                     HASH ID
@@ -1050,6 +1137,38 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
                                     {selectedNode.data.asset.refCount} refs
                                   </span>
                                 </div>
+                                {detailDecEntry && (
+                                  <button
+                                    onClick={() =>
+                                      setSelectedNode({ type: "store", id: detailDecEntry.key, data: detailDecEntry })
+                                    }
+                                    className="flex justify-between items-center w-full py-1 border-b border-[var(--border-subtle)] dark:border-b-white/[0.06] text-left"
+                                    title="Inspect this store entry"
+                                  >
+                                    <span className="px-1 py-0.5 rounded text-[7px] font-black uppercase font-mono bg-cyan-500/10 text-cyan-600">
+                                      dec
+                                    </span>
+                                    <span className="font-mono text-[8px] text-[var(--text-muted)]">
+                                      {detailDecEntry.size >= 0 ? formatBytes(detailDecEntry.size) : "?"}
+                                    </span>
+                                  </button>
+                                )}
+                                {detailRawEntry && (
+                                  <button
+                                    onClick={() =>
+                                      setSelectedNode({ type: "store", id: detailRawEntry.key, data: detailRawEntry })
+                                    }
+                                    className="flex justify-between items-center w-full py-1 border-b border-[var(--border-subtle)] dark:border-b-white/[0.06] text-left"
+                                    title="Inspect this store entry"
+                                  >
+                                    <span className="px-1 py-0.5 rounded text-[7px] font-black uppercase font-mono bg-amber-500/10 text-amber-600">
+                                      raw
+                                    </span>
+                                    <span className="font-mono text-[8px] text-[var(--text-muted)]">
+                                      {detailRawEntry.size >= 0 ? formatBytes(detailRawEntry.size) : "?"}
+                                    </span>
+                                  </button>
+                                )}
                               </div>
                             ) : (
                               <div className="flex items-center gap-1.5 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-600 mt-2 text-[8px]">
@@ -1184,6 +1303,18 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
                         {/* Asset Attributes */}
                         {selectedNode.type === "asset" && (
                           <div className="space-y-2">
+                            {(() => {
+                              const previewUrl = assets.getObjectURL(selectedNode.data.id);
+                              return previewUrl ? (
+                                <div className="w-full h-24 rounded-lg bg-[var(--bg-stage)] border border-[var(--border-subtle)] dark:border-white/[0.08] overflow-hidden flex items-center justify-center">
+                                  <img
+                                    src={previewUrl}
+                                    alt=""
+                                    className="max-w-full max-h-full object-contain"
+                                  />
+                                </div>
+                              ) : null;
+                            })()}
                             <div className="flex justify-between py-1 border-b border-[var(--border-subtle)] dark:border-b-white/[0.06] ">
                               <span className="text-[var(--text-muted)] ">
                                 HASH SHA-256
@@ -1194,7 +1325,7 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
                             </div>
                             <div className="flex justify-between py-1 border-b border-[var(--border-subtle)] dark:border-b-white/[0.06] ">
                               <span className="text-[var(--text-muted)] ">
-                                RAW SIZE
+                                SIZE
                               </span>
                               <span className="text-indigo-600 font-bold">
                                 {formatBytes(selectedNode.data.size)}
@@ -1230,7 +1361,11 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
 
                         {/* Store entry (IndexedDB audit) Attributes */}
                         {selectedNode.type === "store" && (
-                          <StoreAuditDetails entry={selectedNode.data as Prot.StoreAuditEntryView} />
+                          <StoreAuditDetails
+                            entry={selectedNode.data as Prot.StoreAuditEntryView}
+                            gotoAvailable={storeOwnerTarget !== null}
+                            onGotoOwner={gotoStoreOwner}
+                          />
                         )}
 
                         {/* History moment Attributes */}
@@ -1302,35 +1437,6 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
                     </div>
                   )}
 
-                  {/* Dynamic asset hover card */}
-                  {hoveredAsset && (
-                    <div className="absolute bottom-6 left-6 right-6 p-3 rounded-2xl bg-[var(--bg-panel)] border border-[var(--border-subtle)] dark:border-white/[0.08] shadow-3xl flex flex-col gap-2 font-mono text-[8px] animate-in fade-in slide-in-from-bottom-2 duration-200 text-[var(--text-main)] ">
-                      <div className="text-[7px] font-black uppercase text-[var(--text-muted)] leading-none">
-                        Live Asset Preview
-                      </div>
-
-                      <div className="w-full h-24 rounded-lg bg-[var(--bg-stage)] border border-[var(--border-subtle)] dark:border-white/[0.08] overflow-hidden flex items-center justify-center">
-                        <img
-                          src={hoveredAsset.url}
-                          alt=""
-                          className="max-w-full max-h-full object-contain"
-                        />
-                      </div>
-
-                      <div className="flex justify-between leading-none text-[var(--text-main)] mt-1">
-                        <span className="truncate max-w-[140px]">
-                          {hoveredAsset.type.split("/")[1]?.toUpperCase() ||
-                            "RAW"}
-                        </span>
-                        <span className="font-bold text-indigo-600 ">
-                          {formatBytes(hoveredAsset.size)}
-                        </span>
-                      </div>
-                      <div className="text-[7px] text-[var(--text-muted)] leading-none truncate">
-                        {hoveredAsset.id}
-                      </div>
-                    </div>
-                  )}
                 </div>
               </div>
             </div>

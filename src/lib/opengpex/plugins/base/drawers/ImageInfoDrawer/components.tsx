@@ -107,7 +107,7 @@ export function ImageInfoComponent() {
     // the out-of-box RAW look, the toggle opts OUT to the neutral baseline.
     // Toggling writes `frame.rawStyle` — a render filter, never pixel data.
     const rawStyleAvailable =
-      !!activeFrame.assetId && assets.get(activeFrame.assetId)?.rawWhiteDomain !== undefined;
+      !!activeFrame.assetId && assets.getPooled(activeFrame.assetId)?.rawWhiteDomain !== undefined;
     const rawStyleEnabled = activeFrame.rawStyle !== false;
     const handleRawStyleToggle = (on: boolean) => {
       if (activeFrame.rawStyle !== false === on) return;

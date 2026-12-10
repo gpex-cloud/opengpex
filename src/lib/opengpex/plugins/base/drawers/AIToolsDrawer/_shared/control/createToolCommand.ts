@@ -285,7 +285,9 @@ export function createToolCommand<
         return;
       }
 
-      if (!activeLayer.src) {
+      // Content existence keys off the persistent asset id: every bitmap
+      // layer's pixels live under a registered asset.
+      if (!activeLayer.assetId) {
         actions.setInteraction({ hud: { message: 'Layer has no image source', type: 'error' } });
         return;
       }

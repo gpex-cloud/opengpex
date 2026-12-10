@@ -474,7 +474,7 @@ export class RenderController {
             // HighDepthCache's pending map); `.catch(() => null)` converts
             // recovery errors into a negative-cache entry to prevent retry
             // storms. Pure 8-bit assets and not-yet-hydrated records never fetch.
-            if (input.assets.get(assetId)?.dataFormat && input.files?.recover) {
+            if (input.assets.getPooled(assetId)?.dataFormat && input.files?.recover) {
               void highDepthCache.getOrFetch(
                 assetId,
                 (id) => input.files.recover(id).catch(() => null),

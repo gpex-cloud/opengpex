@@ -356,7 +356,7 @@ export function createFileService(
       let blob: Blob | null = await assets.getRaw(assetId);
       if (!blob) {
         await assets.hydrate(new Set([assetId]));
-        blob = assets.get(assetId)?.blob ?? null;
+        blob = assets.getPooled(assetId)?.blob ?? null;
       }
       if (!blob) return null;
 
@@ -366,10 +366,10 @@ export function createFileService(
 
     async recover(assetId: string) {
       // Ensure the asset's light record is hydrated in memory (mirrors decodeAsset).
-      let lightRecord = assets.get(assetId);
+      let lightRecord = assets.getPooled(assetId);
       if (!lightRecord && assets.hydrate) {
         await assets.hydrate(new Set([assetId]));
-        lightRecord = assets.get(assetId);
+        lightRecord = assets.getPooled(assetId);
       }
 
       // 1. Persisted self-describing high-depth buffer (bake products + RAW

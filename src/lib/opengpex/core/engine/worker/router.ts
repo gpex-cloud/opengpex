@@ -55,7 +55,6 @@
 import type { Job } from '../protocol/jobs';
 import { cachePerfSnapshot } from '@opengpex/editor/core/engine/sources/cachePerf';
 import { workerCache } from './cache/WorkerCache';
-import { DecoderHandler } from './handlers/decoder';
 import { ResampleHandler } from './handlers/resample';
 import { ExtractPixelsHandler } from './handlers/extract-pixels';
 import { HistogramHandler } from './handlers/histogram';
@@ -67,7 +66,6 @@ import {
 
 // ─── Handler singletons (instantiated once per Worker lifetime) ───
 
-const decoderHandler = new DecoderHandler();
 const resampleHandler = new ResampleHandler();
 const extractPixelsHandler = new ExtractPixelsHandler();
 const histogramHandler = new HistogramHandler();
@@ -81,17 +79,14 @@ export interface RouterResult {
 export async function router(job: Job): Promise<RouterResult> {
   switch (job.type) {
     case 'ENSURE_ASSET': {
-      await workerCache.ingest(job.hash, job.blob);
+      await workerCache.ingest(job.assetId, job.blob);
       return { result: true };
     }
 
     case 'FORGET': {
-      workerCache.evict(job.hash);
+      workerCache.evict(job.assetId);
       return { result: true };
     }
-
-    case 'DECODE':
-      return decoderHandler.handle(job);
 
     case 'RESAMPLE':
       return resampleHandler.handle(job);
@@ -113,12 +108,6 @@ export async function router(job: Job): Promise<RouterResult> {
       return { result: await runDeferredEncode(handle) };
     }
 
-    case 'DROP_DEFERRED': {
-      // Discard without encoding: the take alone releases the registry entry;
-      // the dropped handle's ImageBitmap source is garbage-collected.
-      takeDeferredEncode(job.id);
-      return { result: true };
-    }
 
     case 'CACHE_PERF_SNAPSHOT':
       return { result: cachePerfSnapshot() };

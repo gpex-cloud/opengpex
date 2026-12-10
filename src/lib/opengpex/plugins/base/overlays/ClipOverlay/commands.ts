@@ -215,7 +215,7 @@ async function runMergeExchange(ctx: EditorContextValue, selectHost: boolean): P
       // through new masks on the promoted layer like on any layer.
       const participants = [...frags, exchange];
 
-      const { composited, assetId, url: assetUrl } = await ctx.layers.bake.bakeToAsset(activeFrame, participants);
+      const { composited, assetId } = await ctx.layers.bake.bakeToAsset(activeFrame, participants);
 
       // Outline rebuild — ALWAYS traced, unconditionally (supersedes the
       // earlier per-tool gate): a rotated host turns even a rect-tool cut
@@ -307,7 +307,6 @@ async function runMergeExchange(ctx: EditorContextValue, selectHost: boolean): P
 
       const newLayer = LayerFactory.createLayer('image', {
         name: ctx.layers.factory.getNewLayerName(hostLayers),
-        src: assetUrl,
         assetId,
         // Product-record conventions from the shared bake primitive
         // (services/baking.ts): pose reset, full-bounds rect crop release
@@ -502,12 +501,11 @@ export const PEEL_COMMANDS = {
         // The host's mask list may have changed during the await as well.
         const hostAtWrite = actions.fast.latestLayer(activeFrame.id, host.id) || latestLayer;
 
-        const timestamp = Date.now();
         // The exact hole mask id for THIS session. The id template is a naming
         // convention only — removal must never pattern-match it, because once
         // a peel commits, its hole becomes a permanent user-facing mask and a
         // substring/tag sweep would destroy historical holes.
-        const holeMaskId = `mask-peel-hole-${timestamp}`;
+        const holeMaskId = `mask-peel-hole-${crypto.randomUUID()}`;
 
         // Start transaction: atomically update Exchange and Host
         ctx.layers.factory.updateLayer(activeFrame.id, (tx) => {
@@ -579,7 +577,6 @@ export const PEEL_COMMANDS = {
           origin: {
             layer: {
               assetId: peeled.assetId,
-              src: peeled.src,
               cx: peeled.cx,
               cy: peeled.cy,
               rotation: peeled.rotation,
@@ -842,7 +839,7 @@ export const PEEL_COMMANDS = {
       // (retryable), no escape into the gesture teardown.
       const posed: Layer = { ...exchange, cx, cy, rotation };
       try {
-        const { composited, assetId: newAssetId, url: newUrl } = await ctx.layers.bake.bakeToAsset(
+        const { composited, assetId: newAssetId } = await ctx.layers.bake.bakeToAsset(
           activeFrame,
           [posed],
           { roi: roiLocal, poseOverrides: { [exchange.id]: { scale, scaleY, sourceAngle } } },
@@ -895,7 +892,6 @@ export const PEEL_COMMANDS = {
 
         const bakedPatch: Partial<Layer> = {
           assetId: newAssetId,
-          src: newUrl,
           ...record,
           // Snap-to-birth compares against this anchor; a stale one would
           // snap the baked fragment back to its pre-transform position.
@@ -1012,7 +1008,6 @@ export const PEEL_COMMANDS = {
 
       const restored = {
         assetId: origin.layer.assetId,
-        src: origin.layer.src,
         cx: anchor.x,
         cy: anchor.y,
         rotation,

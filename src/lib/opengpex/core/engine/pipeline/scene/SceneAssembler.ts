@@ -658,10 +658,9 @@ export class SceneAssembler {
       const translated = translateLayer(latestLayer, {
         workingSpace: WORKING_GAMUT,
         dims: { width: layerWidth, height: layerHeight },
-        resolveSrc: assets ? (assetId, src) => assets.resolve(assetId, src) : undefined,
         getBitmapSource,
         getHighDepthSource,
-        getAssetRecord: assets ? (assetId) => assets.get(assetId) : undefined,
+        getAssetRecord: assets ? (assetId) => assets.getPooled(assetId) : undefined,
         rawStyleOn: f.rawStyle !== false,
       });
       const rasterArm = translated.raster;
@@ -813,10 +812,9 @@ export class SceneAssembler {
       let anchorUnloaded = false;
       if (overriddenMaskIds.size === 0 && bmaskRecords.length === 0 && enabled.length > 0) {
         const activeMask = enabled[enabled.length - 1];
-        const maskSrc = assets
-          ? assets.resolve(activeMask.assetId, activeMask.src)
-          : activeMask.src;
-        const maskImg = getBitmapSource ? getBitmapSource(maskSrc) : null;
+        // Internal cache key: the mask asset's content-addressed id (the key
+        // the bake wrote the decoded mask under). Records carry no display URL.
+        const maskImg = getBitmapSource ? getBitmapSource(activeMask.assetId) : null;
         if (maskImg && typeof (maskImg as ImageBitmap).close === 'function') {
           bmaskRecords.push({
             maskId: activeMask.id,
@@ -847,8 +845,7 @@ export class SceneAssembler {
       for (let i = enabled.length - 1; i >= 0 && !anchorUnloaded; i--) {
         const rec = enabled[i];
         if (overriddenMaskIds.has(rec.id) || rec.id === anchorMaskId) continue;
-        const recSrc = assets ? assets.resolve(rec.assetId, rec.src) : rec.src;
-        const recImg = getBitmapSource ? getBitmapSource(recSrc) : null;
+        const recImg = getBitmapSource ? getBitmapSource(rec.assetId) : null;
         if (!recImg || typeof (recImg as ImageBitmap).close !== 'function') continue;
         bmaskRecords.push({
           maskId: rec.id,
@@ -1016,10 +1013,7 @@ export class SceneAssembler {
           }
           const committedMask = committedById.get(stage.instanceId)?.mask;
           if (!committedMask) continue;
-          const maskSrc = assets
-            ? assets.resolve(committedMask.assetId, committedMask.src)
-            : committedMask.src;
-          const maskImg = maskSrc && getBitmapSource ? getBitmapSource(maskSrc) : null;
+          const maskImg = getBitmapSource ? getBitmapSource(committedMask.assetId) : null;
           if (maskImg && typeof (maskImg as ImageBitmap).close === 'function') {
             uploadedFilterMaskIds.add(mask.assetId);
             uploads.push({

@@ -138,12 +138,19 @@ export function createBakeOperations(
       opts?.roi,
       opts?.poseOverrides ? { poseOverrides: opts.poseOverrides } : undefined,
     );
-    const { assetId, url } = await assets.storeBundle(composited);
+    const { assetId } = await assets.storeBundle(composited);
 
     // Ensure the bitmap is decoded into ImageBitmapCache BEFORE the caller's
     // state update. storeBundle() registers the asset (its onLoaded hook
-    // warms both caches); loadBitmap is cache-first so this is instant.
-    await pixels.image.loadBitmap(url);
+    // warms both caches); loadBitmap is cache-first so this is instant. The
+    // cache is keyed by the asset id — the same key every later reader uses.
+    await pixels.image.loadBitmap(assetId);
+
+    // Registration no longer mints ObjectURLs; the result's `url` is a
+    // BakeToAssetResult-level convenience minted once per bake product here
+    // (the external clipboard handoff consumes it; `Layer.src` itself is
+    // lazy and no longer carries a preview URL).
+    const url = assets.getObjectURL(assetId) ?? '';
 
     return { composited, assetId, url, bounds: composited.bounds };
   }

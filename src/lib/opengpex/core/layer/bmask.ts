@@ -35,6 +35,10 @@ function newInheritedBitmapMaskId(): string {
 /**
  * Create a standardized bitmap mask record in layer-local coordinates.
  *
+ * The record carries only the content-addressed `assetId` — display URLs are
+ * never stored (they die across reloads) and are minted lazily via
+ * `assets.getObjectURL(assetId)` at read time.
+ *
  * - `hard`: thresholds the sampled mask alpha at 0.5 in the GPU sampler
  *   (binary edge for pencil eraser); omitted means soft alpha sampling.
  * - `inverted`: selects the bitmap mask family — `false`/omitted for the erase
@@ -42,7 +46,6 @@ function newInheritedBitmapMaskId(): string {
  *   family (`1 - alpha` contributes to combine max).
  */
 export function createBitmapMask(
-  src: string,
   assetId: string,
   bounds: LocalRect,
   hard?: boolean,
@@ -50,7 +53,6 @@ export function createBitmapMask(
 ): BitmapMask {
   return {
     id: `bmask-${Date.now()}`,
-    src,
     assetId,
     bounds,
     inverted: inverted === true,
@@ -66,7 +68,7 @@ export function createBitmapMask(
  * 1. Filters out any mask carrying a truthy `reserved` flag.
  * 2. Strips `assocLayerId` if present on the runtime mask object.
  * 3. Mints fresh unique `bmask-inherited-...` identifiers while preserving
- *    shared content-addressed `assetId`, `src`, `bounds`, and mask flags.
+ *    shared content-addressed `assetId`, `bounds`, and mask flags.
  */
 export function cleanInheritedBitmapMasks(
   masks?: readonly BitmapMask[],

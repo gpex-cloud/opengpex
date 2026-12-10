@@ -30,7 +30,14 @@ import type { GamutId } from '@opengpex/editor/core/types';
 
 export interface ResampleJob {
   type: 'RESAMPLE';
-  src: string;
+  /**
+   * INTERNAL asset id (AssetService / WorkerCache key). The dispatcher warms
+   * the Worker cache beforehand (its asset-readiness gate), so the handler
+   * reads the already-resident bitmap via workerCache with zero fetch and
+   * zero decode. The bitmap is BORROWED — WorkerCache owns it and the
+   * handler must never close() it.
+   */
+  assetId?: string;
   targetWidth: number;
   targetHeight: number;
   /**
@@ -59,22 +66,11 @@ export interface ResampleJob {
   quality?: number;
 }
 
-// ─── DecodeJob ───
-
-/**
- * Fetch → decode → cache in WorkerCache → transfer bitmap to main thread.
- */
-export interface DecodeJob {
-  type: 'DECODE';
-  subType: 'BITMAP';
-  src: string;
-}
-
 // ─── EnsureAssetJob ───
 
 export interface EnsureAssetJob {
   type: 'ENSURE_ASSET';
-  hash: string;
+  assetId: string;
   blob: Blob;
 }
 
@@ -82,14 +78,14 @@ export interface EnsureAssetJob {
 
 export interface ForgetJob {
   type: 'FORGET';
-  hash: string;
+  assetId: string;
 }
 
 // ─── ExtractPixelsJob ───
 
 export interface ExtractPixelsJob {
   type: 'EXTRACT_PIXELS';
-  src: string;         // content hash (WorkerCache key)
+  assetId: string;  // WorkerCache key (asset id)
   rect?: { x: number; y: number; w: number; h: number };  // optional crop region
 }
 
@@ -104,7 +100,7 @@ export interface ExtractPixelsJob {
  */
 export interface HistogramJob {
   type: 'HISTOGRAM';
-  src: string;  // content hash (WorkerCache key)
+  assetId: string;  // WorkerCache key (asset id)
 }
 
 /** DEV AUDIT (debt ⑧a): dump the worker-realm cachePerf counters to the
@@ -174,29 +170,15 @@ export interface DeferredEncodeJob {
   id: string;
 }
 
-// ─── DropDeferredJob ───
-
-/**
- * Discard one parked handle WITHOUT encoding — sent when the asset was
- * revoked before its turn, so the Worker registry cannot leak the bitmap
- * (the handle owns the last ImageBitmap reference).
- */
-export interface DropDeferredJob {
-  type: 'DROP_DEFERRED';
-  /** Handle id minted by the PAINT_BAKE handler (equals the result hash). */
-  id: string;
-}
 
 // ─── Job union ───
 
 export type Job =
   | ResampleJob
-  | DecodeJob
   | EnsureAssetJob
   | ForgetJob
   | ExtractPixelsJob
   | HistogramJob
   | CachePerfSnapshotJob
   | PaintBakeJob
-  | DeferredEncodeJob
-  | DropDeferredJob;
+  | DeferredEncodeJob;

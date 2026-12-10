@@ -140,7 +140,7 @@ export class ExportDispatcher {
     const recover: HighDepthFetcher = (id) => this.files!.recover(id);
     await Promise.all(
       layers
-        .filter((l) => l.type !== 'group' && this.assets.get(l.assetId)?.dataFormat)
+        .filter((l) => l.type !== 'group' && this.assets.getPooled(l.assetId)?.dataFormat)
         .map((l) => highDepthCache.ensure(l.assetId, recover)),
     );
   }

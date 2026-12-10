@@ -236,7 +236,7 @@ export interface TipAssetService {
    * window has no bytes yet, and the consumer (`getBlob` → `tipBitmapCpu`)
    * already treats absence as "decode later".
    */
-  get(assetId: string): { blob?: Blob } | undefined;
+  getPooled(assetId: string): { blob?: Blob } | undefined;
 }
 
 let bootstrapPromise: Promise<void> | null = null;
@@ -264,7 +264,7 @@ export function ensureBuiltinTipsReady(assets: TipAssetService): Promise<void> {
       });
       for (const name of BUILTIN_TIP_NAMES) {
         await tipBitmapCpu(builtinTipAssetId(name), {
-          getBlob: (id) => assets.get(id)?.blob,
+          getBlob: (id) => assets.getPooled(id)?.blob,
         });
       }
     })();

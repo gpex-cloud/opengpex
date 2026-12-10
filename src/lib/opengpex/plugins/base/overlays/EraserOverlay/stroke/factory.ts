@@ -163,7 +163,7 @@ function createMaskSession(
     records.push({
       maskId,
       existingMaskId: target?.id,
-      src: target?.src,
+      assetId: target?.assetId,
       inverted,
       hard: target ? !!target.hard : config.hard,
       painted: target ? target.painted !== false : false,
@@ -313,8 +313,10 @@ export function findEraserTarget(frame: Frame): { layer: Layer; isNew: boolean }
 
   if (!activeLayer || activeLayer.locked || !activeLayer.visible) return null;
 
-  // Image/paint layers: require src (has pixel content)
-  if (activeLayer.type === 'image' && activeLayer.src) {
+  // Image/paint layers: require real pixel content — the persistent asset id
+  // is the authority (every bitmap layer's pixels live under a registered
+  // asset).
+  if (activeLayer.type === 'image' && activeLayer.assetId) {
     return { layer: activeLayer, isNew: false };
   }
 

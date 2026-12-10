@@ -83,7 +83,6 @@ export interface BitmapMaskBatchOp {
    * unambiguous).
    */
   maskId?: string;
-  src: string;
   assetId: string;
   bounds: LocalRect;
   /** HARD mask edge; `false`/omitted clears a stale `hard: true` (patch spread). */
@@ -262,7 +261,7 @@ export interface EditorActions {
         clearAll: AdvCommandRef<{ layerId: string; frameId?: string }>;
       };
       bitmapMask: {
-        add: AdvCommandRef<{ frameId?: string; layerId: string; src: string; assetId: string; bounds: LocalRect; hard?: boolean; inverted?: boolean; painted?: boolean }>;
+        add: AdvCommandRef<{ frameId?: string; layerId: string; assetId: string; bounds: LocalRect; hard?: boolean; inverted?: boolean; painted?: boolean }>;
         update: AdvCommandRef<{ frameId?: string; layerId: string; maskId: string; patch: Partial<BitmapMask> }>;
         applyBatch: AdvCommandRef<{ frameId?: string; layerId: string; ops: BitmapMaskBatchOp[] }>;
         toggle: AdvCommandRef<{ frameId?: string; layerId: string; maskId: string }>;

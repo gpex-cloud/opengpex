@@ -23,7 +23,7 @@
 import { asLocalShape, Layer, EditorContextValue, NormalizedState, CameraState, LocalShape, Dimensions } from '@opengpex/editor/core/types';
 import type { ImageMetadata } from '@opengpex/editor/core/files/types';
 import { getDefaultCanvasClipBox } from '@opengpex/editor/core/helpers/selection';
-import { createFrameThumbnail } from '@opengpex/editor/core/helpers/thumbnail';
+import { createThumbnail } from '@opengpex/editor/core/helpers/thumbnail';
 import { LayerFactory } from '@opengpex/editor/core/layer';
 import { presets } from '@opengpex/editor/core/helpers/preferences';
 const VIEWPORT_FIT_PADDING = presets.get('VIEWPORT_FIT_PADDING');
@@ -45,7 +45,7 @@ export interface GifFrameContent {
   /**
    * Asset id of the FIRST frame's registered StoredAsset (`${fileHash}#0`).
    * The owning Frame points its `assetId` here — not at the naked `raw:` file
-   * hash — so every "document root asset" consumer (`assets.get(frame.assetId)`
+   * hash — so every "document root asset" consumer (`assets.getPooled(frame.assetId)`
    * for egest gamut/bit-depth arbitration, export source lookup, GC protection,
    * and the E2E StoredAsset readiness contract) resolves a real light record,
    * exactly as single.ts/multi-tiff.ts trunks do. The raw blob itself stays
@@ -140,20 +140,19 @@ export async function buildGifFrameContent(
 
   const frameAssets = await Promise.all(
     framesToImport.map(async (f) => {
-      const { assetId, url: assetUrl } = await assets.register({
+      const { assetId } = await assets.register({
         displayBlob: f.displayBlob,
         width: f.width,
         height: f.height,
         colorIdentity: f.colorIdentity,
         precomputedHash: fileHash ? `${fileHash}#${f.index}` : undefined,
       });
-      return { assetId, assetUrl, delay: f.delay || 100, index: f.index, width: f.width, height: f.height, contentBounds: f.contentBounds };
+      return { assetId, delay: f.delay || 100, index: f.index, width: f.width, height: f.height, contentBounds: f.contentBounds };
     }),
   );
 
   const frameLayers: Layer[] = frameAssets.map((fa, i) => LayerFactory.createLayer('image', {
     name: `Frame ${i + 1}`,
-    src: fa.assetUrl,
     assetId: fa.assetId,
     cx: 0, cy: 0,
     locked: false,
@@ -230,9 +229,9 @@ export async function importAnimatedGif(
   const firstLayerId = content.layers.order[0];
   const firstLayer = content.layers.byId[firstLayerId];
   const firstPage = decoded.pages[0];
-  const { assetId: thumbAssetId, src: thumbAssetUrl } = await createFrameThumbnail(
+  const { assetId: thumbAssetId, src: thumbAssetUrl } = await createThumbnail(
     { pixels, assets },
-    { url: firstLayer.src, width: firstPage.width, height: firstPage.height },
+    { assetId: firstLayer.assetId, width: firstPage.width, height: firstPage.height },
     { rect: firstPage.contentBounds },
   );
 

@@ -55,14 +55,14 @@ const THUMBNAIL_FORMAT = 'image/webp' as const;
 const THUMBNAIL_QUALITY = 0.9;
 
 /** A generated thumbnail, ready to be written into `frame.thumbnail`. */
-export interface FrameThumbnail {
+export interface Thumbnail {
   /** Object URL of the registered thumbnail asset. */
   src: string;
   /** Content-addressed id of the registered thumbnail asset. */
   assetId: string;
 }
 
-export interface FrameThumbnailDeps extends Pick<EditorContextValue, 'pixels' | 'assets'> {
+export interface ThumbnailDeps extends Pick<EditorContextValue, 'pixels' | 'assets'> {
   /**
    * Override of the default alpha-bounds scanner. Production callers omit
    * this (the default scans via fetch + createImageBitmap +
@@ -70,12 +70,24 @@ export interface FrameThumbnailDeps extends Pick<EditorContextValue, 'pixels' | 
    * failure) degrades to a full-image thumbnail rather than failing the
    * import — a thumbnail without the crop is still a valid thumbnail.
    */
-  scanBounds?: (url: string) => Promise<LocalRect | null>;
+  scanBounds?: (blob: Blob) => Promise<LocalRect | null>;
 }
 
-export interface FrameThumbnailSource {
-  /** 8-bit display URL of the source image (asset ObjectURL / blob URL). */
-  url: string;
+export interface ThumbnailSource {
+  /**
+   * Registered asset id of the source image, when it is an internal asset.
+   * Preferred over `url`: the Worker resample then reads the asset's
+   * resident cache copy instead of fetching a display URL. Absent
+   * → `url` is treated as an external reference and fetched.
+   */
+  assetId?: string;
+  /**
+   * In-hand bytes of the source image (baked composite products). Enables
+   * `crop.autoScan`: the main-thread alpha-bounds scan runs on these bytes
+   * directly, no fetch-shaped URL detour. Sources without bytes simply skip
+   * the scan and degrade to a plain uncropped resample.
+   */
+  blob?: Blob;
   /**
    * Source pixel dimensions. When given, a crop rect spanning the whole
    * source degenerates to a plain uncropped resample (see module doc).
@@ -89,7 +101,7 @@ export interface FrameThumbnailSource {
   gamut?: GamutId;
 }
 
-export interface FrameThumbnailCrop {
+export interface ThumbnailCrop {
   /**
    * Precomputed opaque-alpha bbox in source pixel coords. Wins over
    * `autoScan` when both are given.
@@ -107,14 +119,22 @@ export interface FrameThumbnailCrop {
  * an unusable crop degrades to the full image; only a failed resample or
  * asset registration propagates to the caller.
  */
-export async function createFrameThumbnail(
-  deps: FrameThumbnailDeps,
-  source: FrameThumbnailSource,
-  crop?: FrameThumbnailCrop,
-): Promise<FrameThumbnail> {
+export async function createThumbnail(
+  deps: ThumbnailDeps,
+  source: ThumbnailSource,
+  crop?: ThumbnailCrop,
+): Promise<Thumbnail> {
   const targetRect = await resolveCropRect(deps, source, crop);
 
-  const thumbResult = await deps.pixels.image.resample(source.url, {
+  // Internal asset id wins over the display URL: the Worker resolves the
+  // id from its cache with zero I/O, while a URL forces a fetch. The alpha
+  // scan in `resolveCropRect` targets `source.blob` (in-hand bytes) — it
+  // runs on the main thread and has no asset-cache seam.
+  const resampleKey = source.assetId;
+  if (!resampleKey) {
+    throw new Error('[thumbnail] source requires an assetId');
+  }
+  const thumbResult = await deps.pixels.image.resample(resampleKey, {
     maxSize: THUMBNAIL_MAX_SIZE,
     ...(targetRect ? { targetRect } : {}),
     ...(source.gamut ? { sourceGamut: source.gamut } : {}),
@@ -122,13 +142,17 @@ export async function createFrameThumbnail(
     quality: THUMBNAIL_QUALITY,
   });
 
-  const { assetId, url } = await deps.assets.register({
+  const { assetId } = await deps.assets.register({
     displayBlob: thumbResult.displayBlob,
     width: thumbResult.width,
     height: thumbResult.height,
     precomputedHash: thumbResult.precomputedHash,
   });
-  return { src: url, assetId };
+  // Registration no longer mints ObjectURLs. The thumbnail IS a UI preview
+  // (frame tiles render `src` in plain `<img>` elements), so mint the cached
+  // preview URL once here — it lives on the pool entry and is revoked with
+  // the asset.
+  return { src: deps.assets.getObjectURL(assetId) ?? '', assetId };
 }
 
 /**
@@ -138,15 +162,15 @@ export async function createFrameThumbnail(
  * (short-edge compensation, see `expandShortEdgesToSquare`).
  */
 async function resolveCropRect(
-  deps: FrameThumbnailDeps,
-  source: FrameThumbnailSource,
-  crop: FrameThumbnailCrop | undefined,
+  deps: ThumbnailDeps,
+  source: ThumbnailSource,
+  crop: ThumbnailCrop | undefined,
 ): Promise<Rect | undefined> {
   let rect: Rect | null | undefined = crop?.rect;
-  if (rect === undefined && crop?.autoScan) {
+  if (rect === undefined && crop?.autoScan && source.blob) {
     rect = deps.scanBounds
-      ? await deps.scanBounds(source.url)
-      : await scanAlphaBounds(source.url);
+      ? await deps.scanBounds(source.blob)
+      : await scanAlphaBoundsFromBlob(source.blob);
   }
   if (!rect) return undefined;
 
@@ -201,9 +225,8 @@ function expandShortEdgesToSquare(rect: Rect, sourceW: number, sourceH: number):
  * decode path uses for `page.contentBounds`). Any failure degrades to `null`
  * (full-image thumbnail) instead of rejecting the import.
  */
-async function scanAlphaBounds(url: string): Promise<LocalRect | null> {
+async function scanAlphaBoundsFromBlob(blob: Blob): Promise<LocalRect | null> {
   try {
-    const blob = await (await fetch(url)).blob();
     const bitmap = await createImageBitmap(blob, {
       imageOrientation: 'from-image',
       colorSpaceConversion: 'none',

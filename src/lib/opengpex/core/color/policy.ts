@@ -378,7 +378,7 @@ export function normalizeIdentity(partial?: Partial<ColorIdentity>): ColorIdenti
  * boolean field — which was all of them — now read the boolean directly.
  *
  * THE JUDGEMENT: read the DOCUMENT's own asset bit depth (`frame.assetId` ->
- * `assets.get().bitDepth`), exactly the authority the export path uses; a
+ * `assets.getPooled().bitDepth`), exactly the authority the export path uses; a
  * participating layer's format never inflates the product. Documents deeper
  * than 8-bit (`> 8`, so 16-bit AND 32-bit) may register the f16 master;
  * 8-bit documents fall 8-bit only (registering a 16-bit master an 8-bit codec

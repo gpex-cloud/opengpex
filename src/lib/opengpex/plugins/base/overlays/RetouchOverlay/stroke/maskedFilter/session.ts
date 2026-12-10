@@ -210,7 +210,7 @@ export interface MaskedFilterSessionConfig {
   /** Maps a canvas point into layer-local logical space (inverse layer pose). */
   readonly canvasToLocal: (p: Point2D) => Point2D;
   /** Committed mask to seed from, when the stroke continues painted coverage. */
-  readonly committedMask: { src: string; bounds: LocalRect } | null;
+  readonly committedMask: { assetId: string; bounds: LocalRect } | null;
   /** Selection polygon in CANVAS space, or null when unconstrained. */
   readonly confinement: LocalPolygon | null;
   /** The gesture-start event — actions channel + pointer device class. */
@@ -228,7 +228,8 @@ type SessionState = 'loading' | 'ready' | 'failed' | 'ended';
  * the buffering gate.
  */
 export type CommittedMaskReader = (
-  src: string,
+  /** The committed mask's cache key: its asset id. */
+  assetId: string,
   width: number,
   height: number,
 ) => Promise<Uint8ClampedArray>;
@@ -291,8 +292,8 @@ export class MaskedFilterSession implements StrokeSession {
     this.rasterizeCoverage = deps?.rasterizeCoverage ?? rasterizeCoverageWithCanvas;
     this.readCommittedPixels =
       deps?.readCommittedPixels ??
-      ((src: string, width: number, height: number) =>
-        readCommittedPixelsDefault(config.e, src, width, height));
+      ((assetId: string, width: number, height: number) =>
+        readCommittedPixelsDefault(config.e, assetId, width, height));
     this.stamp = buildStampWeights(
       config.brushRadiusLogical * config.texelsPerLogical,
       config.hardness / 100,
@@ -315,7 +316,9 @@ export class MaskedFilterSession implements StrokeSession {
     const tPL = this.config.texelsPerLogical;
     const w = Math.max(1, Math.ceil(Math.ceil(committed.bounds.w) * tPL));
     const h = Math.max(1, Math.ceil(Math.ceil(committed.bounds.h) * tPL));
-    this.readyPromise = this.readCommittedPixels(committed.src, w, h)
+    // The committed mask bitmap is keyed by its asset id — the internal
+    // cache key the bake wrote it under.
+    this.readyPromise = this.readCommittedPixels(committed.assetId, w, h)
       .then((seedPixels) => {
         if (this.state !== 'loading') return;
         this.bounds = {
@@ -427,8 +430,9 @@ export class MaskedFilterSession implements StrokeSession {
         height: this.surface.height,
       });
       // Pre-warm the decode cache so the next frame's committed-mask upload
-      // resolves synchronously (the eraser bake's same discipline).
-      await e.pixels.image.cacheBitmap(asset.url, blob);
+      // resolves synchronously (the eraser bake's same discipline). Keyed by
+      // the asset id — the same key the committed-mask reader resolves.
+      await e.pixels.image.cacheBitmap(asset.assetId, blob);
 
       const { category, params, cold, instanceId, hostLayerId } = this.config;
       flushSync(() => {
@@ -437,7 +441,6 @@ export class MaskedFilterSession implements StrokeSession {
           instanceId,
           mask: {
             assetId: asset.assetId,
-            src: asset.url,
             bounds: asLocalRect({
               x: this.bounds!.x,
               y: this.bounds!.y,
@@ -675,29 +678,30 @@ export class MaskedFilterSession implements StrokeSession {
 
 /**
  * Production committed-mask reader bound to the gesture event's pixel
- * service: the session's SINGLE `loadBitmap` call. Decodes the asset URL
- * once, draws it at the seed size, and pins RGB to the encoding white. A
- * failed read rejects — the session then fails closed instead of painting
- * over unknown content.
+ * service: the session's SINGLE `loadBitmap` call. Decodes the mask asset
+ * once (keyed by its asset id), draws it at the seed size, and pins RGB to
+ * the encoding white. A failed read rejects — the session then fails closed
+ * instead of painting over unknown content.
  *
  * OWNERSHIP: `loadBitmap` is cache-first and returns the cache's SHARED
  * bitmap — the same instance the render path borrows every frame through
  * `getOrFetch`, and the same instance the next stroke's gate reads whenever
- * the committed src resolves to it again (asset ids are content hashes, so
- * a byte-identical mask dedups to the SAME url, and a no-op stroke or an
- * undo leaves `mask.src` pointing at a previously loaded url). This reader
- * must therefore never `close()` the bitmap: closing detaches the cache's
- * entry, and every later reader of that src would then draw a detached
- * ImageBitmap and abort its stroke with InvalidStateError. The bitmap's
- * lifetime is owned by ImageBitmapCache; drawing here is a pure borrow.
+ * the committed mask resolves to it again (asset ids are content hashes, so
+ * a byte-identical mask dedups to the SAME cache entry, and a no-op stroke
+ * or an undo leaves `mask.assetId` pointing at a previously loaded entry).
+ * This reader must therefore never `close()` the bitmap: closing detaches
+ * the cache's entry, and every later reader of that id would then draw a
+ * detached ImageBitmap and abort its stroke with InvalidStateError. The
+ * bitmap's lifetime is owned by ImageBitmapCache; drawing here is a pure
+ * borrow.
  */
 function readCommittedPixelsDefault(
   e: InteractionEvent,
-  src: string,
+  assetId: string,
   width: number,
   height: number,
 ): Promise<Uint8ClampedArray> {
-  return e.pixels.image.loadBitmap(src).then((bitmap) =>
+  return e.pixels.image.loadBitmap(assetId).then((bitmap) =>
     drawBitmapIntoBuffer(bitmap, width, height));
 }
 
@@ -737,7 +741,7 @@ function forceWhiteRgb(pixels: Uint8ClampedArray): Uint8ClampedArray {
 
 /**
  * Creates a filter-mask paint session for the active retouch mode, or null
- * (with a HUD hint) when the gesture cannot paint:
+ * (with a HUD hint) when the gesture cannot paint. Reasons:
  *
  *   - the active layer cannot host a filter (`target.ts` interception);
  *   - an erase stroke finds no painted instance of the category;
@@ -779,7 +783,10 @@ export function createMaskedFilterSession(ctx: RetouchToolContext): StrokeSessio
   const brushRadiusLogical = ctx.brushDiameter / 2 / poseScale;
 
   // Host raster density — the mask bitmap must match it 1:1 over its bounds.
-  const hostAsset = target.hostLayer.src ? e.assets.get(target.hostLayer.src) : undefined;
+  // The pooled record is keyed by the layer's persistent asset id (lazy
+  // display-URL semantics: `src` is a display string that carries no asset
+  // identity and stays empty for lazily registered layers).
+  const hostAsset = target.hostLayer.assetId ? e.assets.getPooled(target.hostLayer.assetId) : undefined;
   const texelsPerLogical = hostAsset?.dprScale && hostAsset.dprScale > 0 ? hostAsset.dprScale : 1;
 
   const params = category === 'blur'
@@ -792,7 +799,7 @@ export function createMaskedFilterSession(ctx: RetouchToolContext): StrokeSessio
 
   let instanceId: string;
   let cold: boolean;
-  let committedMask: { src: string; bounds: LocalRect } | null = null;
+  let committedMask: { assetId: string; bounds: LocalRect } | null = null;
 
   if (maskAction === 'remove') {
     // Erase never fabricates: target the most recent painted instance of the
@@ -804,7 +811,7 @@ export function createMaskedFilterSession(ctx: RetouchToolContext): StrokeSessio
     }
     instanceId = ensured.instance.id;
     cold = false;
-    committedMask = resolveCommittedSeed(ensured.instance, e);
+    committedMask = resolveCommittedSeed(ensured.instance);
   } else {
     // Paint reuses the tail-most enabled same-category instance, or appends a
     // brand-new one (cold) — identical to the command's own 'add' strategy.
@@ -814,7 +821,7 @@ export function createMaskedFilterSession(ctx: RetouchToolContext): StrokeSessio
     });
     instanceId = ensured.instance.id;
     cold = ensured.created;
-    committedMask = ensured.created ? null : resolveCommittedSeed(ensured.instance, e);
+    committedMask = ensured.created ? null : resolveCommittedSeed(ensured.instance);
   }
 
   return new MaskedFilterSession({
@@ -837,18 +844,16 @@ export function createMaskedFilterSession(ctx: RetouchToolContext): StrokeSessio
 
 /**
  * Resolves the committed seed a continuing stroke loads at session open:
- * only painted masks with a resolvable source seed the scratch. Unpainted
- * masks (and unresolvable assets) start from an empty canvas — painting into
- * an unpainted instance appends coverage without losing anything, because
- * the commit replaces the mask wholesale with exactly what was previewed.
+ * only painted masks seed the scratch. Unpainted masks start from an empty
+ * canvas — painting into an unpainted instance appends coverage without
+ * losing anything, because the commit replaces the mask wholesale with
+ * exactly what was previewed. The seed keys the mask bitmap by its asset id
+ * (the internal cache key), so no ObjectURL resolution happens here.
  */
 function resolveCommittedSeed(
-  instance: { mask?: { painted?: boolean; src?: string; assetId: string; bounds: LocalRect } },
-  e: InteractionEvent,
-): { src: string; bounds: LocalRect } | null {
+  instance: { mask?: { painted?: boolean; assetId: string; bounds: LocalRect } },
+): { assetId: string; bounds: LocalRect } | null {
   const mask = instance.mask;
   if (!mask || mask.painted !== true) return null;
-  const src = mask.src ?? e.assets.getURL(mask.assetId);
-  if (!src) return null;
-  return { src, bounds: mask.bounds };
+  return { assetId: mask.assetId, bounds: mask.bounds };
 }

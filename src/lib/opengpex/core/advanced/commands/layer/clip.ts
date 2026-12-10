@@ -255,7 +255,7 @@ export const LayerClipCommands = {
             } catch {
               // IndexedDB unavailable — the get below answers from the pool alone
             }
-            if (!ctx.assets.get(assetId)) {
+            if (!ctx.assets.getPooled(assetId)) {
               usable = false;
               break;
             }
@@ -263,9 +263,9 @@ export const LayerClipCommands = {
         }
 
         if (usable) {
-          // ── Logical path: insert by reference, zero re-encode. The src and
-          // assetId inherited from the clipboard render through the pool
-          // (`assets.resolve`), so a stale objectURL never matters. ──
+          // ── Logical path: insert by reference, zero re-encode. The asset
+          // id inherited from the clipboard resolves its preview through
+          // getObjectURL on demand, so a stale objectURL never matters. ──
           const source = sourceLayer!;
           const {
             id: _id, locked: _locked, interactive: _inter, hostId: _hostId,

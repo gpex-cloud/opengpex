@@ -81,7 +81,7 @@ export const PEEL_TOOL_ID = 'peel';
  */
 export interface PeelSessionOrigin {
   /** Exchange fields captured right after the peel. */
-  layer: Pick<Layer, 'assetId' | 'src' | 'cx' | 'cy' | 'rotation' | 'flip' | 'bounding' | 'visibleShape' | 'adjustMasks'>;
+  layer: Pick<Layer, 'assetId' | 'cx' | 'cy' | 'rotation' | 'flip' | 'bounding' | 'visibleShape' | 'adjustMasks'>;
   /** The selection the fragment was cut with (glued to the origin pose). */
   confinement: LocalPolygon | null;
 }

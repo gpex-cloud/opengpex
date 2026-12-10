@@ -21,7 +21,7 @@ import { shapeToPathData } from '@opengpex/editor/core/geometry/operators/shape'
 import { computeFragmentCenter, getOrientationMatrix } from '@opengpex/editor/core/geometry/operators/transform';
 import { layerHitLocal } from '@opengpex/editor/core/geometry/operators/space';
 import { hitVoidOfLayerAtPoint } from '@opengpex/editor/core/engine/utils/sample-utils';
-import { assertPayload, getLayerKind, newLayerRecordId, TRANSPARENT_PIXEL } from './kinds';
+import { assertPayload, getLayerKind, newLayerRecordId } from './kinds';
 import { cleanInheritedEffects as cleanLayerEffects } from './effects';
 import { cleanInheritedFilters as cleanLayerFilters } from './filters';
 import { createVectorMask, cleanInheritedVectorMasks as cleanLayerVectorMasks } from './vmask';
@@ -74,8 +74,6 @@ function scanLayersAt(
 }
 
 export const LayerFactory = {
-  TRANSPARENT_PIXEL,
-
   // =================================================================================
   // 1. Templates & Prototypes
   // =================================================================================
@@ -96,7 +94,7 @@ export const LayerFactory = {
 
     // NO `bitDepth` / `colorSpace` defaults here. Colour and depth are
     // per-ASSET truth (`StoredAsset.colorIdentity`), resolved by `SceneAssembler`
-    // from `assets.get(layer.assetId)`; a frame-level default was a second source
+    // from `assets.getPooled(layer.assetId)`; a frame-level default was a second source
     // that silently overrode a 16-bit/P3 import with 8-bit sRGB.
     return {
       id,
@@ -197,8 +195,8 @@ export const LayerFactory = {
    * omitted = erase family (alpha into the combine product); `true` = restore
    * family (`1 − α` into the combine max — the restore eraser's records).
    */
-  getNewBitmapMask(src: string, assetId: string, bounds: LocalRect, hard?: boolean, inverted?: boolean): BitmapMask {
-    return createBitmapMask(src, assetId, bounds, hard, inverted);
+  getNewBitmapMask(assetId: string, bounds: LocalRect, hard?: boolean, inverted?: boolean): BitmapMask {
+    return createBitmapMask(assetId, bounds, hard, inverted);
   },
 
   /**
@@ -246,7 +244,6 @@ export const LayerFactory = {
    */
   getBlank(): Partial<Layer> {
     return {
-      src: TRANSPARENT_PIXEL,
       assetId: 'asset-transparent-pixel',
       visible: false,
       interactive: false,

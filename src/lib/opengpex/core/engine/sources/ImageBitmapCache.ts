@@ -32,12 +32,13 @@
  * Storage type is `ImageBitmap` because it is:
  *   - accepted directly by ctx.drawImage(...)
  *   - transferable to Web Workers with zero copy
- *   - decoded only once per URL
+ *   - decoded only once per asset id
  *
  * Invariant: ImageBitmapCache is the main-thread
  * ONLY bitmap truth source.
  */
 
+import type { AssetService } from '@opengpex/editor/core/types';
 import { recordCacheRead } from './cachePerf';
 
 /**
@@ -48,28 +49,25 @@ const isBitmapCapable =
   typeof globalThis !== 'undefined' &&
   typeof (globalThis as { createImageBitmap?: unknown }).createImageBitmap === 'function';
 
-class ImageBitmapCache {
-  private static instance: ImageBitmapCache;
+export class ImageBitmapCache {
   private cache: Map<string, ImageBitmap> = new Map();
   private pending: Map<string, Promise<ImageBitmap>> = new Map();
   /**
-   * Pin refcounts per source key. A pinned entry is protected from eviction:
+   * Pin refcounts per asset id. A pinned entry is protected from eviction:
    * during a deferred-encode window the in-memory ImageBitmap is the ONLY
    * complete pixel copy (the encoded bytes have been released and re-encoding
-   * is pending), so dropping it would leave every later fetch of the virtual
-   * URL missing forever. Pins guard against eviction, not against overwrite —
+   * is pending), so dropping it would leave every later fetch of that asset
+   * id missing forever. Pins guard against eviction, not against overwrite —
    * `set` may still replace the bitmap underneath a pin.
    */
   private pinned: Map<string, number> = new Map();
   private listeners: Set<() => void> = new Set();
 
-  private constructor() {}
+  /** Byte source for internal-id misses; unassigned until bootstrap wiring. */
+  private assets: Pick<AssetService, 'getBlob'> | undefined;
 
-  static getInstance(): ImageBitmapCache {
-    if (!ImageBitmapCache.instance) {
-      ImageBitmapCache.instance = new ImageBitmapCache();
-    }
-    return ImageBitmapCache.instance;
+  constructor(assets?: Pick<AssetService, 'getBlob'>) {
+    this.assets = assets;
   }
 
   // ────────────────────────────────────────────────────────────
@@ -92,14 +90,14 @@ class ImageBitmapCache {
   // ────────────────────────────────────────────────────────────
 
   /** Sync lookup — returns the cached bitmap or undefined. */
-  public get(src: string): ImageBitmap | undefined {
-    return this.cache.get(src);
+  public get(assetId: string): ImageBitmap | undefined {
+    return this.cache.get(assetId);
   }
 
   /**
    * Sync-return + async-load contract:
    *   - Cached → return immediately.
-   *   - Missing → kick off fetch → blob → createImageBitmap;
+   *   - Missing → kick off Blob resolution → createImageBitmap;
    *     subscribers notified when bitmap lands; returns undefined.
    *
    * SAFE INSIDE THE SCENE REDUCTION: `SceneAssembler.buildContent` (a
@@ -111,17 +109,33 @@ class ImageBitmapCache {
    * degrade-then-upgrade, never a stale memo. Full contract narrative on
    * `SceneAssembler.buildContent` (HIDDEN-I/O CONTRACT).
    */
-  public getOrFetch(src: string): ImageBitmap | undefined {
-    const hit = this.cache.get(src);
+  public getOrFetch(assetId: string): ImageBitmap | undefined {
+    const hit = this.cache.get(assetId);
     if (hit) {
       recordCacheRead('bitmapHits');
       return hit;
     }
     if (!isBitmapCapable) return undefined;
-    if (this.pending.has(src)) return undefined;
+    if (this.pending.has(assetId)) return undefined;
     recordCacheRead('bitmapColdMisses');
-    this.startLoad(src);
+    void this.startLoad(assetId);
     return undefined;
+  }
+
+  /**
+   * Awaitable variant of getOrFetch: cache hit resolves immediately, a miss
+   * resolves when the decode lands. Shares the SAME pending table as
+   * getOrFetch, so a probe-then-await sequence (or two concurrent callers on
+   * different APIs) dedups into ONE decode — there are no parallel loader
+   * paths into this cache.
+   */
+  public load(assetId: string): Promise<ImageBitmap> {
+    const hit = this.cache.get(assetId);
+    if (hit) return Promise.resolve(hit);
+    const pending = this.pending.get(assetId);
+    if (pending) return pending;
+    recordCacheRead('bitmapColdMisses');
+    return this.startLoad(assetId);
   }
 
   // ────────────────────────────────────────────────────────────
@@ -132,12 +146,12 @@ class ImageBitmapCache {
    * Directly install a bitmap (e.g. produced by Worker result or overlay bake).
    * Overwrites any previous entry and closes the old bitmap.
    */
-  public set(src: string, bitmap: ImageBitmap): void {
-    const prev = this.cache.get(src);
+  public set(assetId: string, bitmap: ImageBitmap): void {
+    const prev = this.cache.get(assetId);
     if (prev && prev !== bitmap) {
       try { prev.close(); } catch { /* ignore */ }
     }
-    this.cache.set(src, bitmap);
+    this.cache.set(assetId, bitmap);
     this.notify();
   }
 
@@ -145,14 +159,14 @@ class ImageBitmapCache {
    * Warm cache from a Blob (e.g. after Worker produces a result blob).
    * Decodes the blob into an ImageBitmap and stores it.
    *
-   * Skips decode when the cache already holds a bitmap for `src`.
+   * Skips decode when the cache already holds a bitmap for `assetId`.
    * This prevents a redundant decode + notify cycle when writeBitmap()
    * has already injected a pre-decoded bitmap (paint bake pipeline).
    */
-  public async warmFromBlob(src: string, blob: Blob): Promise<void> {
+  public async warmFromBlob(assetId: string, blob: Blob): Promise<void> {
     if (!isBitmapCapable) return;
     // Fast exit: another path (e.g. writeBitmap) already populated the cache.
-    if (this.cache.has(src)) {
+    if (this.cache.has(assetId)) {
       return;
     }
     try {
@@ -165,13 +179,13 @@ class ImageBitmapCache {
 
       // Re-check after async gap — writeBitmap may have populated the entry
       // while createImageBitmap was in progress.
-      if (this.cache.has(src)) {
+      if (this.cache.has(assetId)) {
         bitmap.close();
         return;
       }
-      this.set(src, bitmap);
+      this.set(assetId, bitmap);
     } catch (err) {
-      console.warn('[ImageBitmapCache] warmFromBlob failed for', src, err);
+      console.warn('[ImageBitmapCache] warmFromBlob failed for', assetId, err);
     }
   }
 
@@ -179,14 +193,14 @@ class ImageBitmapCache {
    * Return a caller-owned clone suitable for postMessage transfer.
    * Near-zero cost (GPU-side refcount, NOT full re-decode).
    */
-  public async acquireOwned(src: string): Promise<ImageBitmap | null> {
-    const hit = this.cache.get(src);
+  public async acquireOwned(assetId: string): Promise<ImageBitmap | null> {
+    const hit = this.cache.get(assetId);
     if (!hit) return null;
     if (!isBitmapCapable) return null;
     try {
       return await createImageBitmap(hit);
     } catch (err) {
-      console.warn('[ImageBitmapCache] acquireOwned failed for', src, err);
+      console.warn('[ImageBitmapCache] acquireOwned failed for', assetId, err);
       return null;
     }
   }
@@ -196,19 +210,19 @@ class ImageBitmapCache {
   // ────────────────────────────────────────────────────────────
 
   /**
-   * Pin a source key with +1 refcount so `delete` refuses to evict it.
+   * Pin an asset id with +1 refcount so `delete` refuses to evict it.
    *
    * Why pins exist: during a deferred-encode window the in-memory
    * ImageBitmap is the only complete pixel copy — the encoded bytes were
    * released and a re-encode is still pending — so evicting the bitmap here
-   * would make every later fetch of the (virtual) URL miss permanently, with
+   * would make every later fetch of that asset id miss permanently, with
    * no bytes on disk to recover from. Pinning is therefore allowed before the
    * entry exists (pin first, write later) and does NOT block `set`: pins
    * prevent eviction, not overwrite, so the writeBitmap overwrite path stays
    * fully usable while a pin is held.
    */
-  public pin(src: string): void {
-    this.pinned.set(src, (this.pinned.get(src) ?? 0) + 1);
+  public pin(assetId: string): void {
+    this.pinned.set(assetId, (this.pinned.get(assetId) ?? 0) + 1);
   }
 
   /**
@@ -216,13 +230,13 @@ class ImageBitmapCache {
    * negative counts); reaching zero removes the key so the pin map cannot
    * accumulate stale entries.
    */
-  public unpin(src: string): void {
-    const count = this.pinned.get(src) ?? 0;
+  public unpin(assetId: string): void {
+    const count = this.pinned.get(assetId) ?? 0;
     if (count <= 0) return;
     if (count === 1) {
-      this.pinned.delete(src);
+      this.pinned.delete(assetId);
     } else {
-      this.pinned.set(src, count - 1);
+      this.pinned.set(assetId, count - 1);
     }
   }
 
@@ -233,15 +247,15 @@ class ImageBitmapCache {
    * unconditionally and drops the pin record too — once the bitmap is gone a
    * leftover pin is meaningless and would silently block future deletes.
    */
-  public delete(src: string, force = false): void {
-    if ((this.pinned.get(src) ?? 0) > 0 && !force) return;
-    this.pinned.delete(src);
-    const prev = this.cache.get(src);
+  public delete(assetId: string, force = false): void {
+    if ((this.pinned.get(assetId) ?? 0) > 0 && !force) return;
+    this.pinned.delete(assetId);
+    const prev = this.cache.get(assetId);
     if (prev) {
       try { prev.close(); } catch { /* ignore */ }
     }
-    this.cache.delete(src);
-    this.pending.delete(src);
+    this.cache.delete(assetId);
+    this.pending.delete(assetId);
     this.notify();
   }
 
@@ -265,43 +279,69 @@ class ImageBitmapCache {
   // Internals
   // ────────────────────────────────────────────────────────────
 
-  private startLoad(src: string): void {
+  /**
+   * Miss-path loader: resolve the asset's Blob through the injected
+   * AssetService (asset pool → persisted store), decode to an ImageBitmap,
+   * and land it in the cache. Keys are asset ids and are NEVER fetched — an
+   * id is not a URL and a fetch would at best 404, at worst hit a wrong
+   * resource.
+   */
+  /**
+   * Bootstrap wiring of the byte source (composition root only, once, right
+   * after the AssetService instance exists). The cache itself is eagerly
+   * created, so direct-import consumers always hold a live instance; a cold
+   * miss BEFORE wiring fails loudly in startLoad instead of silently
+   * degrading.
+   */
+  public wireAssets(assets: Pick<AssetService, 'getBlob'>): void {
+    this.assets = assets;
+  }
+
+  private startLoad(assetId: string): Promise<ImageBitmap> {
     const promise = (async (): Promise<ImageBitmap> => {
-      const response = await fetch(src, { credentials: 'omit' });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const blob = await response.blob();
+      if (!this.assets) {
+        throw new Error(`[ImageBitmapCache] assets not wired; cannot resolve internal asset: ${assetId}`);
+      }
+      const blob = await this.assets.getBlob(assetId);
+      if (!blob) {
+        throw new Error(`[ImageBitmapCache] Blob not found for asset: ${assetId}`);
+      }
       // Decode image blob using default color management so embedded ICC profiles
-      // are respected and appropriately tagged for identity upload.
-      const bitmap = await createImageBitmap(blob, {
+      // (e.g. Display P3) are respected and appropriately tagged for identity upload.
+      return createImageBitmap(blob, {
         imageOrientation: 'from-image',
       });
-
-      return bitmap;
     })();
-    this.pending.set(src, promise);
+    this.pending.set(assetId, promise);
 
     promise.then(
       (bmp) => {
-        if (this.pending.get(src) !== promise) {
+        if (this.pending.get(assetId) !== promise) {
           try { bmp.close(); } catch { /* ignore */ }
           return;
         }
-        this.pending.delete(src);
-        const prev = this.cache.get(src);
+        this.pending.delete(assetId);
+        const prev = this.cache.get(assetId);
         if (prev && prev !== bmp) {
           try { prev.close(); } catch { /* ignore */ }
         }
-        this.cache.set(src, bmp);
+        this.cache.set(assetId, bmp);
         this.notify();
       },
       (err) => {
-        if (this.pending.get(src) === promise) {
-          this.pending.delete(src);
+        if (this.pending.get(assetId) === promise) {
+          this.pending.delete(assetId);
         }
-        console.warn('[ImageBitmapCache] fetch failed for', src, err);
+        console.warn('[ImageBitmapCache] load failed for', assetId, err);
       },
     );
+    return promise;
   }
 }
 
-export const imageBitmapCache = ImageBitmapCache.getInstance();
+// Eagerly self-created so every direct-import consumer always holds a live
+// instance (no TDZ window, no undefined cache in tests or early imports).
+// The BYTE SOURCE is wired later by the composition root via wireAssets —
+// cold misses before wiring fail loudly in startLoad instead of silently
+// degrading.
+export const imageBitmapCache = new ImageBitmapCache();

@@ -19,7 +19,7 @@
 
 'use client';
 
-import React from 'react';
+import React, { useSyncExternalStore } from 'react';
 import { useEditorServices } from '@opengpex/editor/core/context';
 
 interface ImageAssetProps extends React.ImgHTMLAttributes<HTMLImageElement> {
@@ -29,23 +29,51 @@ interface ImageAssetProps extends React.ImgHTMLAttributes<HTMLImageElement> {
 }
 
 /**
- * ImageAsset: Smart asset image component
- * Automatically handles persisted Asset ID addressing, supporting expired Blob URL recovery.
+ * ImageAsset: Smart asset image component.
+ *
+ * Preview resolution is assetId-first and lazily minted: while the asset's
+ * bytes are still in flight (deferred-encode window after a paint stroke, or
+ * a not-yet-hydrated record) the snapshot is `undefined` and the optional
+ * `fallback` renders instead — no fabricated URL is ever assigned to
+ * `<img src>`, so no broken-image glyph ever flashes. Once the bytes land,
+ * the asset service's notification re-runs the snapshot, a real ObjectURL is
+ * minted once and cached on the pool entry, and the image heals itself.
+ * Without an `assetId` the component degrades to a plain `<img>` over `src`
+ * (external URLs and static sample images).
+ *
+ * Window-period behavior — the component renders in exactly one of three
+ * forms, keyed on the resolved snapshot:
+ * 1. RESOLVED (`assetId` bytes landed, or a plain `src` prop): `<img>` with
+ *    the real URL.
+ * 2. UNRESOLVED + `fallback` supplied: the fallback node renders instead of
+ *    the `<img>` (callers that need a fixed footprint pass a sized fallback).
+ * 3. UNRESOLVED + no `fallback`: `<img>` renders with NO `src` attribute —
+ *    React omits an undefined attribute entirely, so the browser issues zero
+ *    network requests and shows no broken-image glyph; the element is an
+ *    empty slot whose footprint is whatever the surrounding container sizes
+ *    it to (panel background shows through). Form 3 heals into form 1 when
+ *    the bytes land, with no remount.
  */
 const ImageAsset = ({ assetId, src, fallback, ...props }: ImageAssetProps) => {
   const { assets } = useEditorServices();
-  
-  const resolvedSrc = assets.resolve(assetId, src);
+
+  // External-store read: listen to pool-state changes so a deferred
+  // commit (bytes landing) re-renders this component with the freshly minted
+  // preview URL. Without an assetId the src prop is the snapshot verbatim.
+  const resolvedSrc = useSyncExternalStore(
+    assets.listen,
+    () => (assetId ? assets.getObjectURL(assetId) : src),
+  );
 
   if (!resolvedSrc && fallback) {
     return <>{fallback}</>;
   }
 
   return (
-    <img 
-      src={resolvedSrc} 
-      {...props} 
-      alt={props.alt || ''} 
+    <img
+      src={resolvedSrc}
+      {...props}
+      alt={props.alt || ''}
     />
   );
 };

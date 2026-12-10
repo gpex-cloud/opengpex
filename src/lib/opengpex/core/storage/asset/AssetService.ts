@@ -66,13 +66,12 @@ function fileHashOf(id: string): string {
  * ingested page. `assetId` is the page's unified content address: when a source
  * file exists it is `${sourceHash}#${pageIndex}` (the light record and `dec:`
  * live under this whole id; `raw:` lives under its `#` prefix `sourceHash`);
- * with no source file it falls back to the display asset's own hash. `url` is
- * always the 8-bit display ObjectURL, kept as the fallback bitmap even when the
- * asset is high-depth (the cache may be cold on a reload).
+ * with no source file it falls back to the display asset's own hash. No URL is
+ * carried: UI-preview ObjectURLs are minted on demand via `getObjectURL(assetId)`
+ * and internal consumers key everything off `assetId`.
  */
 export interface AssetBundle {
   assetId: string;
-  url: string;
   colorIdentity: ColorIdentity;
 }
 
@@ -96,7 +95,15 @@ export enum AssetState {
  * but the old memory-side `AssetEntry` silently dropped.
  */
 export interface InMemAsset extends AssetEntry {
-  url: string;             // Active Object URL
+  /**
+   * Lazy-mint cache slot for the entry's UI-preview ObjectURL: `getObjectURL`
+   * writes it once per entry lifetime and `revoke` reclaims it with the
+   * entry. NOT an internal addressing credential — renders and workers
+   * resolve pixels by `id`. `undefined` until some UI surface actually asked
+   * for a preview (a deferred bake's window reports `undefined` until its
+   * bytes land and a surface mints one).
+   */
+  url?: string;
   state: AssetState;
   owners: Set<string>;     // Reference holders (GC reference count)
   lastUsedAt: number;      // Last active timestamp (LRU eviction basis)
@@ -117,7 +124,7 @@ export interface InMemAsset extends AssetEntry {
  * `register`'s weak form, which a plain 8-bit paint bake genuinely is.
  */
 export interface DeferredAssetInput extends Omit<ImageAssetInput, 'displayBlob' | 'precomputedHash' | 'highDepthData'> {
-  /** Caller-minted id (UUID in Phase 1); the virtual URL is `paint:${id}`. */
+  /** Caller-minted id (UUID in Phase 1); doubles as the pool and cache key. */
   readonly id: string;
 }
 
@@ -210,6 +217,10 @@ export class AssetService {
   private memoryClass: 'low' | 'mid' | 'high' = 'mid';
   private scanWarmTimeout: ReturnType<typeof setTimeout> | null = null;
   private callbacks: AssetServiceCallbacks;
+  // UI-preview subscribers (hand-rolled Set — no event-emitter dependency):
+  // notified whenever pool state a preview renderer reacts to changes (an
+  // entry materializes, deferred bytes land, an entry is torn down).
+  private listeners: Set<() => void> = new Set();
 
   constructor(callbacks: AssetServiceCallbacks = {}) {
     this.callbacks = callbacks;
@@ -222,6 +233,30 @@ export class AssetService {
    */
   setCallbacks(callbacks: AssetServiceCallbacks): void {
     this.callbacks = callbacks;
+  }
+
+  /**
+   * Registers a listener for pool-state changes relevant to preview
+   * rendering. The returned function removes the listener. Pairs with
+   * `getObjectURL` in a `useSyncExternalStore`: while a deferred bake's
+   * bytes are in flight the snapshot is `undefined`, and the notification
+   * fired by `commitDeferred` makes the store re-read and mint the real
+   * preview URL.
+   *
+   * Arrow field, deliberately: UI code passes this method as a BARE
+   * reference (`useSyncExternalStore(assets.listen, ...)`) and React
+   * invokes it as a free function — a prototype method would run with
+   * `this === undefined` and crash on the listener set. The arrow binds the
+   * instance at construction and keeps the reference identity stable, so
+   * React never resubscribes across renders.
+   */
+  listen = (cb: () => void): (() => void) => {
+    this.listeners.add(cb);
+    return () => { this.listeners.delete(cb); };
+  };
+
+  private notify(): void {
+    for (const cb of this.listeners) cb();
   }
 
   private detectMemoryClass(): void {
@@ -282,7 +317,8 @@ export class AssetService {
       entry.state = AssetState.READY;
       if (input.dprScale !== undefined) entry.dprScale = input.dprScale;
       if (input.sourceFileName !== undefined) entry.sourceFileName = input.sourceFileName;
-      return { assetId: hash, url: entry.url, dimensions: { w: entry.width, h: entry.height } };
+      this.notify();
+      return { assetId: hash, dimensions: { w: entry.width, h: entry.height } };
     }
 
     // ── Decide the record ──
@@ -326,9 +362,10 @@ export class AssetService {
     // register materialized the same hash in between, this is a no-op and the
     // engine caches were already warmed by that original registration.
     this.warmAsset(record, input.highDepthData);
-    const url = this.pool.get(hash)!.url;
 
-    return { assetId: hash, url, dimensions: { w: record.width, h: record.height } };
+    // No ObjectURL is minted here: registration is storage, not UI. Surfaces
+    // that need a preview mint on demand via `getObjectURL`.
+    return { assetId: hash, dimensions: { w: record.width, h: record.height } };
   }
 
   /**
@@ -454,7 +491,7 @@ export class AssetService {
     //    payload IS an `ImageAssetInput` with the identity adjudicated, so the
     //    whole shape passes through verbatim.
     const sourceFileName = options?.sourceFileName ?? payload.sourceFileName;
-    const { assetId, url } = await this.register({
+    const { assetId } = await this.register({
       ...payload,
       sourceFileName,
       colorIdentity: effectiveColorIdentity,
@@ -462,7 +499,7 @@ export class AssetService {
       ...(highDepthData ? { highDepthData } : {}),
     });
 
-    return { assetId, url, colorIdentity: effectiveColorIdentity };
+    return { assetId, colorIdentity: effectiveColorIdentity };
   }
 
 
@@ -529,19 +566,19 @@ export class AssetService {
 
   /**
    * Registers a paint bake DEFERRED: the pool entry lands immediately with
-   * `blob: undefined` and a virtual `paint:${id}` URL, but NOTHING touches
-   * IndexedDB and no ObjectURL is minted. This is the pen-up fast path — the
-   * caller points the layer at the returned URL in the same frame the stroke
-   * ends, while the WebP encode runs in the background; `commitDeferred`
-   * backfills the bytes onto the SAME pool entry and persists the record.
+   * `blob: undefined` and NO URL, but NOTHING touches IndexedDB and no
+   * ObjectURL is minted. This is the pen-up fast path — the caller keys the
+   * layer at the returned `assetId` in the same frame the stroke ends, while
+   * the WebP encode runs in the background; `commitDeferred` backfills the
+   * bytes onto the SAME pool entry and persists the record.
    *
    * Why memory-only is safe: during this window the in-memory bitmap the
    * caller holds is the only pixel copy in existence, and the pool slot is
    * what anchors the asset against the GC/revoke pipeline (the fresh
    * birth-protection stamp below covers the register→commit gap the same way
-   * it covers register→dispatch). The virtual URL is stable by construction:
-   * downstream layer.src values and render cache keys were minted against it
-   * at registration and are never rewritten when real bytes land later.
+   * it covers register→dispatch). The id is stable by construction: downstream
+   * layer records and render cache keys were minted against it at registration
+   * and are never rewritten when real bytes land later.
    */
   registerDeferred(input: DeferredAssetInput): AssetRef {
     // Birth protection identical to `register`: the asset exists on the pool
@@ -556,12 +593,13 @@ export class AssetService {
     const existing = this.pool.get(input.id);
     if (existing) {
       if (!this.pendingPersists.has(input.id)) this.createPersistHandle(input.id);
-      return { assetId: input.id, url: existing.url, dimensions: { w: existing.width, h: existing.height } };
+      this.notify();
+      return { assetId: input.id, dimensions: { w: existing.width, h: existing.height } };
     }
 
     this.pool.set(input.id, {
       id: input.id,
-      url: `paint:${input.id}`,
+      url: undefined,
       blob: undefined,
       width: input.width,
       height: input.height,
@@ -576,15 +614,16 @@ export class AssetService {
     });
 
     this.createPersistHandle(input.id);
+    this.notify();
 
-    return { assetId: input.id, url: `paint:${input.id}`, dimensions: { w: input.width, h: input.height } };
+    return { assetId: input.id, dimensions: { w: input.width, h: input.height } };
   }
 
   /**
    * Lands the background-encoded display bytes for a deferred bake: backfill
-   * the pool entry (the `paint:` URL STAYS — downstream consumers hold it),
-   * persist the light record to IDB, and fire `onLoaded` so the engine caches
-   * warm off the gesture path. Resolve order matters for the race below.
+   * the pool entry, persist the light record to IDB, and fire `onLoaded` so
+   * the engine caches warm off the gesture path. Resolve order matters for
+   * the race below.
    */
   async commitDeferred(id: string, blob: Blob): Promise<void> {
     const pending = this.pendingPersists.get(id);
@@ -602,8 +641,8 @@ export class AssetService {
 
     // Explicit per-field construction: NEVER spread `mem` into the record —
     // the in-memory entry carries runtime-only fields (`state`, `owners`,
-    // `lastUsedAt`, the virtual `url`) that must not leak into IDB; a later
-    // hydrate of such a record would resurrect dead GC bookkeeping.
+    // `lastUsedAt`, the cached preview `url`) that must not leak into IDB; a
+    // later hydrate of such a record would resurrect dead GC bookkeeping.
     const record: StoredAsset = {
       id,
       width: mem.width,
@@ -637,6 +676,11 @@ export class AssetService {
     // frame — the handler may warm its decode caches without competing with
     // the gesture that produced the stroke.
     this.callbacks.onLoaded?.(id, blob, undefined);
+    // Preview self-heal seam: preview surfaces listening through
+    // `listen` re-read `getObjectURL` and mint the real
+    // ObjectURL now that bytes exist — the deferred window's fallback
+    // rendering ends here.
+    this.notify();
 
     this.pendingPersists.delete(id);
     pending.resolve();
@@ -655,6 +699,7 @@ export class AssetService {
     console.error('[AssetService] Deferred blob encode failed for', id, err);
     this.pendingPersists.delete(id);
     pending.reject(err);
+    this.notify();
   }
 
   /**
@@ -708,9 +753,14 @@ export class AssetService {
 
   /**
    * warmAsset — the SINGLE door from a stored record to a live pool asset:
-   * object URL + pool set + resource tracking, then (by default) the ONE
-   * `onLoaded` notification — the engine cache-warm seam. `highDepthData` is
-   * forwarded when the caller re-hydrated from a confirmed `dec:` payload.
+   * pool set + resource tracking, then (by default) the ONE `onLoaded`
+   * notification — the engine cache-warm seam. `highDepthData` is forwarded
+   * when the caller re-hydrated from a confirmed `dec:` payload.
+   *
+   * No ObjectURL is minted here: hydration is storage materialization, not
+   * UI. Preview surfaces mint on demand via `getObjectURL`, which
+   * caches the URL on this pool entry — one mint per entry lifetime, revoked
+   * with the entry.
    *
    * `notify: false` is the ONE deliberate bypass (predictive warm on
    * low-memory devices: skip the L3 decode cost, cold `getOrFetch` self-heals
@@ -729,21 +779,24 @@ export class AssetService {
     // dataFormat) is inherited straight off the persisted record — no
     // TileMetadata to rebuild (it is abolished; the WebGPU renderer has no
     // use for tiling).
-    // A record may legitimately lack display bytes (blob optional): a deferred
-    // bake read mid-window, or the future `master:` records that never carry
-    // an 8-bit proxy. Those keep the virtual `paint:` URL as the pool URL —
-    // there is no ObjectURL to mint, no bytes to track, and no payload to
-    // warm the engine caches with, so the notification is skipped entirely
-    // (onLoaded IS the cache-warm seam; firing it without bytes would lie).
+    // A blob-less record is currently UNREACHABLE: every write path that
+    // persists a display record carries its 8-bit bytes (register and
+    // commitDeferred both write `blob`), so a record read back from the store
+    // always materializes with pixels. The guard stays because the record
+    // type keeps `blob` optional for the future master-only record shape —
+    // such an entry simply hydrates without bytes and without a preview URL
+    // (`getObjectURL` reports `undefined`), and the notification is
+    // skipped (onLoaded IS the cache-warm seam; firing it without bytes
+    // would lie).
     const blob = item.blob instanceof Blob ? item.blob : undefined;
-    const url = blob ? URL.createObjectURL(blob) : `paint:${item.id}`;
     this.pool.set(item.id, {
       ...item,
-      url,
+      url: undefined,
       state: AssetState.READY,
       owners: new Set(),
       lastUsedAt: Date.now()
     });
+    this.notify();
     if (!blob) return;
 
     resourceTracker.track(`asset:${item.id}`, 'image_decoded', blob.size, `Hydrated ${item.id.slice(0, 8)}`);
@@ -804,14 +857,6 @@ export class AssetService {
     }, 150);
   }
 
-  resolve(assetId?: string, fallbackSrc?: string): string {
-    if (assetId) {
-      const url = this.getURL(assetId);
-      if (url) return url;
-    }
-    return fallbackSrc || '';
-  }
-
   acquire(assetId: string, ownerId: string) {
     const asset = this.pool.get(assetId);
     if (asset) {
@@ -830,12 +875,49 @@ export class AssetService {
     }
   }
 
-  get(assetId: string): InMemAsset | undefined {
+  /**
+   * Synchronous pool-only probe: returns the in-memory pool entry or
+   * `undefined`. Bytes go through `getBlob`, not here.
+   */
+  getPooled(assetId: string): InMemAsset | undefined {
     return this.pool.get(assetId);
   }
 
-  getURL(assetId: string): string | undefined {
-    return this.pool.get(assetId)?.url;
+  /**
+   * Synchronous UI-preview resolution, mint-on-first-use: returns the entry's
+   * cached ObjectURL, or mints ONE from the entry's display blob and caches it
+   * on the pool entry (idempotent — repeated calls return the same string
+   * until the entry is revoked). `undefined` while the asset does not exist,
+   * or its bytes are still in flight (deferred-encode window, blob-less
+   * record) — never a fabricated placeholder: callers render a fallback
+   * instead. The minted URL lives on the pool entry and is revoked with it,
+   * so mint counts stay bounded at one per asset per session. A pool entry
+   * therefore can never hand out a non-ObjectURL string here: `url` is either
+   * a minted ObjectURL, the built-in transparent pixel's `data:` URL, or
+   * `undefined`.
+   */
+  getObjectURL(assetId: string): string | undefined {
+    const entry = this.pool.get(assetId);
+    if (!entry) return undefined;
+    if (entry.url) return entry.url;
+    if (!entry.blob) return undefined;
+    const url = URL.createObjectURL(entry.blob);
+    entry.url = url;
+    return url;
+  }
+
+  /**
+   * Read-only display-blob resolution for the renderer's bitmap cache:
+   * the in-memory pool first (covers the deferred-encode backfill the moment
+   * it lands), then the persisted store (cold sessions, LRU-evicted entries).
+   * Never mints URLs and never touches lifecycle state — a pure read for
+   * main-thread decodes keyed by asset id.
+   */
+  async getBlob(id: string): Promise<Blob | undefined> {
+    const pooled = this.pool.get(id);
+    if (pooled?.blob) return pooled.blob;
+    const record = await assetStore.get(id);
+    return record?.blob instanceof Blob ? record.blob : undefined;
   }
 
   private revoke(id: string) {
@@ -854,13 +936,15 @@ export class AssetService {
         this.pendingPersists.delete(id);
         pending.resolve();
       }
-      // Only a real ObjectURL can (and must) be revoked — virtual scheme URLs
-      // (`paint:${id}`) never had an object URL minted for them, and revoking
-      // a string that is not an ObjectURL is a silent no-op at best.
-      if (asset.url.startsWith('blob:')) {
+      // Reclaim the cached preview URL if one was minted. The entry's url is
+      // by construction a minted ObjectURL (or the built-in transparent
+      // pixel's `data:` URL, whose revoke is a harmless no-op at the DOM
+      // boundary) — no prefix special-case is needed.
+      if (asset.url) {
         URL.revokeObjectURL(asset.url);
       }
       this.pool.delete(id);
+      this.notify();
       resourceTracker.release(`asset:${id}`);
       // Notify engine layer to evict its caches (Worker cache + high-depth
       // channel) — the eviction handlers live engine-side via this seam.
@@ -1134,30 +1218,31 @@ export class AssetService {
   }
 
   /**
-   * On-demand preview URL for ONE persisted entry (diagnostics UI). `display`
-   * and `raw:` entries hold decodable image blobs → ObjectURL (the caller owns
-   * revoking). `dec:` entries are naked float pixel arrays with no container —
-   * no preview is possible without a full render pass, so null. Reads the
-   * single record fresh from the store (works for entries the session pool
-   * never hydrated).
+   * Dedicated to the StorageInfoPanel diagnostics UI. On-demand preview URL
+   * for ONE persisted entry. OWNERSHIP SPLIT by kind: a `raw:` result is a
+   * fresh one-shot ObjectURL the caller must revoke; a `display` result is
+   * the pool entry's shared cached preview (via `getObjectURL` — owned by the
+   * pool, revoked with the entry, NEVER by the caller). `dec:` keys are
+   * OUTSIDE this contract: naked float pixel arrays with no container are not
+   * previewable without a full render pass, so callers must never invoke this
+   * with a dec: key. A display key this session never hydrated reports null
+   * rather than minting from the store: registration is storage, not UI, and
+   * diagnostics surfaces treat "no preview" as an expected state for
+   * unhydrated entries.
    */
   async getAssetPreviewUrl(key: string): Promise<string | null> {
     try {
-      if (key.startsWith('dec:')) return null;
       if (key.startsWith('raw:')) {
         const blob = await assetStore.getRaw(key.slice(4));
         return blob ? URL.createObjectURL(blob) : null;
       }
       // Display key: wait out a deferred-encode window first — without the
-      // gate, the store read below would see no record yet and report a false
+      // gate, the pool read below would see no bytes yet and report a false
       // "no preview" for an asset whose bytes are still being encoded. A
       // rejected gate (failed encode) falls into the catch → null, which the
       // diagnostics UI already treats as "no preview available".
       await this.ensureStored(key);
-      const pooled = this.pool.get(key);
-      if (pooled?.blob instanceof Blob) return URL.createObjectURL(pooled.blob);
-      const record = await assetStore.get(key);
-      return record?.blob instanceof Blob ? URL.createObjectURL(record.blob) : null;
+      return this.getObjectURL(key) ?? null;
     } catch {
       return null;
     }

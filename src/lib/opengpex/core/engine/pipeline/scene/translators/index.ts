@@ -114,8 +114,6 @@ export function translateLayerSource(
 export interface TranslateLayerDeps {
   readonly workingSpace: GamutId;
   readonly dims: { readonly width: number; readonly height: number };
-  /** Resolve a layer's stored `src` into a fetchable URL (AssetService.resolve). */
-  readonly resolveSrc?: (assetId: string, src: string) => string;
   /** 8-bit read seam (decoded-bitmap cache; a miss kicks the one-shot decode). */
   readonly getBitmapSource?: (src: string) => ImageBitmap | undefined;
   /** Per-layer precision seam (16/32-bit naked pixels, or undefined for 8-bit). */
@@ -185,13 +183,9 @@ export function translateLayer(layer: Layer, deps: TranslateLayerDeps): {
 
   // ── Raster arm: the payload IS pixels (a pool asset handle). ──
   const assetId = layer.assetId || layer.id;
-  const currentSrc = layer.src
-    ? deps.resolveSrc
-      ? deps.resolveSrc(layer.assetId, layer.src)
-      : layer.src
-    : null;
-  const bitmap: ImageBitmap | undefined =
-    currentSrc && deps.getBitmapSource ? deps.getBitmapSource(currentSrc) ?? undefined : undefined;
+  const bitmap = layer.assetId && deps.getBitmapSource
+    ? deps.getBitmapSource(layer.assetId) ?? undefined
+    : undefined;
   const record = deps.getAssetRecord?.(assetId);
   // A DPR-aware rasterized texture (e.g. a resampled layer bitmap sized
   // `bounding × dpr`) tags its asset with `dprScale = dpr`; crop is LOGICAL px,

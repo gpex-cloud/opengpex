@@ -500,9 +500,16 @@ export interface VectorMask {
 
 
 // Bitmap Mask (New)
+/**
+ * assetId-only record: the grayscale pixels are owned by the content-addressed
+ * asset (bytes live in the asset store; display URLs are minted lazily via
+ * `assets.getObjectURL(assetId)` at read time). Legacy documents / history
+ * patches may still carry a stray `src` key on recovered records — it is an
+ * ignored surplus property with no reader, and dies on the next repack. Undo
+ * replay and re-render rebuild the mask purely from `assetId`.
+ */
 export interface BitmapMask {
   id: string;
-  src: string;              // Grayscale asset URL
   assetId: string;          // Asset ID (content-addressed, persistent)
   bounds: LocalRect;        // Position and dimensions of mask in layer local space
   /**
@@ -840,7 +847,6 @@ export interface Layer {
    * the temporary `metadata.physicalPixels` boolean key.
    */
   nature: 'logical' | 'physical';
-  src: string;
   assetId: string;
   role?: LayerRole;
   textData?: TextLayerData;

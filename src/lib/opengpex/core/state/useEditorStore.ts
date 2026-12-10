@@ -82,7 +82,7 @@ export function useEditorStore() {
      * SIGNAL_COMMIT fires on EVERY undoable command (including pure geometry ops like move/resize/rotate).
      * These geometry-only operations never change asset references, so triggering GC was wasteful.
      * Actual asset-changing operations are already covered by ADD_LAYER, REMOVE_LAYERS, UPDATE_LAYER
-     * (with assetId/src check), HISTORY_UNDO/REDO, HYDRATE, and SET_HISTORY.
+     * (with assetId changes), HISTORY_UNDO/REDO, HYDRATE, and SET_HISTORY.
      */
   ]), []);
 
@@ -121,7 +121,7 @@ export function useEditorStore() {
 
       // B. Smart asset sentinel interception (Smart Asset Sentinel)
       let needsSync = ASSET_CRITICAL_ACTIONS.has(action.type);
-      if (action.type === 'UPDATE_LAYER' && (action.payload.patch?.assetId || action.payload.patch?.src)) {
+      if (action.type === 'UPDATE_LAYER' && action.payload.patch?.assetId) {
         needsSync = true;
       }
       if (needsSync) {
@@ -619,7 +619,7 @@ export function useEditorStore() {
             clearAll: advRef(P.ADV_LAYER_MASK_CLEAR, (payload: { layerId: string; frameId?: string }) => executeCommand(P.ADV_LAYER_MASK_CLEAR, payload)),
           },
           bitmapMask: {
-            add: advRef(P.ADV_LAYER_BITMAP_MASK_ADD, (payload: { frameId?: string; layerId: string; src: string; assetId: string; bounds: LocalShape['rect']; hard?: boolean; inverted?: boolean; painted?: boolean }) => executeCommand(P.ADV_LAYER_BITMAP_MASK_ADD, payload)),
+            add: advRef(P.ADV_LAYER_BITMAP_MASK_ADD, (payload: { frameId?: string; layerId: string; assetId: string; bounds: LocalShape['rect']; hard?: boolean; inverted?: boolean; painted?: boolean }) => executeCommand(P.ADV_LAYER_BITMAP_MASK_ADD, payload)),
             update: advRef(P.ADV_LAYER_BITMAP_MASK_UPDATE, (payload: { frameId?: string; layerId: string; maskId: string; patch: Partial<BitmapMask> }) => executeCommand(P.ADV_LAYER_BITMAP_MASK_UPDATE, payload)),
             applyBatch: advRef(P.ADV_LAYER_BITMAP_MASK_APPLY_BATCH, (payload: { frameId?: string; layerId: string; ops: BitmapMaskBatchOp[] }) => executeCommand(P.ADV_LAYER_BITMAP_MASK_APPLY_BATCH, payload)),
             toggle: advRef(P.ADV_LAYER_BITMAP_MASK_TOGGLE, (payload: { frameId?: string; layerId: string; maskId: string }) => executeCommand(P.ADV_LAYER_BITMAP_MASK_TOGGLE, payload)),

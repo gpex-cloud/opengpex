@@ -421,14 +421,14 @@ export const useColorOptions = () => {
   // computes both so `ColorPickerPro` itself stays frame-agnostic.
   const frameGamut: GamutId = useMemo(() => {
     if (activeFrame?.assetId) {
-      return assets.get(activeFrame.assetId)?.gamut ?? 'srgb';
+      return assets.getPooled(activeFrame.assetId)?.gamut ?? 'srgb';
     }
     return (activeFrame?.metadata?.colorSpace as GamutId) ?? 'srgb';
   }, [activeFrame, assets]);
 
   const frameBitDepth = useMemo(() => {
     if (activeFrame?.assetId) {
-      const depth = assets.get(activeFrame.assetId)?.bitDepth;
+      const depth = assets.getPooled(activeFrame.assetId)?.bitDepth;
       if (depth !== undefined) return depth;
     }
     return activeFrame?.metadata?.bitDepth;

@@ -97,7 +97,7 @@ export async function runFullFrameDustRemoval(deps: DustRemovalDeps, sensitivity
   }
   // A layer without a bitmap (fresh blank canvas, empty heal-family layer)
   // has nothing to scan — distinct from "wrong kind of layer" in the HUD.
-  if (!layer.src) {
+  if (!layer.assetId) {
     console.warn('[RemoveDust] Active layer has no pixels (blank layer) — skipped.');
     return { healed: 0, skipReason: 'empty-layer' };
   }
@@ -241,7 +241,8 @@ async function rasterizeLayerToCanvasBuffer(
   drawX: number,
   drawY: number,
 ): Promise<RgbaBuffer | null> {
-  const bitmap = await pixels.image.acquireOwned(layer.src);
+  // The owned-bitmap cache keys by the layer's asset id.
+  const bitmap = await pixels.image.acquireOwned(layer.assetId);
   if (!bitmap) {
     console.warn('[RemoveDust] Failed to acquire the active layer bitmap — skipped.');
     return null;

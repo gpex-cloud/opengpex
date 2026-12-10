@@ -74,12 +74,12 @@ export class WorkerBridge {
 
   /**
    * Ensure the Worker's cache has the specified blob (idempotent).
-   * Transfers the blob to Worker for decode & caching under `hash`.
+   * Transfers the blob to Worker for decode & caching under `assetId`.
    */
-  async ensureAsset(hash: string, blob: Blob): Promise<void> {
+  async ensureAsset(assetId: string, blob: Blob): Promise<void> {
     await this.request<boolean>({
       type: 'ENSURE_ASSET',
-      hash,
+      assetId,
       blob,
     });
   }

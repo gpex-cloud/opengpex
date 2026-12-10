@@ -209,7 +209,7 @@ export function createPaintOperations(
     // document deeper than 8-bit (16 or 32) may register the f16 master; an
     // 8-bit document only ever lands an 8-bit WebP product — a participating
     // layer's format never inflates the product.
-    const highDepthAllowed = tellIsHighDepth(frame.assetId ? assets.get(frame.assetId)?.bitDepth : undefined);
+    const highDepthAllowed = tellIsHighDepth(frame.assetId ? assets.getPooled(frame.assetId)?.bitDepth : undefined);
 
     // ── Track routing ──
     //   - Overwrite (`isNewLayer === false`): GPU linear-composite mandatory
@@ -405,11 +405,10 @@ export function createPaintOperations(
    * shape:
    *   - Deferred (8-bit documents): the Worker skipped the synchronous WebP
    *     encode + content hash, so `deferredEncodeId` names the pending encode
-   *     and replaces content addressing (brush bake products have no dedup
-   *     scenario). `registerDeferred` lands a memory-only pool entry under a
-   *     virtual `paint:` URL — the downstream layer assignment chain is
-   *     UNCHANGED (assetId/src resolve through it) — and the bytes phase is
-   *     handed to the persist pipeline below.
+   *     and IS the deferred asset's id (brush bake products have no dedup
+   *     scenario). `registerDeferred` lands a memory-only pool entry under
+   *     that id — the downstream layer assignment chain is UNCHANGED — and
+   *     the bytes phase is handed to the persist pipeline below.
    *   - Synchronous (16-bit documents / masters): the bytes already exist, so
    *     `register` content-addresses them as before.
    * High-depth master: register the product with its REAL identity (linear
@@ -450,12 +449,15 @@ export function createPaintOperations(
         width: result.cropW,
         height: result.cropH,
       });
-      const assetUrl = asset.url;
+      // The bitmap cache is keyed by the asset id (the persistent internal
+      // key) — readers (render translators, hydrate salvage, revoke-time
+      // unpin) all resolve the same id.
+      const assetId = asset.assetId;
       // Pin BEFORE writing: the cache honors a pin on a not-yet-existing key,
       // and this ordering leaves no gap where an eviction sweep could drop the
       // slot between registration and the bitmap landing.
-      pixels.image.pinBitmap(assetUrl);
-      pixels.image.writeBitmap(assetUrl, result.bitmap);
+      pixels.image.pinBitmap(assetId);
+      pixels.image.writeBitmap(assetId, result.bitmap);
       // Fire-and-forget is intentional — the persist pipeline owns the
       // remainder of the lifecycle from here:
       //   - resolve: `commitDeferred` resolves on every terminal path (bytes
@@ -467,7 +469,7 @@ export function createPaintOperations(
       //     rest of the session (the pin is released later by the asset's
       //     revoke path if the entry is ever torn down).
       void args.blobPromise.then(
-        (blob) => assets.commitDeferred(deferredId, blob).then(() => pixels.image.unpinBitmap(assetUrl)),
+        (blob) => assets.commitDeferred(deferredId, blob).then(() => pixels.image.unpinBitmap(assetId)),
         (err) => assets.failDeferred(deferredId, err),
       );
     } else {
@@ -488,15 +490,15 @@ export function createPaintOperations(
             }
           : {}),
       });
-      pixels.image.writeBitmap(asset.url, result.bitmap);
+      pixels.image.writeBitmap(asset.assetId, result.bitmap);
     }
 
     // Bake product through the shared pose-preserving rebaser (factory):
     // the crop rect is the product bounds, its center the world anchor.
+    // Render and export all key off `assetId`.
     const completeLayer: Layer = {
       ...targetLayer,
       assetId: asset.assetId,
-      src: asset.url,
       // Membership rides the same commit: the command uses this id to hang
       // the product layer off the caller-intended container (and the rest of
       // `placement` to create/migrate the container in the same undo step).
@@ -536,7 +538,6 @@ export function createPaintOperations(
     } else {
       actions.updateLayer(frame.id, completeLayer.id, {
         assetId: completeLayer.assetId,
-        src: completeLayer.src,
         bounding: completeLayer.bounding,
         cx: completeLayer.cx,
         cy: completeLayer.cy,

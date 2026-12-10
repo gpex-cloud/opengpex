@@ -31,7 +31,6 @@ export { asWorldMatrix, translateToRoi } from './descriptors';
 
 export type {
   ResampleJob,
-  DecodeJob,
   EnsureAssetJob,
   Job,
 } from './jobs';

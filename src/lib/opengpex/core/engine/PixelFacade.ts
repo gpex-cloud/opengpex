@@ -116,7 +116,8 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
   // onLoaded: Pre-warm ALL rendering caches so the asset renders immediately
   //   without a flash/decode delay on first frame:
   //   1. Worker-side: ensureAsset → ENSURE_ASSET job → workerCache.ingest (bitmapCache + blobCache)
-  //   2. Main-thread: imageBitmapCache.warmFromBlob → decode blob → ImageBitmap cache
+  //   2. Main-thread: imageBitmapCache.warmFromBlob → decode blob → ImageBitmap
+  //      cache, keyed by the asset id (the same key every internal reader uses)
   //   3. High-depth channel: the confirmed-persisted naked pixels ride the
   //      callback as BARE `highDepthData` (AssetService only rules "disk-backed
   //      or not" — the write-ordering authority; the ENGINE-side shape assembly
@@ -129,15 +130,17 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
   //
   // Note: source assets (noCache) never trigger onLoaded — they are stored
   // in IDB for lossless re-export only, never displayed or rendered.
+  //
+  // The bitmap cache keys on asset ids and resolves cold-miss bytes through
+  // this same service — wire it here, beside the callbacks above, so the
+  // asset→cache binding lives in one place.
+  imageBitmapCache.wireAssets(assets);
   assets.setCallbacks({
     onLoaded: (assetId, blob, highDepthData) => {
       imageDispatcher.ensureAsset(assetId, blob).catch(() => { /* non-fatal */ });
-      const url = assets.getURL(assetId);
-      if (url) {
-        imageBitmapCache.warmFromBlob(url, blob).catch(() => { /* non-fatal */ });
-      }
+      imageBitmapCache.warmFromBlob(assetId, blob).catch(() => { /* non-fatal */ });
       if (highDepthData) {
-        const meta = assets.get(assetId);
+        const meta = assets.getPooled(assetId);
         // dataFormat is guaranteed present whenever highDepthData is (a
         // storeDec failure degrades BOTH on the asset side) — guard anyway so
         // a malformed registration can never mint a half-identity cache entry.
@@ -162,8 +165,8 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
       // persist settles; a revoke (GC sweep / clear / force purge) landing
       // MID-window must release the pin too, or the bitmap leaks for the whole
       // session. Unknown keys are a silent no-op, so non-paint assets pay
-      // nothing here. Key shape matches `registerDeferred`'s `paint:${id}` URL.
-      imageBitmapCache.unpin(`paint:${assetId}`);
+      // nothing here. Key shape matches finalizeCommit's asset-id-keyed pin.
+      imageBitmapCache.unpin(assetId);
     },
   });
 
@@ -188,52 +191,52 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
     // ════════════════════════════════════════════════════════════
     image: {
       /** Async load + decode → guaranteed ImageBitmap (cache-first, in-flight dedup). */
-      async loadBitmap(src: string): Promise<ImageBitmap> {
-        return imageDispatcher.loadBitmap(src);
+      async loadBitmap(assetId: string): Promise<ImageBitmap> {
+        return imageDispatcher.loadBitmap(assetId);
       },
       /** Pre-warm cache from a Blob (no Worker round-trip). Use after bake/composite. */
-      async cacheBitmap(src: string, blob: Blob): Promise<void> {
-        await imageBitmapCache.warmFromBlob(src, blob);
+      async cacheBitmap(assetId: string, blob: Blob): Promise<void> {
+        await imageBitmapCache.warmFromBlob(assetId, blob);
       },
       /** Sync probe: returns cached bitmap or undefined (fires background decode on miss). */
-      ensureBitmap(src: string): ImageBitmap | undefined {
-        return imageDispatcher.ensureBitmap(src);
+      ensureBitmap(assetId: string): ImageBitmap | undefined {
+        return imageDispatcher.ensureBitmap(assetId);
       },
       /** Extract raw RGBA ImageData via Worker (zero main-thread blocking). */
-      async imageData(src: string, rect?: Rect): Promise<ImageData> {
-        return imageDispatcher.imageData(src, rect);
+      async imageData(assetId: string, rect?: Rect): Promise<ImageData> {
+        return imageDispatcher.imageData(assetId, rect);
       },
       /** Compute the full-resolution layer histograms via Worker (zero main-thread blocking). */
       async histogram(assetId: string): Promise<LayerHistogramData> {
         return unpackLayerHistogramBuffer(await imageDispatcher.histogram(assetId));
       },
       /** Resample (resize) an image. Accepts targetSize, maxSize, or scale. */
-      async resample(src: string, options: { targetSize?: { w: number; h: number }; maxSize?: number; scale?: number; sourceGamut?: GamutId }) {
-        return imageDispatcher.resample(src, options);
+      async resample(assetId: string, options: { targetSize?: { w: number; h: number }; maxSize?: number; scale?: number; sourceGamut?: GamutId }) {
+        return imageDispatcher.resample(assetId, options);
       },
       /** Clear all bitmap caches. */
       clearCache() {
         imageBitmapCache.clear();
       },
       /** Return a caller-owned clone suitable for postMessage transfer (GPU refcount, near-zero cost). */
-      async acquireOwned(src: string): Promise<ImageBitmap | null> {
-        return imageBitmapCache.acquireOwned(src);
+      async acquireOwned(assetId: string): Promise<ImageBitmap | null> {
+        return imageBitmapCache.acquireOwned(assetId);
       },
       /** Write a pre-decoded ImageBitmap directly into the cache (skip blob→decode). */
-      writeBitmap(src: string, bitmap: ImageBitmap): void {
-        imageBitmapCache.set(src, bitmap);
+      writeBitmap(assetId: string, bitmap: ImageBitmap): void {
+        imageBitmapCache.set(assetId, bitmap);
       },
       /**
        * Protect a cache entry from eviction (+1 refcount) while its encoded
        * bytes are not yet on disk (deferred-encode window). Pins guard against
        * eviction, not overwrite, and are honored before the entry exists.
        */
-      pinBitmap(src: string): void {
-        imageBitmapCache.pin(src);
+      pinBitmap(assetId: string): void {
+        imageBitmapCache.pin(assetId);
       },
       /** Release one pinBitmap refcount (unknown keys are a silent no-op). */
-      unpinBitmap(src: string): void {
-        imageBitmapCache.unpin(src);
+      unpinBitmap(assetId: string): void {
+        imageBitmapCache.unpin(assetId);
       },
       /** Two-phase paint-stroke commit (immediate bitmap + deferred-bytes promise). */
       async paintBake(job: PaintBakeJob): Promise<PaintBakeHandoff> {
@@ -241,12 +244,12 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
       },
       /**
        * Read-only borrow of an asset's hot bitmap (zero ownership — never
-       * close or transfer the result). Pure cache probe; undefined on miss,
-       * no background fetch.
+       * close or transfer the result). Pure cache probe keyed by the asset
+       * id (the internal cache key space); undefined on miss, no background
+       * fetch.
        */
       peekBitmap(assetId: string): ImageBitmap | undefined {
-        const url = assets.getURL(assetId);
-        return url ? imageBitmapCache.get(url) : undefined;
+        return imageBitmapCache.get(assetId);
       },
     },
 

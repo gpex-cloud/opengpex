@@ -135,7 +135,7 @@ export const LayerItem = React.memo(
     // computed against these — NOT frame canvas size, which only coincides
     // with src dims for logical fragments and made self-contained layers
     // (e.g. AI-eraser patches) crop to a transparent sliver → black thumbnail.
-    const srcAsset = layer.assetId ? assets.get(layer.assetId) : undefined;
+    const srcAsset = layer.assetId ? assets.getPooled(layer.assetId) : undefined;
     const srcSize = srcAsset ? { w: srcAsset.width, h: srcAsset.height } : null;
 
     const hasSubLayers = childLayers.length > 0 && showSubLayers;
@@ -362,7 +362,6 @@ export const LayerItem = React.memo(
                     return (
                       <ImageAsset
                         assetId={layer.assetId}
-                        src={layer.src}
                         // Contain, not cover: elongated content (a thin baked
                         // brush stroke, a hairline rasterized line) would be
                         // cover-scaled until its short edge fills the square

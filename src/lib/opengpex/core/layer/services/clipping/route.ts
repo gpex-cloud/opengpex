@@ -53,7 +53,7 @@
 
 import { getLayerKind } from '@opengpex/editor/core/layer/kinds';
 import {
-  Frame, Layer, VectorMask, GeometryService, asLocalShape, type LocalPolygon,
+  Frame, Layer, VectorMask, AssetService, asLocalShape, type LocalPolygon,
 } from '@opengpex/editor/core/types';
 import { matchRule, type DecisionRule } from '@opengpex/editor/core/helpers/decision-table';
 import { LayerUtils } from '../../utils';
@@ -148,7 +148,7 @@ type Executor = (
 ) => Promise<ClipFragmentResult>;
 
 export function createClipRoutingOperations(
-  geometry: GeometryService,
+  assets: AssetService,
   fragmentOps: ReturnType<typeof createFragmentOperations>,
   bakeOps: ReturnType<typeof createBakeOperations>,
 ) {
@@ -199,14 +199,14 @@ export function createClipRoutingOperations(
 
     let clipboardUrl: string | undefined;
     if (!intoFrame) {
-      // Non-raster layers hold only a 1x1 placeholder in `src`; external
-      // applications need the rendered layer instead.
-      // Layers whose `src` is real pixel content (pipeline:'bitmap') hand it
-      // straight to external applications; every other kind (analytic
+      // External applications need a fetchable URL, not the document's asset
+      // reference. Bitmap-pipeline layers resolve it from their registered
+      // asset (lazy display-URL semantics: the preview URL is minted on
+      // demand via `assets.getObjectURL`). Every other kind (analytic
       // geometry, synthesized fills) holds only a placeholder and must be
       // BAKED into a real bitmap for the external clipboard.
       clipboardUrl = getLayerKind(layer.type).pipeline === 'bitmap'
-        ? layer.src
+        ? assets.getObjectURL(layer.assetId)
         : (await bakeOps.bakeToAsset(frame, [layer])).url;
     }
     return { op: 'whole', newLayer, sourceMask, clipboardUrl };

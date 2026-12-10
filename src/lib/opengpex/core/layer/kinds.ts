@@ -72,9 +72,6 @@
 
 import { asLocalShape, type Layer } from '@opengpex/editor/core/types';
 
-/** 1×1 transparent GIF — the placeholder `src` for layers with no real pixels. */
-export const TRANSPARENT_PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-
 /** How the layer's pixels enter the render pipeline (see module doc). */
 export type LayerPipeline = 'vector' | 'bitmap' | 'derived' | 'none';
 
@@ -243,10 +240,10 @@ export function assertPayload(kind: LayerKind, patch: Partial<Omit<Layer, 'type'
 export const LAYER_KINDS: Readonly<Record<Layer['type'], LayerKind>> = {
   image: {
     type: 'image',
-    // 'image' means REAL pixels: ingest/import/bake always yield src+assetId
-    // as an AND-pair (enforced — use createLayer('blank') for empty
-    // placeholder hosts). The completion seeds placeholders for blank hosts.
-    payload: { allOf: ['assetId', 'src'] },
+    // 'image' means REAL pixels: ingest/import/bake always yield an assetId
+    // (enforced — use createLayer('blank') for empty placeholder hosts). The
+    // completion seeds placeholders for blank hosts.
+    payload: { allOf: ['assetId'] },
     pipeline: 'bitmap',
     clippable: 'logical',
     /**
@@ -365,9 +362,9 @@ export const LAYER_KINDS: Readonly<Record<Layer['type'], LayerKind>> = {
  *
  * The `'blank'` CREATION discriminator resolves to the image kind **with its
  * payload gate removed**: a blank host completes through the image template,
- * and its whole content contract is "no real pixels — the placeholder
- * carriers seeded by the blank template are the payload". Asserting the
- * image row's assetId/src requirement against it would be wrong.
+ * and its whole content contract is "no real pixels — the placeholder carrier
+ * seeded by the blank template is the payload". Asserting the image row's
+ * assetId requirement against it would be wrong.
  */
 export function getLayerKind(type: Layer['type'] | 'blank'): LayerKind {
   if (type === 'blank') {

@@ -7,9 +7,14 @@
 
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { useEditorServices } from "@opengpex/editor/core/context";
-import { Database, ChevronRight, ChevronDown, HardDrive } from "lucide-react";
+import React from "react";
+import {
+  Database,
+  ChevronRight,
+  ChevronDown,
+  HardDrive,
+  ArrowUpRight,
+} from "lucide-react";
 import * as Prot from "../protocols";
 import { formatBytes } from "./shared";
 
@@ -243,67 +248,25 @@ export function StoreAuditTreeNode({
   );
 }
 
-/**
- * On-demand preview for a store entry: the ObjectURL is fetched fresh from
- * IndexedDB when the selection changes and revoked on unmount/switch.
- * `dec:` entries are naked float pixels (no container) — no preview.
- */
-function StoreAuditPreview({ entryKey, kind }: { entryKey: string; kind: string }) {
-  const { assets } = useEditorServices();
-  const [url, setUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let live = true;
-    let created: string | null = null;
-    void assets.getAssetPreviewUrl(entryKey).then((u) => {
-      if (!live) {
-        if (u) URL.revokeObjectURL(u);
-        return;
-      }
-      if (u) {
-        created = u;
-        setUrl(u);
-      } else {
-        setFailed(true);
-      }
-    });
-    return () => {
-      live = false;
-      if (created) URL.revokeObjectURL(created);
-    };
-  }, [entryKey, assets]);
-
-  if (kind === 'dec') {
-    return (
-      <div className="p-2 rounded-lg bg-[var(--bg-stage)] border border-[var(--border-subtle)] dark:border-white/[0.08] text-[8px] font-mono text-[var(--text-muted)]">
-        Preview unavailable — naked float pixels (no container).
-      </div>
-    );
-  }
-  if (failed) {
-    return (
-      <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-[8px] font-mono text-amber-600">
-        Preview failed to decode this blob.
-      </div>
-    );
-  }
-  if (!url) return null;
-  return (
-    <div className="w-full h-24 rounded-lg bg-[var(--bg-stage)] border border-[var(--border-subtle)] dark:border-white/[0.08] overflow-hidden flex items-center justify-center">
-      <img src={url} alt="" className="max-w-full max-h-full object-contain" />
-    </div>
-  );
-}
-
 interface StoreAuditDetailsProps {
   entry: Prot.StoreAuditEntryView;
+  /** Whether the panel resolved an owning layer for this entry in the opened frames. */
+  gotoAvailable: boolean;
+  /**
+   * Jumps the tree explorer to the owning layer. Receives the FULL store key;
+   * the panel strips the `raw:`/`dec:` prefix before matching asset ids.
+   */
+  onGotoOwner: (storeKey: string) => void;
 }
 
 /**
- * Details-inspector block for a selected store entry.
+ * Details-inspector block for a selected store entry. Renders attribute rows
+ * plus a goto affordance to the owning layer; image previews were removed on
+ * purpose — raw:/dec: payloads are diagnostics-grade blobs, and `dec:` holds
+ * naked float pixels with no container at all, so neither is previewable
+ * without a render pass.
  */
-export function StoreAuditDetails({ entry }: StoreAuditDetailsProps) {
+export function StoreAuditDetails({ entry, gotoAvailable, onGotoOwner }: StoreAuditDetailsProps) {
   const rows: Array<[string, string]> = [
     ["KEY", entry.key],
     ["KIND", entry.kind.toUpperCase()],
@@ -327,7 +290,27 @@ export function StoreAuditDetails({ entry }: StoreAuditDetailsProps) {
           Store Entry (IndexedDB)
         </span>
       </div>
-      <StoreAuditPreview key={entry.key} entryKey={entry.key} kind={entry.kind} />
+      {/* Goto affordance (replaces the removed image preview): reveals the
+          layer in the opened frames whose asset owns this store entry.
+          Orphaned payloads have no owner, so the row renders disabled. */}
+      <button
+        onClick={() => onGotoOwner(entry.key)}
+        disabled={!gotoAvailable}
+        title={
+          gotoAvailable
+            ? "Reveal the owning layer in the tree"
+            : "no owning layer in the opened frames"
+        }
+        className="flex items-center gap-1.5 px-2 py-1 rounded-lg border border-[var(--border-subtle)] dark:border-white/[0.08] bg-[var(--bg-stage)] text-[8px] font-black uppercase tracking-wider text-emerald-600 transition-colors hover:bg-emerald-500/10 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-[var(--bg-stage)]"
+      >
+        <ArrowUpRight size={10} />
+        Goto owning layer
+      </button>
+      {entry.kind === "dec" && (
+        <div className="p-2 rounded-lg bg-[var(--bg-stage)] border border-[var(--border-subtle)] dark:border-white/[0.08] text-[8px] font-mono text-[var(--text-muted)]">
+          Preview unavailable — naked float pixels (no container).
+        </div>
+      )}
       {rows.map(([label, value]) => (
         <div
           key={label}

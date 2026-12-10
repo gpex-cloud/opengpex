@@ -92,7 +92,7 @@ const { runCommand, abortCommand } = createToolCommand<
     const assetId = ctx.activeLayer?.assetId;
     if (!assetId) return defaultRequest;
 
-    const record = ctx.assets.get(assetId);
+    const record = ctx.assets.getPooled(assetId);
     if (!record?.dataFormat) return defaultRequest;
     // Training domain gate — identical to the denoiser's (see that file for
     // the rationale): sRGB-TRC-encoded sources with a known →sRGB matrix only.

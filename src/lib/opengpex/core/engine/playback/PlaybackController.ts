@@ -29,8 +29,7 @@ import type { Frame, CameraState, Dimensions, Layer } from '@opengpex/editor/cor
 export interface PlaybackControllerOptions {
   readonly canvas: HTMLCanvasElement;
   readonly session: PlaybackSessionSpec;
-  readonly resolveSrc: (assetId: string, src: string) => string | null;
-  readonly getBitmapSource: (src: string) => ImageBitmap | undefined;
+  readonly getBitmapSource: (assetId: string) => ImageBitmap | undefined;
 }
 
 export interface PlaybackTickInput {
@@ -100,7 +99,6 @@ export class PlaybackController {
     this.source = new RingTextureSource({
       device,
       frames: this.options.session.frames,
-      resolveSrc: this.options.resolveSrc,
       getBitmapSource: this.options.getBitmapSource,
     });
     // An animation session IS user-visible activity: hold the ticker awake
@@ -111,10 +109,7 @@ export class PlaybackController {
     setTickerActivityLock(this.options.session.sequenceId, true);
     // Prime the first frame's decode so the session opens on real pixels.
     const first = this.options.session.frames[0];
-    if (first) {
-      const src = this.options.resolveSrc(first.assetId, first.src);
-      if (src) this.options.getBitmapSource(src);
-    }
+    if (first) this.options.getBitmapSource(first.assetId);
     // Engine-owned device lifecycle: on loss the session ends cleanly (the
     // plugin pauses via onEnded; the document's committed state is untouched).
     device.lost.then(() => {
@@ -200,7 +195,7 @@ export class PlaybackController {
     // loose).
     engine.presentFrame(handle);
 
-    this.options.session.onFrameChange?.(this.index);    this.options.session.onFrameChange?.(this.index);
+    this.options.session.onFrameChange?.(this.index);
   }
 
   private frameDelay(index: number): number {

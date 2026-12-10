@@ -135,10 +135,10 @@ async function rebuildOnePage(
   );
   const canvasClipBox = getDefaultCanvasClipBox({ w: page.width, h: page.height });
 
-  // 4. Assemble base layer
+  // 4. Assemble base layer (lazy display-URL semantics: previews mint on
+  // demand via `assets.getObjectURL(assetId)`).
   const baseLayer = LayerFactory.createLayer('image', {
     name: 'Background',
-    src: bundle.url,
     assetId: bundle.assetId,
     cx: 0,
     cy: 0,

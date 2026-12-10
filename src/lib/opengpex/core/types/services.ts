@@ -239,10 +239,13 @@ export interface LayerItemForWorker {
  * AssetRef: Lightweight reference to a registered asset.
  * Returned by `assets.register()` and `PixelResult.toAsset()`.
  * Contains just enough info for callers to use the asset (set on layer, build visibleShape, etc.).
+ *
+ * No URL is carried: registration is storage, not UI — mint a preview
+ * ObjectURL on demand via `assets.getObjectURL(assetId)`, and key everything
+ * internal off `assetId`.
  */
 export interface AssetRef {
   assetId: string;
-  url: string;
   dimensions: { w: number; h: number };
 }
 
@@ -251,10 +254,12 @@ export interface AssetRef {
  * state — `owners`, `lastUsedAt`). Renamed from `AssetEntryInfo` — `Entry` +
  * `Info` was a redundant doubled suffix. Extends the shared `AssetEntry` base
  * (geometry + colour identity + display blob), so consumers of this DTO see
- * the same colour identity as the persisted and in-memory shapes.
+ * the same colour identity as the persisted and in-memory shapes. `url`
+ * inherits the pool entry's lazy preview-URL semantics: `undefined` until a
+ * UI surface minted one.
  */
 export interface AssetInfo extends AssetEntry {
-  url: string;
+  url?: string;
   state: string;
 }
 
@@ -304,17 +309,17 @@ export interface AssetService {
   inject: (assetId: string, input: ImageAssetInput) => Promise<AssetRef>;
   /**
    * Registers a paint bake DEFERRED (pen-up hot path): creates the pool entry
-   * memory-only with `blob: undefined` and a virtual `paint:${id}` URL — no
-   * IDB write, no ObjectURL, no onLoaded. The in-memory bitmap is the only
-   * pixel copy during this window. `id` is caller-minted (Phase 1: a UUID —
-   * brush bakes have no content-dedup scenario, so the hot path skips
-   * SHA-256). Land the bytes later with `commitDeferred`.
+   * memory-only with `blob: undefined` and no URL — no IDB write, no
+   * ObjectURL, no onLoaded. The in-memory bitmap is the only pixel copy
+   * during this window. `id` is caller-minted (a UUID — brush bakes have no
+   * content-dedup scenario, so the hot path skips SHA-256). Land the bytes
+   * later with `commitDeferred`.
    */
   registerDeferred: (input: DeferredAssetInput) => AssetRef;
   /**
    * Lands the background-encoded display bytes for a deferred bake: backfills
-   * the pool entry (the `paint:` URL stays stable for existing layer.src /
-   * cache keys), persists the light record to IDB, and fires `onLoaded`.
+   * the pool entry (the `assetId` key stays stable for existing layer records
+   * / cache keys), persists the light record to IDB, and fires `onLoaded`.
    * Resolves immediately as a no-op when the asset was revoked in the meantime
    * (no orphan blob is persisted). On a revoke racing the IDB write, the just
    * written record is removed before resolve.
@@ -347,9 +352,21 @@ export interface AssetService {
    */
   storeBundle: (page: ImageAssetPayload, sourceBlob?: Blob | null) => Promise<AssetBundle>;
 
-  get: (assetId: string) => InMemAsset | undefined;
-  getURL: (assetId: string) => string | undefined;
-  resolve: (assetId?: string, fallbackSrc?: string) => string;
+  /** Sync pool-only probe; bytes go through `getBlob`. */
+  getPooled: (assetId: string) => InMemAsset | undefined;
+  /**
+   * Synchronous UI-preview resolution, mint-on-first-use: cached ObjectURL,
+   * or mint ONE from the entry's display blob and cache it (idempotent per
+   * entry, revoked with it). `undefined` for unknown ids and while bytes are
+   * still in flight (deferred-encode window) — never a fabricated placeholder.
+   * Pairs with `listen` in a `useSyncExternalStore` so preview surfaces
+   * self-heal when a deferred commit lands.
+   */
+  getObjectURL: (assetId: string) => string | undefined;
+  /** Registers a listener for pool-state changes a preview renderer reacts to (register / deferred commit-fail / revoke / hydrate); returns the listener-removal function. */
+  listen: (cb: () => void) => () => void;
+  /** Read-only blob resolution for the renderer's bitmap cache: pool first, persisted store fallback. */
+  getBlob: (id: string) => Promise<Blob | undefined>;
   withSession: <T>(task: () => Promise<T>) => Promise<T>;
   sweep: (activeIds: Set<string>, force?: boolean) => void;
   hydrate: (activeIds: Set<string>) => Promise<void>;
@@ -357,7 +374,12 @@ export interface AssetService {
   getPool: () => Record<string, InMemAsset>;
   /** Store-level audit (diagnostics): light metadata for EVERY persisted entry incl. raw:/dec:, independent of the session pool. */
   auditStore: () => Promise<AssetStoreAuditEntry[]>;
-  /** On-demand preview URL for one persisted store entry (display/raw decodable; dec: null). Caller revokes. */
+  /**
+   * On-demand preview URL for one persisted store entry (diagnostics).
+   * Ownership split: a `raw:` result is a one-shot ObjectURL the caller
+   * revokes; a `display` result is the pool's shared cached preview (never
+   * caller-revoked); `dec:` is null. Unhydrated display entries report null.
+   */
   getAssetPreviewUrl: (key: string) => Promise<string | null>;
   /** Purge every persisted entry NOT protected by the given document-referenced ids (over-broad protection; store-key scan reaches unhydrated entries). */
   purgeOrphans: (referencedIds: Set<string>) => Promise<{ removed: number; bytes: number }>;
@@ -409,17 +431,19 @@ export interface PixelService {
    */
   image: {
     /**
-     * Asynchronously load (decode) `src` into the shared main-thread
-     * `ImageBitmap` cache and return it. Guaranteed to resolve with a
-     * valid bitmap (or reject on decode failure).
+     * Asynchronously load (decode) the asset `assetId` into the shared
+     * main-thread `ImageBitmap` cache and return it. Guaranteed to resolve
+     * with a valid bitmap (or reject on decode failure).
      *
-     * Flow: cache hit → return | in-flight dedup → share | miss → Worker DECODE job → cache → return.
+     * Flow: cache hit → return | in-flight dedup → share | miss → Blob
+     * resolution through the AssetService → decode on the main thread →
+     * cache → return.
      *
      * Callers must NOT close the returned bitmap; it is owned by
      * ImageBitmapCache and shared across every consumer (render engine,
      * BrushOverlay, ClipTool wand, Adjustment histogram, BgRemoval, …).
      */
-    loadBitmap: (src: string) => Promise<ImageBitmap>;
+    loadBitmap: (assetId: string) => Promise<ImageBitmap>;
 
     /**
      * Pre-warm the bitmap cache from a Blob you already hold in memory.
@@ -428,7 +452,7 @@ export interface PixelService {
      * Typical use: after bake/composite produces a new Blob, call this so
      * the next render frame hits cache immediately (no flash/flicker).
      */
-    cacheBitmap: (src: string, blob: Blob) => Promise<void>;
+    cacheBitmap: (assetId: string, blob: Blob) => Promise<void>;
 
     /**
      * Synchronous cache probe + background fetch trigger.
@@ -441,12 +465,12 @@ export interface PixelService {
      * where `await` is not acceptable. Caller should degrade gracefully
      * when `undefined` is returned.
      */
-    ensureBitmap: (src: string) => ImageBitmap | undefined;
+    ensureBitmap: (assetId: string) => ImageBitmap | undefined;
 
     /**
      * Extract raw RGBA pixel data via Worker (zero main-thread blocking).
      */
-    imageData: (src: string, rect?: { x: number; y: number; w: number; h: number }) => Promise<ImageData>;
+    imageData: (assetId: string, rect?: { x: number; y: number; w: number; h: number }) => Promise<ImageData>;
 
     /**
      * Compute the full-resolution layer histograms via Worker (zero main-thread
@@ -478,7 +502,7 @@ export interface PixelService {
      * directly — the returned `precomputedHash` then describes the final
      * artifact and callers skip their own transcode pass.
      */
-    resample: (src: string, options: { targetSize?: { w: number; h: number }; maxSize?: number; scale?: number; sourceGamut?: GamutId; targetRect?: Rect; format?: 'image/png' | 'image/webp'; quality?: number }) => Promise<ResampledImage>;
+    resample: (assetId: string, options: { targetSize?: { w: number; h: number }; maxSize?: number; scale?: number; sourceGamut?: GamutId; targetRect?: Rect; format?: 'image/png' | 'image/webp'; quality?: number }) => Promise<ResampledImage>;
 
     /**
      * Clear all bitmap caches (ImageBitmapCache).
@@ -488,16 +512,16 @@ export interface PixelService {
     /**
      * Return a caller-owned clone of a cached bitmap, safe for postMessage transfer.
      * Near-zero cost (GPU-side refcount, NOT full re-decode).
-     * Returns null if the src is not in cache.
+     * Returns null if the asset id is not in cache.
      */
-    acquireOwned: (src: string) => Promise<ImageBitmap | null>;
+    acquireOwned: (assetId: string) => Promise<ImageBitmap | null>;
 
     /**
      * Write a pre-decoded ImageBitmap directly into the cache.
      * Use when caller already holds a decoded bitmap (e.g. from Worker transfer).
      * Skips the blob→decode round-trip that cacheBitmap() performs.
      */
-    writeBitmap: (src: string, bitmap: ImageBitmap) => void;
+    writeBitmap: (assetId: string, bitmap: ImageBitmap) => void;
 
     /**
      * Pin a cache entry against eviction (+1 refcount) while its encoded bytes
@@ -506,10 +530,10 @@ export interface PixelService {
      * overwrite, and are honored before the entry exists (pin first, write
      * later).
      */
-    pinBitmap: (src: string) => void;
+    pinBitmap: (assetId: string) => void;
 
     /** Release one pinBitmap refcount (unknown keys are a silent no-op). */
-    unpinBitmap: (src: string) => void;
+    unpinBitmap: (assetId: string) => void;
 
     /**
      * Composite a paint-stroke increment into a target layer's pixels entirely
@@ -656,7 +680,7 @@ export interface PixelService {
      * domain, exiting UN-premultiplied: an 8-bit display bitmap plus a
      * straight linear rgba16float master when (and only when) the document's
      * own depth baseline is > 8 (the depth-baseline gate — the same
-     * `frame.assetId -> assets.get().bitDepth` authority as export).
+     * `frame.assetId -> assets.getPooled().bitDepth` authority as export).
      * Returns null when WebGPU is unavailable (caller falls back to the
      * Worker 2D track).
      */

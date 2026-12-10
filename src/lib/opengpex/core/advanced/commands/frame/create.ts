@@ -42,7 +42,7 @@
 import { EditorCommand, EditorContextValue, LocalShape, asLocalShape } from '@opengpex/editor/core/types';
 
 import { getClipBox, getDefaultCanvasClipBox } from '@opengpex/editor/core/helpers/selection';
-import { createFrameThumbnail } from '@opengpex/editor/core/helpers/thumbnail';
+import { createThumbnail } from '@opengpex/editor/core/helpers/thumbnail';
 import { newBranchName, newBranchSourceFileName, newFrameId } from './_naming';
 import * as P from '@opengpex/editor/core/advanced/protocols';
 import type { ImageMetadata } from '@opengpex/editor/core/files/types';
@@ -181,9 +181,13 @@ export const FrameCreateCommands = {
         // so the helper scans its display blob once for the opaque-alpha bbox
         // and crops the thumbnail to it — a composite with transparent margins
         // yields a content-filling thumbnail instead of a see-through one.
-        const { assetId: thumbAssetId, src: thumbAssetUrl } = await createFrameThumbnail(
+        // The resample keys off the bundle's assetId; the scan still needs a
+        // fetchable URL, so the minted preview URL rides along for it.
+        const { assetId: thumbAssetId, src: thumbAssetUrl } = await createThumbnail(
           { pixels, assets },
-          { url: bundle.url, width: composited.width, height: composited.height },
+          // The composite's own bytes ride along for the autoScan: no
+          // fetch-shaped URL detour for bytes that are already in hand.
+          { assetId: bundle.assetId, blob: composited.displayBlob, width: composited.width, height: composited.height },
           { autoScan: true },
         );
         const contentBounds = { x: 0, y: 0, w: composited.width, h: composited.height };
@@ -199,7 +203,6 @@ export const FrameCreateCommands = {
 
         const baseLayer = LayerFactory.createLayer('image', {
           name: 'Background',
-          src: bundle.url,
           assetId: bundle.assetId,
           cx: 0,
           cy: 0,

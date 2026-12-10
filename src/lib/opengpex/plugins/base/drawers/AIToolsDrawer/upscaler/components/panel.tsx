@@ -63,7 +63,10 @@ export function UpscalerPanel() {
   // ─── Dimension preview ───────────────────────────────────────────────────
   const dimensions = useMemo(() => {
     if (!activeLayer || activeLayer.type !== 'image') return null;
-    const bitmap = activeLayer.src ? pixels.image.ensureBitmap(activeLayer.src) : undefined;
+    // The internal cache keys by the layer's asset id.
+    const bitmap = activeLayer.assetId
+      ? pixels.image.ensureBitmap(activeLayer.assetId)
+      : undefined;
     const w = bitmap?.width ?? activeLayer.bounding?.w ?? 0;
     const h = bitmap?.height ?? activeLayer.bounding?.h ?? 0;
     if (w === 0 || h === 0) return null;

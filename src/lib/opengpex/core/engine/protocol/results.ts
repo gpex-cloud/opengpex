@@ -99,20 +99,19 @@ export interface PaintBakeResult {
   cropW: number;
   cropH: number;
   /**
-   * Dual semantics:
-   * - Synchronous mode: the content hash computed from the FINAL blob
-   *   (the asset registry key, as before).
-   * - Deferred mode: the `deferredEncodeId` itself. Waiters only need id
-   *   consistency to correlate the pending encode with the settled bytes —
-   *   no hash cost is paid for bytes that do not exist yet.
+   * Asset id of the bake product, per mode:
+   * - Synchronous mode: the content hash computed from the FINAL blob.
+   * - Deferred mode: the `deferredEncodeId` itself (the same string — bytes
+   *   do not exist yet, so no hash cost is paid; waiters only need id
+   *   consistency to correlate the pending encode with the settled bytes).
    */
   hash: string;
   /**
-   * Deferred mode only: the id of the Worker-side pending encode handle
-   * minted via `crypto.randomUUID`. The main thread registers its deferred
-   * asset under this id; its serial encode chain later sends an
-   * `ENCODE_DEFERRED` job with the same id, and the Worker takes the parked
-   * handle to run the encode.
+   * Deferred mode only: the asset id this bake will register under, minted
+   * via `crypto.randomUUID`. The main thread registers its deferred asset
+   * under this id; its serial encode chain later sends an `ENCODE_DEFERRED`
+   * job with the same id, and the Worker takes the parked handle to run the
+   * encode.
    */
   deferredEncodeId?: string;
 }

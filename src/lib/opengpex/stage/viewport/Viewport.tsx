@@ -32,7 +32,7 @@ import { useCameraInit } from "./useCameraInit";
 import CanvasBackdrop from "./CanvasBackdrop";
 import CanvasStage from "./CanvasStage";
 
-import { Frame, AssetService } from "@opengpex/editor/core/types";
+import { Frame } from "@opengpex/editor/core/types";
 import { imageBitmapCache, getGpuEngine, GpuDevice } from "@opengpex/editor/core/engine";
 import { PlaybackStage } from "./PlaybackStage";
 
@@ -40,17 +40,16 @@ interface ViewportProps {
   frameId: string;
 }
 
-function checkAllImagesLoaded(frame: Frame, assets?: AssetService): boolean {
+function checkAllImagesLoaded(frame: Frame): boolean {
   const visibleImageLayers = frame.layers.order
     .map((id) => frame.layers.byId[id])
-    .filter((l) => l && l.visible && l.type === 'image' && l.src);
+    .filter((l) => l && l.visible && l.type === 'image' && l.assetId);
 
   if (visibleImageLayers.length === 0) return true;
 
   return visibleImageLayers.every((l) => {
-    const src = assets ? assets.resolve(l.assetId, l.src) : l.src;
-    if (!src) return true;
-    return !!imageBitmapCache.getOrFetch(src);
+    // The decode cache keys by the asset id the decode lands under.
+    return !!imageBitmapCache.getOrFetch(l.assetId);
   });
 }
 
@@ -73,7 +72,7 @@ interface ViewportInnerProps {
 
 function ViewportInner({ frame }: ViewportInnerProps) {
   const { state } = useEditorState();
-  const { geometry, assets, actions } = useEditorServices();
+  const { geometry, actions } = useEditorServices();
 
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -107,17 +106,17 @@ function ViewportInner({ frame }: ViewportInnerProps) {
   //    in a tick or more before the WebGPU image caught up — the reported
   //    "checkerboard flashes, image pops in late" bug. Waiting for the real
   //    first paint (b) keeps board and image in lockstep.
-  const [imagesLoaded, setImagesLoaded] = useState(() => checkAllImagesLoaded(frame, assets));
+  const [imagesLoaded, setImagesLoaded] = useState(() => checkAllImagesLoaded(frame));
 
   useEffect(() => {
     const check = () => {
-      const loaded = checkAllImagesLoaded(frame, assets);
+      const loaded = checkAllImagesLoaded(frame);
       setImagesLoaded(loaded);
     };
     check();
     const unsubscribe = imageBitmapCache.subscribe(check);
     return unsubscribe;
-  }, [frame, assets]);
+  }, [frame]);
 
   useEffect(() => {
     if (imagesLoaded) return;

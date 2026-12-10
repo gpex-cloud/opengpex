@@ -181,7 +181,7 @@ export const FrameResizeCommands = {
       // would stamp every wide-gamut / high-depth replacement source with the
       // default srgb / srgb-trc / 8-bit identity and drop the decoded truth
       // for good.
-      const { assetId, url: assetUrl } = await assets.storeBundle(page, source);
+      const { assetId } = await assets.storeBundle(page, source);
 
       // 3. Find primary image layer (first host image layer)
       const primaryLayer = activeFrame.layers.order
@@ -210,9 +210,10 @@ export const FrameResizeCommands = {
         }
       }
 
-      // 5. Patch primary layer: new src + reset transform to fill new canvas
+      // 5. Patch primary layer: new pixels + reset transform to fill new canvas.
+      // Lazy display-URL semantics: UI surfaces mint the preview on demand via
+      // `assets.getObjectURL(assetId)`.
       patches[primaryLayer.id] = {
-        src: assetUrl,
         assetId,
         // Shared pose-preserving rebaser (factory): the primary layer fills
         // the new canvas, whose world center is the canvas center (cx=cy=0).

@@ -221,7 +221,7 @@ async function generateThumbnail(frame: Frame, assets: AssetService): Promise<Ui
   const thumbAssetId = (frame as unknown as { thumbnail?: { assetId?: string } }).thumbnail?.assetId;
   if (!thumbAssetId) return new Uint8Array(0);
 
-  const entry = assets.get(thumbAssetId);
+  const entry = assets.getPooled(thumbAssetId);
   if (!entry?.blob) return new Uint8Array(0);
 
   return new Uint8Array(await entry.blob.arrayBuffer());

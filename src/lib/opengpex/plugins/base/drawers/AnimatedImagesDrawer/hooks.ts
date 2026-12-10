@@ -214,7 +214,6 @@ export function useAnimatedImagesPlayer(): {
          frames: seq.layers.map((layer, i) => ({
             layerId: layer.id,
             assetId: layer.assetId,
-            src: layer.src,
             delay: delays[i],
          })),
          onFrameChange: (index: number) => {

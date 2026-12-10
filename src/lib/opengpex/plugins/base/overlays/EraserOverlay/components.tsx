@@ -20,7 +20,7 @@
 'use client';
 
 import React, { useRef, useEffect } from 'react';
-import { useEditorState } from '@opengpex/editor/core/context';
+import { useEditorServices, useEditorState } from '@opengpex/editor/core/context';
 import { EDITOR_Z_INDEX } from '@opengpex/editor/core/helpers/config';
 import { useEraserOverlayState, useBrushCursorTracking, useBrushParams } from './hooks';
 import { useStrokePreviewFastSync, useMaskFocusOverlayFastSync } from './useFastSync';
@@ -274,6 +274,7 @@ const MaskFocusOverlay = React.memo(function MaskFocusOverlay() {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const { activeFrame, state } = useEditorState();
+  const { assets } = useEditorServices();
 
   const maskEditing = state.interaction.signals[MASK_EDITING_KEY] as MaskEditingSignal;
   const maskFocus = state.interaction.signals[MASK_FOCUS_KEY] as boolean ?? true;
@@ -329,9 +330,14 @@ const MaskFocusOverlay = React.memo(function MaskFocusOverlay() {
       ctx.drawImage(img, mx, my, mw, mh);
       ctx.globalCompositeOperation = 'source-over';
     };
-    img.src = mask.src;
+    // Display URL is minted from the persistent asset id on demand — never
+    // from a stored blob: string, which dies on page refresh (staleness).
+    // No mintable bytes yet → nothing to highlight this pass.
+    const url = mask.assetId ? assets.getObjectURL(mask.assetId) : undefined;
+    if (!url) return;
+    img.src = url;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mask?.src, mask?.bounds?.x, mask?.bounds?.y, mask?.bounds?.w, mask?.bounds?.h, maskFocus, maskEditing?.layerId, maskEditing?.maskId, layer?.cx, layer?.cy, layer?.bounding?.w, layer?.bounding?.h, canvasW, canvasH]);
+  }, [mask?.assetId, mask?.bounds?.x, mask?.bounds?.y, mask?.bounds?.w, mask?.bounds?.h, maskFocus, maskEditing?.layerId, maskEditing?.maskId, layer?.cx, layer?.cy, layer?.bounding?.w, layer?.bounding?.h, canvasW, canvasH]);
 
   // Follow camera positioning (extracted to useFastSync.ts)
   useMaskFocusOverlayFastSync(containerRef);

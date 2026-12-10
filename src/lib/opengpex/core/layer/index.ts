@@ -45,7 +45,7 @@ export function createLayerService(
       throw new Error('[LayerService] paint.commit is wired after service construction');
     },
   };
-  const clipRoutingOps = createClipRoutingOperations(geometry, fragmentOps, bakeOps);
+  const clipRoutingOps = createClipRoutingOperations(assets, fragmentOps, bakeOps);
 
   // The merge entry consumes the service itself (bakeToAsset, updateLayer,
   // removeLayers, activate), so it cannot be built inside the literal — the
@@ -101,7 +101,9 @@ export function createLayerService(
 
           const editor: LayerEditor = {
             setAsset: (asset) => {
-              patches[layerId] = { ...patches[layerId], src: asset.url, assetId: asset.assetId };
+              // Lazy display-URL semantics: UI surfaces mint the display URL on
+              // demand via `assets.getObjectURL(asset.assetId)`.
+              patches[layerId] = { ...patches[layerId], assetId: asset.assetId };
               return editor;
             },
             setShape: (shape) => {
@@ -170,9 +172,9 @@ export function createLayerService(
             },
 
             // --- Bitmap Mask operations ---
-            applyBitmapMask: (src, assetId, bounds) => {
+            applyBitmapMask: (assetId, bounds) => {
               const currentBitmapMasks = patches[layerId].bitmapMasks || layer?.bitmapMasks || [];
-              const newMask = LayerFactory.getNewBitmapMask(src, assetId, bounds);
+              const newMask = LayerFactory.getNewBitmapMask(assetId, bounds);
               patches[layerId].bitmapMasks = [...currentBitmapMasks, newMask];
               return editor;
             },
@@ -328,7 +330,7 @@ export function createLayerService(
       } catch {
         snGamut = undefined; // enrichment only — default identity wins
       }
-      const { assetId, url } = await assets.register({
+      const { assetId } = await assets.register({
         displayBlob: blob,
         width: dim.w,
         height: dim.h,
@@ -354,7 +356,6 @@ export function createLayerService(
 
       return LayerFactory.createLayer('image', {
         name: smartName,
-        src: url,
         assetId: assetId,
         cx,
         cy,

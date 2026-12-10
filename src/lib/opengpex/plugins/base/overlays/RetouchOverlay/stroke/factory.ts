@@ -72,7 +72,9 @@ export function createRetouchSession(e: InteractionEvent): StrokeSession | null 
 
   const hasPixelContent = frame.layers.order.some(id => {
     const l = frame.layers.byId[id];
-    return l.visible && !l.hostId && l.type === 'image' && l.src;
+    // Content existence keys off the persistent asset id: every bitmap
+    // layer's pixels live under a registered asset.
+    return l.visible && !l.hostId && l.type === 'image' && !!l.assetId;
   });
   if (!hasPixelContent) {
     e.actions.notifyHUD('Retouch needs visible image/paint content', 'error');

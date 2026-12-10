@@ -49,7 +49,7 @@ import {
  */
 export function PlaybackStage() {
   const { state } = useEditorState();
-  const { geometry, assets } = useEditorServices();
+  const { geometry } = useEditorServices();
 
   const session = state.interaction.signals[PLAYBACK_SESSION_SIGNAL_KEY] as PlaybackSessionSpec | null;
   const activeFrame = state.activeFrameId ? state.frames.byId[state.activeFrameId] : null;
@@ -89,8 +89,9 @@ export function PlaybackStage() {
     const controller = new PlaybackController({
       canvas,
       session,
-      resolveSrc: (assetId, src) => assets.resolve(assetId, src) ?? src,
-      getBitmapSource: (src) => imageBitmapCache.getOrFetch(src),
+      // Bitmap decode keyed by ASSET ID: the shared cache resolves bytes via
+      // the AssetService (pool blob → IDB) — no fetch-shaped URL involved.
+      getBitmapSource: (assetId) => imageBitmapCache.getOrFetch(assetId),
     });
     controllerRef.current = controller;
 
@@ -98,7 +99,6 @@ export function PlaybackStage() {
       controller.dispose();
       controllerRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on session; services are stable singletons
   }, [session]);
 
   // One clock for the whole editor: the viewport ticker drives the controller

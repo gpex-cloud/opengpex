@@ -33,9 +33,9 @@ export const LayerBitmapMaskCommands = {
     id: P.ADV_LAYER_BITMAP_MASK_ADD,
     name: 'Add Bitmap Mask',
     undoable: true,
-    execute: (ctx: EditorContextValue, payload: { frameId?: string; layerId: string; src: string; assetId: string; bounds: LocalRect; hard?: boolean; inverted?: boolean; painted?: boolean }): void => {
+    execute: (ctx: EditorContextValue, payload: { frameId?: string; layerId: string; assetId: string; bounds: LocalRect; hard?: boolean; inverted?: boolean; painted?: boolean }): void => {
       const { state, actions } = ctx;
-      if (!payload || !payload.layerId || !payload.src || !payload.assetId) return;
+      if (!payload || !payload.layerId || !payload.assetId) return;
 
       const frame = state.frames.order.map(id => state.frames.byId[id]).find(f => !!f.layers.byId[payload.layerId]);
       if (!frame) return;
@@ -43,13 +43,13 @@ export const LayerBitmapMaskCommands = {
       const layer = frame.layers.byId[payload.layerId];
       if (!layer) return;
 
-      const newMask = LayerFactory.getNewBitmapMask(payload.src, payload.assetId, payload.bounds, payload.hard, payload.inverted);
+      const newMask = LayerFactory.getNewBitmapMask(payload.assetId, payload.bounds, payload.hard, payload.inverted);
       if (payload.painted) newMask.painted = true;
       actions.updateLayer(frame.id, payload.layerId, {
         bitmapMasks: [...(layer.bitmapMasks || []), newMask]
       });
     }
-  } as EditorCommand<{ frameId?: string; layerId: string; src: string; assetId: string; bounds: LocalRect; hard?: boolean; inverted?: boolean; painted?: boolean }, void>,
+  } as EditorCommand<{ frameId?: string; layerId: string; assetId: string; bounds: LocalRect; hard?: boolean; inverted?: boolean; painted?: boolean }, void>,
 
   updateBitmapMask: {
     id: P.ADV_LAYER_BITMAP_MASK_UPDATE,
@@ -76,6 +76,12 @@ export const LayerBitmapMaskCommands = {
    * applyBitmapMaskBatch: Applies MULTIPLE mask add/update operations to ONE
    * layer as a SINGLE undoable command.
    *
+   * Ops are assetId-only: a mask record's pixels are identified by the
+   * content-addressed asset, never by a stored display URL. Undo/redo replay
+   * is patch-based, so history steps taken before this contract (whose record
+   * snapshots may still carry a stray `src` key) re-apply verbatim — the key
+   * rides along as an ignored surplus property and no reader consumes it.
+   *
    * The restore architecture's erase op touches several records at once (the
    * erase-family record update + a white hole-fill into every painted
    * restore-family record). Those writes are one logical edit — committing
@@ -100,7 +106,7 @@ export const LayerBitmapMaskCommands = {
 
       let nextMasks = [...(layer.bitmapMasks || [])];
       for (const op of payload.ops) {
-        if (!op.src || !op.assetId) continue;
+        if (!op.assetId) continue;
 
         // APPLY route: one membership lookup decides everything. A transient
         // session id is guaranteed absent until adopted (suffix + mint-time),
@@ -114,7 +120,6 @@ export const LayerBitmapMaskCommands = {
             m.id === existing.id
               ? {
                   ...m,
-                  src: op.src,
                   assetId: op.assetId,
                   bounds: op.bounds,
                   ...(op.hard ? { hard: true } : { hard: undefined }),
@@ -127,7 +132,7 @@ export const LayerBitmapMaskCommands = {
           // transient id so the engine's resident live-preview texture is
           // re-keyed by the bake instead of orphaned. Reaching this branch
           // already proves the id is free (the lookup above came up empty).
-          const newMask = LayerFactory.getNewBitmapMask(op.src, op.assetId, op.bounds, op.hard, op.inverted);
+          const newMask = LayerFactory.getNewBitmapMask(op.assetId, op.bounds, op.hard, op.inverted);
           if (op.painted) newMask.painted = true;
           if (op.maskId) newMask.id = op.maskId;
           nextMasks.push(newMask);

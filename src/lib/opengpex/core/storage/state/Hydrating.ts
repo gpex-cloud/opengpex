@@ -20,11 +20,10 @@
 import { AssetService } from '@opengpex/editor/core/storage/asset/AssetService';
 import type { ColorIdentity } from '@opengpex/editor/core/storage/asset/AssetStore';
 // The ONE sanctioned storage→engine seam: packing is the last reader of an
-// asset's pixels. When the store holds no bytes (a deferred bake whose WebP
-// encode failed or whose asset was revoked) the in-memory bitmap behind the
-// virtual `paint:` URL is the only pixel copy left, and dehydrate must be
-// able to reach it — otherwise a save would ship a layer that renders white
-// after reload.
+// asset's pixels. When the pool holds no bytes (a deferred bake whose WebP
+// encode failed or whose asset was revoked) the in-memory bitmap keyed by the
+// asset id is the only pixel copy left, and dehydrate must be able to reach
+// it — otherwise a save would ship a layer that renders white after reload.
 import { imageBitmapCache } from '@opengpex/editor/core/engine/sources/ImageBitmapCache';
 import { Frame, HistoryStep } from '@opengpex/editor/core/types';
 import { sanitizeFrameDrafts } from '@opengpex/editor/core/state/drafts';
@@ -89,9 +88,6 @@ function fileHashOf(id: string): string {
  */
 
 const ASSET_ID_HANDLE = 'assetId';
-const IMG_SRC_HANDLE = 'src';
-/** Virtual URL scheme minted ONLY by `AssetService.registerDeferred`. */
-const PAINT_URL_SCHEME = 'paint:';
 
 /**
  * Emergency re-encode of an in-memory bitmap into display bytes, used when a
@@ -107,30 +103,17 @@ async function encodeBitmapToBlob(bitmap: ImageBitmap): Promise<Blob> {
   return canvas.convertToBlob({ type: 'image/webp', quality: 1.0 });
 }
 
-async function ensureBlob(data: unknown): Promise<Blob | unknown> {
-  if (data instanceof Blob) return data;
-  if (typeof data === 'string' && (data.startsWith('data:') || data.startsWith('blob:'))) {
-    try {
-      const res = await fetch(data);
-      return await res.blob();
-    } catch {
-      return data;
-    }
-  }
-  return data;
-}
-
 export const Hydrating = {
   /**
-   * Dehydrates: Deeply extracts Blobs and clears src recursively
-   * 
+   * Dehydrates: Deeply extracts Blobs into the asset pool
+   *
    * [Bug Fix - 2026.06.19]:
    * Previously, dehydrate was optimized to only traverse keys explicitly specified in `containers`.
    * However, it missed 'checkpoint' (under history steps) and 'byId' (which holds the maps of layers and frames, e.g., layers.byId, frames.byId).
    * Since 'byId' contains dynamic keys (layer/frame IDs) which are not in the whitelisted containers array, 
    * traversal would stop, preventing layer asset extraction and image URL bleaching. This caused ERR_FILE_NOT_FOUND
    * when opening cloud-saved .gpex files since asset binaries were never packed, and local blob URLs expired.
-   * 
+   *
    * Solution: Added 'checkpoint' and 'byId' to the container list. Introduced the `isMap` parameter.
    * When key is 'byId', `isMap = true` is passed to traverse all dynamic map entries (e.g. layers) in O(N).
    *
@@ -189,21 +172,21 @@ export const Hydrating = {
         // this await costs nothing. While a deferred bake's WebP encode is in
         // flight, though, this await suspends packing until the window settles
         // (commit / fail / revoke). Skipping the gate would let autosave persist
-        // a state whose layers point at the virtual `paint:` URL while IndexedDB
-        // holds no record for the id — a reload would then render those layers
-        // blank. The catch deliberately swallows both failure shapes: a rejected
-        // gate (the background encode failed) and a revoke-cancelled resolve
-        // (the asset was torn down) must not kill the whole pack, because the
-        // in-memory salvage branch below can still recover the pixels.
+        // a state whose asset has no bytes anywhere yet — a reload would then
+        // render those layers blank. The catch deliberately swallows both
+        // failure shapes: a rejected gate (the background encode failed) and a
+        // revoke-cancelled resolve (the asset was torn down) must not kill the
+        // whole pack, because the in-memory salvage branch below can still
+        // recover the pixels.
         try {
           await assets.ensureStored(assetId);
         } catch {
-          // Fall through to the paint: salvage path.
+          // Fall through to the in-memory salvage below.
         }
 
         // Re-read AFTER the gate: a commit that settled during the await
         // backfills the display bytes onto this same pool entry.
-        const entry = assets.get(assetId);
+        const entry = assets.getPooled(assetId);
         if (entry?.blob) {
           const collected: DehydratedAsset = {
             blob: entry.blob,
@@ -235,17 +218,18 @@ export const Hydrating = {
           }
 
           assetsPool[assetId] = collected;
-        } else if (typeof record[IMG_SRC_HANDLE] === 'string' && record[IMG_SRC_HANDLE].startsWith(PAINT_URL_SCHEME)) {
-          // Deferred-vocabulary asset with no bytes anywhere persistent: only
-          // `registerDeferred` mints `paint:` URLs, so this layer points at a
-          // bake whose encode failed (pool entry still present, blob still
-          // missing) or whose asset was revoked (entry gone). The in-memory
-          // bitmap behind the virtual URL is the last pixel copy — re-encode
-          // it on the spot rather than shipping a layer that reloads blank.
-          const src = record[IMG_SRC_HANDLE];
-          const bitmap = imageBitmapCache.get(src);
+        } else {
+          // Asset with no bytes anywhere persistent: a deferred bake whose
+          // encode failed (pool entry still present, blob still missing) or
+          // whose asset was revoked (entry gone). The in-memory bitmap —
+          // keyed by the ASSET ID, the same key the paint pipeline wrote
+          // under — is the last pixel copy; re-encode it on the spot rather
+          // than shipping a layer that reloads blank. No bitmap either means
+          // there is genuinely nothing to pack: fail loudly instead of
+          // silently writing a document that renders white after reload.
+          const bitmap = imageBitmapCache.get(assetId);
           if (!bitmap) {
-            throw new Error(`[Hydrating] Asset ${assetId} references virtual ${PAINT_URL_SCHEME} URL with no stored bytes and no in-memory bitmap; refusing to pack a blank layer`);
+            throw new Error(`[Hydrating] Asset ${assetId} has no stored bytes and no in-memory bitmap; refusing to pack a blank layer`);
           }
           try {
             const blob = await encodeBitmapToBlob(bitmap);
@@ -275,13 +259,8 @@ export const Hydrating = {
           } catch (err) {
             throw new Error(`[Hydrating] Asset ${assetId} could not be re-encoded from its in-memory bitmap while packing`, { cause: err });
           }
-        } else if (record[IMG_SRC_HANDLE]) {
-          const blob = await ensureBlob(record[IMG_SRC_HANDLE]);
-          if (blob instanceof Blob) assetsPool[assetId] = { blob, mimeType: blob.type };
         }
       }
-      // Bleach the src of the copy
-      result[IMG_SRC_HANDLE] = '';
     }
 
     // 3. Recursively process branches of specific containers
@@ -300,31 +279,28 @@ export const Hydrating = {
   },
 
   /**
-   * Hydrates: Deeply backfills blob:urls based on assetId recursively
+   * Hydrates: Deeply rebuilds a persisted state tree back into the live editor
+   * state. Asset binding is restored purely through `assetId` — every reader
+   * (render translators, resample, worker caches) resolves pixels from the
+   * AssetService by id. A legacy document's stray `src` key on a recovered
+   * object is a harmless surplus property (no reader consumes it) and dies on
+   * the next repack, which no longer emits the key.
    */
-  hydrate(obj: unknown, assets: AssetService): unknown {
+  hydrate(obj: unknown): unknown {
     if (!obj || typeof obj !== 'object' || obj instanceof Blob) return obj;
 
     // 1. Process array
     if (Array.isArray(obj)) {
-      return obj.map(item => this.hydrate(item, assets));
+      return obj.map(item => this.hydrate(item));
     }
 
     // 2. Process objects containing Asset characteristics
     const record = obj as Record<string, unknown>;
     const result: Record<string, unknown> = { ...record };
-    const assetId = record[ASSET_ID_HANDLE];
-
-    if (typeof assetId === 'string' && assetId) {
-      const liveUrl = assets.getURL(assetId);
-      if (liveUrl) {
-        result[IMG_SRC_HANDLE] = liveUrl;
-      }
-    }
 
     // 3. Recursively process all child properties
     for (const [key, value] of Object.entries(result)) {
-      result[key] = this.hydrate(value, assets);
+      result[key] = this.hydrate(value);
     }
 
     // Compatibility layer: Ensure basic properties like flip exist (if on a specific object)
@@ -422,8 +398,8 @@ export const Hydrating = {
   /**
    * Specifically for hydrating a single Frame
    */
-  hydrateSingleFrame(frame: unknown, assets: AssetService): Frame {
-    return this.hydrate(frame, assets) as Frame;
+  hydrateSingleFrame(frame: unknown): Frame {
+    return this.hydrate(frame) as Frame;
   },
 
   /**
@@ -436,7 +412,7 @@ export const Hydrating = {
   /**
    * Specifically for hydrating a single HistoryStep snapshot
    */
-  hydrateSnapshot(snapshot: unknown, assets: AssetService): HistoryStep {
-    return this.hydrate(snapshot, assets) as HistoryStep;
+  hydrateSnapshot(snapshot: unknown): HistoryStep {
+    return this.hydrate(snapshot) as HistoryStep;
   }
 };

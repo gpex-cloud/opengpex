@@ -518,7 +518,8 @@ export function hitVoidOfLayerAtPoint(
   //    opacity/blend by design — a semi-transparent layer must stay clickable.
   if (layer.type === 'image') {
     if (layer.bitmapMasks && layer.bitmapMasks.length > 0) return undefined;
-    const bitmap = imageBitmapCache.getOrFetch(layer.src);
+    // Internal cache key (the asset id the decode lands under).
+    const bitmap = imageBitmapCache.getOrFetch(layer.assetId);
     if (!bitmap) return undefined; // Cold asset — degrade, never fetch on hover.
     const alpha = alphaAtTexel(bitmap, p);
     if (alpha === undefined) return undefined;

@@ -62,7 +62,6 @@ interface AssetTreeNodeProps {
   selectedNodeId: string | null;
   toggleNode: (key: string) => void;
   setSelectedNode: (node: { type: "frame" | "layer" | "asset" | "history"; id: string; data: unknown } | null) => void;
-  setHoveredAsset: (asset: Prot.AssetMetric | null) => void;
 }
 
 /**
@@ -74,7 +73,6 @@ export function AssetTreeNode({
   selectedNodeId,
   toggleNode,
   setSelectedNode,
-  setHoveredAsset,
 }: AssetTreeNodeProps) {
   return (
     <div className="flex flex-col">
@@ -99,8 +97,6 @@ export function AssetTreeNode({
             <div
               key={asset.id}
               onClick={() => setSelectedNode({ type: "asset", id: asset.id, data: asset })}
-              onMouseEnter={() => setHoveredAsset(asset)}
-              onMouseLeave={() => setHoveredAsset(null)}
               className={`flex justify-between items-center py-0.5 px-2 rounded hover cursor-pointer ${selectedNodeId === asset.id ? "bg-rose-500/10 text-rose-500 font-bold" : "text-[var(--text-muted)]"}`}
             >
               <div className="flex items-center gap-2 min-w-0">

@@ -130,7 +130,7 @@ export interface AssetEntry extends ColorIdentity {
   /**
    * 8-bit display representation. ABSENT in two cases: (1) during the
    * deferred-encode window of an 8-bit paint bake — the pool entry is
-   * registered memory-only first (`paint:` virtual URL) and the encoded bytes
+   * registered memory-only first (no bytes yet) and the encoded bytes
    * are backfilled when the background WebP encode lands; (2) for future
    * `master:` records that hold only high-depth pixels with no 8-bit display
    * proxy at all. Every consumer must treat a missing blob as "bytes still in

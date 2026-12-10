@@ -131,9 +131,10 @@ function BranchMenu({
             const firstLayer = firstLayerId
               ? snapFrame.layers.byId[firstLayerId]
               : undefined;
+            // Lazily minted preview URL for the first layer's asset.
             const assetUrl = firstLayer?.assetId
-              ? assets.getURL(firstLayer.assetId)
-              : firstLayer?.src;
+              ? assets.getObjectURL(firstLayer.assetId)
+              : undefined;
             const thumbnailSrc =
               snapFrame.thumbnail?.src || assetUrl || undefined;
 
@@ -342,7 +343,7 @@ function FrameThumbnail({
         >
           <ImageAsset
             assetId={frame.thumbnail?.assetId || firstLayer?.assetId}
-            src={frame.thumbnail?.src || firstLayer?.src}
+            src={frame.thumbnail?.src}
             className="w-full h-full object-cover rounded-xl pointer-events-none select-none"
             draggable={false}
           />

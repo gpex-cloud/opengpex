@@ -139,7 +139,7 @@ export class CompositeDispatcher {
     const recover: HighDepthFetcher = (id) => this.files!.recover(id);
     await Promise.all(
       layers
-        .filter((l) => l.type !== 'group' && this.assets.get(l.assetId)?.dataFormat)
+        .filter((l) => l.type !== 'group' && this.assets.getPooled(l.assetId)?.dataFormat)
         .map((l) => highDepthCache.ensure(l.assetId, recover)),
     );
   }
@@ -219,7 +219,7 @@ export class CompositeDispatcher {
 
     // The synthetic frame carries NO colour fields. Per-asset colour
     // truth lives on `StoredAsset` (`SceneAssembler` resolves each layer's source
-    // gamut from `assets.get(layer.assetId).gamut`), and the working buffer is
+    // gamut from `assets.getPooled(layer.assetId).gamut`), and the working buffer is
     // always Linear Display-P3 — so there is nothing left for a frame-level
     // `colorSpace`/`bitDepth` to say. The bake target gamut applies at the terminal
     // ENCODE (in the caller), not during assembly.
@@ -257,7 +257,7 @@ export class CompositeDispatcher {
     const fpixels = exported.pixels as Float32Array;
 
     // ── 4. Self-adaptive gamut/bit-depth from the document's own identity ──
-    const docAsset = frame.assetId ? this.assets.get(frame.assetId) : undefined;
+    const docAsset = frame.assetId ? this.assets.getPooled(frame.assetId) : undefined;
     const docGamut: GamutId = docAsset?.gamut ?? 'srgb';
     const docBitDepth: ColorIdentity['bitDepth'] = docAsset?.bitDepth ?? 8;
 
@@ -287,7 +287,7 @@ export class CompositeDispatcher {
     // High-depth truth arbitration: does the document's OWN identity carry a
     // high-depth track (depth > 8 or a naked-pixel container)? The same
     // question the identity axes answer — pinned by `hasHighDepthTruth`.
-    const docAsset = request.frame.assetId ? this.assets.get(request.frame.assetId) : undefined;
+    const docAsset = request.frame.assetId ? this.assets.getPooled(request.frame.assetId) : undefined;
     const hasHighDepth = hasHighDepthTruth(docAsset);
     // `colorSpaceToGamut` never yields 'rec2020' today (no ingest path produces
     // it), so every reachable `docGamut` already has a matrix-backed entry in

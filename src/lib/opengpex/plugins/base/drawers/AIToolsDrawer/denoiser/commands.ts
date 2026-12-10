@@ -99,7 +99,7 @@ const { runCommand, abortCommand } = createToolCommand<
     const assetId = ctx.activeLayer?.assetId;
     if (!assetId) return defaultRequest;
 
-    const record = ctx.assets.get(assetId);
+    const record = ctx.assets.getPooled(assetId);
     if (!record?.dataFormat) return defaultRequest;
     // Training domain gate: the denoiser models are trained on sRGB-encoded
     // display-referred photos. Linear-trc sources (wide-gamut TIFF / RAW / EXR
@@ -186,7 +186,7 @@ const { runCommand, abortCommand } = createToolCommand<
       }
       await actions.adv.frame.create.trunk.execute({ source: file });
     } else {
-      const { assetId: patchAssetId, url: patchUrl } = await ctx.assets.register({
+      const { assetId: patchAssetId } = await ctx.assets.register({
         displayBlob: blob,
         width: outW,
         height: outH,
@@ -195,7 +195,6 @@ const { runCommand, abortCommand } = createToolCommand<
       const layersArray = targetFrame.layers.order.map((id) => targetFrame.layers.byId[id]);
       const newLayer = ctx.layers.factory.createLayer('image', {
         name: ctx.layers.factory.getNewLayerName(layersArray, 'Denoiser'),
-        src: patchUrl,
         assetId: patchAssetId,
         cx: targetLayer.cx,
         cy: targetLayer.cy,

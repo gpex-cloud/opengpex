@@ -182,7 +182,7 @@ export function useExportRules(
    // Authoritative document gamut anchor (SSOT: StoredAsset)
    const sourceGamut: GamutId = useMemo(() => {
       if (activeFrame?.assetId) {
-         return assets.get(activeFrame.assetId)?.gamut ?? 'srgb';
+         return assets.getPooled(activeFrame.assetId)?.gamut ?? 'srgb';
       }
       return (activeFrame?.metadata?.colorSpace as GamutId) ?? 'srgb';
    }, [activeFrame, assets]);
@@ -203,7 +203,7 @@ export function useExportRules(
    // Authoritative document bit depth anchor (SSOT: StoredAsset, fallback: metadata)
    const docBitDepth = useMemo(() => {
       if (activeFrame?.assetId) {
-         const assetDepth = assets.get(activeFrame.assetId)?.bitDepth;
+         const assetDepth = assets.getPooled(activeFrame.assetId)?.bitDepth;
          if (assetDepth !== undefined) return assetDepth;
       }
       return sourceBitDepth ?? activeFrame?.metadata?.bitDepth;

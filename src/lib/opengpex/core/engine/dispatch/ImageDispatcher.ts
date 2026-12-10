@@ -29,10 +29,10 @@
  *
  * Design:
  *   - Cache-first: returns from ImageBitmapCache on hit.
- *   - In-flight dedup: concurrent requests for the same src share one Worker job.
+ *   - In-flight dedup: concurrent requests for the same asset id share one load.
  *   - High-quality resample via Worker (bicubic interpolation).
  *
- * Architecture: facade → ImageDispatcher → WorkerBridge → Worker (DecoderHandler / ResampleHandler)
+ * Architecture: facade → ImageDispatcher → WorkerBridge → Worker (ResampleHandler)
  */
 
 import { imageBitmapCache } from '../sources/ImageBitmapCache';
@@ -46,11 +46,6 @@ import type { AssetService, ColorIdentity, GamutId, Rect } from '@opengpex/edito
 /** Inferred type of the ImageBitmapCache singleton (class not exported — singleton pattern). */
 type ImageBitmapCache = typeof imageBitmapCache;
 
-/** Shape returned by Worker for BITMAP subType */
-interface DecodeBitmapResult {
-  bitmap: ImageBitmap;
-}
-
 export interface ResampleOptions {
   /** Exact target dimensions. Ignored when maxSize or scale is provided. */
   targetSize?: { w: number; h: number };
@@ -59,7 +54,7 @@ export interface ResampleOptions {
   /**
    * Uniform scale factor applied to the source's TRUE pixel dimensions.
    * The source size is resolved in-dispatcher (cache hit = zero cost, else a
-   * decode round-trip), so callers never need to know src dimensions up front.
+   * decode round-trip), so callers never need to know source dimensions up front.
    * Takes priority over targetSize (but maxSize wins if both are set).
    */
   scale?: number;
@@ -88,8 +83,6 @@ export interface ResampleOptions {
 }
 
 export class ImageDispatcher {
-  private inflight = new Map<string, Promise<ImageBitmap>>();
-
   /**
    * Serial chain for deferred paint-bake encodes. Every deferred blobPromise
    * appends onto this chain, so only ONE `ENCODE_DEFERRED` request is ever in
@@ -98,6 +91,9 @@ export class ImageDispatcher {
    * not poison the ones queued behind it.
    */
   private encodeChain: Promise<unknown> = Promise.resolve();
+
+  /** Worker-warm requests currently in flight, keyed by asset id (warm-once-per-decode dedup). */
+  private warmsInFlight = new Set<string>();
 
   constructor(
     private cache: ImageBitmapCache,
@@ -110,48 +106,57 @@ export class ImageDispatcher {
   // ════════════════════════════════════════════════════════════
 
   /**
-   * Get the shared bitmap (cache-first + in-flight dedup).
+   * Get the shared bitmap (cache-first, then the cache's own awaitable
+   * loader).
    *
-   * Dedup mechanism: multiple callers requesting the same src concurrently
-   * will only trigger a single DECODE Job. Common scenario: multiple components
-   * mounting simultaneously, engine + merge both needing the same bitmap.
+   * Every lookup is by internal asset id: the Blob comes from the AssetService
+   * (pool first, persisted store fallback) and is decoded on the main thread.
+   * There is no external-URL channel — every image layer carries a registered
+   * `assetId` by construction (the layer-kind payload gate enforces it at
+   * creation).
+   *
+   * Dedup mechanism: the cache's pending table dedups ALL loads (getOrFetch
+   * probes and awaitable loads share one table), so concurrent callers — and
+   * probe-then-await sequences across the two APIs — share a single decode.
+   *
+   * NO `ensureStored` persist gate here, deliberately. This path only runs
+   * after a main-thread cache miss; mid-deferred-window the pinned in-memory
+   * bitmap makes that miss impossible, so reaching it without bytes means the
+   * asset was never committed (no bytes exist to wait for) or was dropped
+   * from both caches after a `clearCache` — and there the commit-time
+   * `onLoaded` warm re-populates the entry on its own, so gating on disk
+   * truth would only defer the failure without changing the outcome.
    */
-  async loadBitmap(src: string): Promise<ImageBitmap> {
-    // 1. Cache hit → return immediately
-    const cached = this.cache.get(src);
+  async loadBitmap(assetId: string): Promise<ImageBitmap> {
+    const cached = this.cache.get(assetId);
     if (cached) return cached;
 
-    // 2. In-flight dedup → reuse existing promise
-    const existing = this.inflight.get(src);
-    if (existing) return existing;
+    const bitmap = await this.cache.load(assetId);
 
-    // 3. Dispatch new DECODE job
-    const promise = this.bridge
-      .request<DecodeBitmapResult>({
-        type: 'DECODE',
-        subType: 'BITMAP',
-        src,
-      })
-      .then((result) => {
-        this.cache.set(src, result.bitmap);
-        this.inflight.delete(src);
-        return result.bitmap;
-      })
-      .catch((err: unknown) => {
-        this.inflight.delete(src);
-        throw err;
-      });
-
-    this.inflight.set(src, promise);
-    return promise;
+    // Worker-cache warm from the POOL blob only (fast path, fire-and-forget
+    // — an optimization for the next Worker-side consumer, never a
+    // precondition of this read). A store-only asset skips it: its worker
+    // tasks gate through ensureWorkerAssetReady, which re-reads the store
+    // blob on demand, so the loader must not pay a second IDB round-trip
+    // just for an optimization. Warm-once semantics: multiple callers
+    // joining the same decode share one warm (the decode is the warm's
+    // reason to exist), tracked by the in-flight id set.
+    const pooled = this.assets.getPooled(assetId);
+    if (pooled?.blob && !this.warmsInFlight.has(assetId)) {
+      this.warmsInFlight.add(assetId);
+      void this.ensureAsset(assetId, pooled.blob)
+        .catch(() => { /* warm is best-effort */ })
+        .finally(() => this.warmsInFlight.delete(assetId));
+    }
+    return bitmap;
   }
 
   /**
    * Get a caller-owned clone (suitable for transfer to another Worker).
    * Near-zero cost — GPU-side refcount, not a full re-decode.
    */
-  async ownedBitmap(src: string): Promise<ImageBitmap> {
-    const shared = await this.loadBitmap(src);
+  async ownedBitmap(assetId: string): Promise<ImageBitmap> {
+    const shared = await this.loadBitmap(assetId);
     return createImageBitmap(shared);
   }
 
@@ -166,10 +171,10 @@ export class ImageDispatcher {
     return this.bridge.request<Record<string, number>>({ type: 'CACHE_PERF_SNAPSHOT' });
   }
 
-  async ensureAsset(hash: string, blob: Blob): Promise<void> {
+  async ensureAsset(assetId: string, blob: Blob): Promise<void> {
     await this.bridge.request<boolean>({
       type: 'ENSURE_ASSET',
-      hash,
+      assetId,
       blob,
     });
   }
@@ -184,12 +189,12 @@ export class ImageDispatcher {
    * Use case: BrushOverlay mask initialization on gesture hot-path where
    * awaiting is not acceptable.
    */
-  ensureBitmap(src: string): ImageBitmap | undefined {
-    const cached = this.cache.get(src);
+  ensureBitmap(assetId: string): ImageBitmap | undefined {
+    const cached = this.cache.get(assetId);
     if (cached) return cached;
     // Fire-and-forget: start decode in background, cache will be populated
-    // when the promise resolves. The caller should fall back to `await loadBitmap(src)`.
-    this.loadBitmap(src).catch(() => { /* silent — caller handles fallback */ });
+    // when the promise resolves. The caller should fall back to `await loadBitmap(assetId)`.
+    this.loadBitmap(assetId).catch(() => { /* silent — caller handles fallback */ });
     return undefined;
   }
 
@@ -200,16 +205,16 @@ export class ImageDispatcher {
    * an EXTRACT_PIXELS job that performs OffscreenCanvas → getImageData in the
    * Worker thread and transfers the ArrayBuffer back (zero-copy).
    *
-   * @param hash - Content hash (AssetService ID / WorkerCache key).
-   *              Callers MUST pass `layer.assetId`, NOT `layer.src` (blob URL).
+   * @param assetId - Asset id (AssetService ID / WorkerCache key).
+   *                Callers MUST pass `layer.assetId`, never a display URL string.
    * @param rect - Optional crop region. Omit for full image extraction.
    */
-  async imageData(hash: string, rect?: Rect): Promise<ImageData> {
-    await this.ensureWorkerAssetReady(hash);
+  async imageData(assetId: string, rect?: Rect): Promise<ImageData> {
+    await this.ensureWorkerAssetReady(assetId);
 
     const result = await this.bridge.request<{ data: ArrayBuffer; width: number; height: number }>({
       type: 'EXTRACT_PIXELS',
-      src: hash,
+      assetId,
       ...(rect && { rect }),
     });
     const uint8 = new Uint8ClampedArray(result.data);
@@ -226,12 +231,12 @@ export class ImageDispatcher {
    *
    * @param hash - Content hash (AssetService ID / WorkerCache key).
    */
-  async histogram(hash: string): Promise<ArrayBuffer> {
-    await this.ensureWorkerAssetReady(hash);
+  async histogram(assetId: string): Promise<ArrayBuffer> {
+    await this.ensureWorkerAssetReady(assetId);
 
     const result = await this.bridge.request<{ histogramBuffer: ArrayBuffer }>({
       type: 'HISTOGRAM',
-      src: hash,
+      assetId,
     });
     return result.histogramBuffer;
   }
@@ -240,10 +245,10 @@ export class ImageDispatcher {
    * Evict an asset from the Worker cache.
    * Called by EditorContext when AssetService releases/revokes an asset.
    */
-  async evict(hash: string): Promise<void> {
+  async evict(assetId: string): Promise<void> {
     await this.bridge.request<boolean>({
       type: 'FORGET',
-      hash,
+      assetId,
     });
   }
 
@@ -254,16 +259,21 @@ export class ImageDispatcher {
   /**
    * Resample a source image to the specified target dimensions.
    *
-   * Accepts either `targetSize` (exact) or `maxSize` (scale longest edge, maintain ratio)
-   * or `scale` (uniform factor on the source's true pixel dimensions).
-   * When `maxSize` / `scale` is provided, source dimensions are resolved from ImageBitmapCache
-   * (cache hit = zero cost) or via loadBitmap (triggers Worker decode on miss).
+   * The first argument is an internal asset id — the Worker reads the bitmap
+   * straight from
+   * its cache (the dispatcher warms it first) and there is no fetch anywhere
+   * on this path. Accepts either `targetSize` (exact) or `maxSize` (scale
+   * longest edge, maintain ratio) or `scale` (uniform factor on the source's
+   * true pixel dimensions). When `maxSize` / `scale` is provided, source
+   * dimensions are resolved zero-cost from the AssetService light record's
+   * registration-time geometry (a pool miss falls back to one decode
+   * round-trip).
    *
    * Uses high-quality bicubic interpolation in the Worker.
    * Returns a ResampledImage plain data object.
    */
   async resample(
-    src: string,
+    assetId: string,
     options: ResampleOptions | { w: number; h: number },
   ): Promise<ResampledImage> {
     let target: { w: number; h: number };
@@ -283,13 +293,13 @@ export class ImageDispatcher {
       quality = opts.quality;
       // With a crop window, maxSize/scale resolve against the RECT's own
       // dimensions — the thumbnail of a slice must fit maxSize by the slice's
-      // aspect ratio, not the full shared asset's. Bitmap resolution stays
+      // aspect ratio, not the full shared asset's. Extent resolution stays
       // lazy: only maxSize/scale need it, targetSize does not.
-      const bitmap = (opts.maxSize != null || opts.scale != null)
-        ? (this.resolveSourceDimensions(src) ?? await this.loadSourceDimensions(src))
+      const extent = (opts.maxSize != null || opts.scale != null)
+        ? (this.resolveSourceExtent(assetId) ?? await this.loadSourceExtent(assetId))
         : null;
-      const extentW = targetRect ? targetRect.w : bitmap?.width ?? 0;
-      const extentH = targetRect ? targetRect.h : bitmap?.height ?? 0;
+      const extentW = targetRect ? targetRect.w : extent?.width ?? 0;
+      const extentH = targetRect ? targetRect.h : extent?.height ?? 0;
 
       if (opts.maxSize != null) {
         const ratio = extentW / extentH;
@@ -309,7 +319,7 @@ export class ImageDispatcher {
       }
     }
 
-    const data = await this.dispatchResampleJob(src, {
+    const data = await this.dispatchResampleJob(assetId, {
       targetWidth: target.w,
       targetHeight: target.h,
       sourceGamut,
@@ -388,10 +398,15 @@ export class ImageDispatcher {
    * reason (the persist side already settled via revoke; no waiter is harmed).
    */
   private async encodeOneDeferred(id: string): Promise<Blob> {
-    if (!this.assets.get(id)) {
-      void this.bridge.request({ type: 'DROP_DEFERRED', id }).catch(() => {});
-      throw new Error(`[ImageDispatcher] deferred encode skipped: asset ${id} was revoked before its turn`);
-    }
+    // NO pool-presence gate here, deliberately. The encode only needs the
+    // Worker-side parked handle (parked at PAINT_BAKE time, BEFORE the asset
+    // is registered), and on an idle encode chain this dispatch can run in a
+    // microtask BEFORE the paint flow registers the deferred asset — a
+    // pool-presence check would false-positive on every stroke that starts
+    // with an idle chain, DROP the parked handle and lose the stroke's only
+    // persistence path (data loss on refresh). Revoked assets are handled by
+    // the persist side instead: commitDeferred's cancelled guard discards
+    // their blobs for free.
     return this.bridge.request<Blob>({ type: 'ENCODE_DEFERRED', id });
   }
 
@@ -415,30 +430,23 @@ export class ImageDispatcher {
    * there; the commit-time onLoaded seam naturally re-warms the cache once
    * the encoded blob lands.
    */
-  private async ensureWorkerAssetReady(hash: string): Promise<void> {
-    await this.assets.ensureStored(hash);
-    const entry = this.assets.get(hash);
+  private async ensureWorkerAssetReady(assetId: string): Promise<void> {
+    await this.assets.ensureStored(assetId);
+    const entry = this.assets.getPooled(assetId);
     if (entry?.blob) {
-      await this.ensureAsset(hash, entry.blob);
+      await this.ensureAsset(assetId, entry.blob);
     }
   }
 
   /**
-   * Send one RESAMPLE job, bridging the `paint:` virtual URL scheme.
-   *
-   * A deferred-registered paint bake owns a virtual `paint:${id}` src (its
-   * URL stays stable across the deferred window and the commit), but the
-   * Worker's ResampleHandler resolves sources with plain `fetch(src)` — a
-   * virtual URL is unfetchable both mid-window (no bytes exist yet) and
-   * after the commit (the pool URL STAYS `paint:` forever; there is no
-   * ObjectURL to hand over). Bridge it: gate on the deferred persist, mint
-   * a temporary ObjectURL over the committed blob, and send THAT as the job
-   * src. try/finally guarantees the temporary URL is revoked on every path,
-   * including a failed or rejected job. Non-`paint:` sources dispatch
-   * unchanged.
+   * Send one RESAMPLE job through the single internal channel: the
+   * asset-readiness gate warms the Worker cache first, then the handler reads
+   * the resident bitmap with zero I/O. No ObjectURL is minted anywhere on
+   * this path and no fetch happens anywhere in the Worker — every id is a
+   * registered asset id.
    */
   private async dispatchResampleJob(
-    src: string,
+    assetId: string,
     job: {
       targetWidth: number;
       targetHeight: number;
@@ -448,32 +456,29 @@ export class ImageDispatcher {
       quality?: number;
     },
   ): Promise<PixelResultData> {
-    if (!src.startsWith('paint:')) {
-      return this.bridge.request<PixelResultData>({ type: 'RESAMPLE', src, ...job });
-    }
-    const assetId = src.slice('paint:'.length);
-    // Deferred-window gate: wait until the background encode has landed (or
-    // learn about its failure right here — the shared persist promise rejects).
-    await this.assets.ensureStored(assetId);
-    const blob = this.assets.get(assetId)?.blob;
-    if (!blob) {
-      throw new Error(`[ImageDispatcher] resample: deferred paint asset ${assetId} has no encoded bytes`);
-    }
-    const borrowedUrl = URL.createObjectURL(blob);
-    try {
-      return await this.bridge.request<PixelResultData>({ type: 'RESAMPLE', src: borrowedUrl, ...job });
-    } finally {
-      URL.revokeObjectURL(borrowedUrl);
-    }
+    await this.ensureWorkerAssetReady(assetId);
+    return this.bridge.request<PixelResultData>({ type: 'RESAMPLE', assetId, ...job });
   }
 
-  /** Sync probe: returns cached bitmap or null (zero cost). */
-  private resolveSourceDimensions(src: string): ImageBitmap | null {
-    return imageBitmapCache.get(src) ?? null;
+  /**
+   * Sync probe for the source's pixel extent (zero I/O): the AssetService
+   * light record's width/height are the registration-time geometry truth.
+   * The light record is the probe because it answers synchronously with zero
+   * decode — a bitmap-cache miss must never kick a decode just to learn a
+   * size this record already knows.
+   */
+  private resolveSourceExtent(assetId: string): { width: number; height: number } | null {
+    const entry = this.assets.getPooled(assetId);
+    return entry ? { width: entry.width, height: entry.height } : null;
   }
 
-  /** Async fallback: triggers decode if not in cache. */
-  private async loadSourceDimensions(src: string): Promise<ImageBitmap> {
-    return this.loadBitmap(src);
+  /**
+   * Async fallback for a light-record miss: decode the asset through the
+   * dispatcher's own load path and read the geometry off the decoded bitmap.
+   * An unknown or revoked asset throws the load path's own scoped error.
+   */
+  private async loadSourceExtent(assetId: string): Promise<{ width: number; height: number }> {
+    const bitmap = await this.loadBitmap(assetId);
+    return { width: bitmap.width, height: bitmap.height };
   }
 }

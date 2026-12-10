@@ -45,10 +45,10 @@ import type { RouterResult } from '../router';
 
 export class HistogramHandler {
   async handle(job: HistogramJob): Promise<RouterResult> {
-    const bitmap = workerCache.getBitmap(job.src);
+    const bitmap = workerCache.getBitmap(job.assetId);
     if (!bitmap) {
       throw new Error(
-        `[HistogramHandler] bitmap not found for: ${job.src.slice(0, 32)}…`,
+        `[HistogramHandler] bitmap not found for: ${job.assetId.slice(0, 32)}…`,
       );
     }
 

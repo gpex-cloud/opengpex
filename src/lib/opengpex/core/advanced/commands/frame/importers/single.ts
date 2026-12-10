@@ -26,7 +26,7 @@
 import { asLocalShape, EditorContextValue } from '@opengpex/editor/core/types';
 import { getDefaultCanvasClipBox } from '@opengpex/editor/core/helpers/selection';
 import { newFrameId } from '../_naming';
-import { createFrameThumbnail } from '@opengpex/editor/core/helpers/thumbnail';
+import { createThumbnail } from '@opengpex/editor/core/helpers/thumbnail';
 import { LayerFactory } from '@opengpex/editor/core/layer';
 import { presets } from '@opengpex/editor/core/helpers/preferences';
 const VIEWPORT_FIT_PADDING = presets.get('VIEWPORT_FIT_PADDING');
@@ -62,22 +62,21 @@ export async function importSingleImage(
 
   // 1. Ingest: register display asset + store raw source + warm high-depth
   // cache if the page carries pre-decoded naked pixels (TIFF/PNG/RAW). See
-  // `AssetService.storeBundle` for the full rationale. `bundle.url` is always
-  // the 8-bit display URL (fallback bitmap for a cold high-depth cache);
-  // `bundle.assetId` is the page's unified content address — `${sourceHash}#${pageIndex}`
-  // when a source file exists (light record + `dec:` under this id, `raw:` under
-  // its `#` prefix), else the display asset hash. The base layer composites from
-  // this single id, whichever richness it resolves to (banded 8-bit display blob
-  // was never acceptable post-adjust).
+  // `AssetService.storeBundle` for the full rationale. `bundle.assetId` is the
+  // page's unified content address — `${sourceHash}#${pageIndex}` when a
+  // source file exists (light record + `dec:` under this id, `raw:` under its
+  // `#` prefix), else the display asset hash. The base layer composites from
+  // this single id, whichever richness it resolves to (banded 8-bit display
+  // blob was never acceptable post-adjust).
   const bundle = await assets.storeBundle(page, sourceBlob);
 
   // 2. Generate thumbnail via the shared frame-thumbnail authority. The decode
   // path precomputed the page's opaque-alpha bbox (`contentBounds`); cropping
   // to it keeps canvases whose content sits in one corner (sprite sheets,
   // pasted scans) from producing an all-transparent-looking thumbnail.
-  const { assetId: thumbAssetId, src: thumbAssetUrl } = await createFrameThumbnail(
+  const { assetId: thumbAssetId, src: thumbAssetUrl } = await createThumbnail(
     { pixels, assets },
-    { url: bundle.url, width: page.width, height: page.height },
+    { assetId: bundle.assetId, width: page.width, height: page.height },
     { rect: page.contentBounds },
   );
   const contentBounds = page.contentBounds ?? { x: 0, y: 0, w: page.width, h: page.height };
@@ -91,10 +90,10 @@ export async function importSingleImage(
   );
   const canvasClipBox = getDefaultCanvasClipBox({ w: page.width, h: page.height });
 
-  // 5. Assemble base layer
+  // 5. Assemble base layer. Lazy display-URL semantics: UI surfaces mint
+  // the preview on demand via `assets.getObjectURL(assetId)`.
   const baseLayer = LayerFactory.createLayer('image', {
     name: 'Background',
-    src: bundle.url,
     assetId: bundle.assetId,
     cx: 0,
     cy: 0,
@@ -170,10 +169,10 @@ export async function revertSingleImage(
     );
     const canvasClipBox = getDefaultCanvasClipBox({ w: page.width, h: page.height });
 
-    // 4. Assemble base layer
+    // 4. Assemble base layer (lazy display-URL semantics: previews mint on
+    // demand via `assets.getObjectURL(assetId)`).
     const baseLayer = LayerFactory.createLayer('image', {
       name: 'Background',
-      src: bundle.url,
       assetId: bundle.assetId,
       cx: 0,
       cy: 0,

@@ -246,8 +246,8 @@ export class StateStorage {
         await this.assets.hydrate(activeIds);
 
         // Recursive hydration
-        const hydratedFrames = Hydrating.hydrate(frames, this.assets) as Frame[];
-        const hydratedHistory = Hydrating.hydrate(historyIndex, this.assets) as GlobalHistoryState;
+        const hydratedFrames = Hydrating.hydrate(frames) as Frame[];
+        const hydratedHistory = Hydrating.hydrate(historyIndex) as GlobalHistoryState;
 
         // Reset dirty checking references
         this.lastSavedFrameRefs.clear();
@@ -394,7 +394,7 @@ export class StateStorage {
    * Assumes assets are pre-injected into AssetService.
    */
   import(state: unknown): Frame {
-    return Hydrating.hydrateSingleFrame(state, this.assets);
+    return Hydrating.hydrateSingleFrame(state);
   }
 
   /**

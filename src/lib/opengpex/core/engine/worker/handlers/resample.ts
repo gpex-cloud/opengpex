@@ -26,31 +26,40 @@
  * - Uses high-quality bicubic interpolation (`imageSmoothingQuality: 'high'`).
  * - Computes hash for the result blob.
  *
- * Flow: fetch source → decode → resample via OffscreenCanvas → encode → wrap result.
+ * Flow: resolve source (WorkerCache by assetId) → resample via
+ * OffscreenCanvas → encode → wrap result.
  */
 
 import type { ResampleJob } from '../../protocol/jobs';
 import type { PixelResultData } from '../../protocol/results';
 import { calculateHash, canvasToBlob } from '../../utils/pixel-utils';
 import { tellDisplayProxyGamut } from '@opengpex/editor/core/color/policy';
+import { workerCache } from '../cache/WorkerCache';
 import type { RouterResult } from '../router';
 
 export class ResampleHandler {
   /**
    * Handle a RESAMPLE job dispatched by the router.
+   *
+   * Source resolution is single-channel: the job's `assetId` reads the bitmap
+   * straight out of the WorkerCache (zero fetch, zero decode — the dispatcher
+   * warmed it beforehand through its asset-readiness gate).
    */
   async handle(job: ResampleJob): Promise<RouterResult> {
-    const { src, targetWidth, targetHeight, sourceGamut = 'srgb', targetRect, format = 'image/png', quality = 0.92 } = job;
+    const { assetId, targetWidth, targetHeight, sourceGamut = 'srgb', targetRect, format = 'image/png', quality = 0.92 } = job;
 
-    // 1. Fetch and decode source bitmap
-    const response = await fetch(src);
-    if (!response.ok) {
-      throw new Error(`[ResampleHandler] Fetch failed for ${src}: HTTP ${response.status}`);
+    // Protocol invariant: the source id is mandatory — a job without one is a
+    // dispatch bug, never a legal request.
+    if (!assetId) {
+      throw new Error('[ResampleHandler] RESAMPLE job requires an assetId (internal asset id); got none');
     }
-    const srcBlob = await response.blob();
-    const srcBitmap = await createImageBitmap(srcBlob, {
-      imageOrientation: 'from-image',
-    });
+
+    // 1. Resolve the source bitmap from the Worker cache. The bitmap is
+    //    BORROWED — WorkerCache owns and reuses it, so it must stay open.
+    const srcBitmap = workerCache.getBitmap(assetId);
+    if (!srcBitmap) {
+      throw new Error(`[ResampleHandler] bitmap not found for assetId: ${assetId}`);
+    }
 
     // 2. Resample via OffscreenCanvas with high-quality bicubic interpolation.
     // colorSpace MUST match the source's gamut — otherwise Canvas2D silently
@@ -72,7 +81,6 @@ export class ResampleHandler {
     } else {
       ctx.drawImage(srcBitmap, 0, 0, targetWidth, targetHeight);
     }
-    srcBitmap.close();
 
     // 3. Encode output to blob — in the CALLER'S requested format. Thumbnails
     // request 'image/webp' here so the hash below describes the final stored

@@ -69,16 +69,13 @@ export type LayerFilterParams =
  * Spatial coverage mask for a single pixel filter instance.
  *
  * Anchored in the owning layer's local coordinate space via `bounds`.
- * `assetId` references the persisted grayscale coverage texture; `src` is the
- * transient object URL hydrated at load time and bleached during dehydration.
+ * `assetId` references the persisted grayscale coverage texture.
  * `painted` indicates whether at least one brush stroke has painted coverage
  * into the mask so consumers can skip unpopulated filters.
  */
 export interface FilterMask {
   /** Content-addressed persistent asset identifier for the mask bitmap. */
   assetId: string;
-  /** Hydrated object URL for the mask bitmap (bleached on dehydration). */
-  src?: string;
   /** Mask coverage rectangle in layer-local coordinates. */
   bounds: LocalRect;
   /** True once at least one stroke has painted non-empty coverage into the mask. */

@@ -73,7 +73,7 @@ export const FrameExportCommands = {
       // the file agree; the verbatim source bytes are exclusively the explicit
       // "Save Original" command (ImageInfoDrawer `downloadOriginal`, which
       // bypasses this command entirely).
-      const sourceAsset = activeFrame.assetId ? assets.get(activeFrame.assetId) : undefined;
+      const sourceAsset = activeFrame.assetId ? assets.getPooled(activeFrame.assetId) : undefined;
       const egest = resolveEgestDecision({
         format: exportFormat,
         sourceGamut: sourceAsset?.gamut,

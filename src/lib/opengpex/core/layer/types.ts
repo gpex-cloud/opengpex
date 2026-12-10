@@ -67,7 +67,7 @@ export interface LayerFactoryNamespace {
   /** Ingest composition: decode + gamut sniff + asset registration, then layer production. */
   createLayerFromBlob: (blob: Blob, frame: Frame, screenPoint?: { x: number, y: number }) => Promise<Layer>;
   getNewVectorMask: (shape: LocalShape, options?: { maskId?: string; assocLayerId?: string; inverted?: boolean; feather?: number }) => VectorMask;
-  getNewBitmapMask: (src: string, assetId: string, bounds: LocalRect) => BitmapMask;
+  getNewBitmapMask: (assetId: string, bounds: LocalRect, hard?: boolean, inverted?: boolean) => BitmapMask;
   cleanInheritedVectorMasks: (masks?: VectorMask[]) => VectorMask[];
   cleanInheritedBitmapMasks: (masks?: BitmapMask[]) => BitmapMask[];
   cleanInheritedFilters: (filters?: LayerFilterInstance[]) => LayerFilterInstance[] | undefined;
@@ -104,7 +104,7 @@ export interface LayerClipNamespace {
 export interface LayerBakeNamespace {
   mergeLayers: (frame: Frame, participants: readonly Layer[], options?: MergeOptions) => Promise<MergeStrategyOp>;
   bakeToAsset: (frame: Frame, participants: Layer[], opts?: BakeToAssetOptions) => Promise<BakeToAssetResult>;
-  resampleLayer: (frame: Frame, layer: Layer, scaleX: number, scaleY: number) => Promise<{ newUrl: string, newAssetId: string, patch: Partial<Layer> } | null>;
+  resampleLayer: (frame: Frame, layer: Layer, scaleX: number, scaleY: number) => Promise<{ newAssetId: string, patch: Partial<Layer> } | null>;
   traceAlphaOutline: (composited: CompositedImage) => Promise<string | null>;
 }
 
@@ -209,8 +209,8 @@ export interface LayerEditor {
   setVisible: (visible: boolean) => LayerEditor;
 
   // --- Bitmap Mask operations ---
-  /** Adds a bitmap mask */
-  applyBitmapMask: (src: string, assetId: string, bounds: LocalRect) => LayerEditor;
+  /** Adds a bitmap mask from a registered content-addressed asset */
+  applyBitmapMask: (assetId: string, bounds: LocalRect) => LayerEditor;
   /** Removes a bitmap mask */
   removeBitmapMask: (maskId: string) => LayerEditor;
   /** Updates bitmap mask asset (called after eraser baking) */

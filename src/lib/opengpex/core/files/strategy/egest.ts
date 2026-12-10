@@ -46,7 +46,7 @@
  *
  * COLOUR PROVENANCE — ONE SOURCE, SHARED WITH BAKE
  * -----------------------------------------------
- * `sourceGamut` is the gamut of the DOCUMENT ROOT ASSET (`assets.get(frame.assetId)
+ * `sourceGamut` is the gamut of the DOCUMENT ROOT ASSET (`assets.getPooled(frame.assetId)
  * ?.gamut`), exactly the value `CompositeDispatcher` derives for the internal bake.
  * It is deliberately NOT `frame.metadata.colorSpace`: that field is a snapshot of
  * the originally-imported file header which never updates when the root asset is
@@ -91,7 +91,7 @@ export interface EgestRequest {
   /** Normalized output container (`mimeToFormat[config.format]`). */
   readonly format: SourceFormat;
   /**
-   * The DOCUMENT's own gamut = `assets.get(frame.assetId)?.gamut`, the same value
+   * The DOCUMENT's own gamut = `assets.getPooled(frame.assetId)?.gamut`, the same value
    * `CompositeDispatcher` derives for the internal bake ("bit depth and gamut sharing the same source").
    *
    * `[!IMPORTANT]` NOT `frame.metadata.colorSpace`. That is a frozen snapshot of the
@@ -103,7 +103,7 @@ export interface EgestRequest {
   /** Explicit user/agent gamut request. Omitted ⇒ round-trip the source gamut. */
   readonly requestedGamut?: GamutId;
   /**
-   * The DOCUMENT's own stored bit depth = `assets.get(frame.assetId)?.bitDepth`,
+   * The DOCUMENT's own stored bit depth = `assets.getPooled(frame.assetId)?.bitDepth`,
    * the depth axis of the same StoredAsset anchor as `sourceGamut`. Only consulted
    * when `requestedBitDepth` is omitted. Omitted ⇒ 8.
    */

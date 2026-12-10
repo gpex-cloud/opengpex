@@ -214,7 +214,7 @@ const { runCommand, abortCommand } = createToolCommand<
       const blob = await patchCanvas.convertToBlob({ type: 'image/png' });
 
       // Register as Asset
-      const { assetId, url } = await ctx.assets.register({ displayBlob: blob, width: patchW, height: patchH });
+      const { assetId } = await ctx.assets.register({ displayBlob: blob, width: patchW, height: patchH });
 
       // Calculate world coordinates (cx, cy) for patch center
       const canvasW = targetFrame.canvas.w;
@@ -222,11 +222,11 @@ const { runCommand, abortCommand } = createToolCommand<
       const cx = offsetX + patchW / 2 - canvasW / 2;
       const cy = offsetY + patchH / 2 - canvasH / 2;
 
-      // Create a new patch Layer
+      // Create a new patch layer. Lazy display-URL semantics: UI surfaces
+      // mint the preview on demand via `assets.getObjectURL(assetId)`.
       const layersArray = targetFrame.layers.order.map(id => targetFrame.layers.byId[id]);
       const newLayer = ctx.layers.factory.createLayer('image', {
         name: ctx.layers.factory.getNewLayerName(layersArray, 'AI-Eraser'),
-        src: url,
         assetId,
         cx,
         cy,

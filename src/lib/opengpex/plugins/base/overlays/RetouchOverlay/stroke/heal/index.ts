@@ -92,7 +92,7 @@ export function createHealSession(ctx: RetouchToolContext): StrokeSession | null
   // 8-bit documents keep their already-encoded bytes as the kernel source;
   // deeper documents take the full-precision f32 producer.
   const docHighDepth = tellIsHighDepth(
-    frame.assetId ? e.assets.get(frame.assetId)?.bitDepth : undefined,
+    frame.assetId ? e.assets.getPooled(frame.assetId)?.bitDepth : undefined,
   );
 
   try {

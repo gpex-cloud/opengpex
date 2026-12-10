@@ -51,8 +51,9 @@ async function executeMaskBake(request: MaskBakeRequest, e: InteractionEvent): P
     // Register every record's blob as an asset (parallel — independent uploads)
     const assets = await Promise.all(records.map(async (rec) => {
       const asset = await e.assets.register({ displayBlob: rec.blob, width: maskBounds.w, height: maskBounds.h });
-      // Pre-warm the decode cache for the baked mask asset
-      await e.pixels.image.cacheBitmap(asset.url, rec.blob);
+      // Pre-warm the decode cache for the baked mask asset, keyed by the
+      // asset id — the same key the scene's mask readers resolve.
+      await e.pixels.image.cacheBitmap(asset.assetId, rec.blob);
       return asset;
     }));
 
@@ -80,7 +81,6 @@ async function executeMaskBake(request: MaskBakeRequest, e: InteractionEvent): P
           // it, and makes undo/redo re-executions id-stable.
           kind: 'apply' as const,
           maskId: rec.maskId,
-          src: assets[i].url,
           assetId: assets[i].assetId,
           bounds: asLocalRect({
             x: maskBounds.x, y: maskBounds.y, w: maskBounds.w, h: maskBounds.h,

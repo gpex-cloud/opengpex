@@ -477,16 +477,20 @@ export function createFragmentOperations(
           -(frameLocalShape.rect.y + offset.y),
         ).rings
       : undefined;
-    const { assetId, url: assetUrl } = await assets.storeBundle(trimmedImage);
+    // Mint the cached preview URL once per bake here: the cut result's `url`
+    // (the peel's clipboard handoff consumes it); the product record itself
+    // carries no display URL string.
+    const { assetId } = await assets.storeBundle(trimmedImage);
+    const assetUrl = assets.getObjectURL(assetId) ?? '';
 
     // Warm the source-bitmap cache BEFORE the fragment enters the document:
     // the decode is async, and a cold cache makes the fragment's first frames
     // draw empty (the creation flicker, device finding 2026-11-13). The same
     // warm-up bakeToAsset performs; loadBitmap is cache-first, so on a warm
-    // cache this is instant.
+    // cache this is instant. Keyed by the asset id — the cache's internal key.
     // Light-touch: some test harnesses stub the pixel service without the
     // image namespace — the warm-up must never be the thing that fails.
-    await pixels.image?.loadBitmap(assetUrl)?.catch(() => undefined);
+    await pixels.image?.loadBitmap(assetId)?.catch(() => undefined);
     const cx = worldSelection.rect.x + (offset.x + trimW / 2);
     const cy = worldSelection.rect.y + (offset.y + trimH / 2);
 
@@ -496,7 +500,6 @@ export function createFragmentOperations(
     // A baked product is a NEW layer: it must not inherit the source's own cut link.
     const newLayer = LayerFactory.createLayer('image', {
       ...layerData,
-      src: assetUrl,
       assetId: assetId,
       vectorMasks: [],
       bitmapMasks: [],
@@ -597,7 +600,6 @@ export function createFragmentOperations(
       const product = baked.newLayer;
       const updatedLayer: Layer = {
         ...targetLayer,
-        src: product.src,
         assetId: product.assetId,
         cx: product.cx,
         cy: product.cy,
@@ -639,7 +641,6 @@ export function createFragmentOperations(
       const p = result.newLayer;
       const updatedLayer: Layer = {
         ...targetLayer,
-        src: sourceLayer.src,
         assetId: sourceLayer.assetId,
         cx: p.cx,
         cy: p.cy,

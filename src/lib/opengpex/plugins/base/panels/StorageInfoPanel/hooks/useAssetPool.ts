@@ -118,7 +118,9 @@ export const useAssetPool = (isEnabled: boolean, refreshKey: number) => {
       return {
         id,
         blob: entry.blob,
-        url: assets.getURL(id) || '',
+        // Preview URLs are lazily minted and cached on the pool entry — the
+        // panel's mint-on-open is one per asset, revoked with the asset.
+        url: assets.getObjectURL(id) || '',
         // A deferred-encode pool entry carries no Blob yet — size falls back to
         // -1 (the auditStore "non-Blob" sentinel) and type to ''.
         size: entry.blob?.size ?? -1,

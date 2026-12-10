@@ -32,7 +32,7 @@
  * back immediately and a handle holding the encode source is parked in the
  * Worker-side registry under a `crypto.randomUUID`-minted id. Consumption is
  * MAIN-THREAD-DRIVEN, not Worker-scheduled: the dispatcher later sends an
- * explicit `ENCODE_DEFERRED` job (or `DROP_DEFERRED` when the asset was
+ * explicit `ENCODE_DEFERRED` job (revoked assets are discarded by the
  * revoked before its turn), and the router takes the parked handle by id and
  * invokes `runDeferredEncode` directly — the same call-a-module-function
  * precedent as the ENSURE_ASSET route calling `workerCache`. No timers,
@@ -54,7 +54,7 @@ import type { PaintBakeResult } from '../../protocol/results';
  * `crypto.randomUUID`) and parks it in `deferredEncodes`; the main thread
  * later consumes it through the router — an `ENCODE_DEFERRED` job takes it
  * with `takeDeferredEncode` and feeds it to `runDeferredEncode`, which
- * consumes the source exactly once (a `DROP_DEFERRED` job takes it only to
+ * consumes the source exactly once (the ENCODE_DEFERRED job takes it;
  * discard it). The id doubles as the result hash / `deferredEncodeId` so the
  * main thread can correlate the immediate bitmap hand-off with the bytes
  * that arrive later.

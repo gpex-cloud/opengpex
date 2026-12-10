@@ -81,9 +81,6 @@ function cloneFilterMask(mask: FilterMask): FilterMask {
     }),
     painted: mask.painted,
   };
-  if (mask.src !== undefined) {
-    cloned.src = mask.src;
-  }
   return cloned;
 }
 

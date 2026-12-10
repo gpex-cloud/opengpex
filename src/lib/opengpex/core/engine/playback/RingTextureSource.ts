@@ -29,18 +29,17 @@ const PREFETCH_AHEAD = 3;
 export interface RingTextureSourceOptions {
   readonly device: GPUDevice;
   readonly frames: readonly PlaybackFrameSpec[];
-  /** AssetService.resolve — turns (assetId, src) into the cacheable src URL. */
-  readonly resolveSrc: (assetId: string, src: string) => string | null;
   /**
    * Decoded-bitmap read seam (the engine's shared CPU bitmap cache — the same
-   * seam the scene pipeline's raster arm probes). Synchronous with a miss:
-   * returns undefined and kicks the one-shot async decode; the cache notifies
-   * subscribers, so the NEXT tick finds the bitmap resident. The ring source
-   * exploits this twice: frameAt re-probes the playhead (null → keep last
-   * frame, clock never stalls), and prefetch() re-probes the window ahead so
-   * decodes are always in flight before the clock arrives.
+   * seam the scene pipeline's raster arm probes), keyed by ASSET ID. A miss
+   * returns undefined and kicks the one-shot async decode (pool/IDB bytes via
+   * the AssetService); the cache notifies subscribers, so the NEXT tick finds
+   * the bitmap resident. The ring source exploits this twice: frameAt
+   * re-probes the playhead (null → keep last frame, clock never stalls), and
+   * prefetch() re-probes the window ahead so decodes are always in flight
+   * before the clock arrives.
    */
-  readonly getBitmapSource: (src: string) => ImageBitmap | undefined;
+  readonly getBitmapSource: (assetId: string) => ImageBitmap | undefined;
 }
 
 /**
@@ -61,7 +60,6 @@ export interface RingTextureSourceOptions {
 export class RingTextureSource implements PlaybackFrameSource {
   private readonly device: GPUDevice;
   private readonly frames: readonly PlaybackFrameSpec[];
-  private readonly resolveSrc: RingTextureSourceOptions['resolveSrc'];
   private readonly getBitmapSource: RingTextureSourceOptions['getBitmapSource'];
 
   /** Ring pool — created lazily on the first decoded bitmap (dims source). */
@@ -77,7 +75,6 @@ export class RingTextureSource implements PlaybackFrameSource {
   constructor(options: RingTextureSourceOptions) {
     this.device = options.device;
     this.frames = options.frames;
-    this.resolveSrc = options.resolveSrc;
     this.getBitmapSource = options.getBitmapSource;
   }
 
@@ -90,15 +87,10 @@ export class RingTextureSource implements PlaybackFrameSource {
     // cache dedups in-flight fetches, so re-probing is a cheap map hit.
     for (let ahead = 1; ahead <= PREFETCH_AHEAD; ahead++) {
       const next = this.frames[(index + ahead) % this.frames.length];
-      if (next) {
-        const src = this.resolveSrc(next.assetId, next.src);
-        if (src) this.getBitmapSource(src);
-      }
+      if (next) this.getBitmapSource(next.assetId);
     }
 
-    const src = this.resolveSrc(spec.assetId, spec.src);
-    if (!src) return null;
-    const bitmap = this.getBitmapSource(src);
+    const bitmap = this.getBitmapSource(spec.assetId);
     if (!bitmap) return null; // decode in flight — caller keeps the last frame
 
     if (bitmap.width !== this.texW || bitmap.height !== this.texH) {
