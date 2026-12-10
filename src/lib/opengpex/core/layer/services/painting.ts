@@ -32,10 +32,13 @@
  *     instead of falling back to 8-bit 2D compositing.
  *   - New-layer commits (`isNewLayer === true`): CPU Worker (crop + WebP
  *     encode + hash) on the gesture hot path, where an 80-220ms main-thread
- *     stall is unacceptable. For 8-bit documents the encode + hash do not run
- *     at pen-up at all: the bake hands back the ready bitmap immediately and
- *     the bytes phase is landed later by the persist pipeline (the deferred
- *     branch in finalizeCommit).
+ *     stall is unacceptable. No document depth encodes at pen-up anymore:
+ *     every bake hands back the ready bitmap immediately and the bytes phase
+ *     lands later on a background chain (the deferred branches in
+ *     finalizeCommit) — every depth via the Worker's parked-handle encode of
+ *     the GPU product (the 16-bit truth never reaches the Worker); a deeper
+ *     document additionally persists its truth via the main-thread brew
+ *     chain (`storeBrew`) before the display bytes land.
  * The two families share the trio SHAPE (composite → register → cache-warm)
  * and pose conventions differ: bake products RESET pose (bakedLayerPatch),
  * paint products PRESERVE pose (LayerFactory.rebaseToBounds — the crop box
@@ -111,17 +114,20 @@ export interface PaintBakeRequest {
   /** Optional structural placement, resolved by the caller (see above). */
   placement?: PaintBakePlacement;
   /**
-   * Bake-precision master (NEW-LAYER commits only): the stroke's straight
-   * linear working-gamut f16 pixels, box-local — same box as `strokeBitmap`.
-   * When present, the product asset registers with a working-gamut 16-bit
-   * identity (`prophoto-rgb / linear / rgba16float`) and this master as its
-   * `dec:` payload + HighDepthCache warm, so the layer renders at full
-   * precision and exports at the user-chosen depth; the 8-bit WebP product
-   * remains the display fallback (invariant A). Overwrite commits must NOT
-   * supply one on this field: their 16-bit master, when the document depth
-   * gate allows one, is produced by the GPU linear-composite track INSIDE
-   * this service (`compositePainting`) and registered straight from there — a
-   * session-supplied overwrite master is still dropped with a warning.
+   * Bake-precision truth source (NEW-LAYER commits only): the stroke's
+   * straight linear working-gamut f16 pixels, box-local — same box as
+   * `strokeBitmap`. When present (and the document depth gate allows), the
+   * product asset registers with a working-gamut 16-bit identity
+   * (`prophoto-rgb / linear / rgba16float`), these pixels persist as its
+   * `brew:` payload, and HighDepthCache warms from them at pen-up — so the
+   * layer renders at full precision and exports at the user-chosen depth;
+   * the Worker-encoded 8-bit WebP product remains the display fallback
+   * (invariant A). Overwrite commits must NOT supply one on this field:
+   * their 16-bit
+   * truth, when the document depth gate allows one, is produced by the GPU
+   * linear-composite track INSIDE this service (`compositePainting`) and
+   * registered straight from there — a session-supplied overwrite truth is
+   * still dropped with a warning.
    */
   highDepthSource?: HighDepthSource;
 }
@@ -198,15 +204,15 @@ export function createPaintOperations(
    * commit — finalize a PaintBakeRequest: composite overwrite strokes on the
    * mandatory GPU linear-composite track (throwing on failure — never falling
    * back to 8-bit 2D compositing), route new-layer strokes through the Worker
-   * track, register the product asset (with its 16-bit master when permitted),
+   * track, register the product asset (with its 16-bit truth when permitted),
    * and apply the raw structural writes. Undo checkpointing stays with the
    * caller. Main-thread cost stays <5ms per stroke; WebP encoding (80-220ms)
-   * runs off the main thread.
+   * runs off the main thread on a background chain.
    */
   async function commit(frame: Frame, request: PaintBakeRequest): Promise<void> {
-    // ── Document depth gate (enforced across all master-producing branches) ──
+    // ── Document depth gate (enforced across all truth-producing branches) ──
     // The document's OWN asset bit depth is the authority (same as export): a
-    // document deeper than 8-bit (16 or 32) may register the f16 master; an
+    // document deeper than 8-bit (16 or 32) may register the f16 truth; an
     // 8-bit document only ever lands an 8-bit WebP product — a participating
     // layer's format never inflates the product.
     const highDepthAllowed = tellIsHighDepth(frame.assetId ? assets.getPooled(frame.assetId)?.bitDepth : undefined);
@@ -215,19 +221,26 @@ export function createPaintOperations(
     //   - Overwrite (`isNewLayer === false`): GPU linear-composite mandatory
     //     (throws if dirty rect, WebGPU compositePainting, commit box, or GPU
     //     compositing fails — never silently collapses 16-bit layers to 8-bit).
-    //   - New layer (`isNewLayer === true`): CPU Worker crop + encode.
+    //   - New layer (`isNewLayer === true`): CPU Worker crop (+ deferred bytes
+    //     phase).
+    // BOTH tracks defer their bytes phase off the pen-up hot path (no depth
+    // encodes synchronously anymore): the display bytes are ALWAYS the
+    // Worker's parked-handle background encode of the GPU product — the same
+    // bytes the pen-up screen showed. The depth gate only decides whether the
+    // main thread ADDITIONALLY persists a brew truth of its own (see
+    // finalizeCommit); the Worker never sees that truth either way.
     let result: PaintBakeResult;
-    let blobPromise: Promise<Blob> | undefined;
+    let blobPromise: Promise<Blob>;
     let gpuTrack: {
       result: PaintBakeResult;
-      master?: HighDepthSource;
-      blobPromise?: Promise<Blob>;
+      brew?: HighDepthSource;
+      blobPromise: Promise<Blob>;
     } | null = null;
     if (!request.isNewLayer) {
       if (!request.strokeDirtyRect) {
         throw new Error('[paint] Overwrite commit requires a non-null strokeDirtyRect');
       }
-      gpuTrack = await commitOverwriteViaLinear(frame, request, !highDepthAllowed);
+      gpuTrack = await commitOverwriteViaLinear(frame, request);
       result = gpuTrack.result;
       blobPromise = gpuTrack.blobPromise;
     } else {
@@ -238,46 +251,44 @@ export function createPaintOperations(
         canvasSize: request.canvasSize,
         isNewLayer: true,
         strokeDirtyRect: request.strokeDirtyRect,
-        // Deferred-encode gate (8-bit documents): `highDepthAllowed === false`
-        // means this commit can never register a 16-bit master, so the whole
-        // product is a plain 8-bit bake whose WebP encode + SHA-256 hash leave
-        // the pen-up hot path entirely. A deeper document keeps the
-        // synchronous encode — its registration reads the bytes in the same
-        // breath as the 16-bit master (see finalizeCommit).
-        deferBlobEncode: !highDepthAllowed,
+        // Deferred-encode gate (EVERY depth defers): the whole product's WebP
+        // encode + SHA-256 hash leave the pen-up hot path entirely. The
+        // Worker mints the correlation id and parks the encode handle; the
+        // registration id comes back on the result (see finalizeCommit).
+        deferBlobEncode: true,
       });
       result = handoff.immediateResult;
       blobPromise = handoff.blobPromise;
     }
 
-    // ── Master gate (adjudicated strictly by source branch) ──
-    // High-depth masters stay on the main thread (never round-tripped through
-    // the Worker). Each commit track owns a single authoritative master source
-    // so the 8-bit display track and 16-bit master can never disagree:
-    //   - GPU linear overwrite track: trusts only `gpuTrack.master` from
+    // ── Truth gate (adjudicated strictly by source branch) ──
+    // High-depth truths stay on the main thread (never round-tripped through
+    // the Worker). Each commit track owns a single authoritative truth source
+    // so the 8-bit display track and the 16-bit truth can never disagree:
+    //   - GPU linear overwrite track: trusts only `gpuTrack.brew` from
     //     `compositePainting` after enforcing the document depth gate and exact
     //     product dimensions; any session-supplied `request.highDepthSource` is
     //     dropped with a warning because overwrite commits register the
-    //     composite-produced master, never an uncomposited stroke buffer.
+    //     composite-produced truth, never an uncomposited stroke buffer.
     //   - New-layer track: trusts `request.highDepthSource` after enforcing the
     //     document depth gate and exact product dimensions.
-    //   - 8-bit documents silently drop any supplied 16-bit master (fail-closed
-    //     normal design path: new-layer producers always supply an f16 master).
-    let master: HighDepthSource | undefined;
+    //   - 8-bit documents silently drop any supplied 16-bit truth (fail-closed
+    //     normal design path: new-layer producers always supply an f16 truth).
+    let brew: HighDepthSource | undefined;
     if (gpuTrack) {
       if (request.highDepthSource) {
         console.warn(
-          '[paint] session-supplied master dropped: overwrite commits register the composite-produced master',
+          '[paint] session-supplied truth dropped: overwrite commits register the composite-produced truth',
         );
       }
-      const gpuCandidate = gpuTrack.master;
+      const gpuCandidate = gpuTrack.brew;
       if (gpuCandidate && highDepthAllowed) {
         if (gpuCandidate.width !== result.cropW || gpuCandidate.height !== result.cropH) {
           console.warn(
             `[paint] highDepthSource dropped: dimension mismatch (${gpuCandidate.width}x${gpuCandidate.height} vs ${result.cropW}x${result.cropH})`,
           );
         } else {
-          master = gpuCandidate;
+          brew = gpuCandidate;
         }
       }
     } else {
@@ -288,7 +299,7 @@ export function createPaintOperations(
             `[paint] highDepthSource dropped: dimension mismatch (${sessionCandidate.width}x${sessionCandidate.height} vs ${result.cropW}x${result.cropH})`,
           );
         } else {
-          master = sessionCandidate;
+          brew = sessionCandidate;
         }
       }
     }
@@ -297,31 +308,25 @@ export function createPaintOperations(
     return finalizeCommit(frame, {
       request,
       result,
-      master,
-      ...(blobPromise ? { blobPromise } : {}),
+      brew,
+      blobPromise,
     });
   }
 
   /**
    * The mandatory GPU overwrite track: composite target-layer ∪ stroke in the
    * premultiplied LINEAR domain via `pixels.render.compositePainting`, then send
-   * the finished product to the Worker as a PRE-COMPOSED passthrough job (the
-   * Worker only re-encodes WebP + hash off the main thread — the 16-bit master
-   * never rides it). Never returns null: missing WebGPU compositePainting,
-   * degenerate commit box, or composite failure throws with `[paint]` context.
-   *
-   * `deferBlobEncode` threads the document depth gate computed by the caller:
-   * this track serves EVERY overwrite commit, not only master-bearing ones —
-   * on an 8-bit document the composite product is a plain 8-bit bake (no
-   * master is ever registered from it), so its passthrough encode can defer
-   * off the hot path exactly like the new-layer track. On a deeper document
-   * the encode stays synchronous so the registration reads real bytes.
+   * the finished product to the Worker as a PRE-COMPOSED passthrough job. The
+   * Worker never encodes at pen-up for ANY depth — the product parks a handle
+   * and its WebP lands later on the background chain (a 16-bit truth, when
+   * one exists, never rides the job: it stays on the main thread). Never
+   * returns null: missing WebGPU compositePainting, degenerate commit box, or
+   * composite failure throws with `[paint]` context.
    */
   async function commitOverwriteViaLinear(
     frame: Frame,
     request: PaintBakeRequest,
-    deferBlobEncode: boolean,
-  ): Promise<{ result: PaintBakeResult; master?: HighDepthSource; blobPromise?: Promise<Blob> }> {
+  ): Promise<{ result: PaintBakeResult; brew?: HighDepthSource; blobPromise: Promise<Blob> }> {
     const compositePainting = pixels.render.compositePainting;
     if (typeof compositePainting !== 'function') {
       throw new Error('[paint] Overwrite commit requires WebGPU compositePainting');
@@ -369,7 +374,8 @@ export function createPaintOperations(
     // Passthrough encode job: the Worker closes the transferable and hands the
     // same bitmap back as immediateResult.bitmap. The product rect is the
     // commit box, verbatim — out.width/height are the ROI texels at 1:1
-    // (integral). The defer gate rides the caller's document-depth verdict.
+    // (integral). Deferred for every depth; the Worker mints the correlation
+    // id and parks the encode handle.
     const handoff = await pixels.image.paintBake({
       type: 'PAINT_BAKE',
       strokeBitmap: out.bitmap,
@@ -385,64 +391,149 @@ export function createPaintOperations(
           h: out.height,
         },
       },
-      deferBlobEncode,
+      deferBlobEncode: true,
     });
 
     // Forward compositePainting's high-depth output as a candidate; commit()'s
-    // source-branch master gate enforces the document depth gate and exact
+    // source-branch truth gate enforces the document depth gate and exact
     // product dimensions before registration.
     return {
       result: handoff.immediateResult,
       blobPromise: handoff.blobPromise,
-      ...(out.highDepthSource ? { master: out.highDepthSource } : {}),
+      ...(out.highDepthSource ? { brew: out.highDepthSource } : {}),
     };
   }
 
   /**
    * Phase 3 (asset registration) + Phase 4 (structural write) — the SHARED
    * terminal of both the new-layer Worker track and the GPU overwrite track.
-   * Registration has two disjoint paths, adjudicated by the bake's own phase
-   * shape:
-   *   - Deferred (8-bit documents): the Worker skipped the synchronous WebP
-   *     encode + content hash, so `deferredEncodeId` names the pending encode
-   *     and IS the deferred asset's id (brush bake products have no dedup
-   *     scenario). `registerDeferred` lands a memory-only pool entry under
-   *     that id — the downstream layer assignment chain is UNCHANGED — and
-   *     the bytes phase is handed to the persist pipeline below.
-   *   - Synchronous (16-bit documents / masters): the bytes already exist, so
-   *     `register` content-addresses them as before.
-   * High-depth master: register the product with its REAL identity (linear
-   * working gamut, 16-bit f16) instead of the sRGB/8-bit default. Write
-   * ordering per the AssetService contract: persist the heavy `dec:` payload
-   * under the content hash BEFORE the light record claims `dataFormat`, so the
-   * rawbuf predicate never claims bytes that are not yet on disk. `register`
-   * then warms HighDepthCache from `highDepthData` (the engine seam), so the
-   * first render of the committed layer samples the same precision the drag
-   * preview showed.
+   * BOTH depths register through the deferred window now (no track encodes at
+   * pen-up), adjudicated by whether the truth pixels rode along:
+   *   - 16-bit deferred: the naked float truth stayed on the main thread (the
+   *     Worker never saw it — its parked encode source is the 8-bit GPU
+   *     product). `registerDeferred` lands a memory-only pool entry under the
+   *     Worker-minted id with the REAL identity (linear working gamut, 16-bit
+   *     f16 — the entry's 'brew' channel derives from that identity's
+   *     dataFormat), the hot bitmap is pinned + installed, and HighDepthCache
+   *     warms IMMEDIATELY from `brew.data` (bytes in hand — session rendering
+   *     samples full precision from the first frame, not after the disk
+   *     phase). The disk phase is a fire-and-forget background chain with a
+   *     strict order: storeBrew the truth FIRST (write ordering — the light
+   *     record may only claim `dataFormat` once the truth is on disk), flip
+   *     the cache entry to evictable on success, then land the Phase 1
+   *     parked-handle display bytes (the Worker's background encode of the
+   *     GPU product — exactly what the pen-up screen showed) and the light
+   *     record together with `commitDeferred`. A storeBrew failure degrades
+   *     the commit (`highDepthPersisted: false` — the display bytes still
+   *     land and work, the truth claims are stripped from entry + record,
+   *     the in-memory truth keeps rendering); a parked-encode failure settles
+   *     `failDeferred` and deliberately keeps the pin (the in-memory truth +
+   *     bitmap are then the only copies — refresh loses this one stroke, the
+   *     same policy as the 8-bit path).
+   *   - 8-bit deferred: the Worker's parked-handle encode chain delivers the
+   *     bytes via `blobPromise` (Phase 1 mechanism, unchanged).
+   * There is NO synchronous registration branch: a bake without a deferred id
+   * is a protocol violation, not a legal shape.
    */
   async function finalizeCommit(
     frame: Frame,
     args: {
       request: PaintBakeRequest;
       result: PaintBakeResult;
-      master?: HighDepthSource;
-      blobPromise?: Promise<Blob>;
+      brew?: HighDepthSource;
+      blobPromise: Promise<Blob>;
     },
   ): Promise<void> {
-    const { request, result, master } = args;
+    const { request, result, brew, blobPromise } = args;
     const { targetLayer, isNewLayer, canvasSize, placement } = request;
-    if (master) {
-      await assets.storeDec(result.hash, master.data);
-    }
 
     // ── Phase 3: asset registration ──
     let asset: AssetRef;
-    if (!master && result.deferredEncodeId && args.blobPromise) {
-      // Deferred path: field-for-field the synchronous register's inputs minus
-      // the two a deferred bake structurally cannot supply (displayBlob — the
-      // bytes do not exist yet — and precomputedHash — the deferred id replaces
-      // content addressing). No colorIdentity: this branch is reachable only
-      // with `master` unset, which is exactly when the sync path also omits it.
+    if (brew && result.deferredEncodeId) {
+      // 16-bit deferred path: the truth pixels exist on the main thread; the
+      // disk truth AND the display bytes (the Worker's parked encode of the
+      // GPU product) are both produced later, off the hot path. The id is
+      // Worker-minted (echoed back as deferredEncodeId) — brush bake products
+      // have no dedup scenario, so no content hash is ever computed.
+      const deferredId = result.deferredEncodeId;
+      asset = assets.registerDeferred({
+        id: deferredId,
+        width: result.cropW,
+        height: result.cropH,
+        // Full high-depth identity (not the sRGB/8-bit weak default): this is
+        // what derives the entry's 'brew' truth channel and what a cold
+        // reload reads to recover the truth from the store.
+        colorIdentity: { ...HIGH_DEPTH_WORKING_IDENTITY },
+      });
+      // The bitmap cache is keyed by the asset id (the persistent internal
+      // key) — readers (render translators, hydrate salvage, revoke-time
+      // unpin) all resolve the same id.
+      const assetId = asset.assetId;
+      // Pin BEFORE writing: the cache honors a pin on a not-yet-existing key,
+      // and this ordering leaves no gap where an eviction sweep could drop the
+      // slot between registration and the bitmap landing.
+      pixels.image.pinBitmap(assetId);
+      pixels.image.writeBitmap(assetId, result.bitmap);
+      // Pen-up truth cache: brew.data is in hand on the main thread (the
+      // truth never rides the Worker), so the committed layer renders at full
+      // precision from its very first frame. This seam exists for the
+      // deferred mechanism (onLoaded cannot fire — no display bytes yet);
+      // persisted:false pins the buffer against eviction until the store
+      // write confirms.
+      pixels.image.cacheHighDepth(assetId, {
+        data: brew.data,
+        width: result.cropW,
+        height: result.cropH,
+        dataFormat: HIGH_DEPTH_WORKING_IDENTITY.dataFormat,
+      });
+      // Fire-and-forget is intentional — the background chain owns the
+      // remainder of the lifecycle from here:
+      //   - resolve: `commitDeferred` resolves on every terminal path (bytes
+      //     persisted, degraded persist, revoke before write, revoke racing
+      //     the write), so the unpin AFTER it is always correct;
+      //   - reject: `failDeferred` deliberately keeps the pin — the encoded
+      //     display bytes are gone, so this in-memory bitmap + truth are the
+      //     ONLY copies in existence and evicting them would white-screen the
+      //     layer for the rest of the session (the pin is released later by
+      //     the asset's revoke path if the entry is ever torn down).
+      void (async () => {
+        // 1. Truth first (write ordering): the light record may only claim
+        //    dataFormat once `brew:${assetId}` is on disk. Failure is NOT
+        //    fatal — the in-memory truth keeps rendering this session; the
+        //    commit below then strips the truth claims so the record never
+        //    promises pixels nobody can recover.
+        let persisted = true;
+        try {
+          await assets.storeBrew(assetId, brew.data);
+        } catch {
+          persisted = false;
+        }
+        // (The pen-up pin is released by the asset side's `onStored` callback
+        // the moment the store write above confirms — not from this chain.)
+        try {
+          // 2. Display bytes from the Worker's parked-handle background
+          //    encode of the GPU product (the Phase 1 mechanism, shared by
+          //    every depth) — the same bytes the pen-up screen showed. The
+          //    encode serializes on the dispatcher's background chain, so it
+          //    never competes with a hot-path bake.
+          const blob = await blobPromise;
+          // 3. Land the display bytes + light record (truth claims stripped
+          //    when the store write failed above).
+          await assets.commitDeferred(assetId, blob, persisted ? undefined : { highDepthPersisted: false });
+          pixels.image.unpinBitmap(assetId);
+        } catch (err) {
+          assets.failDeferred(assetId, err);
+        }
+      })();
+    } else if (!brew && result.deferredEncodeId) {
+      // 8-bit deferred path: field-for-field the register's inputs minus the
+      // two a deferred bake structurally cannot supply (displayBlob — the
+      // bytes do not exist yet — and precomputedHash — the deferred id
+      // replaces content addressing). No colorIdentity: this branch runs
+      // only with `brew` unset — the plain 8-bit bake the sRGB default
+      // describes, which on a deep document is also the legal degrade shape
+      // when no usable truth rode along (the parked display bytes still
+      // land; no truth claims are ever made).
       const deferredId = result.deferredEncodeId;
       asset = assets.registerDeferred({
         id: deferredId,
@@ -468,29 +559,14 @@ export function createPaintOperations(
       //     existence and evicting it would white-screen the layer for the
       //     rest of the session (the pin is released later by the asset's
       //     revoke path if the entry is ever torn down).
-      void args.blobPromise.then(
+      void blobPromise.then(
         (blob) => assets.commitDeferred(deferredId, blob).then(() => pixels.image.unpinBitmap(assetId)),
         (err) => assets.failDeferred(deferredId, err),
       );
     } else {
-      // Synchronous path invariant: a non-deferred bake ALWAYS carries its
-      // encoded bytes (the dispatcher enforces the same protocol rule).
-      if (!result.blob) {
-        throw new Error('[Painting] paint bake returned neither a deferred encode id nor display bytes');
-      }
-      asset = await assets.register({
-        displayBlob: result.blob,
-        width: result.cropW,
-        height: result.cropH,
-        precomputedHash: result.hash,
-        ...(master
-          ? {
-              colorIdentity: { ...HIGH_DEPTH_WORKING_IDENTITY },
-              highDepthData: master.data,
-            }
-          : {}),
-      });
-      pixels.image.writeBitmap(asset.assetId, result.bitmap);
+      // Both tracks always defer now — a bake without a deferred id carries
+      // no legal shape (this is a protocol violation, not a fallback).
+      throw new Error('[Painting] paint bake returned neither a deferred encode id nor display bytes');
     }
 
     // Bake product through the shared pose-preserving rebaser (factory):

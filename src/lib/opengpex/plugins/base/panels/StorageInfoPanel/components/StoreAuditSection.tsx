@@ -22,14 +22,29 @@ import { formatBytes } from "./shared";
 export const dayOf = (ts?: number): string =>
   ts ? new Date(ts).toISOString().slice(0, 10) : "unknown";
 
+/**
+ * Kind → badge tint, shared by the in-use and orphan rows so an entry reads
+ * the same wherever it appears. One tint per keyspace: display (light record)
+ * indigo, raw (encoded source) amber, dec (decoded high-depth pixels) cyan,
+ * brew (16-bit paint-commit truth) fuchsia.
+ */
+const kindBadgeClass = (kind: Prot.StoreAuditEntryView["kind"]): string => {
+  switch (kind) {
+    case "display": return "bg-indigo-500/10 text-indigo-500";
+    case "raw": return "bg-amber-500/10 text-amber-600";
+    case "brew": return "bg-fuchsia-500/10 text-fuchsia-600";
+    default: return "bg-cyan-500/10 text-cyan-600";
+  }
+};
+
 interface StoreAuditHUDProps {
   storeAudit: Prot.StoreAuditSummary | null;
 }
 
 /**
  * STORE-level audit block for HUD (compact) mode: IndexedDB truth including
- * the raw:/dec: keyspaces the session pool never sees. The orphan line is the
- * headline — dead weight that the pool-only view was blind to.
+ * the raw:/dec:/brew: keyspaces the session pool never sees. The orphan line
+ * is the headline — dead weight that the pool-only view was blind to.
  */
 export function StoreAuditHUD({ storeAudit }: StoreAuditHUDProps) {
   if (!storeAudit) return null;
@@ -39,7 +54,7 @@ export function StoreAuditHUD({ storeAudit }: StoreAuditHUDProps) {
       <div className="flex items-center gap-2 pl-1 text-emerald-600 opacity-90">
         <HardDrive size={10} />
         <span className="text-[9px] font-black uppercase tracking-widest">
-          Store (IndexedDB) — {storeAudit.displayCount} assets · {storeAudit.rawCount} raw · {storeAudit.decCount} dec
+          Store (IndexedDB) — {storeAudit.displayCount} assets · {storeAudit.rawCount} raw · {storeAudit.decCount} dec · {storeAudit.brewCount} brew
         </span>
       </div>
       <div className="rounded-xl border border-[var(--border-subtle)] dark:border-white/[0.08] p-2 text-[9px] space-y-1">
@@ -95,12 +110,13 @@ export function StoreAuditTreeNode({
 }: StoreAuditTreeNodeProps) {
   if (!storeAudit) return null;
 
-  // raw:/dec: payloads carry no timestamp/name of their own — join them to the
-  // display record they belong to (dec: keys off the full unified id
-  // hash#index, raw: off the file-hash prefix) for both the day grouping and
-  // the source-file label.
+  // Heavy payloads carry no timestamp/name of their own — join them to the
+  // display record they belong to for both the day grouping and the
+  // source-file label. Bare-id derivation is prefix-aware: raw:/dec: use a
+  // 4-char prefix (dec: keys off the full unified id hash#index, raw: off the
+  // file-hash prefix), brew: a 5-char one (whole asset id).
   const heavyOwner = (entry: Prot.StoreAuditEntryView): Prot.StoreAuditEntryView | undefined => {
-    const bare = entry.key.slice(4);
+    const bare = entry.kind === 'brew' ? entry.key.slice(5) : entry.key.slice(4);
     return storeAudit.entries.find(
       (e) => e.kind === 'display' && (e.key === bare || e.key.split('#')[0] === bare),
     );
@@ -125,16 +141,17 @@ export function StoreAuditTreeNode({
     <div className="flex flex-col">
       <div
         onClick={() => toggleNode("store")}
-        className="flex items-center gap-2 py-1 px-2 rounded-lg hover cursor-pointer text-[var(--text-main)] font-bold transition-colors whitespace-nowrap"
+        className="flex items-center gap-2 py-1 px-2 rounded-lg hover cursor-pointer text-[var(--text-main)] font-bold transition-colors min-w-0"
+        title={`store-indexeddb (${storeAudit.displayCount} assets · ${storeAudit.rawCount} raw · ${storeAudit.decCount} dec · ${storeAudit.brewCount} brew${storeAudit.orphanCount > 0 ? ` · ${storeAudit.orphanCount} orphan${storeAudit.orphanCount > 1 ? 's' : ''}` : ''})`}
       >
         {expandedNodes.store ? (
-          <ChevronDown size={11} className="text-[var(--text-muted)]" />
+          <ChevronDown size={11} className="text-[var(--text-muted)] shrink-0" />
         ) : (
-          <ChevronRight size={11} className="text-[var(--text-muted)]" />
+          <ChevronRight size={11} className="text-[var(--text-muted)] shrink-0" />
         )}
-        <HardDrive size={11} className="text-emerald-600" />
-        <span className="whitespace-nowrap">
-          store-indexeddb ({storeAudit.displayCount} assets · {storeAudit.rawCount} raw · {storeAudit.decCount} dec
+        <HardDrive size={11} className="text-emerald-600 shrink-0" />
+        <span className="min-w-0 truncate">
+          store-indexeddb ({storeAudit.displayCount} assets · {storeAudit.rawCount} raw · {storeAudit.decCount} dec · {storeAudit.brewCount} brew
           {storeAudit.orphanCount > 0 ? ` · ${storeAudit.orphanCount} orphan${storeAudit.orphanCount > 1 ? 's' : ''}` : ''})
         </span>
       </div>
@@ -170,7 +187,10 @@ export function StoreAuditTreeNode({
                   }`}
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="px-1 py-0.5 rounded text-[7px] font-black uppercase font-mono bg-emerald-500/10 text-emerald-600">
+                    <span
+                      className={`px-1 py-0.5 rounded text-[7px] font-black uppercase font-mono ${kindBadgeClass(entry.kind)}`}
+                      title={entry.kind === "brew" ? "16-bit paint truth" : undefined}
+                    >
                       {entry.kind}
                     </span>
                     <span className="truncate font-mono text-[9px]">
@@ -216,13 +236,8 @@ export function StoreAuditTreeNode({
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <span
-                        className={`px-1 py-0.5 rounded text-[7px] font-black uppercase font-mono ${
-                          entry.kind === "display"
-                            ? "bg-indigo-500/10 text-indigo-500"
-                            : entry.kind === "raw"
-                              ? "bg-amber-500/10 text-amber-600"
-                              : "bg-cyan-500/10 text-cyan-600"
-                        }`}
+                        className={`px-1 py-0.5 rounded text-[7px] font-black uppercase font-mono ${kindBadgeClass(entry.kind)}`}
+                        title={entry.kind === "brew" ? "16-bit paint truth" : undefined}
                       >
                         {entry.kind}
                       </span>
@@ -262,9 +277,9 @@ interface StoreAuditDetailsProps {
 /**
  * Details-inspector block for a selected store entry. Renders attribute rows
  * plus a goto affordance to the owning layer; image previews were removed on
- * purpose — raw:/dec: payloads are diagnostics-grade blobs, and `dec:` holds
- * naked float pixels with no container at all, so neither is previewable
- * without a render pass.
+ * purpose — raw:/dec:/brew: payloads are diagnostics-grade blobs, and `dec:`
+ * /`brew:` hold naked float pixels with no container at all, so none is
+ * previewable without a render pass.
  */
 export function StoreAuditDetails({ entry, gotoAvailable, onGotoOwner }: StoreAuditDetailsProps) {
   const rows: Array<[string, string]> = [
@@ -306,9 +321,11 @@ export function StoreAuditDetails({ entry, gotoAvailable, onGotoOwner }: StoreAu
         <ArrowUpRight size={10} />
         Goto owning layer
       </button>
-      {entry.kind === "dec" && (
+      {(entry.kind === "dec" || entry.kind === "brew") && (
         <div className="p-2 rounded-lg bg-[var(--bg-stage)] border border-[var(--border-subtle)] dark:border-white/[0.08] text-[8px] font-mono text-[var(--text-muted)]">
-          Preview unavailable — naked float pixels (no container).
+          {entry.kind === "brew"
+            ? "Preview unavailable — naked 16-bit paint truth pixels (no container)."
+            : "Preview unavailable — naked float pixels (no container)."}
         </div>
       )}
       {rows.map(([label, value]) => (

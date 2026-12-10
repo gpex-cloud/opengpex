@@ -38,6 +38,12 @@
  * precedent as the ENSURE_ASSET route calling `workerCache`. No timers,
  * queues, or callbacks live anywhere in this module.
  *
+ * 16-bit bakes (deep documents) ride the SAME parked mechanism: this handler
+ * never learns that a truth exists — the naked float pixels stay on the main
+ * thread and never land here, so the parked encode source is simply the 8-bit
+ * GPU product the stroke produced, which is exactly the bytes the pen-up
+ * screen showed. The depth gate lives entirely on the caller's side.
+ *
  * All utilities used here are Worker-safe (no DOM, no side effects).
  */
 
@@ -195,14 +201,17 @@ export class PaintBakeHandler {
    * at its own rect. No compositing, no crop, no margin, no bounds scan —
    * the caller's rect is the product rect, passed through unchanged.
    *
-   * Deferred branch: skips the encode canvas, the WebP convertToBlob, and the
-   * content hash entirely. A lightweight `createImageBitmap` clone of the
-   * stroke stays in the Worker as the future encode source while the ORIGINAL
-   * bitmap transfers back to the main thread untouched (not closed — the
-   * receiver owns it for bitmap-cache warming). The handle parks under a
+   * Deferred branch (16-bit bakes included — parked is the one deferred
+   * mechanism for every depth): skips the encode canvas, the WebP
+   * convertToBlob, and the content hash, but KEEPS the Worker-side encode
+   * handle. A lightweight `createImageBitmap` clone of the stroke stays in
+   * the Worker as the future encode source while the ORIGINAL bitmap
+   * transfers back to the main thread untouched (not closed — the receiver
+   * owns it for bitmap-cache warming). The handle parks under a
    * `crypto.randomUUID` id, which doubles as the result hash so the main
    * thread can correlate the two phases without paying for bytes that do not
-   * exist yet.
+   * exist yet. The Worker never sees a 16-bit bake's truth pixels — the
+   * parked source is the 8-bit GPU product itself.
    */
   private async encodePreCroppedPassthrough(
     strokeBitmap: ImageBitmap,
@@ -247,11 +256,11 @@ export class PaintBakeHandler {
    * canvas when `rawBounds` is null), crops the composite canvas, and encodes
    * the WebP blob, transferable ImageBitmap, and content hash.
    *
-   * Deferred branch: the bounds scan and the crop into `finalCanvas` still run
-   * (the crop coordinates are required by the result itself), but the
-   * convertToBlob + content-hash tail is skipped — `finalCanvas` parks as the
-   * deferred handle's encode source and only the lightweight bitmap snapshot
-   * of it transfers to the main thread.
+   * Deferred branch (16-bit bakes included): the bounds scan and the crop
+   * into `finalCanvas` still run (the crop coordinates are required by the
+   * result itself), but the convertToBlob + content-hash tail is skipped —
+   * `finalCanvas` parks as the deferred handle's encode source and only the
+   * lightweight bitmap snapshot of it transfers to the main thread.
    */
   private async cropAndEncode(
     compositeCanvas: OffscreenCanvas,

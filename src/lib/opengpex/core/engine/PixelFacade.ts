@@ -55,6 +55,7 @@ import type {
 } from './types';
 import type { PaintBakeJob } from './protocol/jobs';
 import type { PaintBakeHandoff } from './protocol/results';
+import type { HighDepthSource } from './sources/HighDepthCache';
 import type {
   PixelService,
   GeometryService,
@@ -136,6 +137,13 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
   // asset→cache binding lives in one place.
   imageBitmapCache.wireAssets(assets);
   assets.setCallbacks({
+    // Truth-persisted event: the storage layer confirmed a high-depth payload
+    // landed on disk, so the pen-up pinned entry (cacheHighDepth) can
+    // rejoin the byte-budget eviction pool. Idempotent: the sync paths never
+    // pin in the first place (their warm already lands persisted).
+    onStored: (assetId) => {
+      highDepthCache.markPersisted(assetId);
+    },
     onLoaded: (assetId, blob, highDepthData) => {
       imageDispatcher.ensureAsset(assetId, blob).catch(() => { /* non-fatal */ });
       imageBitmapCache.warmFromBlob(assetId, blob).catch(() => { /* non-fatal */ });
@@ -241,6 +249,29 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
       /** Two-phase paint-stroke commit (immediate bitmap + deferred-bytes promise). */
       async paintBake(job: PaintBakeJob): Promise<PaintBakeHandoff> {
         return imageDispatcher.paintBake(job);
+      },
+      /**
+       * Cache the 16-bit truth bytes already in hand at pen-up.
+       *
+       * ORIGIN — this seam exists FOR the deferred mechanism, deliberately
+       * NOT riding the onLoaded callback like every sync ingest path: a
+       * deferred commit has no display bytes yet, and onLoaded requires them
+       * to fire honestly (no bytes, no warm). The sync paths warm this same
+       * cache through onLoaded (`persisted: true`, storeDec already durable);
+       * here the disk truth is still pending, so the entry lands
+       * `persisted: false` (pinned against eviction) until the asset side
+       * confirms the disk truth via its `onStored` callback (see the
+       * setCallbacks wiring above). Volatile-cache seam: the pool entry's
+       * `dataFormat` gates the cache write (no identity, no entry); unknown
+       * ids are a silent no-op.
+       */
+      cacheHighDepth(assetId: string, source: HighDepthSource): void {
+        const meta = assets.getPooled(assetId);
+        // Same guard as the onLoaded seam below: a malformed registration
+        // must never mint a half-identity cache entry.
+        if (meta?.dataFormat) {
+          highDepthCache.set(assetId, source, { persisted: false });
+        }
       },
       /**
        * Read-only borrow of an asset's hot bitmap (zero ownership — never

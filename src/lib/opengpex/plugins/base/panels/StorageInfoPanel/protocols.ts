@@ -137,7 +137,9 @@ export interface StorageSummary {
  */
 export interface StoreAuditEntryView {
   key: string;
-  kind: 'display' | 'raw' | 'dec';
+  // 'brew' mirrors AssetStoreAuditEntry's kind union (the audit source feeds
+  // this view type directly).
+  kind: 'display' | 'raw' | 'dec' | 'brew';
   size: number;
   width?: number;
   height?: number;
@@ -156,5 +158,6 @@ export interface StoreAuditSummary {
   displayCount: number;
   rawCount: number;
   decCount: number;
+  brewCount: number;
   orphans: StoreAuditEntryView[];
 }

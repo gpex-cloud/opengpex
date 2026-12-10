@@ -110,7 +110,7 @@ const { runCommand, abortCommand } = createToolCommand<
       return defaultRequest;
     }
 
-    const dec = await ctx.assets.getDec(assetId);
+    const dec = await ctx.assets.getHD(assetId);
     if (!dec) return defaultRequest; // persist failure / mis-GC — 8-bit fallback
 
     // f32 [0, 1] raster over the FULL image.

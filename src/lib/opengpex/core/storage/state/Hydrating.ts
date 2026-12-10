@@ -212,7 +212,7 @@ export const Hydrating = {
               collected.rawBlob = rawBlob;
               collected.rawFileHash = fileHashOf(assetId);
             } else {
-              const decBuffer = await assets.getDec(assetId);
+              const decBuffer = await assets.getHD(assetId);
               if (decBuffer) collected.decBuffer = decBuffer;
             }
           }

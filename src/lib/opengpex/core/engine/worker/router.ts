@@ -108,7 +108,6 @@ export async function router(job: Job): Promise<RouterResult> {
       return { result: await runDeferredEncode(handle) };
     }
 
-
     case 'CACHE_PERF_SNAPSHOT':
       return { result: cachePerfSnapshot() };
 

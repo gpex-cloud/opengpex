@@ -111,7 +111,8 @@ export interface PaintBakeResult {
    * via `crypto.randomUUID`. The main thread registers its deferred asset
    * under this id; its serial encode chain later sends an `ENCODE_DEFERRED`
    * job with the same id, and the Worker takes the parked handle to run the
-   * encode.
+   * encode. The id doubles as the result `hash`, which never carries
+   * content-addressing weight in deferred modes.
    */
   deferredEncodeId?: string;
 }

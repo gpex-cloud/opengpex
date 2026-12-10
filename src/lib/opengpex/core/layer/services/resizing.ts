@@ -159,10 +159,12 @@ export function createResampleOperations(
         const lightRecord = layer.assetId ? assets.getPooled(layer.assetId) : undefined;
         if (!hdSource && lightRecord?.dataFormat && layer.assetId) {
           // Cold reload (this session never warmed the in-memory cache): the light
-          // record's `dataFormat` is the persisted "a dec: truth exists" predicate,
-          // and per AssetStore.getDec's contract, geometry + colour identity are
-          // reassembled from that SAME light record, not from the bare dec buffer.
-          const decData = await assets.getDec(layer.assetId);
+          // record's `dataFormat` is the persisted "a truth exists" predicate,
+          // and per the truth-accessor contract, geometry + colour identity are
+          // reassembled from that SAME light record, not from the bare truth
+          // buffer (the dec:/brew: channel routes through the record's own
+          // `hdChannel`).
+          const decData = await assets.getHD(layer.assetId);
           if (decData && lightRecord) {
             hdSource = {
               data: decData,
@@ -175,8 +177,8 @@ export function createResampleOperations(
             };
           } else {
             // dataFormat promised a truth that isn't there — persist failure /
-            // mis-GC, not a silent degrade (AssetStore.getDec's own contract).
-            console.warn('[LayerService] dec: missing for high-depth asset:', layer.assetId);
+            // mis-GC, not a silent degrade (the truth accessor's own contract).
+            console.warn('[LayerService] high-depth data missing for high-depth asset:', layer.assetId);
           }
         }
 

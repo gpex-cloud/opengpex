@@ -69,9 +69,13 @@ export const useStoreAudit = (isEnabled: boolean, refreshKey: number) => {
     const SYSTEM_PLACEHOLDER_ID = 'asset-transparent-pixel';
     const isAlive = (entry: AssetStoreAuditEntry): boolean => {
       if (entry.kind === 'raw') return protectedFileHashes.has(entry.key.slice(4));
-      // `dec:` keys off the WHOLE bare asset id — strip the prefix before
-      // testing the referenced set (the engine's protected-set scan does the same).
+      // `dec:`/`brew:` key off the WHOLE bare asset id — strip the prefix
+      // before testing the referenced set (the engine's protected-set scan
+      // does the same). Without the brew branch its entries would fall into
+      // the display fallback below and test the FULL prefixed key, so every
+      // live brew: payload would misclassify as an orphan.
       if (entry.kind === 'dec') return referenced.has(entry.key.slice(4));
+      if (entry.kind === 'brew') return referenced.has(entry.key.slice(5));
       return referenced.has(entry.key) || entry.key === SYSTEM_PLACEHOLDER_ID;
     };
 
@@ -89,6 +93,7 @@ export const useStoreAudit = (isEnabled: boolean, refreshKey: number) => {
       displayCount: classified.filter((e) => e.kind === 'display').length,
       rawCount: classified.filter((e) => e.kind === 'raw').length,
       decCount: classified.filter((e) => e.kind === 'dec').length,
+      brewCount: classified.filter((e) => e.kind === 'brew').length,
       orphans,
     };
   }, [isEnabled, entries, state.frames, state.history]);

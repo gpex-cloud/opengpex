@@ -376,11 +376,12 @@ export function createFileService(
       //    imports): a direct warm, no decode. Fastest, and the ONLY viable path
       //    for RAW (its `raw:` blob is the original camera file vips cannot read).
       //    Mirrors the layer-service cold-reload pattern (core/layer/services/resizing.ts):
-      //    the light record's `dataFormat` is the persisted "a dec: truth exists"
+      //    the light record's `dataFormat` is the persisted "a truth exists"
       //    predicate; geometry/colour identity are reassembled from THAT record,
-      //    not from the bare `getDec` buffer (which carries no metadata).
+      //    not from the bare truth buffer (which carries no metadata). The
+      //    channel (dec:/brew:) routes through the record's own `hdChannel`.
       if (lightRecord?.dataFormat) {
-        const decData = await assets.getDec(assetId);
+        const decData = await assets.getHD(assetId);
         if (decData) {
           return {
             data: decData,

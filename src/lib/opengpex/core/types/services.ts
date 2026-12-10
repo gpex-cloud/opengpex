@@ -28,6 +28,7 @@ import type {
 } from '../engine/types';
 import type { PaintBakeJob } from '../engine/protocol/jobs';
 import type { PaintBakeHandoff } from '../engine/protocol/results';
+import type { HighDepthSource } from '../engine/sources/HighDepthCache';
 import type { LayerHistogramData } from '../color/histograms';
 import type { AssetStoreAuditEntry } from '../storage/asset/AssetService';
 
@@ -273,32 +274,36 @@ export interface AssetService {
   /** Stores a raw source blob, returns its content hash. Returns undefined if rawBlob is null/undefined. */
   storeRaw: (rawBlob: Blob | undefined | null) => Promise<string | undefined>;
   /**
-   * Persists the DECODED high-depth naked pixels (bare f16 `Uint16Array`) under
-   * `dec:${assetId}`. Bake products (`PixelResult.toAsset`) / high-depth imports
-   * use it so a cold reload/revert can warm the high-depth cache directly
-   * (bypassing vips). Geometry + colour identity are NOT stored here — they
-   * belong to the light `StoredAsset` (the sole owner); only the irreducible
-   * pixel bytes live under `dec:`.
+   * Persists the deferred 16-bit paint-commit TRUTH pixels (bare TypedArray)
+   * under `brew:${assetId}` — the dedicated key space for the high-depth
+   * paint-bake background chain (bare TypedArray payload, whole assetId key,
+   * no fileHash prefix). This is the ONLY public channel-scoped write on the
+   * interface: the synchronous path's `dec:` write is an internal of
+   * `register`/`storeBundle`.
    *
-   * Write ordering: persist `dec:` (heavy) BEFORE writing the light record's
-   * `dataFormat`, so the predicate never claims a truth not yet on disk.
-   *
-   * `data` is the bare TypedArray whose element type matches the light record's
-   * `dataFormat`: `Uint16Array` for `rgba16float`, `Float32Array` for a true
-   * 32-bit float source (`rgba32float`).
+   * Write ordering: callers MUST complete this call BEFORE any write that lets
+   * the light record claim `dataFormat` — on the deferred path, before
+   * `commitDeferred` persists the record. If this call fails, the caller
+   * reports the failure to `commitDeferred` via its `highDepthPersisted` option
+   * instead of writing a record that promises pixels no one can recover.
    */
-  storeDec: (assetId: string, data: Uint16Array | Float32Array) => Promise<void>;
+  storeBrew: (assetId: string, data: Uint16Array | Float32Array) => Promise<void>;
   /** Reads a raw source blob (original imported file) by id, or null. Facade over the storage singleton (symmetry with storeRaw). */
   getRaw: (id: string) => Promise<Blob | null>;
   /**
-   * Reads the persisted decoded high-depth naked pixels (a bare TypedArray) by
-   * id, or null (symmetry with storeDec). The caller reassembles a
-   * `HighDepthSource` using geometry + colour identity from the light
-   * `StoredAsset` — including which of the two element types this is, via
-   * `dataFormat`; a `null` here when `dataFormat` said a truth should exist is a
-   * persist failure / mis-GC to warn on, not a silent degrade.
+   * Returns the asset's high-depth truth pixels as a BARE `Uint16Array` (f16
+   * bit patterns) or `Float32Array`, or null when none is recoverable.
+   *
+   * The unified truth accessor for every high-depth reader: routes the
+   * heavy-payload read through the light record's `hdChannel` field (pool
+   * entry first, persisted record on a pool miss) — `'brew'` reads the
+   * deferred paint-truth channel, `'dec'` or an absent field reads the
+   * decoded channel. One deterministic dispatch, zero probing. Callers
+   * reassemble a `HighDepthSource` using geometry + colour identity from the
+   * same record; a null return when `dataFormat` said a truth should exist is
+   * a persist failure / mis-GC to warn on, not a silent degrade.
    */
-  getDec: (id: string) => Promise<Uint16Array | Float32Array | null>;
+  getHD: (id: string) => Promise<Uint16Array | Float32Array | null>;
   /**
    * Injects asset: directly stores under a caller-provided id (PixelResult bake
    * output, or a high-depth import repointing its base layer at the source hash),
@@ -323,8 +328,14 @@ export interface AssetService {
    * Resolves immediately as a no-op when the asset was revoked in the meantime
    * (no orphan blob is persisted). On a revoke racing the IDB write, the just
    * written record is removed before resolve.
+   *
+   * `options.highDepthPersisted` (default true) is the caller's verdict on
+   * whether the truth pixels reached the store before this call; `false`
+   * strips `dataFormat`/`hdChannel` from BOTH the pool entry and the
+   * persisted record (the display proxy still lands and works — the record
+   * just never claims a truth nobody can recover).
    */
-  commitDeferred: (id: string, blob: Blob) => Promise<void>;
+  commitDeferred: (id: string, blob: Blob, options?: { highDepthPersisted?: boolean }) => Promise<void>;
   /**
    * Settles a deferred bake as FAILED (encode error). The pool entry survives
    * (its in-memory bitmap is still the only pixel copy — no white screen);
@@ -383,8 +394,8 @@ export interface AssetService {
   getAssetPreviewUrl: (key: string) => Promise<string | null>;
   /** Purge every persisted entry NOT protected by the given document-referenced ids (over-broad protection; store-key scan reaches unhydrated entries). */
   purgeOrphans: (referencedIds: Set<string>) => Promise<{ removed: number; bytes: number }>;
-  /** Wire lifecycle callbacks (engine layer subscribes to asset events). `highDepthData` rides only when the ingest path confirmed a successful `storeDec` persistence — the write-ordering authority stays on the asset side. */
-  setCallbacks: (callbacks: { onLoaded?: (assetId: string, blob: Blob, highDepthData?: Uint16Array | Float32Array) => void; onReleased?: (assetId: string) => void }) => void;
+  /** Wire lifecycle callbacks (engine layer subscribes to asset events). `highDepthData` rides only when the ingest path confirmed a successful `storeDec` persistence — the write-ordering authority stays on the asset side. `onStored` fires after a high-depth truth payload (`dec:`/`brew:`) is CONFIRMED written to the store — the engine's cue to release its pinned cache entry (channel-agnostic; it names no channel). */
+  setCallbacks: (callbacks: { onLoaded?: (assetId: string, blob: Blob, highDepthData?: Uint16Array | Float32Array) => void; onReleased?: (assetId: string) => void; onStored?: (assetId: string) => void }) => void;
 }
 
 /**
@@ -552,6 +563,21 @@ export interface PixelService {
      * composites whole layers through the main-thread 16-bit render spine.
      */
     paintBake: (job: PaintBakeJob) => Promise<PaintBakeHandoff>;
+
+    /**
+     * Cache the main-thread high-depth truth bytes already in hand at pen-up.
+     * ORIGIN: a seam FOR the deferred 16-bit paint mechanism — the sync
+     * ingest paths warm this same cache through the `onLoaded` callback, but
+     * a deferred commit cannot fire it (no display bytes yet), while the
+     * committed layer must render at full precision from its first frame.
+     * The entry lands `persisted: false` (pinned against eviction) until the
+     * disk truth is confirmed — the asset side announces the confirmation
+     * via its `onStored` callback, which releases the pin. The pool entry's
+     * `dataFormat` gates the cache write (no identity, no cache entry —
+     * never a half-identity slot); a missing or non-high-depth pool entry is
+     * a silent no-op.
+     */
+    cacheHighDepth: (assetId: string, source: HighDepthSource) => void;
 
     /**
      * Read-only borrow of an asset's hot bitmap from the main-thread

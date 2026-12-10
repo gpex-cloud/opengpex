@@ -176,6 +176,25 @@ export class HighDepthCache {
     this.landPositive(assetId, source, options?.persisted ?? false);
     this.notify();
   }
+  /**
+   * Flip a positive entry to `persisted: true` AFTER the fact — the deferred
+   * paint chain warms at pen-up with `persisted: false` (pinned: the bytes
+   * were not on disk yet) and calls this once the store write is confirmed,
+   * so the byte budget may reclaim the entry under pressure. Without the
+   * flip, every pen-up warm would pin its buffer for the whole session and
+   * long sessions would accumulate unevictable pins.
+   *
+   * A missing entry (evicted already / never warmed) and a negative entry
+   * (known ≤8-bit) are silent no-ops. Re-inserting the entry lands it at the
+   * Map's tail — the confirm is also a legitimate recency bump, since the
+   * asset was just painted.
+   */
+  markPersisted(assetId: string): void {
+    const entry = this.cache.get(assetId);
+    if (!entry || entry.persisted) return; // missing OR negative OR already confirmed
+    this.cache.delete(assetId);
+    this.cache.set(assetId, { source: entry.source, persisted: true });
+  }
   /** Moves a positive entry to the end of the Map (= most-recently-used). */
   private touch(assetId: string, entry: PositiveEntry): void {
     this.cache.delete(assetId);

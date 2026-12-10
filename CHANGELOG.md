@@ -2,6 +2,13 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.2.17
+
+- Performance: Brush and retouch strokes on both 8-bit and 16-bit documents now appear instantly on pen-up without blocking the next stroke, while preserving full 16-bit precision across saves and reloads.
+- Retouch: Painting Mosaic on large canvases now stays smooth as the painted area grows, matching Blur and Sharpen.
+- Fixed: Animated GIF playback frames no longer render blank, and eraser focus mask previews stay intact after a page refresh.
+- Storage Info: Added high-precision paint data entries to the storage breakdown and layer details, and fixed false orphan counts for active paint layers.
+
 ## 2.2.16
 
 - Retouch: The Clone Stamp is now always a clean round brush — it no longer takes on the shape of the brush selected in the Brush tool.

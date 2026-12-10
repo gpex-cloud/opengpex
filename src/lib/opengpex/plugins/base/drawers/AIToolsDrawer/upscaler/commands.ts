@@ -101,7 +101,7 @@ const { runCommand, abortCommand } = createToolCommand<
       return defaultRequest;
     }
 
-    const dec = await ctx.assets.getDec(assetId);
+    const dec = await ctx.assets.getHD(assetId);
     if (!dec) return defaultRequest;
 
     let raster = decodeNakedToF32(dec, record.dataFormat);

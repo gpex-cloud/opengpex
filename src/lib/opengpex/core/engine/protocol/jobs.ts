@@ -143,14 +143,15 @@ export interface PaintBakeJob {
    */
   preComposed?: { rect: { x: number; y: number; w: number; h: number } };
   /**
-   * Deferred blob encoding (8-bit documents, Phase 1): when true the handler
-   * skips the synchronous WebP encode and the content hash entirely — the two
-   * dominant costs of a paint bake (measured 47-152ms) — and instead returns
-   * the ready bitmap immediately plus a Worker-side deferred-encode handle
-   * (see `PaintBakeResult.deferredEncodeId`). The bytes are produced later
-   * when the main thread sends the follow-up ENCODE_DEFERRED job carrying
-   * that same id. 16-bit documents keep this unset (Phase 2): their commits
-   * still encode synchronously.
+   * Deferred blob encoding: when true the handler skips the synchronous WebP
+   * encode and the content hash entirely — the two dominant costs of a paint
+   * bake (measured 47-152ms) — and instead returns the ready bitmap
+   * immediately plus a Worker-side parked handle whose background encode the
+   * main thread's serial chain later drives via an ENCODE_DEFERRED job.
+   * Always true for every bit depth (Phase 2 onward): display bytes are
+   * ALWAYS parked-handle background encodes; depth only decides whether the
+   * main thread additionally runs a brew-truth persistence chain of its own
+   * (the Worker never sees that truth either way).
    */
   deferBlobEncode?: boolean;
 }
@@ -169,7 +170,6 @@ export interface DeferredEncodeJob {
   /** Handle id minted by the PAINT_BAKE handler (equals the result hash). */
   id: string;
 }
-
 
 // ─── Job union ───
 

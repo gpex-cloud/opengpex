@@ -115,10 +115,12 @@ function filterTreeMetrics(
 
 /**
  * Resolve the FIRST layer in the opened frames whose linked asset owns a store
- * entry key. Key→id matching follows the store's keyspace: `dec:<assetId>`
- * matches the full unified id, `raw:<fileHash>` matches the assetId's pre-`#`
- * file-hash prefix, and a bare display key IS its asset id. Returns null when
- * no opened frame references the payload (orphan or foreign document).
+ * entry key. Key→id matching follows the store's keyspace: `dec:<assetId>` and
+ * `brew:<assetId>` match the full unified id (brew: keys off the whole asset
+ * id too — a UUID on the deferred paint path), `raw:<fileHash>` matches the
+ * assetId's pre-`#` file-hash prefix, and a bare display key IS its asset id.
+ * Returns null when no opened frame references the payload (orphan or foreign
+ * document).
  */
 function findStoreOwnerLayer(
   storeKey: string,
@@ -131,6 +133,8 @@ function findStoreOwnerLayer(
   } else if (storeKey.startsWith("raw:")) {
     needle = storeKey.slice(4);
     matchHashOnly = true;
+  } else if (storeKey.startsWith("brew:")) {
+    needle = storeKey.slice(5);
   }
   for (const frame of frames) {
     const layer = frame.layers.find(
@@ -293,7 +297,7 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
   const { assets } = useEditorServices();
 
   // Details-pane derived state for the selected LAYER node: its display-blob
-  // preview plus the persisted store payloads (dec:/raw:) the asset owns.
+  // preview plus the persisted store payloads (dec:/brew:/raw:) the asset owns.
   const detailAsset =
     selectedNode?.type === "layer" && selectedNode.data.asset
       ? (selectedNode.data.asset as Prot.AssetMetric)
@@ -301,6 +305,9 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
   const detailAssetId = detailAsset?.id ?? null;
   const detailDecEntry = detailAssetId
     ? metrics.storeAudit?.entries.find((e) => e.key === `dec:${detailAssetId}`)
+    : undefined;
+  const detailBrewEntry = detailAssetId
+    ? metrics.storeAudit?.entries.find((e) => e.key === `brew:${detailAssetId}`)
     : undefined;
   const detailRawEntry = detailAssetId
     ? metrics.storeAudit?.entries.find(
@@ -348,6 +355,7 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
       displayCount: entries.filter((e) => e.kind === "display").length,
       rawCount: entries.filter((e) => e.kind === "raw").length,
       decCount: entries.filter((e) => e.kind === "dec").length,
+      brewCount: entries.filter((e) => e.kind === "brew").length,
     };
   }, [metrics.storeAudit, treeQuery]);
 
@@ -1142,7 +1150,7 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
                                     onClick={() =>
                                       setSelectedNode({ type: "store", id: detailDecEntry.key, data: detailDecEntry })
                                     }
-                                    className="flex justify-between items-center w-full py-1 border-b border-[var(--border-subtle)] dark:border-b-white/[0.06] text-left"
+                                    className="flex justify-between items-center w-full py-1 border-b border-[var(--border-subtle)] dark:border-b-white/[0.06] text-left outline-none"
                                     title="Inspect this store entry"
                                   >
                                     <span className="px-1 py-0.5 rounded text-[7px] font-black uppercase font-mono bg-cyan-500/10 text-cyan-600">
@@ -1150,6 +1158,22 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
                                     </span>
                                     <span className="font-mono text-[8px] text-[var(--text-muted)]">
                                       {detailDecEntry.size >= 0 ? formatBytes(detailDecEntry.size) : "?"}
+                                    </span>
+                                  </button>
+                                )}
+                                {detailBrewEntry && (
+                                  <button
+                                    onClick={() =>
+                                      setSelectedNode({ type: "store", id: detailBrewEntry.key, data: detailBrewEntry })
+                                    }
+                                    className="flex justify-between items-center w-full py-1 border-b border-[var(--border-subtle)] dark:border-b-white/[0.06] text-left outline-none"
+                                    title="Inspect this store entry"
+                                  >
+                                    <span className="px-1 py-0.5 rounded text-[7px] font-black uppercase font-mono bg-fuchsia-500/10 text-fuchsia-600">
+                                      brew
+                                    </span>
+                                    <span className="font-mono text-[8px] text-[var(--text-muted)]">
+                                      {detailBrewEntry.size >= 0 ? formatBytes(detailBrewEntry.size) : "?"}
                                     </span>
                                   </button>
                                 )}

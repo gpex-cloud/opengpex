@@ -53,6 +53,32 @@ const RAW_KEY_PREFIX = 'raw:';
 const DEC_KEY_PREFIX = 'dec:';
 
 /**
+ * Key prefix for the 16-bit paint-commit TRUTH channel (`brew:${id}`) — the
+ * dedicated persistence lane for high-depth paint-bake truth pixels, so their f16
+ * pixels can land on disk off the pen-up hot path (deferred encoding) exactly
+ * like the 8-bit display blob already does.
+ *
+ * Payload shape mirrors `dec:` exactly: a BARE `Uint16Array` (IEEE binary16,
+ * RGBA interleaved) or `Float32Array` with NO wrapper record — IndexedDB's
+ * structured clone round-trips the concrete TypedArray constructor, so no
+ * schema/`ASSET_VERSION` migration was needed (the light record's shape is
+ * unchanged; this is a purely new key space). The key is the WHOLE assetId
+ * (a UUID on the deferred paint path): stroke products have no multi-page
+ * sharing scenario, so the `raw:`-style fileHash prefix sharing would be an
+ * abstraction with zero users. Write-ordering contract: see the
+ * `AssetService.storeBrew` JSDoc (truth must be persisted BEFORE the light
+ * record is allowed to claim `dataFormat`).
+ *
+ * ON THE NAME (user-adjudicated): brew = pixels the editor itself bakes
+ * (paint/retouch products), as distinct from pixels that came from an
+ * imported file. The former `master:` name was retired because `master`
+ * elsewhere in this codebase means the import family's original untouched
+ * file source — the same collision that renamed the MASTER identity constant
+ * to HIGH_DEPTH_WORKING_IDENTITY in color/policy.ts.
+ */
+const BREW_KEY_PREFIX = 'brew:';
+
+/**
  * ImageAssetInput — the single ingest shape: display bytes, geometry, the
  * optional high-depth naked-pixel track, and an OPTIONAL partial colour
  * identity. One representation everywhere (one nested object — never flat
@@ -131,9 +157,10 @@ export interface AssetEntry extends ColorIdentity {
    * 8-bit display representation. ABSENT in two cases: (1) during the
    * deferred-encode window of an 8-bit paint bake — the pool entry is
    * registered memory-only first (no bytes yet) and the encoded bytes
-   * are backfilled when the background WebP encode lands; (2) for future
-   * `master:` records that hold only high-depth pixels with no 8-bit display
-   * proxy at all. Every consumer must treat a missing blob as "bytes still in
+   * are backfilled when the background WebP encode lands; (2) for a
+   * `brew:`-keyed truth (a heavy-payload key space, not a record shape)
+   * that holds only high-depth pixels with no 8-bit display proxy at all.
+   * Every consumer must treat a missing blob as "bytes still in
    * flight / never materialized", never as a corrupt record.
    */
   blob?: Blob;
@@ -141,6 +168,30 @@ export interface AssetEntry extends ColorIdentity {
   height: number;
   dprScale?: number; // HiDPI physical/logical pixel ratio
   sourceFileName?: string; // Original source file name for format routing on cold recovery
+  /**
+   * Which heavy-payload key space holds this record's high-depth truth —
+   * `'dec:'` (synchronous-register baked/imported pixels) or `'brew:'`
+   * (deferred 16-bit paint-commit pixels). Readers route through this field
+   * instead of probing (`getHD`): one deterministic dispatch, zero structural
+   * miss reads, and no channel marker embedded in the id (a marker would make
+   * the id unmigratable and collide with the key-space prefixes).
+   *
+   * INVARIANT (every new record, no exceptions): `dataFormat` present
+   * ⟹ `hdChannel` present. The field is legitimately ABSENT in exactly two
+   * cases: (1) legacy 16-bit records persisted before this field existed —
+   * absent reads as `'dec'`, which is what those records factually are, so
+   * old data stays compatible with zero migration; (2) plain 8-bit records,
+   * where the field and `dataFormat` are absent together (no truth at all).
+   *
+   * The channel is DERIVED by AssetService from the registration path —
+   * callers never pass it: `register` (synchronous, internally backed by
+   * storeDec) derives `'dec'`; `registerDeferred` (deferred window, truth
+   * persisted later on the background chain) derives `'brew'`. The
+   * `highDepthPersisted: false` degradation in `commitDeferred` strips BOTH
+   * fields together (they live and die as one — a record carrying a channel
+   * without the truth predicate would be a dangling state).
+   */
+  hdChannel?: 'dec' | 'brew';
 }
 
 /**
@@ -173,6 +224,7 @@ export interface StoredAsset extends AssetEntry {
  *   `${id}`             → light `StoredAsset` (identity + geometry + display blob) — always.
  *   `raw:${fileHash}`   → original ENCODED source blob (vips-redecodable) — when a source file exists; fileHash = id.split('#')[0].
  *   `dec:${id}`         → DECODED f16 naked pixels (bare Uint16Array) — for high-depth assets.
+ *   `brew:${id}`      → 16-bit paint-commit TRUTH pixels (bare Uint16Array/Float32Array) — the deferred high-depth paint-bake channel; keyed by the WHOLE assetId, no fileHash sharing.
  */
 export class AssetStore {
   /**
@@ -226,16 +278,17 @@ export class AssetStore {
 
   /**
    * Gets all LIGHT records (light-path enumeration — MANDATORY under the prefix
-   * scheme). The main keyspace mixes `${id}` (light) with `raw:`/`dec:` (heavy);
-   * an undifferentiated `iterate()` would deserialise every `dec:` value (a
-   * ~192MB naked Uint16Array) into memory (the poison path). So: enumerate
-   * `keys()`, filter out the `raw:`/`dec:` prefixes, and `get()` each bare id.
+   * scheme). The main keyspace mixes `${id}` (light) with `raw:`/`dec:`/`brew:`
+   * (heavy); an undifferentiated `iterate()` would deserialise every `dec:`
+   * value (a ~192MB naked Uint16Array) into memory (the poison path). So:
+   * enumerate `keys()`, filter out the `raw:`/`dec:`/`brew:` prefixes, and
+   * `get()` each bare id.
    */
   async getAll(): Promise<StoredAsset[]> {
     const allKeys = await AssetDriver.keys();
     const assets: StoredAsset[] = [];
     for (const key of allKeys) {
-      if (key.startsWith(RAW_KEY_PREFIX) || key.startsWith(DEC_KEY_PREFIX)) continue;
+      if (key.startsWith(RAW_KEY_PREFIX) || key.startsWith(DEC_KEY_PREFIX) || key.startsWith(BREW_KEY_PREFIX)) continue;
       const rec = await this.get(key);
       if (rec) assets.push(rec);
     }
@@ -322,6 +375,44 @@ export class AssetStore {
    */
   async removeDec(id: string): Promise<void> {
     await AssetDriver.removeItem(`${DEC_KEY_PREFIX}${id}`);
+  }
+
+  // ─── 16-bit Paint-Commit Truth Storage (`brew:${id}`) ─────────────────────
+
+  /**
+   * Persists the 16-bit paint-commit TRUTH pixels under `brew:${id}` — the
+   * BARE TypedArray, no wrapper record: a `Uint16Array` (IEEE binary16, RGBA
+   * interleaved) or a `Float32Array`, exactly the `dec:` payload shape. The
+   * store is BYTE-AGNOSTIC — IndexedDB's structured clone round-trips the
+   * concrete TypedArray constructor — so this channel took no schema/
+   * `ASSET_VERSION` migration. The key is the WHOLE assetId (a UUID on the
+   * deferred paint path; stroke products have no multi-page sharing, so no
+   * fileHash prefix). Distinct from `dec:` (import/decode-recovery payloads) —
+   * no key collision, and the dec:/raw: get/GC semantics are untouched.
+   */
+  async setBrew(id: string, data: Uint16Array | Float32Array): Promise<void> {
+    await AssetDriver.setItem(`${BREW_KEY_PREFIX}${id}`, data);
+  }
+
+  /**
+   * Retrieves the 16-bit paint-commit truth pixels for an asset, or null if
+   * none. The caller reassembles a `HighDepthSource` using geometry + colour
+   * identity from the light `StoredAsset` — whose `dataFormat` says which of
+   * the two element types came back (a `null` return when the light record's
+   * `dataFormat` said a truth SHOULD exist is a persist failure / mis-GC — the
+   * caller warns explicitly rather than silently degrading).
+   */
+  async getBrew(id: string): Promise<Uint16Array | Float32Array | null> {
+    return AssetDriver.getItem<Uint16Array | Float32Array>(`${BREW_KEY_PREFIX}${id}`);
+  }
+
+  /**
+   * Deletes the 16-bit paint-commit truth pixels. Called by the delete-ordering
+   * cascade (`revoke`) and the GC reclaim scans when `brew:${id}` is no
+   * longer referenced.
+   */
+  async removeBrew(id: string): Promise<void> {
+    await AssetDriver.removeItem(`${BREW_KEY_PREFIX}${id}`);
   }
 }
 

@@ -117,11 +117,13 @@ export interface InMemAsset extends AssetEntry {
  * point of the window), `precomputedHash` (the caller-minted `id` replaces
  * content addressing — brush bake products have no dedup scenario, so the
  * pen-up hot path must not pay a SHA-256 over the bitmap), and `highDepthData`
- * (Phase 1 defers 8-bit only; the high-depth track stays on the synchronous
- * register path until the Phase 2 `master:` channel exists). Geometry and the
- * optional partial colour identity inherit the base's contracts verbatim —
- * omitted identity axes normalize to the 8-bit sRGB baseline exactly like
- * `register`'s weak form, which a plain 8-bit paint bake genuinely is.
+ * (the truth bytes do not ride the registration either: on a deferred 16-bit
+ * bake the caller persists them separately via `storeBrew` on its background
+ * chain — the identity's `dataFormat` here only DECLARES that truth, and is
+ * what derives the entry's 'brew' channel). Geometry and the optional partial
+ * colour identity inherit the base's contracts verbatim — omitted identity
+ * axes normalize to the 8-bit sRGB baseline exactly like `register`'s weak
+ * form, which a plain 8-bit paint bake genuinely is.
  */
 export interface DeferredAssetInput extends Omit<ImageAssetInput, 'displayBlob' | 'precomputedHash' | 'highDepthData'> {
   /** Caller-minted id (UUID in Phase 1); doubles as the pool and cache key. */
@@ -148,12 +150,13 @@ interface DeferredAssetEntry {
 /**
  * One audited entry of the persistent asset store (see {@link AssetService.auditStore}).
  * `kind: 'display'` keys by content hash and carries the light-record metadata;
- * `raw:` (encoded source file) / `dec:` (decoded high-depth pixels) carry only
- * their payload byte size — they are bare payloads, not records.
+ * `raw:` (encoded source file) / `dec:` (decoded high-depth pixels) /
+ * `brew:` (16-bit paint-commit truth pixels) carry only their payload byte
+ * size — they are bare payloads, not records.
  */
 export interface AssetStoreAuditEntry {
   key: string;
-  kind: 'display' | 'raw' | 'dec';
+  kind: 'display' | 'raw' | 'dec' | 'brew';
   size: number;
   width?: number;
   height?: number;
@@ -182,6 +185,16 @@ export interface AssetServiceCallbacks {
    * `getOrFetch` recovery self-heals on demand).
    */
   onLoaded?: (assetId: string, blob: Blob, highDepthData?: Uint16Array | Float32Array) => void;
+  /**
+   * Fired after a high-depth truth payload (`dec:`/`brew:`) is CONFIRMED
+   * written to the store — channel-agnostic, it names no channel and carries
+   * no bytes. The engine's cue to release its pen-up pinned cache entry
+   * (HighDepthCache.markPersisted): bytes are durable, so the entry can
+   * rejoin the byte-budget eviction pool. A failed store fires nothing (the
+   * in-memory copy stays the only one, so the entry must stay pinned); an
+   * engine that never pinned the id treats the event as a no-op.
+   */
+  onStored?: (assetId: string) => void;
   /** Fired when the asset is revoked (pool eviction / GC / clear). */
   onReleased?: (assetId: string) => void;
 }
@@ -340,6 +353,7 @@ export class AssetService {
         await assetStore.set(hash, record);
       }
     } else {
+      const identity = normalizeIdentity(input.colorIdentity);
       record = {
         id: hash,
         width: input.width,
@@ -349,7 +363,13 @@ export class AssetService {
         // Per-axis weak-identity fallback: the policy layer's normalizer is
         // the single source of this default (verbatim-extracted from the
         // former inline per-axis `?? DEFAULT_COLOR_IDENTITY.x` chain).
-        ...normalizeIdentity(input.colorIdentity),
+        ...identity,
+        // The synchronous registration path derives its truth channel
+        // internally: a record that claims `dataFormat` here is backed by the
+        // storeDec this path (or its storeBundle caller) performed in the same
+        // breath, so the channel is always 'dec' — this API can never write
+        // 'brew' (that channel belongs exclusively to the deferred window).
+        ...(identity.dataFormat ? { hdChannel: 'dec' as const } : {}),
         blob: input.displayBlob,
         timestamp: Date.now(),
       };
@@ -399,9 +419,56 @@ export class AssetService {
    * Write ordering: callers persist `dec:` (heavy) BEFORE writing the light
    * record's `dataFormat`, so the predicate never claims a truth that is not yet
    * on disk.
+   *
+   * Private visibility: this is the internal write of `register`/`storeBundle`
+   * (the synchronous ingest path's dedicated channel) — external writers must
+   * go through those APIs, never around them.
    */
-  async storeDec(assetId: string, data: Uint16Array | Float32Array): Promise<void> {
+  private async storeDec(assetId: string, data: Uint16Array | Float32Array): Promise<void> {
     await assetStore.setDec(assetId, data);
+    // Truth-persisted event: lets the engine flip its pinned cache entry to
+    // evictable (HighDepthCache.markPersisted) the moment the bytes are
+    // durable — whatever channel the payload landed on.
+    this.callbacks.onStored?.(assetId);
+  }
+
+  /**
+   * Persists the 16-bit paint-commit TRUTH pixels for `assetId` under
+   * `brew:${assetId}` — the bare TypedArray (f16 `Uint16Array` or f32
+   * `Float32Array`), same payload shape as `storeDec` but a dedicated key
+   * space for the deferred high-depth paint-bake channel (stroke products have
+   * no multi-page sharing scenario, so the key is the whole assetId, no
+   * fileHash prefix). Used by the painting background chain so the f16 truth
+   * lands on disk off the pen-up hot path; reclaimed by the grace-protected
+   * `brew:` scan in `sweep`, the delete-ordering cascade in `revoke`, and
+   * `purgeOrphans`.
+   *
+   * Write ordering (same discipline as `storeDec`): callers MUST complete this
+   * call BEFORE any write that lets the light record claim `dataFormat` — on
+   * the deferred path, before `commitDeferred` persists the record — so the
+   * predicate never claims a truth that is not yet on disk. If this call
+   * fails, the caller reports the failure to `commitDeferred` (its
+   * `highDepthPersisted` option) instead of writing a record that promises
+   * pixels no one can recover.
+   */
+  async storeBrew(assetId: string, data: Uint16Array | Float32Array): Promise<void> {
+    await assetStore.setBrew(assetId, data);
+    this.callbacks.onStored?.(assetId);
+  }
+
+  /**
+   * Reads the persisted 16-bit paint-commit truth pixels by id, or null.
+   * Facade over `assetStore.getBrew` (symmetry with `storeBrew`). The
+   * caller reassembles a `HighDepthSource` using geometry + colour identity
+   * from the light `StoredAsset` — whose `dataFormat` says which element type
+   * this is; a `null` here when `dataFormat` said a truth should exist is a
+   * persist failure / mis-GC to warn on, not a silent degrade.
+   *
+   * Private visibility: this is an internal routing target of `getHD` — all
+   * external truth reads must go through `getHD`, never straight at a channel.
+   */
+  private async getBrew(id: string): Promise<Uint16Array | Float32Array | null> {
+    return assetStore.getBrew(id);
   }
 
   /**
@@ -523,9 +590,32 @@ export class AssetService {
    * light `StoredAsset` — whose `dataFormat` says which element type this is; a
    * `null` here when `dataFormat` said a truth should exist is a persist failure /
    * mis-GC to warn on, not a silent degrade.
+   *
+   * Private visibility: this is an internal routing target of `getHD` — all
+   * external truth reads must go through `getHD`, never straight at a channel.
    */
-  async getDec(id: string): Promise<Uint16Array | Float32Array | null> {
+  private async getDec(id: string): Promise<Uint16Array | Float32Array | null> {
     return assetStore.getDec(id);
+  }
+
+  /**
+   * Returns the asset's high-depth truth pixels as a BARE `Uint16Array` (f16
+   * bit patterns) or `Float32Array`, or null when none is recoverable.
+   *
+   * The unified truth accessor: routes the heavy-payload read through the
+   * light record's `hdChannel` field — pool entry first, persisted record on
+   * a pool miss — instead of probing key spaces. `'brew'` reads the deferred
+   * paint-truth channel (`getBrew`); `'dec'` (and an ABSENT field, i.e. a
+   * legacy record from before the field existed) reads the decoded channel
+   * (`getDec`). One deterministic dispatch per read, zero structural miss
+   * probes. Callers reassemble a `HighDepthSource` using geometry + colour
+   * identity from the same record that supplied the channel; a null return
+   * when `dataFormat` said a truth should exist is a persist failure / mis-GC
+   * to warn on, not a silent degrade.
+   */
+  async getHD(id: string): Promise<Uint16Array | Float32Array | null> {
+    const record = this.pool.get(id) ?? await assetStore.get(id);
+    return record?.hdChannel === 'brew' ? this.getBrew(id) : this.getDec(id);
   }
 
   /**
@@ -597,6 +687,7 @@ export class AssetService {
       return { assetId: input.id, dimensions: { w: existing.width, h: existing.height } };
     }
 
+    const identity = normalizeIdentity(input.colorIdentity);
     this.pool.set(input.id, {
       id: input.id,
       url: undefined,
@@ -607,7 +698,12 @@ export class AssetService {
       sourceFileName: input.sourceFileName,
       // Per-axis weak-identity fallback — same normalizer, same default, as
       // the synchronous `register` path (an 8-bit paint bake IS sRGB).
-      ...normalizeIdentity(input.colorIdentity),
+      ...identity,
+      // The deferred window derives the 'brew' channel internally: a record
+      // claiming `dataFormat` here holds truth pixels that land on disk later
+      // on the caller's background chain (storeBrew), never through storeDec —
+      // the mirror image of the synchronous path's 'dec' derivation.
+      ...(identity.dataFormat ? { hdChannel: 'brew' as const } : {}),
       state: AssetState.READY,
       owners: new Set(),
       lastUsedAt: Date.now(),
@@ -624,8 +720,25 @@ export class AssetService {
    * the pool entry, persist the light record to IDB, and fire `onLoaded` so
    * the engine caches warm off the gesture path. Resolve order matters for
    * the race below.
+   *
+   * `options.highDepthPersisted` (default true) carries the caller's verdict
+   * on whether the truth pixels reached the store BEFORE this call. The
+   * default keeps the record's `dataFormat`/`hdChannel` claims. Passing
+   * `false` (truth persist failed — e.g. IDB quota) mirrors the synchronous
+   * `register`'s internal storeDec-failure degrade: the display proxy lands
+   * and works, but the record must not promise pixels nobody can recover, so
+   * BOTH `dataFormat` and `hdChannel` are stripped from the POOL ENTRY and
+   * the persisted record. The pool entry must be stripped in lockstep, not
+   * just the record: the entry lives for the whole session and a stale
+   * `dataFormat` there would keep the truth-readers' gate open, sending every
+   * reader after bytes that do not exist. The two fields die together — a
+   * channel marker without the truth predicate would be a dangling state.
    */
-  async commitDeferred(id: string, blob: Blob): Promise<void> {
+  async commitDeferred(
+    id: string,
+    blob: Blob,
+    options?: { highDepthPersisted?: boolean },
+  ): Promise<void> {
     const pending = this.pendingPersists.get(id);
     const mem = this.pool.get(id);
     if (!pending || pending.cancelled || !mem) {
@@ -638,6 +751,10 @@ export class AssetService {
     }
 
     mem.blob = blob;
+    if (options?.highDepthPersisted === false) {
+      mem.dataFormat = undefined;
+      mem.hdChannel = undefined;
+    }
 
     // Explicit per-field construction: NEVER spread `mem` into the record —
     // the in-memory entry carries runtime-only fields (`state`, `owners`,
@@ -653,6 +770,7 @@ export class AssetService {
       trc: mem.trc,
       bitDepth: mem.bitDepth,
       dataFormat: mem.dataFormat,
+      hdChannel: mem.hdChannel,
       rawWhiteDomain: mem.rawWhiteDomain,
       blob,
       timestamp: Date.now(),
@@ -782,9 +900,9 @@ export class AssetService {
     // A blob-less record is currently UNREACHABLE: every write path that
     // persists a display record carries its 8-bit bytes (register and
     // commitDeferred both write `blob`), so a record read back from the store
-    // always materializes with pixels. The guard stays because the record
-    // type keeps `blob` optional for the future master-only record shape —
-    // such an entry simply hydrates without bytes and without a preview URL
+    // always materializes with pixels. The guard stays as pure defense (the
+    // record type keeps `blob` optional, so a record could in principle land
+    // without bytes) — such an entry hydrates without bytes and without a preview URL
     // (`getObjectURL` reports `undefined`), and the notification is
     // skipped (onLoaded IS the cache-warm seam; firing it without bytes
     // would lie).
@@ -950,11 +1068,14 @@ export class AssetService {
       // channel) — the eviction handlers live engine-side via this seam.
       this.callbacks.onReleased?.(id);
       // Delete ordering: erase the light record FIRST (so a concurrent
-      // get() sees the asset as absent), THEN the heavy `dec:` payload; any
-      // residual `dec:` is a safety net for the grace-protected reclaim scan.
-      // Raw blobs (raw:${hash}) are cleaned separately by the raw orphan sweep.
+      // get() sees the asset as absent), THEN the heavy payloads in id order:
+      // the `dec:` decoded pixels, then the `brew:` 16-bit paint-commit
+      // truth; any residual dec:/brew: entry is a safety net for the
+      // grace-protected reclaim scans. Raw blobs (raw:${hash}) are cleaned
+      // separately by the raw orphan sweep.
       assetStore.remove(id)
         .then(() => assetStore.removeDec(id))
+        .then(() => assetStore.removeBrew(id))
         .catch(err => {
           console.error(`[AssetService] Failed to remove physical asset ${id} from store:`, err);
         });
@@ -1036,7 +1157,8 @@ export class AssetService {
     for (const pid of protectedHeavyIds) protectedFileHashes.add(fileHashOf(pid));
 
     // Clean up orphaned heavy payloads in IDB (not tracked by pool).
-    // `raw:${fileHash}` = encoded source; `dec:${id}` = decoded f16 naked pixels.
+    // `raw:${fileHash}` = encoded source; `dec:${id}` = decoded f16 naked pixels;
+    // `brew:${id}` = 16-bit paint-commit truth pixels.
     // When a frame is deleted, its frame.assetId disappears from activeIdsInState.
     assetStore.keys().then(async (allKeys) => {
       // Display records orphaned by the SAME protected set the raw:/dec:
@@ -1063,6 +1185,20 @@ export class AssetService {
           if (!protectedHeavyIds.has(decId)) {
             assetStore.removeDec(decId).catch(err => {
               console.error(`[AssetService] Failed to remove orphaned dec buffer ${decId}:`, err);
+            });
+          }
+        } else if (key.startsWith('brew:')) {
+          // 16-bit paint-commit truth pixels (deferred high-depth paint bakes).
+          // Same grace-protected rule as the dec: scan above: reclaim only when
+          // NOT in the protected set, keyed by the WHOLE id (a UUID on the
+          // deferred paint path), so a precise `.has()` is correct here. This
+          // branch MUST sit before the display fallback below — an unhandled
+          // brew: key would otherwise be treated as a display-record candidate
+          // and read as a (nonexistent) light record.
+          const brewId = key.slice(5);
+          if (!protectedHeavyIds.has(brewId)) {
+            assetStore.removeBrew(brewId).catch(err => {
+              console.error(`[AssetService] Failed to remove orphaned brew buffer ${brewId}:`, err);
             });
           }
         } else if (key !== 'asset-transparent-pixel' && !protectedHeavyIds.has(key)) {
@@ -1117,7 +1253,7 @@ export class AssetService {
 
   /**
    * Light-weight IDB audit for diagnostics UIs: scans the ENTIRE asset store
-   * (display records + `raw:`/`dec:` heavy payloads) and returns per-entry
+   * (display records + `raw:`/`dec:`/`brew:` heavy payloads) and returns per-entry
    * METADATA only — never blob bytes for display assets (a Blob reference
    * deserializes cheaply; `blob.size` is metadata, not a copy). `raw:`/`dec:`
    * values ARE their payloads, so they are read ONE AT A TIME sequentially to
@@ -1128,7 +1264,7 @@ export class AssetService {
   async auditStore(): Promise<AssetStoreAuditEntry[]> {
     const entries: AssetStoreAuditEntry[] = [];
     const keys = await assetStore.keys();
-    const displayKeys = keys.filter((k) => !k.startsWith('raw:') && !k.startsWith('dec:'));
+    const displayKeys = keys.filter((k) => !k.startsWith('raw:') && !k.startsWith('dec:') && !k.startsWith('brew:'));
     // Display records first (cheap: Blob refs only), then heavy payloads one-by-one.
     for (const key of displayKeys) {
       const record = await assetStore.get(key);
@@ -1151,6 +1287,9 @@ export class AssetService {
       } else if (key.startsWith('dec:')) {
         const data = await assetStore.getDec(key.slice(4));
         if (data) entries.push({ key, kind: 'dec', size: data.byteLength });
+      } else if (key.startsWith('brew:')) {
+        const data = await assetStore.getBrew(key.slice(5));
+        if (data) entries.push({ key, kind: 'brew', size: data.byteLength });
       }
     }
     return entries;
@@ -1168,7 +1307,7 @@ export class AssetService {
    *
    * Unlike `sweep`, this scans the STORE keys directly, so it reaches
    * entries the session pool never hydrated (the class of dead weight
-   * `sweep` structurally cannot see). Each purged display/dec id fires
+   * `sweep` structurally cannot see). Each purged display/dec/brew id fires
    * `onReleased` so engine-side caches (high-depth channel, worker cache)
    * evict through the sanctioned seam — this service stays engine-agnostic.
    * Callers should refresh their audit afterwards.
@@ -1203,6 +1342,16 @@ export class AssetService {
         removals.push(assetStore.removeDec(decId));
         removed++;
         this.callbacks.onReleased?.(decId);
+      } else if (key.startsWith('brew:')) {
+        // `brew:` keys off the WHOLE bare asset id exactly like `dec:` —
+        // strip before testing the protected set, purge via `removeBrew`
+        // (which re-adds the prefix), and release the engine seam with the
+        // bare id its caches are keyed by.
+        const brewId = key.slice(5);
+        if (protectedIds.has(brewId)) continue;
+        removals.push(assetStore.removeBrew(brewId));
+        removed++;
+        this.callbacks.onReleased?.(brewId);
       } else {
         if (protectedIds.has(key)) continue;
         const record = await assetStore.get(key);
