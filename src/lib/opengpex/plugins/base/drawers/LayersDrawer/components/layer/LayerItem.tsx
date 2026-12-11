@@ -239,8 +239,13 @@ export const LayerItem = React.memo(
             ref={containerRef}
             className={`absolute top-0 bottom-0 right-0 left-0 rounded-lg transition-all duration-200 pointer-events-none
  ${
+   // Light mode must NOT use the stage gray: the expanded group's member
+   // surface is also a near-identical light gray (black/5%), and a selected
+   // member inside a group would melt into it. The indigo selected-pair
+   // variables are reserved for exactly this; dark keeps the stage chip —
+   // its stage shade already reads against the group surface there.
    isActive
-     ? "bg-[var(--bg-stage)] ring-1 ring-[var(--border-light)]"
+     ? "bg-[var(--layer-selected-bg)] ring-1 ring-[var(--layer-selected-border)] dark:bg-[var(--bg-stage)] dark:ring-[var(--border-light)]"
      : "ring-1 ring-transparent group-hover/layer:bg-[var(--bg-stage)] group-hover/layer:ring-[var(--border-light)]"
  }
 `}
@@ -263,7 +268,7 @@ export const LayerItem = React.memo(
                   : "bg-pink-400 shadow-[0_0_8px_rgba(244,114,182,0.4)]";
               return (
                 <div
-                  className={`absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r-full transition-all duration-300 ${bar} ${isScrolling ? "opacity-50" : "opacity-100"}`}
+                  className={`absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full transition-all duration-300 ${bar} ${isScrolling ? "opacity-50" : "opacity-100"}`}
                 />
               );
             })()}
@@ -289,11 +294,22 @@ export const LayerItem = React.memo(
                 const token = getLayerKind(layer.type).icon(layer);
                 const glyph = (
                   children: React.ReactNode,
-                  background = "#e4e4e7",
+                  background?: string,
                 ) => (
                   <div
-                    className="w-full h-full flex items-center justify-center rounded-[inherit]"
-                    style={{ background, color: "#1a1a1a" }}
+                    className={`w-full h-full flex items-center justify-center rounded-[inherit] ${
+                      background
+                        ? ""
+                        // Theme-aware default chip: light uses the white card,
+                        // unified with the text badge so every craft-type icon
+                        // shares one card language; dark flips to a black card
+                        // with a white icon — the same language as the
+                        // collapsed group badge's dark variant. Every
+                        // craft-type icon (brush, marker, pen, the retouch
+                        // family) shares this default and follows currentColor.
+                        : "bg-white text-[#1a1a1a] dark:bg-black dark:text-white"
+                    }`}
+                    style={background ? { background, color: "#1a1a1a" } : undefined}
                   >
                     {children}
                   </div>
@@ -347,11 +363,11 @@ export const LayerItem = React.memo(
                   case "image":
                     return glyph(<ImageIcon size={13} strokeWidth={2} />);
                   case "text":
+                    // Letterform "T" glyph (not an svg icon): light keeps the
+                    // legacy white card, dark flips to black card + white T —
+                    // same language as the themed default chip above.
                     return (
-                      <div
-                        className="w-full h-full flex items-center justify-center font-black text-[14px] tracking-tighter rounded-[inherit]"
-                        style={{ background: "#ffffff", color: "#1a1a1a" }}
-                      >
+                      <div className="w-full h-full flex items-center justify-center font-black text-[14px] tracking-tighter rounded-[inherit] bg-white text-[#1a1a1a] dark:bg-black dark:text-white">
                         T
                       </div>
                     );
@@ -467,7 +483,7 @@ export const LayerItem = React.memo(
                 }
                 variant="glass"
                 size="sm"
-                className={`w-5 h-6 ${layer.visible ? (isActive ? "text-cyan-400" : "text-[var(--text-main)]") : ""}`}
+                className={`w-5 h-6 ${layer.visible ? (isActive ? "text-cyan-600 dark:text-cyan-400" : "text-[var(--text-main)]") : ""}`}
               />
               <ActionButton
                 plain

@@ -2,6 +2,22 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.2.18
+
+- Workspace: Layer list rows now align edge-to-edge with the panel header, and the Channels view matches.
+- Workspace: Layer numbers no longer count group rows, so row numbering stays gap-free.
+- Workspace: Selected layer highlight in light mode is now indigo and no longer blends into an expanded group's surface.
+- Workspace: Hovering a group row now outlines every member layer on the canvas, collapsed groups included.
+- Workspace: Double-click a group's drag handle to collapse or expand it, and group rule lines are now neutral gray in both themes.
+- Color: Dark mode now gives layer type badges, the text badge and the collapsed group badge a black card with white glyphs.
+- Workspace: A new "Visible Rows" setting in Settings > Layers caps how many rows show before the list scrolls.
+- Workspace: Painting on a photo right below recent strokes now joins those strokes' Drawing Group instead of creating a detached layer.
+- Workspace: New stroke groups now start expanded, and joining an existing group no longer changes its collapsed state.
+- Workspace: The colored nature bar on layer rows is wider and easier to spot.
+- Export: The resize/export controls in Image Info now start collapsed.
+- Workspace: Toggling loop while an animation is playing now applies immediately.
+- Performance: Committed brush layers stop re-rasterizing every frame while other tools draw, fixing stutter when retouching beneath large paint layers.
+
 ## 2.2.17
 
 - Performance: Brush and retouch strokes on both 8-bit and 16-bit documents now appear instantly on pen-up without blocking the next stroke, while preserving full 16-bit precision across saves and reloads.

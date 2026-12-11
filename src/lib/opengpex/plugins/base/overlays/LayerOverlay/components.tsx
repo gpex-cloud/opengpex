@@ -70,7 +70,14 @@ export const LayerOverlayItem = React.memo(function LayerOverlayItem({
   // the field value — the snapshot must never be the raw field itself (every
   // row's value would change per crossing and all N rows would re-render,
   // which is exactly the storm this pattern exists to avoid).
-  const isHovered = useVolatileInteraction('hoveredLayerId', (v) => v === layer.id);
+  // Row hover resolves per-layer: a direct layer id matches its own item,
+  // and a GROUP row's hover (the row writes the group id) matches every
+  // member through its direct groupId — groups cannot nest, so one hop
+  // covers the whole membership.
+  const isHovered = useVolatileInteraction(
+    'hoveredLayerId',
+    (v) => v === layer.id || (v != null && v === layer.groupId),
+  );
   const activeHovered = useVolatileInteraction('isHoveringActiveLayer', (v) => !!v && isActive);
   const isVisible = showAlways || (isActive && activeHovered) || isHovered;
 
@@ -192,7 +199,11 @@ function LayerOverlayContent() {
     >
       {activeFrame.layers.order
         .map((id) => activeFrame.layers.byId[id])
-        .filter((layer) => layer && !layer.hostId)
+        // Group layers carry no pixels — their items could never show a
+        // shape, and a hovered group would flash a stray index label from a
+        // zero-size rect. Excluding them also makes the canvas "#N" hint
+        // count non-group layers only, matching the panel's row numbering.
+        .filter((layer) => layer && !layer.hostId && layer.type !== "group")
         .map((layer, idx) => (
           <LayerOverlayItem
             key={layer.id}

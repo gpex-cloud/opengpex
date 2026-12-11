@@ -560,10 +560,6 @@ function SidebarItem({
                 <div aria-hidden className={styles.sidebarFloatingBackdrop.className} />
                 <div
                   className={`${styles.sidebarInner.className} relative`}
-                  style={{
-                    paddingLeft: "2px",
-                    paddingRight: "2px",
-                  }}
                 >
                   <DrawerDragProvider
                     capabilities={{

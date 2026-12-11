@@ -123,8 +123,11 @@ export default function ActionButton({
       
       {/* 3. Inner Content Box */}
       <div className={`relative rounded-full h-full w-full flex items-center justify-center gap-2 transition-all duration-300
-        ${isGlass 
-          ? (label ? (size === 'sm' ? 'py-1 px-3' : 'py-1.5 px-4') : (size === 'sm' ? 'p-1.5' : 'p-2.5')) 
+        ${isGlass
+          // glass/sm icon-only keeps a 4px icon inset so drawer header rows
+          // closing on a glass ActionButton share the same optical right edge
+          // as rows closing on a SplitButton chevron (3px + 1px border).
+          ? (label ? (size === 'sm' ? 'py-1 px-3' : 'py-1.5 px-4') : (size === 'sm' ? 'p-1' : 'p-2.5'))
           : 'bg-white dark:bg-zinc-950 group-hover:bg-zinc-100/10 dark:group-hover:bg-zinc-900/10 ' + (label ? (size === 'sm' ? 'py-1 px-3' : 'py-1.5 px-4') : (size === 'sm' ? 'p-1.5' : 'p-2'))}
       `}>
         {loading ? (

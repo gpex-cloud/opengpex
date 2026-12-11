@@ -35,6 +35,7 @@ import { Reorder, useDragControls, type DragControls } from "framer-motion";
 import {
   usePluginCommands,
   usePluginSignals,
+  usePluginSelfConfig,
 } from "@opengpex/editor/core/context";
 import { Layer, Frame } from "@opengpex/editor/core/types";
 import ActionButton from "@opengpex/editor/widgets/ActionButton";
@@ -49,6 +50,7 @@ import type {
   LayersDrawerCommandsMap,
   LayersDrawerSignalsMap,
 } from "../commands.d";
+import * as P from "../protocols";
 
 interface LayersPanelProps {
   activeFrame: Frame;
@@ -73,6 +75,13 @@ export function LayersPanel({
   } = useLayerCommands();
 
   const { createGroupCmd } = usePluginCommands<LayersDrawerCommandsMap>();
+
+  // Visible-row preference (settings panel → self config): the list's max
+  // height derives from the row limit. An absent field falls back to the
+  // documented default so pre-config persisted states need no migration.
+  const [drawerConfig] = usePluginSelfConfig<P.LayersDrawerConfig>();
+  const rowLimit = drawerConfig.visibleRowLimit ?? P.DEFAULT_VISIBLE_ROW_LIMIT;
+  const listMaxHeight = rowLimit * P.ROW_PX - P.ROW_GAP_PX;
 
   // Monitor mask edit exit conditions (tool switch, mode change, mask deletion)
   useMaskEditMonitor();
@@ -202,10 +211,17 @@ export function LayersPanel({
     [hostLayers],
   );
 
-  // Pre-compute host index map for O(1) lookups (avoids O(N²) findIndex in render loop)
-  const hostIndexMap = useMemo(() => {
+  // Pre-compute row-number map for O(1) lookups (avoids O(N²) findIndex in
+  // render loop). Group layers never render a #N badge, so they are skipped
+  // here and do not consume a number either — the badge counts non-group
+  // layers only, keeping the sequence gap-free.
+  const nonGroupOrdinalMap = useMemo(() => {
     const map = new Map<string, number>();
-    hostLayers.forEach((l, i) => map.set(l.id, i));
+    let ordinal = 0;
+    for (const l of hostLayers) {
+      if (l.type === "group") continue;
+      map.set(l.id, ordinal++);
+    }
     return map;
   }, [hostLayers]);
 
@@ -280,7 +296,7 @@ export function LayersPanel({
       key={child.id}
       layerId={child.id}
       layer={child}
-      index={hostIndexMap.get(child.id) ?? 0}
+      index={nonGroupOrdinalMap.get(child.id) ?? 0}
       activeFrameId={activeFrame.id}
       canvasSize={activeFrame.canvas}
       isActive={
@@ -433,7 +449,15 @@ export function LayersPanel({
       <div className="flex flex-col gap-0">
         <div
           onScroll={handleScroll}
-          className={`flex flex-col min-h-[200px] max-h-[396px] px-1 pb-1 custom-scrollbar [mask-image:linear-gradient(to_bottom,transparent,black_4px,black_calc(100%-4px),transparent)] ${collapseAnimGuard ? "overflow-y-hidden" : "overflow-y-auto"}`}
+          // The scrollbar is hidden rather than shown as a placeholder one:
+          // a visible 5px placeholder scrollbar permanently eats into the
+          // container's right edge, and no padding can offset that without
+          // breaking the row band's left alignment with the header icon.
+          // Hiding it makes the band horizontally symmetric on the panel's
+          // shared px-2; scrolling itself is untouched (wheel / trackpad) and
+          // the mask-image keeps the vertical edge fade.
+          className={`flex flex-col min-h-[200px] pb-1 scrollbar-hide [mask-image:linear-gradient(to_bottom,transparent,black_4px,black_calc(100%-4px),transparent)] ${collapseAnimGuard ? "overflow-y-hidden" : "overflow-y-auto"}`}
+          style={{ maxHeight: listMaxHeight }}
         >
           <div
             className={`pt-1 flex flex-col gap-0.5 ${isScrolling ? "pointer-events-none" : ""}`}
@@ -544,7 +568,7 @@ export function LayersPanel({
                         key={layer.id}
                         layerId={layer.id}
                         layer={layer}
-                        index={hostIndexMap.get(layer.id) ?? 0}
+                        index={nonGroupOrdinalMap.get(layer.id) ?? 0}
                         activeFrameId={activeFrame.id}
                         canvasSize={activeFrame.canvas}
                         isActive={

@@ -90,7 +90,10 @@ export function ResizeExportControls({
   // Effective DPI: pending override in config, or frame's committed value
   const effectiveDpi = config.dpi || frameDpi;
   const [isProcessing, setIsProcessing] = React.useState(false);
-  const [collapsed, setCollapsed] = React.useState(false);
+  // Starts folded: the resize panel is a secondary control in ImageInfo —
+  // casual users open it deliberately, so the collapsed state keeps the
+  // drawer's first screen on the primary readouts. Session-local.
+  const [collapsed, setCollapsed] = React.useState(true);
   // Advanced options (color space, bit depth, quality, ICC/EXIF) start folded;
   // casual users only need format + Save. Session-local, not persisted.
   const [advancedCollapsed, setAdvancedCollapsed] = React.useState(true);

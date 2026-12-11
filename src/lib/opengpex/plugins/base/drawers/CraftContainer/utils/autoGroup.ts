@@ -23,8 +23,8 @@
  *
  * Problem it solves: each craft act (brush stroke, text box, marker, pen
  * shape) commits its own lightweight layer; after a dozen consecutive acts
- * the layers panel balloons. Grouping the marks into ONE collapsed container
- * keeps the panel at a single row while preserving every per-layer property
+ * the layers panel balloons. Grouping the marks into ONE container keeps
+ * the panel compact while preserving every per-layer property
  * (the group is purely organizational — members hang off it through
  * `groupId` and keep their own opacity/blend/transform).
  *
@@ -100,7 +100,9 @@ export interface AutoGroupPlacement {
 /**
  * Resolves where a freshly built craft layer lands: plain above the active
  * layer, absorbed into an existing auto group, or packed with the active
- * top-level member into a NEW collapsed auto group.
+ * top-level member into a NEW auto group. New groups start EXPANDED so the
+ * user sees the strokes being collected; joining an existing group never
+ * touches its collapsed state (that is the user's own organization).
  *
  * Pure and read-only: all indices are computed from the `frame` snapshot
  * PASSED IN. This is deliberate — the store reducer is immutable, so once
@@ -145,7 +147,9 @@ export function resolveAutoGroupPlacement(frame: Frame): AutoGroupPlacement {
     const activeIdx = frame.layers.order.indexOf(host.id);
     const group = LayerFactory.createLayer('group', {
       name: LayerFactory.getNewLayerNameFor(frame, AUTO_GROUP_BASE_NAME),
-      collapsed: true,
+      // New groups start expanded — the user watches strokes collect; joining
+      // an existing group (case A / C1 absorb) never rewrites this field.
+      collapsed: false,
       metadata: { autoGroup: 'craft' satisfies AutoGroupKind },
     });
     // Group header sits at the member-block BOTTOM: at the active layer's
@@ -167,7 +171,52 @@ export function resolveAutoGroupPlacement(frame: Frame): AutoGroupPlacement {
   }
 
   // ── Case C · everything else ──
-  // Inside a user-built manual group: inherit the membership (fixes the
+  // (C1) Absorption by the layer ABOVE: with a content layer selected (a
+  // photo, a GIF frame, an import), the stroke context above it — not the
+  // active layer itself — carries the session. A craft auto group directly
+  // above absorbs the mark; a loose craft stroke directly above packs with
+  // it into a NEW group (same shape as case B). Every stroke stays its own
+  // layer either way. (20261211 semantic revision: "content layers break
+  // the session" is superseded — see case B for the packed-group anatomy.)
+  const aboveIdx = LayerFactory.getInsertIndexAbove(frame, host.id);
+  const aboveId = aboveIdx !== undefined ? frame.layers.order[aboveIdx] : undefined;
+  const above = aboveId ? frame.layers.byId[aboveId] : undefined;
+
+  if (above?.type === 'group' && above.metadata?.autoGroup === 'craft') {
+    return {
+      groupId: above.id,
+      // Above the group's top member — `getInsertIndexAbove` resolves a
+      // group-head target to the inside-top slot of its member block.
+      insertAt: LayerFactory.getInsertIndexAbove(frame, above.id),
+    };
+  }
+
+  if (above && isAutoGroupMember(above) && !above.groupId) {
+    // Same construction as case B, anchored to the loose stroke above
+    // instead of the active layer: the header lands at the stroke's index
+    // (pushing the stroke — and its trailing hostId children — one slot
+    // up), the incoming mark goes above that shifted block.
+    const group = LayerFactory.createLayer('group', {
+      name: LayerFactory.getNewLayerNameFor(frame, AUTO_GROUP_BASE_NAME),
+      // New groups start expanded — the user watches strokes collect; joining
+      // an existing group (case A / C1 absorb) never rewrites this field.
+      collapsed: false,
+      metadata: { autoGroup: 'craft' satisfies AutoGroupKind },
+    });
+    const strokeIdx = frame.layers.order.indexOf(above.id);
+    const base = LayerFactory.getInsertIndexAbove(frame, above.id);
+    return {
+      group: { layer: group, insertAt: strokeIdx },
+      hostPatch: { layerId: above.id, groupId: group.id },
+      groupId: group.id,
+      // `base` can be undefined only when the stroke record vanished from
+      // the order array mid-session; falling back past the group keeps the
+      // layer directly above the header instead of appending elsewhere.
+      insertAt: base !== undefined ? base + 1 : strokeIdx + 1,
+    };
+  }
+
+  // (C2) Inside a user-built manual group: inherit the membership (fixes the
   // historical quirk where a new mark landed inside the group's order range
   // without being a member). Otherwise plain insertion above the active
   // layer; group / hostId targets are handled by `getInsertIndexAbove`.

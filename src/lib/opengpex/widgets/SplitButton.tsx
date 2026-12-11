@@ -180,13 +180,20 @@ export default function SplitButton({
     </button>
   );
 
+  // Chevron zone width by form. Both the rounded (drawer-header) form and the
+  // pill form keep a 4px visual icon inset to the chevron — 3px padding + 1px
+  // outer border — matching the icon inset of ActionButton glass/sm (p-1), so
+  // header rows ending in either control share the same optical right edge
+  // against the panel's px-2 baseline. Compact reuses tight padding.
+  const chevronWidth = compact ? 'px-1 -ml-0.5' : 'w-3.5';
+
   const chevronTrigger = (
     <button
       type="button"
       disabled={secondaryDead}
       className={`
         relative flex items-center justify-center
-        ${borderless ? 'h-full' : height} ${compact ? 'px-1 -ml-0.5' : 'w-3.5'} ${rightRadius}
+        ${borderless ? 'h-full' : height} ${chevronWidth} ${rightRadius}
         text-[var(--text-muted)] hover:text-[var(--text-main)]
         ${active ? 'text-amber-500/80 hover:text-amber-500 hover:bg-zinc-100 dark:hover:bg-white/8' : 'hover:bg-zinc-100 dark:hover:bg-white/8'}
         ${compact ? 'opacity-60 hover:opacity-100' : ''}

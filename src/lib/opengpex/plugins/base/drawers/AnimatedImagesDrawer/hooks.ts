@@ -195,21 +195,22 @@ export function useAnimatedImagesPlayer(): {
       setCurrentIndex(index);
    }, [activeFrame, actions]);
 
-   const play = useCallback(() => {
-      const seq = sequenceRef.current;
-      if (!seq || !activeFrame) return;
-      playingRef.current = true;
-      setIsPlaying(true);
-      setIsWarming(true);
-
-      // Publish the session. The spec snapshots the frame table (already
-      // carrying the FPS override) — the pipeline never reads the document
-      // again while playing. `commands` is the plugin↔controller bridge
-      // (controller installs seek on start); onFrameChange feeds the UI.
+   /**
+    * Build a fresh session spec for the current sequence. Extracted so `play`
+    * and the mid-play loop hot-swap share ONE construction — the pipeline
+    * freezes every spec field at publish time (PlaybackController reads
+    * `session.loop` from its construction snapshot), so any live-session
+    * change must go through a re-publish, never a config write.
+    *
+    * `loopOverride` exists because configRef lags one render behind
+    * setSelfConfig: the hot-swap path passes the new value explicitly instead
+    * of trusting the ref.
+    */
+   const buildSessionSpec = useCallback((seq: AnimatedImageSequence, loopOverride?: boolean): PlaybackSessionSpec => {
       const delays = frameDelays(seq);
-      const spec: PlaybackSessionSpec = {
+      return {
          sequenceId: seq.sequenceId,
-         loop: !!configRef.current?.loop,
+         loop: loopOverride ?? !!configRef.current?.loop,
          startIndex: currentIndexRef.current,
          frames: seq.layers.map((layer, i) => ({
             layerId: layer.id,
@@ -231,12 +232,22 @@ export function useAnimatedImagesPlayer(): {
             commitFrame(0);
          },
       };
+   }, [clearSession, commitFrame, frameDelays]);
 
-      actions.setStateSignal(PLAYBACK_SESSION_SIGNAL_KEY, spec);
-      // Stage silence: the sequence's layer ids leave the stage frame while
-      // the overlay presents them (alpha frames would double-composite).
+   /** Publish the session + stage-silence signals for `seq`. */
+   const publishSession = useCallback((seq: AnimatedImageSequence, loopOverride?: boolean) => {
+      actions.setStateSignal(PLAYBACK_SESSION_SIGNAL_KEY, buildSessionSpec(seq, loopOverride));
       actions.setStateSignal(STAGE_OMITTED_LAYERS_SIGNAL_KEY, seq.layers.map(l => l.id));
-   }, [activeFrame, actions, clearSession, commitFrame, frameDelays]);
+   }, [actions, buildSessionSpec]);
+
+   const play = useCallback(() => {
+      const seq = sequenceRef.current;
+      if (!seq || !activeFrame) return;
+      playingRef.current = true;
+      setIsPlaying(true);
+      setIsWarming(true);
+      publishSession(seq);
+   }, [activeFrame, publishSession]);
 
    const pause = useCallback(() => {
       if (!playingRef.current) return;
@@ -317,8 +328,20 @@ export function useAnimatedImagesPlayer(): {
    }, [seekTo]);
 
    const toggleLoop = useCallback(() => {
-      setSelfConfig({ loop: !selfConfig?.loop });
-   }, [selfConfig, setSelfConfig]);
+      const next = !selfConfig?.loop;
+      setSelfConfig({ loop: next });
+      // Mid-play hot-swap: the pipeline froze the OLD loop flag in its spec
+      // snapshot, so the toggle must re-publish the session with the new
+      // value. PlaybackStage rebuilds its controller keyed on the spec
+      // reference; the incoming startIndex pins the playhead to the current
+      // frame, so the swap is seamless — same canvas and bitmap cache,
+      // ticker untouched, no frame jump (only the current frame's delay
+      // timer restarts). While paused, the next play() picks the value up
+      // naturally, so no publish is needed.
+      if (playingRef.current && sequenceRef.current) {
+         publishSession(sequenceRef.current, next);
+      }
+   }, [selfConfig, setSelfConfig, publishSession]);
 
    const recalculateFps = useCallback(() => {
       if (!sequence || sequence.totalFrames === 0) return;

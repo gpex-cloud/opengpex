@@ -180,7 +180,7 @@ export const getWorkspaceStyles = (
         },
 
         sidebarInner: {
-            className: `flex-1 flex flex-col overflow-y-auto scrollbar-hide pointer-events-auto px-0 pt-2 pb-2 gap-2`
+            className: `flex-1 flex flex-col overflow-y-auto scrollbar-hide pointer-events-auto px-0 pt-0.5 pb-1 gap-2`
         },
 
         // Viewport-aware UI overlay container

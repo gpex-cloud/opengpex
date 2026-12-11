@@ -65,7 +65,7 @@ interface FunctionTabsProps<T> {
   columns?: number;
 }
 
-export default function FunctionTabs<T extends string>({
+export default function FunctionTabs<T extends string | number>({
   options,
   value,
   onChange,

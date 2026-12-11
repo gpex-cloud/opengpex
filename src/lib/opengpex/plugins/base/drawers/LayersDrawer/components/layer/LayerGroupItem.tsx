@@ -77,7 +77,31 @@ function useGroupControls({ group, childCount, activeFrameId, onCollapseAnimatio
   const rename = (name: string) =>
     renameCmd?.execute({ frameId: activeFrameId, layerId: group.id, name });
 
-  const { actions } = useEditorServices();
+  const { actions, volatileRef } = useEditorServices();
+
+  // Group-row hover lights up EVERY member's canvas overlay: the row writes
+  // the GROUP id into the shared volatile hover slot, and each member's
+  // overlay item resolves membership through its direct groupId (groups
+  // cannot nest, so one hop covers the whole membership). The unmount guard
+  // mirrors LayerItem — a row removed while hovered fires no mouseleave and
+  // would leave a stale group outline on the canvas.
+  React.useEffect(() => {
+    const hoveredGroupId = group.id;
+    return () => {
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      if (volatileRef.current.interaction.hoveredLayerId === hoveredGroupId) {
+        actions.fast.setHover(null, false);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const onHoverEnter = React.useCallback(() => {
+    actions.fast.setHover(group.id, false);
+  }, [actions, group.id]);
+  const onHoverLeave = React.useCallback(() => {
+    actions.fast.setHover(null, false);
+  }, [actions]);
 
   // Ungroup only makes sense with members — an empty group is removed via
   // Delete Group. Rasterize flattens every visible member into one bitmap
@@ -119,20 +143,23 @@ function useGroupControls({ group, childCount, activeFrameId, onCollapseAnimatio
   return {
     toggleCollapse, toggleVisibility, toggleLock, rename,
     menuOptions, handleMenuSelect, mergeDownBusy,
+    onHoverEnter, onHoverLeave,
   };
 }
 
 /** Stacked-cards folder badge matching the mask group badge language:
- * a white folder card on top with a black and a white ghost card
- * cascading bottom-right (inverted vs the dark mask badge so the folder
- * reads bright, like the regular layer folder icon). Ghosts overflow a
- * main-badge-sized box so the stack stays vertically centered. */
+ * a folder card on top with two ghost cards cascading bottom-right
+ * (inverted vs the dark mask badge so the folder reads bright, like the
+ * regular layer folder icon). Ghosts overflow a main-badge-sized box so
+ * the stack stays vertically centered. The card stack inverts in dark
+ * mode — black card with a white folder on top of white/black ghosts —
+ * keeping the same alternating-card rhythm on a dark panel. */
 function StackedFolderBadge({ dimmed }: { dimmed: boolean }) {
   return (
     <div className={`relative w-full h-full ${dimmed ? "opacity-30 grayscale" : ""}`}>
-      <div className="absolute left-[5px] top-[5px] w-[16px] h-[16px] rounded-sm bg-white border border-black/10" />
-      <div className="absolute left-[3px] top-[3px] w-[16px] h-[16px] rounded-sm bg-black" />
-      <div className="absolute left-[0px] top-[0px] w-full h-full rounded-sm flex items-center justify-center border border-black/20 bg-white text-black">
+      <div className="absolute left-[5px] top-[5px] w-[16px] h-[16px] rounded-sm bg-white border border-black/10 dark:bg-black dark:border-white/15" />
+      <div className="absolute left-[3px] top-[3px] w-[16px] h-[16px] rounded-sm bg-black dark:bg-white" />
+      <div className="absolute left-[0px] top-[0px] w-full h-full rounded-sm flex items-center justify-center border border-black/20 bg-white text-black dark:border-white/20 dark:bg-black dark:text-white">
         <Folder size={11} strokeWidth={2} />
       </div>
     </div>
@@ -188,6 +215,7 @@ export const GroupCollapsedRow = React.memo(
     const {
       toggleCollapse, toggleVisibility, toggleLock, rename,
       menuOptions, handleMenuSelect, mergeDownBusy,
+      onHoverEnter, onHoverLeave,
     } = useGroupControls(props);
 
     // Resting state matches a regular layer row (neutral, no tint); the
@@ -199,11 +227,24 @@ export const GroupCollapsedRow = React.memo(
         : "border border-transparent hover:bg-[var(--bg-stage)]/60 hover:border-[var(--border-light)]";
 
     return (
-      <div className={`flex items-center gap-2 px-1.5 h-[32px] rounded-lg transition-all ${borderClass}`}>
+      <div
+        onMouseEnter={onHoverEnter}
+        onMouseLeave={onHoverLeave}
+        className={`flex items-center gap-2 px-1.5 h-[32px] rounded-lg transition-all ${borderClass}`}
+      >
         <div
           onPointerDown={(e) => dragControls.start(e)}
+          // Double-click on the drag handle toggles collapse. Coexists with
+          // the drag gesture: framer only starts tracking once the pointer
+          // MOVES, so two quick taps never engage a drag and the dblclick
+          // event reaches this handler intact (DrawerHeader title zone uses
+          // the same pairing for drag + isolate).
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            toggleCollapse();
+          }}
           style={{ touchAction: "none" }}
-          title="Drag to reorder"
+          title="Drag to reorder · double-click to collapse"
           className="relative w-[18px] h-[18px] shrink-0 cursor-grab active:cursor-grabbing select-none"
         >
           <StackedFolderBadge dimmed={!group.visible} />
@@ -224,8 +265,8 @@ export const GroupCollapsedRow = React.memo(
           title="Expand group"
           className="flex-1 min-w-0 self-stretch cursor-pointer flex flex-col justify-center gap-[2px]"
         >
-          <div className="w-full h-px bg-amber-500/20" />
-          <div className="w-full h-px bg-amber-500/20" />
+          <div className="w-full h-px bg-zinc-400/60 dark:bg-zinc-500/60" />
+          <div className="w-full h-px bg-zinc-400/60 dark:bg-zinc-500/60" />
         </div>
         <span className="text-[10px] font-bold text-[var(--text-muted)] tabular-nums shrink-0 leading-none">{`×${childCount}`}</span>
         <div className="flex items-center gap-0 opacity-60 group-hover:opacity-100 transition-opacity shrink-0">
@@ -253,6 +294,7 @@ export const GroupCapLine = React.memo(
     const {
       toggleCollapse, toggleVisibility, toggleLock, rename,
       menuOptions, handleMenuSelect, mergeDownBusy,
+      onHoverEnter, onHoverLeave,
     } = useGroupControls(props);
 
     const chipClass = hasActiveChild
@@ -266,13 +308,24 @@ export const GroupCapLine = React.memo(
       // name. The name chip (double-click rename), the drag grip, and the
       // action buttons all opt out so their own gestures never fold the
       // group.
-      <div className="group/cap relative flex items-center gap-1.5 pl-1 pr-2.5 mt-0.5 h-[20px] select-none">
+      <div
+        onMouseEnter={onHoverEnter}
+        onMouseLeave={onHoverLeave}
+        className="group/cap relative flex items-center gap-1.5 pl-1 pr-2.5 mt-0.5 h-[20px] select-none"
+      >
         {/* Double-line grip: press-and-move reorders the whole group
-            (surface + children). Clicking it does nothing. */}
+            (surface + children); double-click toggles collapse (framer only
+            engages the drag on pointer movement, so the two gestures
+            coexist — same pairing as the DrawerHeader title zone). Plain
+            clicks do nothing. */}
         <div
           onPointerDown={(e) => {
             e.stopPropagation();
             dragControls.start(e);
+          }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            toggleCollapse();
           }}
           onClick={(e) => e.stopPropagation()}
           style={{ touchAction: "none" }}
@@ -305,8 +358,8 @@ export const GroupCapLine = React.memo(
           title="Collapse group"
           className="flex-1 self-stretch cursor-pointer flex flex-col justify-center gap-[2px]"
         >
-          <div className="w-full h-px bg-amber-500/20" />
-          <div className="w-full h-px bg-amber-500/20" />
+          <div className="w-full h-px bg-zinc-400/60 dark:bg-zinc-500/60" />
+          <div className="w-full h-px bg-zinc-400/60 dark:bg-zinc-500/60" />
         </div>
         <div
           onClick={(e) => e.stopPropagation()}

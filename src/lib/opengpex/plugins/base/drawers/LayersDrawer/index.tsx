@@ -21,6 +21,7 @@
 
 import { EditorPlugin } from "@opengpex/editor/core/types";
 import { LayersComponent } from "./components";
+import { LayersSettings } from "./components/settings";
 import { LAYERS_COMMANDS } from "./commands";
 import { Layers } from "lucide-react";
 
@@ -71,6 +72,21 @@ export const plugin: EditorPlugin = {
 
   // --- 5. Capabilities ---
   commands: Object.values(LAYERS_COMMANDS),
+
+  // --- 5b. Settings panel contribution ---
+  contributions: {
+    ui: [
+      {
+        slot: "SETTINGS_CONFIG_PANEL",
+        group: "layers",
+        component: LayersSettings,
+        title: "Layers",
+        icon: <Layers size={12} />,
+        // Right after Onboarding (310), before Smart Guides (410).
+        order: 320,
+      },
+    ],
+  },
 
   // --- 6. Signals ---
   signals: [

@@ -90,3 +90,30 @@ export const LayersDrawerAPI = {
     } as { uid: string; _payload: { frameId?: string; layerId?: string } },
   },
 } as const;
+
+// ─── Drawer Settings Config ────────────────────────────────────────────────────
+
+/**
+ * User-configurable drawer preferences, persisted through the plugin self
+ * config (keyed by the plugin uid). Fields stay optional: an absent field
+ * falls back to its documented default, so persisted configs from before a
+ * field existed keep loading without migration.
+ */
+export interface LayersDrawerConfig {
+  /**
+   * Maximum number of layer rows visible in the layers list before it
+   * scrolls. A row is 32px tall with a 2px gap, so the list's max height is
+   * `visibleRowLimit * ROW_PX - ROW_GAP_PX`.
+   */
+  visibleRowLimit?: number;
+}
+
+/** Default visible-row limit for the layers list. */
+export const DEFAULT_VISIBLE_ROW_LIMIT = 20;
+
+/** Discrete row-limit options surfaced in the settings panel. */
+export const VISIBLE_ROW_LIMIT_OPTIONS = [10, 15, 20, 25] as const;
+
+/** Fixed metrics of one layer row in the list (32px row + 2px gap). */
+export const ROW_PX = 32;
+export const ROW_GAP_PX = 2;

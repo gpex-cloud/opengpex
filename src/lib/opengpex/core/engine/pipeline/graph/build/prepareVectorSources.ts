@@ -59,14 +59,27 @@
  * tone-map — the colours were already resolved to working-gamut linear light by the
  * scene-assembly mapper (translators/vector).
  *
+ * STATIC RASTER CACHE: a committed `stroke` layer whose writer-contract content
+ * fingerprint and placement axes all match the previous frame reuses that
+ * frame's raster verbatim (see `vectorRasterCache`) — zero prepass, zero
+ * render pass, zero pool traffic. This is what keeps a large committed brush
+ * layer cheap while a gesture elsewhere rebuilds the graph every frame (a
+ * retouch stroke below it declares no `useIncreComp`, so the below-cache never
+ * engages): without the reuse, such a layer would re-extrude and
+ * re-rasterize per frame AND churn the texture pool with its top-bucket
+ * transient. The live-edited layer (`useIncreComp`) and export frames bypass
+ * the cache entirely.
+ *
  * @module core/gpu/graph/build/prepareVectorSources
  */
 
 import type { CompiledScene } from '../SceneCompiler';
 import { snapToPowerOfTwo } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
 import { isOversizedTransient, isCanvasSpanningTransient } from '@opengpex/editor/core/engine/gpu/resources/oversizedTransient';
+import { engineContentCache } from '@opengpex/editor/core/engine/gpu/resources/EngineContentCache';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
+import { strokeSourceFingerprint } from '@opengpex/editor/core/engine/pipeline/scene/translators/vector';
 import { hasMaskedFilters } from '../composite/MaskedFilterPass';
 import { EdgeFeatherPass, resolveFeatherWindow } from '../composite/EdgeFeatherPass';
 import type { VectorRenderContext } from './vectorRenderers/VectorRenderer';
@@ -84,6 +97,115 @@ import type { BuildContext, PreparedSource } from './types';
 
 const CLEAR_COLOR: GPUColor = { r: 0, g: 0, b: 0, a: 0 };
 
+// ─── Committed vector raster cache (engine-content lifecycle) ────────
+
+const STATIC_VECTOR_MAX_ENTRIES = 6;
+const STATIC_VECTOR_MAX_BYTES = 768 * 1024 * 1024;
+
+function bytesPerPixel(format: GPUTextureFormat): number {
+  if (format === 'rgba32float' || format === 'rgba32uint') return 16;
+  if (format === 'rgba16float' || format === 'rgba16uint') return 8;
+  return 4;
+}
+
+export interface StaticVectorRasterKeyInput {
+  readonly layerId: string;
+  readonly renderer: string;
+  readonly strokes: readonly unknown[];
+  readonly width: number;
+  readonly height: number;
+  readonly scaleX: number;
+  readonly scaleY: number;
+  readonly format: string;
+}
+
+interface StaticVectorCacheEntry {
+  readonly texture: LayerTexture;
+  readonly bytes: number;
+  frame: number;
+}
+
+/**
+ * Cross-frame rasterization cache for committed (`stroke` renderer) vector
+ * layers. Textures are exact-size `device.createTexture` allocations owned by
+ * this cache (never pooled or scratch-listed) and destroyed on LRU eviction or
+ * `engineContentCache.clear()`. Admission is unconditional so the largest layer
+ * never falls back to per-frame re-rasterization on low-memory tiers.
+ */
+class VectorRasterCache {
+  private readonly entries = new Map<string, StaticVectorCacheEntry>();
+  private frameSeq = 0;
+  private device: GPUDevice | null = null;
+  private bytes = 0;
+
+  constructor() {
+    engineContentCache.register('vector-raster', () => this.clear());
+  }
+
+  beginFrame(): void {
+    this.frameSeq++;
+  }
+
+  lookup(device: GPUDevice, key: string): LayerTexture | undefined {
+    if (this.device !== null && this.device !== device) this.clear();
+    this.device = device;
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    this.entries.delete(key);
+    entry.frame = this.frameSeq;
+    this.entries.set(key, entry);
+    return entry.texture;
+  }
+
+  store(device: GPUDevice, key: string, texture: LayerTexture, format: GPUTextureFormat): LayerTexture {
+    if (this.device !== null && this.device !== device) this.clear();
+    this.device = device;
+    const existing = this.entries.get(key);
+    if (existing) {
+      existing.frame = this.frameSeq;
+      return existing.texture;
+    }
+    const bytes = texture.allocatedWidth * texture.allocatedHeight * bytesPerPixel(format);
+    this.entries.set(key, { texture, bytes, frame: this.frameSeq });
+    this.bytes += bytes;
+    this.evict();
+    return texture;
+  }
+
+  clear(): void {
+    for (const entry of this.entries.values()) {
+      entry.texture.texture.destroy();
+    }
+    this.entries.clear();
+    this.bytes = 0;
+    this.device = null;
+  }
+
+  private evict(): void {
+    for (const [key, entry] of this.entries) {
+      if (this.entries.size <= STATIC_VECTOR_MAX_ENTRIES && this.bytes <= STATIC_VECTOR_MAX_BYTES) break;
+      if (entry.frame === this.frameSeq) break;
+      this.entries.delete(key);
+      this.bytes -= entry.bytes;
+      entry.texture.texture.destroy();
+    }
+  }
+}
+
+export function staticVectorRasterKey(input: StaticVectorRasterKeyInput): string {
+  return [
+    'sv',
+    input.layerId,
+    input.renderer,
+    strokeSourceFingerprint(input.strokes as Parameters<typeof strokeSourceFingerprint>[0]),
+    `${input.width}x${input.height}`,
+    `${input.scaleX}:${input.scaleY}`,
+    input.format,
+  ].join('|');
+}
+
+export const vectorRasterCache = new VectorRasterCache();
+
 export function prepareVectorSources(
   encoder: GPUCommandEncoder,
   compiled: CompiledScene,
@@ -100,6 +222,9 @@ export function prepareVectorSources(
   // passes are already recorded on this frame's encoder), producing a destroyed
   // texture used in the frame's submit.
   const seenConfinementKeys = new Set<string>();
+  // One graph build = one static-raster-cache frame: entries touched during
+  // this sequence are current-frame and immune to LRU eviction.
+  vectorRasterCache.beginFrame();
   const vectorCtx: VectorRenderContext = {
     device,
     pipelineCache,
@@ -148,155 +273,228 @@ export function prepareVectorSources(
     // resident slots that never idle out) — the live-vector flag restricts the
     // bypass to the single actively live-edited layer (composeView stamps it,
     // gestures are exclusive).
-    const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
     const isExport = !!ctx.exportViewport;
-    const oversized =
-      isOversizedTransient(reqW, reqH) ||
-      (layer.useIncreComp &&
-        isCanvasSpanningTransient(
-          layer.width ?? 1,
-          layer.height ?? 1,
-          compiled.scene.frame.width,
-          compiled.scene.frame.height,
-        ));
-
-    let raw: GPUTexture;
-    let allocatedWidth: number;
-    let allocatedHeight: number;
-    if (oversized) {
-      // Exact-size ⇒ allocated == content ⇒ maxU=maxV=1 (no POT sub-rect).
-      allocatedWidth = reqW;
-      allocatedHeight = reqH;
-      if (ctx.acquireResidentTransient) {
-        raw = ctx.acquireResidentTransient(`vector:${layer.id}`, {
+    // VECTOR RASTER CACHE gate (see vectorRasterCache): a COMMITTED
+    // stroke layer whose writer-contract content fingerprint and placement
+    // axes all match the previous frame reuses that frame's raster verbatim —
+    // zero prepass, zero render pass, zero pool traffic. This is what keeps a
+    // large committed brush layer cheap while a gesture elsewhere rebuilds the
+    // graph every frame (a retouch stroke below it declares no useIncreComp,
+    // so the below-cache never engages): without the reuse, such a layer would
+    // re-extrude and re-rasterize per frame AND churn the texture pool with
+    // its top-bucket transient. The live-edited layer (useIncreComp — the
+    // in-drag gesture layer and the ephemeral preview) keeps its own
+    // incremental machinery. The gate keys on INTERACTIVITY, not on
+    // `exportViewport`: an ROI-plan frame (every large document) carries a
+    // viewport too — the interactive composite is EXPRESSED as a viewport
+    // export — and those frames must cache like any other interactive frame
+    // (their `vectorScale` is ROI-stable and rides the cache key). Only the
+    // true single-shot export (no interactiveScale) bypasses: nothing to
+    // reuse, and a store at export scale would pollute the interactive cache.
+    const cacheable =
+      !!ctx.interactiveScale && !layer.useIncreComp && source.renderer === 'stroke';
+    const cacheKey = cacheable
+      ? staticVectorRasterKey({
+          layerId: layer.id,
+          renderer: source.renderer,
+          strokes: source.strokes,
           width: reqW,
           height: reqH,
+          scaleX: scale[0],
+          scaleY: scale[1],
           format: workingFormat,
-          usage,
-          label: `Vector Transient (${layer.id}, resident)`,
-        });
-      } else {
+        })
+      : undefined;
+    const cachedTransient = cacheKey
+      ? vectorRasterCache.lookup(device, cacheKey)
+      : undefined;
+
+    let transient: LayerTexture;
+    if (cachedTransient) {
+      // Cache hit: reuse the cache-owned texture (exact-size, engine
+      // lifetime). The confinement coverage keys are still added to the
+      // frame's seen-set — WITHOUT re-baking, the cached raster already
+      // carries the coverage multiply — so the tail sweep keeps those
+      // coverage textures alive for a future cache miss to rebind cheaply.
+      transient = cachedTransient;
+      if (source.renderer === 'stroke') {
+        for (let i = 0; i < source.strokes.length; i++) {
+          const conf = source.strokes[i].confinement;
+          if (!conf) continue;
+          const token = `${confinementContentToken(conf.rings)}:f${conf.feather ?? 0}`;
+          seenConfinementKeys.add(`${CONFINEMENT_SOURCE_STROKE}${layer.id}:${i}:${token}`);
+        }
+      }
+    } else {
+      const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
+      const oversized =
+        isOversizedTransient(reqW, reqH) ||
+        (layer.useIncreComp &&
+          isCanvasSpanningTransient(
+            layer.width ?? 1,
+            layer.height ?? 1,
+            compiled.scene.frame.width,
+            compiled.scene.frame.height,
+          ));
+
+      // A cacheable miss allocates an EXACT-SIZE texture owned by the static
+      // raster cache — never the pool (its top bucket exceeds low-memory idle
+      // budgets: per-frame evict churn) and never the frame scratch list
+      // (frame-end release would destroy a texture the next frame reuses).
+      let raw: GPUTexture;
+      let allocatedWidth: number;
+      let allocatedHeight: number;
+      if (cacheable) {
+        allocatedWidth = reqW;
+        allocatedHeight = reqH;
         raw = device.createTexture({
           size: [reqW, reqH, 1],
           format: workingFormat,
           usage,
-          label: `Vector Transient (${layer.id}, one-shot)`,
+          label: `Static Vector Cache (${layer.id})`,
+        });
+      } else if (oversized) {
+        // Exact-size ⇒ allocated == content ⇒ maxU=maxV=1 (no POT sub-rect).
+        allocatedWidth = reqW;
+        allocatedHeight = reqH;
+        if (ctx.acquireResidentTransient) {
+          raw = ctx.acquireResidentTransient(`vector:${layer.id}`, {
+            width: reqW,
+            height: reqH,
+            format: workingFormat,
+            usage,
+            label: `Vector Transient (${layer.id}, resident)`,
+          });
+        } else {
+          raw = device.createTexture({
+            size: [reqW, reqH, 1],
+            format: workingFormat,
+            usage,
+            label: `Vector Transient (${layer.id}, one-shot)`,
+          });
+          scratch.push(raw);
+        }
+      } else {
+        raw = texturePool.acquire({
+          width: reqW,
+          height: reqH,
+          format: workingFormat,
+          usage,
+          label: `Vector Transient (${layer.id})`,
         });
         scratch.push(raw);
+        allocatedWidth = snapToPowerOfTwo(reqW);
+        allocatedHeight = snapToPowerOfTwo(reqH);
       }
-    } else {
-      raw = texturePool.acquire({
+
+      transient = new LayerTexture({
+        texture: raw,
         width: reqW,
         height: reqH,
+        allocatedWidth,
+        allocatedHeight,
         format: workingFormat,
-        usage,
-        label: `Vector Transient (${layer.id})`,
       });
-      scratch.push(raw);
-      allocatedWidth = snapToPowerOfTwo(reqW);
-      allocatedHeight = snapToPowerOfTwo(reqH);
-    }
 
-    const transient = new LayerTexture({
-      texture: raw,
-      width: reqW,
-      height: reqH,
-      allocatedWidth,
-      allocatedHeight,
-      format: workingFormat,
-    });
+      // Static strategy dispatch (no runtime registry): the exhaustive selector picks
+      // the engine built-in that turns this source's geometry into coverage. Resolved
+      // BEFORE the render pass opens so a compute-based strategy can encode its prepass —
+      // WebGPU forbids beginning a compute pass while a render pass is active.
+      const renderer = resolveVectorRenderer(source.renderer);
+      const baseVectorArgs = {
+        params: source,
+        density: Math.max(scale[0], scale[1]),
+        frameToken,
+        layerId: layer.id,
+        targetExtent: [reqW, reqH] as const,
+        isExport,
+      };
+      renderer.encodePrepass?.(encoder, vectorCtx, baseVectorArgs);
 
-    // Static strategy dispatch (no runtime registry): the exhaustive selector picks
-    // the engine built-in that turns this source's geometry into coverage. Resolved
-    // BEFORE the render pass opens so a compute-based strategy can encode its prepass —
-    // WebGPU forbids beginning a compute pass while a render pass is active.
-    const renderer = resolveVectorRenderer(source.renderer);
-    const baseVectorArgs = {
-      params: source,
-      density: Math.max(scale[0], scale[1]),
-      frameToken,
-      layerId: layer.id,
-      targetExtent: [reqW, reqH] as const,
-      isExport,
-    };
-    renderer.encodePrepass?.(encoder, vectorCtx, baseVectorArgs);
-
-    // Confinement multiply: bake each stroke's frozen selection snapshot into a
-    // coverage texture BEFORE the render pass opens (compute), sized to the
-    // transient's exact texel dims so the fragment samples it 1:1 via normalized
-    // uv. The snapshot travels with the stroke (stroke-box-local, re-based into
-    // layer space by the mapper, frozen at creation) — the pipeline never reads
-    // the live frame selection, so undo/redo replay reproduces bit-identical
-    // pixels regardless of later selection edits. The cache key carries the
-    // stroke index AND a compact content token: appends shift a stroke's index
-    // only when new strokes land, but undo/redo can put a DIFFERENT stroke at
-    // the same index, and a position-free index-only key would then sample a
-    // stale bake. Rings are small selection polygons, so the token walk is cheap.
-    let confinementCoverages: (GPUTextureView | undefined)[] | undefined;
-    if (source.renderer === 'stroke' && source.strokes.some((s) => s.confinement)) {
-      confinementCoverages = source.strokes.map((s, i) => {
-        const conf = s.confinement;
-        if (!conf) return undefined;
-        // The feather radius MUST ride the token: identical rings with a
-        // different feather bake different coverage, and a feather-blind key
-        // would serve the stale hard bake after a feather edit.
+      // Confinement multiply: bake each stroke's frozen selection snapshot into a
+      // coverage texture BEFORE the render pass opens (compute), sized to the
+      // transient's exact texel dims so the fragment samples it 1:1 via normalized
+      // uv. The snapshot travels with the stroke (stroke-box-local, re-based into
+      // layer space by the mapper, frozen at creation) — the pipeline never reads
+      // the live frame selection, so undo/redo replay reproduces bit-identical
+      // pixels regardless of later selection edits. The cache key carries the
+      // stroke index AND a compact content token: appends shift a stroke's index
+      // only when new strokes land, but undo/redo can put a DIFFERENT stroke at
+      // the same index, and a position-free index-only key would then sample a
+      // stale bake. Rings are small selection polygons, so the token walk is cheap.
+      let confinementCoverages: (GPUTextureView | undefined)[] | undefined;
+      if (source.renderer === 'stroke' && source.strokes.some((s) => s.confinement)) {
+        confinementCoverages = source.strokes.map((s, i) => {
+          const conf = s.confinement;
+          if (!conf) return undefined;
+          // The feather radius MUST ride the token: identical rings with a
+          // different feather bake different coverage, and a feather-blind key
+          // would serve the stale hard bake after a feather edit.
+          const token = `${confinementContentToken(conf.rings)}:f${conf.feather ?? 0}`;
+          const key = `${CONFINEMENT_SOURCE_STROKE}${layer.id}:${i}:${token}`;
+          seenConfinementKeys.add(key);
+          return prepareConfinementCoverage(
+            encoder, ctx, key, conf.rings, conf.antiAliased, conf.feather ?? 0,
+            layer.width ?? 1, layer.height ?? 1, scale,
+          ).createView();
+        });
+      } else if (source.renderer === 'dab' && source.dab.confinement) {
+        // The dab engine carries ONE snapshot per stroke payload (vs. the stroke
+        // collection's per-stroke array) — same bake, same cache, a single entry
+        // at stroke index 0. The ephemeral preview layer id is unique per gesture
+        // and rides the token, so undo/redo replay can never alias a stale bake.
+        const conf = source.dab.confinement;
         const token = `${confinementContentToken(conf.rings)}:f${conf.feather ?? 0}`;
-        const key = `${CONFINEMENT_SOURCE_STROKE}${layer.id}:${i}:${token}`;
+        const key = `${CONFINEMENT_SOURCE_STROKE}${layer.id}:0:${token}`;
         seenConfinementKeys.add(key);
-        return prepareConfinementCoverage(
-          encoder, ctx, key, conf.rings, conf.antiAliased, conf.feather ?? 0,
-          layer.width ?? 1, layer.height ?? 1, scale,
-        ).createView();
-      });
-    } else if (source.renderer === 'dab' && source.dab.confinement) {
-      // The dab engine carries ONE snapshot per stroke payload (vs. the stroke
-      // collection's per-stroke array) — same bake, same cache, a single entry
-      // at stroke index 0. The ephemeral preview layer id is unique per gesture
-      // and rides the token, so undo/redo replay can never alias a stale bake.
-      const conf = source.dab.confinement;
-      const token = `${confinementContentToken(conf.rings)}:f${conf.feather ?? 0}`;
-      const key = `${CONFINEMENT_SOURCE_STROKE}${layer.id}:0:${token}`;
-      seenConfinementKeys.add(key);
-      confinementCoverages = [
-        prepareConfinementCoverage(
-          encoder, ctx, key, conf.rings, conf.antiAliased, conf.feather ?? 0,
-          layer.width ?? 1, layer.height ?? 1, scale,
-        ).createView(),
-      ];
-    }
+        confinementCoverages = [
+          prepareConfinementCoverage(
+            encoder, ctx, key, conf.rings, conf.antiAliased, conf.feather ?? 0,
+            layer.width ?? 1, layer.height ?? 1, scale,
+          ).createView(),
+        ];
+      }
 
-    const prepopulated =
-      renderer.prepareTransient?.(encoder, vectorCtx, {
+      const prepopulated =
+        renderer.prepareTransient?.(encoder, vectorCtx, {
+          ...baseVectorArgs,
+          confinementCoverages,
+          targetTexture: transient.texture,
+        }) ?? false;
+
+      const vectorPass = encoder.beginRenderPass({
+        label: `Vector Pass (${layer.id})`,
+        colorAttachments: [
+          {
+            view: transient.texture.createView(),
+            clearValue: CLEAR_COLOR,
+            loadOp: prepopulated ? 'load' : 'clear',
+            storeOp: 'store',
+          },
+        ],
+        timestampWrites: ctx.gpuTimer?.pass(`vector(${source.renderer})`),
+      });
+      // Viewport = the VALID content rect; the pooled texture may be POT-larger, and
+      // downstream sampling is bounded to [0, maxU]×[0, maxV].
+      vectorPass.setViewport(0, 0, reqW, reqH, 0, 1);
+      // Density = the transient's physical texels per logical px. Resolution-
+      // DEPENDENT strategies read it: the text glyph atlas rasterization band,
+      // and the SDF analytic rect solver (L1 — it integrates coverage over one
+      // PHYSICAL texel cell, so it must know the cell's logical size). The
+      // stroke ribbon and the remaining SDF shapes stay smoothstep/fwidth.
+      renderer.render(vectorPass, vectorCtx, {
         ...baseVectorArgs,
         confinementCoverages,
-        targetTexture: raw,
-      }) ?? false;
+      });
+      vectorPass.end();
 
-    const vectorPass = encoder.beginRenderPass({
-      label: `Vector Pass (${layer.id})`,
-      colorAttachments: [
-        {
-          view: transient.texture.createView(),
-          clearValue: CLEAR_COLOR,
-          loadOp: prepopulated ? 'load' : 'clear',
-          storeOp: 'store',
-        },
-      ],
-      timestampWrites: ctx.gpuTimer?.pass(`vector(${source.renderer})`),
-    });
-    // Viewport = the VALID content rect; the pooled texture may be POT-larger, and
-    // downstream sampling is bounded to [0, maxU]×[0, maxV].
-    vectorPass.setViewport(0, 0, reqW, reqH, 0, 1);
-    // Density = the transient's physical texels per logical px. Resolution-
-    // DEPENDENT strategies read it: the text glyph atlas rasterization band,
-    // and the SDF analytic rect solver (L1 — it integrates coverage over one
-    // PHYSICAL texel cell, so it must know the cell's logical size). The
-    // stroke ribbon and the remaining SDF shapes stay smoothstep/fwidth.
-    renderer.render(vectorPass, vectorCtx, {
-      ...baseVectorArgs,
-      confinementCoverages,
-    });
-    vectorPass.end();
+      // Publish the fresh raster for the next frame. Admission is
+      // unconditional (see the cache module: eviction never refuses the
+      // newest entry, it only ages out old ones).
+      if (cacheKey) {
+        vectorRasterCache.store(device, cacheKey, transient, workingFormat);
+      }
+    }
 
     // The strategy resolved colour AND domain: straight-alpha working-gamut linear light.
     // The transient covers the layer's FULL logical extent with its origin at
