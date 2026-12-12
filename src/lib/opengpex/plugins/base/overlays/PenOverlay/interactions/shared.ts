@@ -62,6 +62,7 @@ import * as P from '../protocols';
 import type { PenDraft, PenDraftSelection, PenPhase, PenSelection } from '../pen/penState';
 import type { PenToolState } from '../pen/penState';
 import { makeLayerPointMapping, screenToleranceToLayer } from '../pen/geometry';
+import { nearestPointOnPath, nearestPathAnchor, penPathToCubicSegments } from '../pen/bezier';
 
 export const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
 
@@ -446,11 +447,11 @@ export function findAnchorHitAt(
   for (const layer of ordered) {
     // Hidden layers stay editable; fragment-triplet sub-layers (role
     // frag/exchange) are engine clones that must never hit — host only.
-    if (!layer || layer.type !== 'vector' || !layer.penData || layer.locked || (layer.role && layer.role !== 'host')) continue;
+    if (!layer || layer.type !== 'vector' || !layer.crafts?.penData || layer.locked || (layer.role && layer.role !== 'host')) continue;
     const mapping = makeLayerPointMapping(geometry.transform.getLayerLocalMatrix(layer, frame));
     const localPt = mapping.toLayer(ptCanvas);
     const tol = screenToleranceToLayer(P.PEN_HIT_TOLERANCE_SCREEN_PX, zoom, mapping);
-    const hit = geometry.bezier.nearestPathAnchor(layer.penData, localPt, tol);
+    const hit = nearestPathAnchor(layer.crafts.penData, localPt, tol);
     if (hit) return { ...hit, layerId: layer.id };
   }
   return null;
@@ -477,15 +478,15 @@ export function findSegmentHitAt(
   for (const layer of ordered) {
     // Hidden layers stay editable; fragment-triplet sub-layers (role
     // frag/exchange) are engine clones that must never hit — host only.
-    if (!layer || layer.type !== 'vector' || !layer.penData || layer.locked || (layer.role && layer.role !== 'host')) continue;
+    if (!layer || layer.type !== 'vector' || !layer.crafts?.penData || layer.locked || (layer.role && layer.role !== 'host')) continue;
     const mapping = makeLayerPointMapping(geometry.transform.getLayerLocalMatrix(layer, frame));
     const localPt = mapping.toLayer(ptCanvas);
     const tol = 2 * screenToleranceToLayer(P.PEN_HIT_TOLERANCE_SCREEN_PX, zoom, mapping);
 
     let best: { pathIdx: number; segIdx: number; t: number; dist: number } | null = null;
-    layer.penData.paths.forEach((sub, pathIdx) => {
-      const segs = geometry.bezier.penPathToCubicSegments({ paths: [sub] });
-      const near = geometry.bezier.nearestPointOnPath(segs, localPt, tol);
+    layer.crafts.penData.paths.forEach((sub, pathIdx) => {
+      const segs = penPathToCubicSegments({ paths: [sub] });
+      const near = nearestPointOnPath(segs, localPt, tol);
       if (!near) return;
       if (!best || near.dist < best.dist) best = { pathIdx, segIdx: near.segmentIndex, t: near.t, dist: near.dist };
     });
@@ -539,7 +540,7 @@ export function findPenLayerBoxAt(
   // and stroke-only bands (painted content mode is the service default).
   const hits = layers.factory.getLayersAt(worldPoint, frame.layers);
   const hit = hits.find((l: Layer) =>
-    l.type === 'vector' && !!l.penData && l.visible && !l.locked && (!l.role || l.role === 'host'),
+    l.type === 'vector' && !!l.crafts?.penData && l.visible && !l.locked && (!l.role || l.role === 'host'),
   );
   return hit?.id ?? null;
 }

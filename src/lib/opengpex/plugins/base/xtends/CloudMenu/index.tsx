@@ -53,5 +53,3 @@ export const plugin: EditorPlugin = {
   component: CloudMenuComponent,
   commands: Object.values(CLOUD_MENU_COMMANDS),
 };
-
-export default plugin;

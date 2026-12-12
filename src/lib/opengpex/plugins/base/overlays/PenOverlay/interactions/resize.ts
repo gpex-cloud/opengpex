@@ -42,7 +42,9 @@
  * Non-silent → a single undoable checkpoint per resize gesture.
  */
 
-import type { InteractionEvent, InteractionHandler, Layer, LocalRect, PenPathData } from '@opengpex/editor/core/types';
+import type { InteractionEvent, InteractionHandler, Layer, LocalRect, CraftPayloads } from '@opengpex/editor/core/types';
+import type { PenPathData } from '../pen/types';
+import { mapPathAnchors } from '../pen/bezier';
 
 import {} from '@opengpex/editor/core/types';
 import {createTransformHandler, ResizeHandle} from '@opengpex/editor/stage/interaction/handlers/TransformHandler';
@@ -60,14 +62,17 @@ function activePenLayer(e: InteractionEvent): Layer | null {
   const frame = e.activeFrame;
   const activeId = frame.activeLayerId;
   const layer = activeId ? frame.layers.byId[activeId] : null;
-  if (!layer || layer.type !== 'vector' || !layer.penData) return null;
+  if (!layer || layer.type !== 'vector' || !layer.crafts?.penData) return null;
   return layer;
 }
 
 export const createPenResizeHandler = (): InteractionHandler => {
   // Snapshot of the pen layer being resized, captured at gesture start.
   let resizeLayerId: string | null = null;
-  let startPenData: PenPathData | null = null;
+  // Container snapshot at gesture start: the drag swaps only penData, so the
+  // whole-container replacement starts from the captured crafts (siblings ride
+  // through verbatim).
+  let startCrafts: CraftPayloads | null = null;
   let startBounding = { w: 0, h: 0 };
   let gestureHandle: ResizeHandle | null = null;
   // Orientation-aware resize snapshot (non-null only for rotated/mirrored
@@ -92,7 +97,7 @@ export const createPenResizeHandler = (): InteractionHandler => {
       if (!layer) return null;
 
       resizeLayerId = layer.id;
-      startPenData = layer.penData!;
+      startCrafts = layer.crafts ?? null;
       startBounding = { w: layer.bounding.w, h: layer.bounding.h };
       gestureHandle = handle as ResizeHandle;
 
@@ -151,7 +156,8 @@ export const createPenResizeHandler = (): InteractionHandler => {
     },
 
     onUpdate: (e, newRect, tx, context) => {
-      if (!resizeLayerId || !startPenData) return;
+      if (!resizeLayerId || !startCrafts?.penData) return;
+      const startPenData = startCrafts.penData;
       const frame = e.activeFrame;
       const canvas = frame.canvas;
 
@@ -185,27 +191,29 @@ export const createPenResizeHandler = (): InteractionHandler => {
       if (startBounding.w > 0 && startBounding.h > 0) {
         const sx = finalW / startBounding.w;
         const sy = finalH / startBounding.h;
-        nextPenData = e.geometry.bezier.mapPathAnchors(startPenData, (p) => ({ x: p.x * sx, y: p.y * sy }));
+        nextPenData = mapPathAnchors(startPenData, (p) => ({ x: p.x * sx, y: p.y * sy }));
       }
 
       tx.update({
         // Shared pose-preserving rebaser (factory); the scene assembler crops
         // the GPU render by the full-bounds rect it derives (see module doc).
         ...e.layers.factory.rebaseToBounds({ x: newCx - finalW / 2, y: newCy - finalH / 2, w: finalW, h: finalH }),
-        penData: nextPenData,
+        // Whole-container replacement from the gesture-start snapshot (only
+        // penData swaps; siblings ride through verbatim).
+        crafts: { ...startCrafts, penData: nextPenData },
       }, 'layer', resizeLayerId);
     },
 
     onEnd: () => {
       resizeLayerId = null;
-      startPenData = null;
+      startCrafts = null;
       startCenter = null;
       startLocalRect = null;
     },
 
     onCancel: () => {
       resizeLayerId = null;
-      startPenData = null;
+      startCrafts = null;
       startCenter = null;
       startLocalRect = null;
     },

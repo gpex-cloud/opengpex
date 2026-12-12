@@ -48,7 +48,7 @@ export function usePenHudAnchor(layerId: string | null) {
   ): ScreenRotationBox | null => {
     if (!layerId) return null;
     const layer = f.layers.byId[layerId];
-    if (!layer || layer.type !== 'vector' || !layer.penData) return null;
+    if (!layer || layer.type !== 'vector' || !layer.crafts?.penData) return null;
     if (layer.role && layer.role !== 'host') return null;
 
     // Fold the live canvas-straighten preview pose in so the HUD tracks

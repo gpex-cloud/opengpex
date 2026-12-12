@@ -164,7 +164,7 @@ const PenSurface = React.memo(function PenSurface({ outlineOnly = false }: { out
 const PenChipHud = React.memo(function PenChipHud() {
   const { activeLayer } = useEditorState();
   const isPenLayer =
-    !!activeLayer && activeLayer.type === 'vector' && !!activeLayer.penData
+    !!activeLayer && activeLayer.type === 'vector' && !!activeLayer.crafts?.penData
     && (!activeLayer.role || activeLayer.role === 'host');
   const { getAnchorFrame } = usePenHudAnchor(
     isPenLayer && activeLayer ? activeLayer.id : null,
@@ -207,7 +207,7 @@ const PenGizmo = React.memo(function PenGizmo({ onExit }: { onExit: () => void }
     : null;
   // Host layers only: fragment-triplet sub-layers (frag/exchange) are engine
   // clones and never get the pen gizmo.
-  const layerId = activeLayer && activeLayer.type === 'vector' && !!activeLayer.penData
+  const layerId = activeLayer && activeLayer.type === 'vector' && !!activeLayer.crafts?.penData
       && (!activeLayer.role || activeLayer.role === 'host')
     ? activeLayer.id
     : null;

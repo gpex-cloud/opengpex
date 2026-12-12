@@ -85,5 +85,3 @@ export const plugin: EditorPlugin = {
     // degrade to "no session" at load instead of poisoning state).
   },
 };
-
-export default plugin;

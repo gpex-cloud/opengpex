@@ -23,7 +23,7 @@
  * tight painted bounding, the ink-growth containment, the SVG drag preview and
  * the engine SDF translation. This module is what makes the three kinds ONE
  * shape with different head flags — nothing segment-specific may live in the
- * cross-family `shapes/shared.ts`. Pure — no React (checked by
+ * the marker transform domain (`marker/transform.ts`). Pure — no React (checked by
  * render-purity.test.ts).
  */
 

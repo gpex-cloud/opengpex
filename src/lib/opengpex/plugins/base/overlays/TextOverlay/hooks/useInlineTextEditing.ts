@@ -22,6 +22,7 @@
 import { useEffect, useCallback, useRef, useState } from 'react';
 import { useEditorState, useEditorServices, useVolatileInteraction } from '@opengpex/editor/core/context';
 import { asLocalShape, VolatileState } from '@opengpex/editor/core/types';
+import type { Layer, TextLayerData } from '@opengpex/editor/core/types';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { LayersDrawerAPI } from '../../../drawers/LayersDrawer/protocols';
@@ -67,7 +68,7 @@ export function useInlineTextEditing(
   const globalCursor = useVolatileInteraction('globalCursor');
 
   const layer = activeFrame?.layers.byId[layerId];
-  const textData = layer?.textData;
+  const textData = layer?.crafts?.textData;
 
   const internalContainerRef = useRef<HTMLDivElement>(null);
   const internalEditorRef = useRef<HTMLDivElement>(null);
@@ -119,7 +120,7 @@ export function useInlineTextEditing(
       // draft and never dirty the slow track, so the snapshot always equals
       // the state the session-start checkpoint froze.
       session.originalSnapshot = {
-        textData: { ...layer.textData! },
+        textData: { ...layer.crafts!.textData! },
         bounding: { ...layer.bounding },
         visibleShape: layer.visibleShape!,
       };
@@ -238,7 +239,12 @@ export function useInlineTextEditing(
         ...draft,
         patch: {
           ...draft.patch,
-          textData: { ...(draft.patch?.textData ?? textData!), content },
+          // The draft patch now carries the whole crafts container; the typed
+          // content rides its textData member, siblings spread through.
+          crafts: {
+            ...draft.patch?.crafts,
+            textData: { ...(draft.patch?.crafts?.textData ?? textData!), content },
+          },
         },
       };
     });
@@ -255,7 +261,7 @@ export function useInlineTextEditing(
 
   // ─── Style changes re-measure the box (layout-affecting fields only) ──
   // Style changes arriving while a session is live (the CraftDrawer panel
-  // writes textData directly) re-lay-out the contenteditable and the GPU
+  // writes the crafts textData payload directly) re-lay-out the contenteditable and the GPU
   // renderer immediately, but nothing re-measured the box — bounding and
   // visibleShape stayed stale until commit, so GPU text clipped against its
   // own visibleShape while typing re-measured in real time. This effect
@@ -398,7 +404,7 @@ export function useInlineTextEditing(
     }
 
     // ── Has content: measure final bounding ──
-    const liveLayerTextData = liveLayer.textData ?? textData!;
+    const liveLayerTextData = liveLayer.crafts?.textData ?? textData!;
     const mode = normalizeBoxMode(liveLayerTextData.boxMode);
     let finalBounding = liveLayer.bounding;
     let finalVisibleShape = liveLayer.visibleShape!;
@@ -427,13 +433,24 @@ export function useInlineTextEditing(
     }
 
     // Build final state. Content comes from the DOM (the final measurement);
-    // every other textData field from the merged live layer.
+    // every other textData field from the merged live layer. `finalState` is
+    // the session-local snapshot shape the dirty gate compares; the LEDGERED
+    // layer patch (`finalPatch`) writes the payload through the whole-container
+    // patchCraft merge so sibling payloads survive.
+    const finalTextData: TextLayerData = { ...liveLayerTextData, content };
     const finalState = {
       cx: finalCx,
       cy: finalCy,
       bounding: finalBounding,
       visibleShape: finalVisibleShape,
-      textData: { ...liveLayerTextData, content },
+      textData: finalTextData,
+    };
+    const finalPatch: Partial<Layer> = {
+      cx: finalCx,
+      cy: finalCy,
+      bounding: finalBounding,
+      visibleShape: finalVisibleShape,
+      ...LayerUtils.patchCraft(liveLayer, { textData: finalTextData }),
     };
 
     // ModifySession: dirty gate = session-start snapshot vs the final DOM
@@ -458,7 +475,7 @@ export function useInlineTextEditing(
       // restore-snapshot + fold-into-one-command dance is gone: with
       // edit_start having rebased the checkpoint to the session-start state,
       // the session's writes were ledgered against a valid baseline all along.
-      actions.updateLayer(session.frameId, session.layerId, finalState);
+      actions.updateLayer(session.frameId, session.layerId, finalPatch);
       actions.history.commitCheckpoint(session.frameId);
     } else {
       // CreateSession: apply final state and fold the session's raw interim
@@ -468,7 +485,7 @@ export function useInlineTextEditing(
       // records the remaining raw span above it, so undo peels the session
       // apart granularly: style steps first, then the text, then the whole
       // layer (the creation step).
-      actions.updateLayer(activeFrame.id, layerId, finalState);
+      actions.updateLayer(activeFrame.id, layerId, finalPatch);
       actions.history.commitCheckpoint(activeFrame.id);
     }
 

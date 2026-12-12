@@ -19,9 +19,11 @@
 
 'use client';
 
-import {EditorCommand, EditorContextValue, type PenPathData} from '@opengpex/editor/core/types';
+import {EditorCommand, EditorContextValue} from '@opengpex/editor/core/types';
+import type { PenPathData } from './pen/types';
 import {writeFrameDraft} from '@opengpex/editor/core/state/drafts';
 import {LayerFactory} from '@opengpex/editor/core/layer/factory';
+import {LayerUtils} from '@opengpex/editor/core/layer/utils';
 import {asLocalRect, asLocalPolygon, type LocalPolygon} from '@opengpex/editor/core/types';
 import {getClipBox} from '@opengpex/editor/core/helpers/selection';
 import {penBoundsPad, rebasePenDataToBounds} from './pen/transform';
@@ -31,7 +33,7 @@ import * as P from './protocols';
 import {committableSubpaths, draftToPenPathData} from './pen/penState';
 import {flattenSubPath, penDataToFrameSubPaths, ringsToPenSubPathsBudgeted} from './pen/geometry';
 import {composePenToolState, getPenCommittedSelection, getPenDraft, publishPenPhase, replacePenDraft, setPenCommittedSelection, PEN_TOOL_ID} from './interactions';
-import {srgbHexToColorValue, PEN_DEFAULT_FILL_HEX, L0_OPS, type PenShapeStylePayload} from './contribution';
+import {srgbHexToColorValue, PEN_DEFAULT_FILL_HEX, type PenShapeStylePayload} from './contribution';
 
 // ─── Shared helpers ────────────────────────────────────────────────────────────
 
@@ -56,14 +58,13 @@ function clearPenDraftInStep(ctx: EditorContextValue, frameId: string): void {
  * but the primary mask path is closed rings).
  */
 function flattenDraftRings(ctx: EditorContextValue): { closed: { x: number; y: number }[][]; open: { x: number; y: number }[][] } {
-  const ops = ctx.geometry.bezier;
   const frame = ctx.activeFrame;
   const closed: { x: number; y: number }[][] = [];
   const open: { x: number; y: number }[][] = [];
   if (!frame) return { closed, open };
   const state = composePenToolState(frame);
   for (const sub of committableSubpaths(state)) {
-    const pts = flattenSubPath(sub, ops, P.PEN_FLATTEN_TOLERANCE_DOC_PX);
+    const pts = flattenSubPath(sub, P.PEN_FLATTEN_TOLERANCE_DOC_PX);
     if (!pts) continue;
     (sub.closed ? closed : open).push(pts);
   }
@@ -269,7 +270,7 @@ const applyAsBezierCommand: EditorCommand<void, void> = {
       legacyConfig.penAnchorBudget ??
       P.PEN_IMPORT_DEFAULT_ANCHOR_BUDGET;
 
-    const fit = ringsToPenSubPathsBudgeted(box.rings, ctx.geometry.bezier, budget, P.PEN_IMPORT_FIT_TOLERANCE_DOC_PX);
+    const fit = ringsToPenSubPathsBudgeted(box.rings, budget, P.PEN_IMPORT_FIT_TOLERANCE_DOC_PX);
     const subs = fit.subs;
     if (subs.length === 0) {
       ctx.actions.setInteraction({ hud: { message: 'Selection is too small to convert', type: 'error' } });
@@ -302,7 +303,9 @@ const updatePenDataCommand: EditorCommand<{ frameId: string; layerId: string; pe
     const frame = ctx.state.frames.byId[payload.frameId];
     const layer = frame?.layers.byId[payload.layerId];
     if (!frame || !layer || layer.type !== 'vector') return;
-    ctx.actions.updateLayer(frame.id, layer.id, { penData: payload.penData ?? undefined });
+    // Member-level container change: merge through the single patchCraft
+    // channel so sibling payloads in the container survive.
+    ctx.actions.updateLayer(frame.id, layer.id, LayerUtils.patchCraft(layer, { penData: payload.penData ?? undefined }));
   },
 };
 
@@ -356,7 +359,7 @@ const createShapeCommand: EditorCommand<PenShapeStylePayload | undefined, void> 
     const rings: { x: number; y: number }[][] = [];
     for (const sub of subs) {
       const closedSub = { ...sub, closed: true };
-      const pts = flattenSubPath(closedSub, L0_OPS, P.PEN_FLATTEN_TOLERANCE_DOC_PX);
+      const pts = flattenSubPath(closedSub, P.PEN_FLATTEN_TOLERANCE_DOC_PX);
       if (pts && pts.length >= 3) rings.push(pts);
     }
     if (rings.length === 0) {
@@ -404,8 +407,10 @@ const createShapeCommand: EditorCommand<PenShapeStylePayload | undefined, void> 
       cy: worldCenter.y,
       bounding: { w: w + pad * 2, h: h + pad * 2 },
       visible: true,
-      penData,
-      penStyle: style,
+      crafts: {
+        penData,
+        penStyle: style,
+      },
       metadata: { sourceTool: 'pen' },
     });
 
@@ -446,7 +451,7 @@ const releaseToDraftCommand: EditorCommand<{ frameId: string; layerId: string },
   execute: (ctx: EditorContextValue, payload: { frameId: string; layerId: string }) => {
     const frame = ctx.state.frames.byId[payload.frameId];
     const layer = frame?.layers.byId[payload.layerId];
-    if (!frame || !layer || layer.type !== 'vector' || !layer.penData) return;
+    if (!frame || !layer || layer.type !== 'vector' || !layer.crafts?.penData) return;
     if (layer.role && layer.role !== 'host') return; // never release engine clones
 
     // HUD-confirmed swap when a draft is already alive (same latch
@@ -460,7 +465,7 @@ const releaseToDraftCommand: EditorCommand<{ frameId: string; layerId: string },
 
     // Layer-local → frame-local with handle rebasing (handles are relative).
     const matrix = ctx.geometry.transform.getLayerLocalMatrix(layer, frame);
-    const subs = penDataToFrameSubPaths(layer.penData, (p) => matrix.apply(p));
+    const subs = penDataToFrameSubPaths(layer.crafts.penData, (p) => matrix.apply(p));
     if (subs.length === 0) {
       ctx.actions.setInteraction({ hud: { message: 'Layer holds no path to release', type: 'error' } });
       return;
@@ -496,8 +501,8 @@ const updatePenStyleCommand: EditorCommand<{
   execute: (ctx: EditorContextValue, payload: { frameId: string; layerId: string; patch: { fill?: ColorValue | null; strokeColor?: ColorValue; strokeWidth?: number } }) => {
     const frame = ctx.state.frames.byId[payload.frameId];
     const layer = frame?.layers.byId[payload.layerId];
-    if (!frame || !layer || layer.type !== 'vector' || !layer.penData) return;
-    const current = layer.penStyle ?? {};
+    if (!frame || !layer || layer.type !== 'vector' || !layer.crafts?.penData) return;
+    const current = layer.crafts.penStyle ?? {};
     const next = { ...current };
     if (payload.patch.fill !== undefined) next.fill = payload.patch.fill;
     if (payload.patch.strokeColor !== undefined || payload.patch.strokeWidth !== undefined) {
@@ -508,15 +513,19 @@ const updatePenStyleCommand: EditorCommand<{
     const widthChanged =
       payload.patch.strokeWidth !== undefined && payload.patch.strokeWidth !== current.stroke?.width;
     if (!widthChanged) {
-      ctx.actions.updateLayer(frame.id, layer.id, { penStyle: next });
+      // Member-level container change: merge through the single patchCraft
+      // channel so sibling payloads in the container survive.
+      ctx.actions.updateLayer(frame.id, layer.id, LayerUtils.patchCraft(layer, { penStyle: next }));
       return;
     }
     // Width changed: re-derive the padded bounds and re-anchor the payload so
     // every path point stays exactly where it was on canvas (single undoable
     // write carries geometry + style + frame together).
-    const rebase = rebasePenDataToBounds(layer.penData, penBoundsPad(next), ctx.geometry.bezier);
+    const rebase = rebasePenDataToBounds(layer.crafts.penData, penBoundsPad(next));
     if (!rebase) {
-      ctx.actions.updateLayer(frame.id, layer.id, { penStyle: next });
+      // Member-level container change: merge through the single patchCraft
+      // channel so sibling payloads in the container survive.
+      ctx.actions.updateLayer(frame.id, layer.id, LayerUtils.patchCraft(layer, { penStyle: next }));
       return;
     }
     const M = ctx.geometry.transform.getLayerWorldMatrix(layer);
@@ -527,8 +536,9 @@ const updatePenStyleCommand: EditorCommand<{
     const newCx = layer.cx + M.a * dx + M.c * dy;
     const newCy = layer.cy + M.b * dx + M.d * dy;
     ctx.actions.updateLayer(frame.id, layer.id, {
-      penStyle: next,
-      penData: rebase.penData,
+      // Two container members change together (style + rebased anchors): ONE
+      // patchCraft synthesis, per the multi-member update rule.
+      ...LayerUtils.patchCraft(layer, { penStyle: next, penData: rebase.penData }),
       // Shared pose-preserving rebaser (factory).
       ...ctx.layers.factory.rebaseToBounds({ x: newCx - rebase.bounding.w / 2, y: newCy - rebase.bounding.h / 2, w: rebase.bounding.w, h: rebase.bounding.h }),
     });

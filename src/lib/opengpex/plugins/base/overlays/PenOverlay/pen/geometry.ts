@@ -20,14 +20,15 @@
 /**
  * penGeometry.ts — Pure coordinate / flatten / fit bridges for the pen tool.
  *
- * All functions take their dependencies (matrices, bézier operators) as
- * arguments so the module stays DOM-free and unit-testable; production call
- * sites pass the `GeometryService` pieces, tests pass the same operators
- * directly. Plugin code never imports the geometry operators itself (the
- * ESLint boundary) — it receives them injected from the service.
+ * DOM-free and unit-testable by construction: point mappings arrive as plain
+ * function arguments, while the bézier operators are consumed directly — the
+ * path-model converters and the L0 flattener alike come from the plugin-local
+ * `./bezier` (the bézier base math's single home, beside its sole consumer).
  */
 
-import type { CubicSegment, IMatrix3x3, Layer, PenAnchor, PenPathData, PenSubPath, Point2D } from '@opengpex/editor/core/types';
+import type { IMatrix3x3, Layer, Point2D } from '@opengpex/editor/core/types';
+import type { PenAnchor, PenPathData, PenSubPath } from './types';
+import { fitCubicsToPolyline, penPathToCubicSegments, flattenCubicChain } from './bezier';
 
 // ─── Coordinate mapping: canvas ↔ layer-local ─────────────────────────────────
 
@@ -70,21 +71,14 @@ export function screenToleranceToLayer(screenPx: number, cameraZoom: number, map
 
 // ─── Flatten / fit bridges ─────────────────────────────────────────────────────
 
-/** Minimal bézier surface the pen needs (matches GeometryService.bezier). */
-export interface PenBezierOps {
-  penPathToCubicSegments(path: PenPathData): CubicSegment[];
-  flattenCubicChain(segments: readonly CubicSegment[], toleranceDocPx: number): Point2D[];
-  fitCubicsToPolyline(ring: readonly Point2D[], toleranceDocPx: number, closed: boolean): PenAnchor[];
-}
-
 /**
  * Flattens one anchor subpath to a polyline. Closed subpaths yield a ring
  * whose last point repeats the first (the mask/selection pipeline's ring
  * convention); open subpaths yield the bare polyline. Returns null for
  * subpaths that produce fewer than 2 points.
  */
-export function flattenSubPath(sub: PenSubPath, ops: PenBezierOps, toleranceDocPx: number): Point2D[] | null {
-  const pts = ops.flattenCubicChain(ops.penPathToCubicSegments({ paths: [sub] }), toleranceDocPx);
+export function flattenSubPath(sub: PenSubPath, toleranceDocPx: number): Point2D[] | null {
+  const pts = flattenCubicChain(penPathToCubicSegments({ paths: [sub] }), toleranceDocPx);
   if (pts.length < 2) return null;
   if (sub.closed) {
     const first = pts[0];
@@ -99,11 +93,11 @@ export function flattenSubPath(sub: PenSubPath, ops: PenBezierOps, toleranceDocP
  * Tiny / degenerate rings (fewer than 3 points) are dropped. This is the
  * "selection → pen draft" conversion used by Import-selection.
  */
-export function ringsToPenSubPaths(rings: readonly (readonly Point2D[])[], ops: PenBezierOps, toleranceDocPx: number): PenSubPath[] {
+export function ringsToPenSubPaths(rings: readonly (readonly Point2D[])[], toleranceDocPx: number): PenSubPath[] {
   const subs: PenSubPath[] = [];
   for (const ring of rings) {
     if (ring.length < 3) continue;
-    const anchors = ops.fitCubicsToPolyline(ring, toleranceDocPx, true);
+    const anchors = fitCubicsToPolyline(ring, toleranceDocPx, true);
     // 2-anchor closed rings are legitimate (two arcs ≈ a circle) — the same
     // projection minimum the commit path enforces.
     if (anchors.length >= 2) subs.push({ anchors, closed: true });
@@ -141,7 +135,6 @@ function smoothClosedRing(ring: readonly Point2D[]): Point2D[] {
  */
 export function ringsToPenSubPathsBudgeted(
   rings: readonly (readonly Point2D[])[],
-  ops: PenBezierOps,
   budget: number,
   baseToleranceDocPx: number,
 ): { subs: PenSubPath[]; anchorCount: number; vertexCount: number; toleranceDocPx: number } {
@@ -150,11 +143,11 @@ export function ringsToPenSubPathsBudgeted(
   const countAnchors = (subs: PenSubPath[]) => subs.reduce((sum, sub) => sum + sub.anchors.length, 0);
   let tolerance = baseToleranceDocPx;
   let current = rings.map((ring) => ring.slice());
-  let subs = ringsToPenSubPaths(current, ops, tolerance);
+  let subs = ringsToPenSubPaths(current, tolerance);
   for (let round = 0; round < MAX_ROUNDS && countAnchors(subs) > budget; round++) {
     tolerance *= 1.6;
     current = current.map((ring) => (ring.length >= 3 ? smoothClosedRing(ring) : ring));
-    subs = ringsToPenSubPaths(current, ops, tolerance);
+    subs = ringsToPenSubPaths(current, tolerance);
   }
   return { subs, anchorCount: countAnchors(subs), vertexCount, toleranceDocPx: tolerance };
 }

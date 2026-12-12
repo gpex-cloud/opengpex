@@ -79,8 +79,6 @@ export interface AssetBundle {
  * AssetState: Asset state machine
  */
 export enum AssetState {
-  ALLOCATED = 'allocated',   // Hash allocated, ready to process
-  PROCESSING = 'processing', // Worker is slicing/decoding
   READY = 'ready',           // Ready, ObjectURL is valid
   STALE = 'stale'            // References reached zero, waiting for garbage collection
 }

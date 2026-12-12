@@ -652,7 +652,7 @@ export interface StrokeData {
   /**
    * Edge anti-aliasing toggle. `undefined`/`true` = analytic smoothstep AA
    * (default, zero-regression); `false` = hard edge (binary capsule coverage,
-   * pixel-art style). Persisted with the layer's strokeData.
+   * pixel-art style). Persisted with the layer's crafts.strokeData.
    */
   readonly antiAliased?: boolean;
   /**
@@ -751,53 +751,11 @@ export interface DabStrokeData {
   readonly confinement?: LocalPolygon;
 }
 
-/**
- * Pen-path anchor in layer-local coordinates. A run of anchors chained by
- * cubic segments defines a bézier path: segment i goes from anchor i to
- * anchor i+1 using `handleOut` of anchor i and `handleIn` of anchor i+1 as
- * its control points. Handles are stored RELATIVE to their anchor.
- *
- * `handleIn`/`handleOut` = `null` (or missing) means that side has no handle:
- * the adjacent segment's control point collapses onto the anchor itself, so
- * the curve arrives/leaves straight. Two non-collinear handles on one anchor
- * also read visually as a sharp corner; `null` is the canonical encoding for
- * a fresh corner anchor.
- */
-export interface PenAnchor {
-  x: number;
-  y: number;
-  /** Incoming control handle (relative to the anchor). null = sharp side. */
-  handleIn?: { x: number; y: number } | null;
-  /** Outgoing control handle (relative to the anchor). null = sharp side. */
-  handleOut?: { x: number; y: number } | null;
-}
-
-/** One contiguous subpath: an anchor chain, optionally closed back to its start. */
-export interface PenSubPath {
-  anchors: PenAnchor[];
-  closed: boolean;
-}
-
-/**
- * Pen-tool path payload — stored on `Layer.penData` for a `type:'vector'`
- * layer, sibling to `strokeData` / `markerData`. Persisted as curve data;
- * consumers flatten it to plain point rings before it enters mask baking,
- * selections or stroke rendering.
- */
-/**
- * Pen shape layer style — one fill channel and one stroke channel, at the
- * same granularity as a marker layer (per-LAYER, not per-subpath). Absent or
- * null = the channel paints nothing; a layer with both absent maps to no
- * vector source.
- */
-export interface PenLayerStyle {
-  fill?: ColorValue | null;
-  stroke?: { color: ColorValue; width: number } | null;
-}
-
-export interface PenPathData {
-  paths: PenSubPath[];
-}
+// The pen-path vocabulary (PenAnchor / PenSubPath / PenLayerStyle /
+// PenPathData) is plugin-owned, not core vocabulary: the types live in
+// PenOverlay/pen/types.ts and attach their craft-payload members
+// (`penData` / `penStyle`) by declaration merging, the same pattern the
+// marker payload established.
 
 /**
  * Single cubic bézier segment in plain absolute coordinates. The raw math
@@ -819,10 +777,17 @@ export interface CubicSegment {
  *
  * A missing tag, or one the icon table doesn't recognise (e.g. a third-party
  * plugin's own tool tag), resolves to the `misc` fallback icon.
+ *
+ * OPEN ENUM: the listed members are the built-in stamps (kept as literals for
+ * IDE autocomplete — a typo would otherwise surface only as a silent `misc`
+ * icon); the `(string & {})` tail accepts any plugin-owned tag. `marker` is
+ * deliberately NOT a listed member: MarkerOverlay owns its payload types via
+ * declaration merging (the plugin-template pattern), so its stamp rides the
+ * open tail like every other plugin vocabulary — listing it here would imply
+ * a core-blessed status the type system cannot grant or revoke.
  */
 export type LayerSourceTool =
   | 'image'    // Plain imported bitmap
-  | 'marker'   // Marker tool (rect/ellipse/arrow annotation)
   | 'basic-text' // Basic text-box tool (its only text producer today; family naming reserves 'text-path', 'text-vertical', ...)
   | 'brush'    // Vector brush stroke
   | 'eraser'   // Legacy eraser bake
@@ -833,7 +798,54 @@ export type LayerSourceTool =
   | 'sharpen'  // Sharpen brush bake (retouch family, unsharp stamp)
   | 'clone'    // Clone stamp bake (retouch family, source-patch copy)
   | 'pen'      // Pen shape layer (Phase 3 face renderer)
-  | 'misc';    // Fallback: tag missing or unrecognised
+  | 'misc'     // Fallback: tag missing or unrecognised
+  | (string & {}); // Open tail: plugin-owned stamps (marker today; third-party tools tomorrow)
+
+/**
+ * Craft-payload container — the SINGLE home of every per-layer craft content
+ * payload (text, vector strokes, dab preview, color fill) and of the payload
+ * types plugins merge in by declaration merging (markerData; penData/penStyle).
+ * The five core members below are OPTIONAL and independent: a layer carries
+ * only the payloads its owning tool wrote. The container itself lives on
+ * `Layer.crafts` — that field is the only payload entry point; reads go
+ * through `layer.crafts?.x` and member-level runtime writes go through
+ * `LayerUtils.patchCraft` (whole-container replacement, so sibling payloads
+ * sharing one container are never clobbered).
+ */
+export interface CraftPayloads {
+  textData?: TextLayerData;
+  /**
+   * Vector-brush stroke collection — only present when type='vector' and the
+   * content came from the Brush Tool. One layer holds MANY strokes (the
+   * CSP-vector-layer model): the layer's `bounding` is the union of all
+   * strokes' `box`es, and each stroke's geometry is `box`-local. Consecutive
+   * strokes append into the active collection layer; a new layer starts when
+   * the active layer is not a brush collection.
+   */
+  strokes?: StrokeData[];
+  /**
+   * Texture-stamp (dab) brush preview payload — EPHEMERAL ONLY: it exists
+   * solely on the in-flight gesture's transient preview layer while a dab
+   * brush stroke is being drawn. The committed form is a plain bitmap layer
+   * (the pointerup bake rasterizes through the same sampler), so this member
+   * never persists and never needs persistence-whitelist registration.
+   */
+  dabData?: DabStrokeData;
+  /**
+   * Legacy single-stroke payload, superseded by `strokes`. Only ever present
+   * on documents saved before the stroke-collection refactor; the hydration
+   * migration lifts it into `strokes: [strokeData]` with no data loss. Kept
+   * in the type so unmigrated in-memory history steps still typecheck; the
+   * scene mapper accepts it as a one-element collection fallback.
+   */
+  strokeData?: StrokeData;
+  /**
+   * Color-fill content payload (type:'color' ONLY): the fill's ColorValue in
+   * WORKING_GAMUT. A first-class payload member (P2 review — it is content,
+   * not provenance metadata; merged into the kind via `metadata.sourceTool`).
+   */
+  fillColor?: ColorValue;
+}
 
 export interface Layer {
   id: string;
@@ -849,54 +861,17 @@ export interface Layer {
   nature: 'logical' | 'physical';
   assetId: string;
   role?: LayerRole;
-  textData?: TextLayerData;
   /**
-   * Vector-brush stroke collection — only present when type='vector' and the
-   * content came from the Brush Tool. One layer holds MANY strokes (the
-   * CSP-vector-layer model): the layer's `bounding` is the union of all
-   * strokes' `box`es, and each stroke's geometry is `box`-local. Consecutive
-   * strokes append into the active collection layer; a new layer starts when
-   * the active layer is not a brush collection.
+   * Craft-payload container — the SINGLE payload entry point on a layer.
+   * Optional: the overwhelmingly common layer carries no craft payload at
+   * all. Every craft content payload (core seven in {@link CraftPayloads}
+   * plus plugin-merged members such as `markerData`) lives inside this one
+   * object; there are deliberately no top-level payload fields left on
+   * `Layer`. Read via `layer.crafts?.x`; runtime member-level changes go
+   * through `LayerUtils.patchCraft` (whole-container replacement); creation
+   * paths write `crafts: { ... }` directly in the createLayer config.
    */
-  strokes?: StrokeData[];
-  /**
-   * Texture-stamp (dab) brush preview payload — EPHEMERAL ONLY: it exists
-   * solely on the in-flight gesture's transient preview layer while a dab
-   * brush stroke is being drawn. The committed form is a plain bitmap layer
-   * (the pointerup bake rasterizes through the same sampler), so this field
-   * never persists and never needs persistence-whitelist registration.
-   */
-  dabData?: DabStrokeData;
-  /**
-   * Legacy single-stroke payload, superseded by `strokes`. Only ever present
-   * on documents saved before the stroke-collection refactor; the hydration
-   * migration lifts it into `strokes: [strokeData]` with no data loss. Kept
-   * in the type so unmigrated in-memory history steps still typecheck; the
-   * scene mapper accepts it as a one-element collection fallback.
-   */
-  strokeData?: StrokeData;
-  /**
-   * Pen-tool bézier path payload — only present on `type:'vector'` layers whose
-   * content came from the pen tool. Anchors are layer-local; consumers flatten
-   * (`GeometryService.bezier`) before the geometry enters mask baking,
-   * selections or rendering. Phase-3 note: nothing renders `penData` yet —
-   * the pen tool currently commits to masks / selections only.
-   */
-  penData?: PenPathData;
-  /**
-   * Pen shape layer style (Phase 3, "Create Shape Layer"). Absent/null
-   * channels render nothing for that channel; a pen layer with neither fill
-   * nor stroke maps to no vector source at all. Colours are ColorValue
-   * (TRC-encoded in `space`); the face renderer linearizes on translate.
-   */
-  penStyle?: PenLayerStyle;
-  
-  /**
-   * Color-fill content payload (type:'color' ONLY): the fill's ColorValue in
-   * WORKING_GAMUT. A first-class top-level field (P2 review — it is content,
-   * not provenance metadata; merged into the kind via `metadata.sourceTool`).
-   */
-  fillColor?: ColorValue;
+  crafts?: CraftPayloads;
   metadata?: {
     /** Layers-panel icon provenance tag, display-only. See `LayerSourceTool`. */
     sourceTool?: LayerSourceTool;

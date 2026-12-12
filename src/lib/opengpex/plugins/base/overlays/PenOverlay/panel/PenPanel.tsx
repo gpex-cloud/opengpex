@@ -113,10 +113,10 @@ export const PenPanel = React.memo(function PenPanel() {
   //   kept draft must not lock the user out of editing the committed shape.
   const draftSessionLive = phase === 'drawing';
   const styleTargetLayer =
-    activeLayer && activeLayer.type === 'vector' && activeLayer.penData && !draftSessionLive
+    activeLayer && activeLayer.type === 'vector' && activeLayer.crafts?.penData && !draftSessionLive
       ? activeLayer
       : null;
-  const layerPenStyle = styleTargetLayer?.penStyle;
+  const layerPenStyle = styleTargetLayer?.crafts?.penStyle;
   const pendingFillHex = penConfig.penFillHex ?? PEN_DEFAULT_FILL_HEX;
   const pendingStrokeHex = penConfig.penStrokeHex ?? PEN_DEFAULT_STROKE_HEX;
   const fillHex = layerPenStyle?.fill ? toHex(layerPenStyle.fill) : pendingFillHex;

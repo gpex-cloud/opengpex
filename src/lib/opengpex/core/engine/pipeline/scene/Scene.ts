@@ -296,7 +296,7 @@ export interface DabParams {
  * FaceRenderer strategy). An engine-neutral triangle/edge stream: CPU-tessellated
  * fill triangles + boundary edge quads of normalized simple polygons, packed by
  * the scene mapper (plugin translator). Carries NO business model (that lives on
- * `Layer.penData`); colours arrive working-gamut linear.
+ * `Layer.crafts.penData`); colours arrive working-gamut linear.
  *
  * NAMING NOTE: "face" = the REGION enclosed by boundary rings, unrelated to the
  * mesh-topology sense of face (a mesh triangle / front-back culling).
@@ -477,7 +477,7 @@ export type LayerSource =
    */
   | ({ readonly kind: 'vector' } & VectorParams)
   /**
-   * A DECLARATIVE solid fill — the layer's `fillColor` is a mathematical
+   * A DECLARATIVE solid fill — the layer's `crafts.fillColor` payload is a mathematical
    * description rendered analytically, NOT a pixel asset. The color is
    * working-gamut (ProPhoto RGB) LINEAR straight-alpha RGBA, converted ONCE by
    * the scene-assembly translator (translators/solid), and the sampling shader

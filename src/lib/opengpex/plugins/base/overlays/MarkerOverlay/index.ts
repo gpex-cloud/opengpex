@@ -25,7 +25,7 @@ import { MarkerOverlayMain } from './components';
 import { MarkerPanel } from './panel';
 import { createMarkerMoveHandler, createMarkerDrawHandler, createMarkerResizeHandler, createMarkerRotateHandler, createMarkerDblClickActivateHandler, createMarkerSquareizeHandler } from './interactions';
 import { MARKER_OVERLAY_COMMANDS } from './commands';
-import { markerContributor } from './contribution';
+import { markerContributor, markerResizingScaler } from './contribution';
 // Side-effect import: registers built-in markers into MARKER_REGISTRY (must run
 // before the shape-contributed interactions below are collected).
 import './marker';
@@ -68,11 +68,15 @@ export const plugin: EditorPlugin = {
   initialConfig: {},
 
   // Scene-assembly exposure (`engine.vectorSource`) translates marker layers
-  // into declarative SDF sources for rendering and void-probe hit-testing.
+  // into declarative SDF sources for rendering and void-probe hit-testing;
+  // `layer.resizingScaler` keeps the stored px quantities in lockstep with
+  // the bounding across uniform document resamples (its consumer is the layer
+  // domain's resample orchestration, not the engine).
   // UI contribution (`ui`) mounts the self-sufficient MarkerPanel into the
   // CraftContainer drawer's panel slot.
   contributions: {
     engine: { vectorSource: markerContributor },
+    layer: { resizingScaler: markerResizingScaler },
     ui: [
       {
         slot: CraftContainerAPI.slots.panel,
@@ -107,5 +111,3 @@ export const plugin: EditorPlugin = {
     },
   ],
 };
-
-export default plugin;

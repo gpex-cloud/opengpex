@@ -27,6 +27,7 @@ import {
 } from '@opengpex/editor/core/context';
 import { MarkerOverlayAPI, resolveMarkerToolState } from '../protocols';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
+import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { getDynamicMarkerStrokeMax } from '../marker/sizing';
 import { MARKER_REGISTRY } from '../marker/registry';
 // Side-effect import: ensures built-in markers are registered before the panel
@@ -204,10 +205,10 @@ export function useMarkerPanel() {
 
   // Selected marker layer (only when it is a marker vector layer).
   const targetLayer =
-    activeLayer && activeLayer.type === 'vector' && activeLayer.markerData
+    activeLayer && activeLayer.type === 'vector' && activeLayer.crafts?.markerData
       ? activeLayer
       : null;
-  const layerMarkerData = targetLayer?.markerData;
+  const layerMarkerData = targetLayer?.crafts?.markerData;
 
   // Inferred pan-mode selection: when no tool is active and the user selects a
   // marker layer, arm its kind once per layer selection change so the panel
@@ -270,9 +271,11 @@ export function useMarkerPanel() {
       // Mode 1: ACTIVE — selected marker layer matches the armed kind.
       if (isActive && targetLayer && activeFrame && layerMarkerData) {
         if (live) {
-          actions.updateLayer(activeFrame.id, targetLayer.id, {
+          // Member-level container change: merge through the single patchCraft
+          // channel so sibling payloads in the container survive.
+          actions.updateLayer(activeFrame.id, targetLayer.id, LayerUtils.patchCraft(targetLayer, {
             markerData: { ...layerMarkerData, ...patch } as MarkerData,
-          });
+          }));
         } else {
           actions.executeCommand(MarkerOverlayAPI.commands.updateMarker.uid, {
             frameId: activeFrame.id,

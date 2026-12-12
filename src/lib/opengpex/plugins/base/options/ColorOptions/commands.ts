@@ -23,6 +23,7 @@ import { EditorCommand, EditorContextValue, LocalShape, asLocalShape } from '@op
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
 import { fromHex, convertColorGamut, WORKING_GAMUT, type ColorValue } from '@opengpex/editor/core/color';
 import { computeFragmentFeathering } from '@opengpex/editor/core/layer/factory';
+import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { ClipOverlayAPI } from '@opengpex/editor/plugins/base/overlays/ClipOverlay/protocols';
 
 import * as P from './protocols';
@@ -36,7 +37,7 @@ import * as P from './protocols';
  * native `EyeDropper` is driven by a command (the tool strip / Tab cycle), which
  * has no React scope to call into.
  *
- * `pendingColor` / `layer.fillColor` are stored in exactly one canonical
+ * `pendingColor` / `layer.crafts.fillColor` are stored in exactly one canonical
  * form: `WORKING_GAMUT` — every writer converts before persisting (`applyColor`
  * in the hook is the other one). The native `EyeDropper` hands back an sRGB hex
  * (`fromHex` → `space:'srgb'`); converting before persist keeps solid-source
@@ -48,9 +49,11 @@ function landPickedColor(ctx: EditorContextValue, color: ColorValue): void {
   ctx.scoped?.setSelfConfig({ pendingColor: stored });
   const { activeFrame, activeLayer, actions } = ctx;
   if (activeFrame && activeLayer?.type === 'color') {
-    actions.updateLayer(activeFrame.id, activeLayer.id, {
+    // Member-level container change: merge through the single patchCraft
+    // channel so sibling payloads in the container survive.
+    actions.updateLayer(activeFrame.id, activeLayer.id, LayerUtils.patchCraft(activeLayer, {
       fillColor: stored,
-    });
+    }));
   }
   // A pick is a definitive value: announce it as both the live step and the
   // commit, so document consumers apply and checkpoint in one go.
@@ -231,7 +234,7 @@ export const COLOR_OPTIONS_COMMANDS = {
         locked: true,
         bounding: { w, h },
         visibleShape,
-        fillColor,
+        crafts: { fillColor },
       });
 
       // Flush fast-track: ensure any in-progress volatile overrides have landed before modifying State

@@ -163,7 +163,7 @@ export const createBrushStrokeHandler = (): InteractionHandler => {
       visibleShape: asLocalShape({ x: 0, y: 0, w: geom.w, h: geom.h }),
       visible: true,
       opacity: params?.opacity ?? 1,
-      strokes: [{ ...strokeData, box: { x: 0, y: 0, w: geom.w, h: geom.h } }],
+      crafts: { strokes: [{ ...strokeData, box: { x: 0, y: 0, w: geom.w, h: geom.h } }] },
       metadata: { sourceTool: 'brush' },
     });
   };
@@ -266,25 +266,27 @@ export const createBrushStrokeHandler = (): InteractionHandler => {
         visible: true,
         opacity: params.opacity,
         blendMode: 'source-over',
-        strokeData: {
-          points,
-          solidifiedCount,
-          box: { x: 0, y: 0, w, h },
-          color: params.color,
-          size: params.size,
-          hardness: params.hardness,
-          antiAliased: params.antiAliased,
-          // Preview/commit parity: the drag-time preview MUST carry the same
-          // tip shape the committed stroke will — otherwise a calligraphic
-          // stroke renders round while dragging and snaps flat on pointerup.
-          tip: params.tip,
-          // Preview/commit parity, confinement lane: the preview layer is
-          // canvas-sized with its origin at (0, 0), so the canvas-space
-          // snapshot frozen at gesture start attaches verbatim and `fs_paint`
-          // clips the live drag exactly like the committed stroke will
-          // (without this the ink overflows the selection mid-drag and only
-          // snaps clipped on pointerup).
-          confinement,
+        crafts: {
+          strokeData: {
+            points,
+            solidifiedCount,
+            box: { x: 0, y: 0, w, h },
+            color: params.color,
+            size: params.size,
+            hardness: params.hardness,
+            antiAliased: params.antiAliased,
+            // Preview/commit parity: the drag-time preview MUST carry the same
+            // tip shape the committed stroke will — otherwise a calligraphic
+            // stroke renders round while dragging and snaps flat on pointerup.
+            tip: params.tip,
+            // Preview/commit parity, confinement lane: the preview layer is
+            // canvas-sized with its origin at (0, 0), so the canvas-space
+            // snapshot frozen at gesture start attaches verbatim and `fs_paint`
+            // clips the live drag exactly like the committed stroke will
+            // (without this the ink overflows the selection mid-drag and only
+            // snaps clipped on pointerup).
+            confinement,
+          },
         },
       }),
       id: previewLayerId,

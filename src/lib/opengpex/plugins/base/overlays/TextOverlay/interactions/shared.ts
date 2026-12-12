@@ -81,7 +81,7 @@ export function findTextLayerAtPoint(
  * fire on a locked or hidden text layer. */
 export function findEditableTextLayerAtPoint(e: InteractionEvent): Layer | null {
   const hits = e.layers.factory.getLayersAt(e.point.world, e.activeFrame.layers);
-  return hits.find((l: Layer) => l.type === 'text' && l.visible && !l.locked && !!l.textData) || null;
+  return hits.find((l: Layer) => l.type === 'text' && l.visible && !l.locked && !!l.crafts?.textData) || null;
 }
 
 /**

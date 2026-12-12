@@ -21,8 +21,8 @@
  * Plugin Types: Plugin and protocol definitions
  */
 import { EditorState, EditorSlot, EditorAction, InteractionSignalValue } from './state';
-import { GeometryService, WorldPoint, LocalPoint, ViewportPoint } from './geometry';
-import { Frame } from './models';
+import { GeometryService, WorldPoint, LocalPoint, ViewportPoint, Point2D } from './geometry';
+import { CraftPayloads, Frame, Layer } from './models';
 import type { EditorActions } from './actions';
 import type { EditorContextValue } from './context';
 import type { PixelService, AssetService } from './services';
@@ -90,6 +90,72 @@ export interface UIContribution {
  * logic never belongs in any namespace — only things the framework can consume
  * without knowing the tool's identity.
  */
+/**
+ * Scale one layer's plugin-owned live payload to a new document size.
+ *
+ * Pure function over the CRAFT-PAYLOAD CONTAINER SLICE (`Layer.crafts`): the
+ * plugin only ever touches its own member inside the container, never the
+ * whole layer — which is what lets the resample orchestrator merge every
+ * branch's fragment into ONE container update and apply it with a single
+ * `LayerUtils.patchCraft` call (sibling payloads in the same container can
+ * never clobber each other). Returns the payload fragment to merge (e.g.
+ * `{ markerData: {...} }`), or `undefined` when the container carries no
+ * payload this scaler owns. `sx`/`sy` are the uniform resample's per-axis
+ * scale factors; scalar px quantities (radii, stroke widths) follow the
+ * orchestrator's convention of scaling by `sx` (uniform scale guarantees
+ * `sx ≈ sy`).
+ *
+ * The runtime registry for this contract lives next to its consumer, in
+ * `core/layer/contributions/resizingScaler.ts` (which re-exports this type).
+ */
+export type ResizingScaler = (
+  crafts: CraftPayloads | undefined,
+  sx: number,
+  sy: number,
+) => Partial<CraftPayloads> | undefined;
+
+/**
+ * Void verdict for one plugin's layer payloads, in the layer void probe's own
+ * THREE-STATE semantics — the returned value IS the final picking answer, no
+ * inversion downstream:
+ *
+ *   - `true`      → VOID: the point is over EMPTY ink of this family's
+ *                   payload, so the pick pierces through the layer;
+ *   - `false`     → CONTENT: the point is over painted content, the pick
+ *                   stops at this layer;
+ *   - `undefined` → DECLINE: the layer carries no payload this probe owns
+ *                   (or nothing paintable) — the void probe keeps its
+ *                   built-in verdict or degrades to the geometric hit.
+ *                   `undefined` never means "no hit".
+ *
+ * A plugin registers a probe for its own payload family (the pen family is
+ * the founding case) through `contributions.layer.voidProber`; the layer void
+ * probe (`core/layer/void-probe.ts`) walks the registered probes after its
+ * built-in adjudication and adopts the first non-`undefined` verdict as-is.
+ * The non-overlap contract mirrors the engine's vector-source contributors.
+ *
+ * The core's built-in families (image alpha, brush strokes, declarative SDF
+ * coverage) do NOT route through this slot — the void probe adjudicates them
+ * itself.
+ *
+ * The runtime registry for this contract lives next to its consumer, in
+ * `core/layer/contributions/voidProber.ts` (which re-exports this type).
+ */
+export type VoidProber = (layer: Layer, p: Point2D) => boolean | undefined;
+
+/** Slot contracts under `contributions.layer`. */
+export interface LayerContribution {
+  /** Plugin-owned live payload resizing during uniform document resample
+   *  (the marker payload's px quantities today). Wired by the plugin registry
+   *  into the layer-domain registry that the resample orchestration walks. */
+  readonly resizingScaler?: ResizingScaler;
+  /** Plugin-owned void verdict consumed by the layer void probe (the pen
+   *  family today). Wired by the plugin registry into the layer-domain
+   *  registry that `core/layer/void-probe.ts` walks; three-state semantics
+   *  per {@link VoidProber}. */
+  readonly voidProber?: VoidProber;
+}
+
 export interface PluginContributions {
   /** UI slot mount points, consumed by the workspace render loop. */
   readonly ui?: UIContribution[];
@@ -97,6 +163,14 @@ export interface PluginContributions {
    *  anchor interface + registry live next to the engine module that consumes
    *  them — e.g. `translators/vector.ts` owns the vectorSource slot). */
   readonly engine?: EngineContribution;
+  /** Layer-domain extension points, consumed by `core/layer` services. Same
+   *  ownership contract as `state.draftCodec`: each slot's anchor interface +
+   *  runtime registry live next to the core/layer module that CONSUMES them,
+   *  never under `engine` (that would invert the dependency arrow — engine
+   *  must not depend on layer). The `resizingScaler` slot's consumer is
+   *  LayerService's uniform-resample orchestration
+   *  (`core/layer/services/resizing.ts` via `contributions/resizingScaler.ts`). */
+  readonly layer?: LayerContribution;
   /** State extension points, consumed by the drafts registry. A plugin
    *  that keeps an in-progress session on `Frame.drafts` declares its payload
    *  contract here; the codec doubles as the load-time whitelist (keys

@@ -27,6 +27,7 @@ import { asLocalShape } from '@opengpex/editor/core/types';
 import { InteractionTransaction } from '@opengpex/editor/stage/interaction/Transaction';
 import { CraftContainerAPI } from '../../../../../drawers/CraftContainer/protocols';
 import type { CalloutMarkerData } from '../../types';
+import type { CraftPayloads } from '@opengpex/editor/core/types';
 import { layoutCallout } from './geometry';
 import { CALLOUT_TAIL_HANDLE_ATTR } from './TailHandle';
 
@@ -49,7 +50,7 @@ type LayerMatrix = ReturnType<InteractionEvent['geometry']['transform']['getLaye
  */
 export const createCalloutTailHandler = (): InteractionHandler => {
   let layerId: string | null = null;
-  let startData: CalloutMarkerData | null = null;
+  let startCrafts: CraftPayloads | null = null;
   let startWorld: LayerMatrix | null = null;
   let startInverse: LayerMatrix | null = null;
   let tx: InteractionTransaction | null = null;
@@ -58,7 +59,7 @@ export const createCalloutTailHandler = (): InteractionHandler => {
     const frame = e.activeFrame;
     const id = frame.activeLayerId;
     const layer = id ? frame.layers.byId[id] : null;
-    return layer && layer.type === 'vector' && layer.markerData?.kind === 'callout' ? layer : null;
+    return layer && layer.type === 'vector' && layer.crafts?.markerData?.kind === 'callout' ? layer : null;
   };
 
   return {
@@ -77,7 +78,9 @@ export const createCalloutTailHandler = (): InteractionHandler => {
       const layer = activeCallout(e);
       if (!layer) return;
       layerId = layer.id;
-      startData = layer.markerData as CalloutMarkerData;
+      // Container snapshot at gesture start: the drag only swaps markerData,
+      // sibling payloads must ride through verbatim (whole-container replace).
+      startCrafts = layer.crafts ?? null;
       startWorld = e.geometry.transform.getLayerWorldMatrix(layer);
       startInverse = startWorld.inverse();
 
@@ -87,6 +90,7 @@ export const createCalloutTailHandler = (): InteractionHandler => {
     },
 
     onMove: (e) => {
+      const startData = startCrafts?.markerData as CalloutMarkerData | undefined;
       if (!layerId || !startData || !startWorld || !startInverse || !tx) return;
       const tipInStartFrame = startInverse.apply({ x: e.point.world.x, y: e.point.world.y });
       const layout = layoutCallout(startData.body, tipInStartFrame);
@@ -97,7 +101,9 @@ export const createCalloutTailHandler = (): InteractionHandler => {
         cy: worldCenter.y,
         bounding: layout.bounding,
         visibleShape: asLocalShape({ x: 0, y: 0, w: layout.bounding.w, h: layout.bounding.h }),
-        markerData: { ...startData, body: layout.body, tip: layout.tip },
+        // Whole-container replacement: the gesture start snapshot is the
+        // container as captured (siblings preserved), only markerData swaps.
+        crafts: { ...startCrafts, markerData: { ...startData, body: layout.body, tip: layout.tip } },
       }, 'layer', layerId);
     },
 
@@ -105,7 +111,7 @@ export const createCalloutTailHandler = (): InteractionHandler => {
       tx?.commit();
       tx = null;
       layerId = null;
-      startData = null;
+      startCrafts = null;
       startWorld = null;
       startInverse = null;
       e.actions.fast.cursor.notifyDragging(null);
@@ -115,7 +121,7 @@ export const createCalloutTailHandler = (): InteractionHandler => {
       tx?.abort();
       tx = null;
       layerId = null;
-      startData = null;
+      startCrafts = null;
       startWorld = null;
       startInverse = null;
       e.actions.fast.cursor.notifyDragging(null);

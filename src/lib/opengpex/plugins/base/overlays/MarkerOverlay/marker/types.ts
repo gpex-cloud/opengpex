@@ -20,11 +20,12 @@
 /**
  * types.ts — the marker tool's payload model, OWNED by this plugin.
  *
- * The core `Layer` model carries the `markerData` FIELD NAME (that name is the
- * `.gpex` persistence contract — never rename it), but the type definition
- * lives here and is attached to `Layer` by declaration merging below. The
- * engine and core types have zero knowledge of this payload's shape; any
- * module compiled together with this plugin sees the fully-typed field.
+ * The core `CraftPayloads` container carries the `markerData` FIELD NAME (that
+ * name is the `.gpex` persistence contract — never rename it), but the type
+ * definition lives here and is attached to the container by declaration
+ * merging below. The engine and core types have zero knowledge of this
+ * payload's shape; any module compiled together with this plugin sees the
+ * fully-typed field (read at `layer.crafts?.markerData`).
  *
  * Adding a new marker kind is entirely plugin-local: add a variant interface
  * here, extend the `MarkerKind` union and `MarkerData` union, and register a
@@ -232,10 +233,11 @@ export type MarkerData =
 /** The straight-line family (line / arrow / darrow): one shared geometry model. */
 export type SegmentMarkerData = ArrowMarkerData | LineMarkerData | DarrowMarkerData;
 
-// Attach the payload to the core Layer model by declaration merging. The field
-// NAME is the persistence contract; the TYPE is plugin property.
+// Attach the payload to the core craft-payload container by declaration
+// merging. The field NAME is the persistence contract (now at the container
+// path `layer.crafts.markerData`); the TYPE is plugin property.
 declare module '@opengpex/editor/core/types' {
-  interface Layer {
+  interface CraftPayloads {
     /** Marker tool data — only present when type='vector' and created by the Marker Tool. */
     markerData?: MarkerData;
   }

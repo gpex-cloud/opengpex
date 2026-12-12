@@ -20,7 +20,10 @@
 import { shapeToPathData } from '@opengpex/editor/core/geometry/operators/shape';
 import { computeFragmentCenter, getOrientationMatrix } from '@opengpex/editor/core/geometry/operators/transform';
 import { layerHitLocal } from '@opengpex/editor/core/geometry/operators/space';
-import { hitVoidOfLayerAtPoint } from '@opengpex/editor/core/engine/utils/sample-utils';
+import { hitVoidOfLayerAtPoint } from '@opengpex/editor/core/layer/void-probe';
+import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
+import { imageBitmapCache } from '@opengpex/editor/core/engine/sources/ImageBitmapCache';
+import { layerToVectorSource } from '@opengpex/editor/core/engine/pipeline/scene/translators';
 import { assertPayload, getLayerKind, newLayerRecordId } from './kinds';
 import { cleanInheritedEffects as cleanLayerEffects } from './effects';
 import { cleanInheritedFilters as cleanLayerFilters } from './filters';
@@ -37,7 +40,6 @@ import {
 const roleConfigMap = LAYER_ROLE_CONFIGS as Record<string, { label: string; order: number; follow: boolean } | undefined>;
 
 
-
 /**
  * LayerFactory: Core business domain logic
  * Responsible for layer production, structural completion, sorting, cascading updates, and rendering pipeline definition.
@@ -45,10 +47,11 @@ const roleConfigMap = LAYER_ROLE_CONFIGS as Record<string, { label: string; orde
 /** Shared scan: top-down hit test over the layer stack. Layer hit policy lives
  *  HERE, not in the geometry operators: `layerHitLocal` answers the pure
  *  geometric question (point vs visible shape, layer-local), then the content
- *  void probe — the engine's own families (image alpha / brush strokes / pen
- *  paths) plus declarative SDF coverage derived from plugin-contributed render
- *  sources (markers) — rejects hits over blank content. `undefined` probe
- *  verdicts keep the geometric hit (degrade, never reject). */
+ *  void probe — its own families (image alpha / brush strokes / declarative
+ *  SDF coverage derived from plugin-contributed render sources) plus the
+ *  registered `voidProber` plugin probes (the pen family today) — rejects
+ *  hits over blank content. `undefined` probe verdicts keep the geometric hit
+ *  (degrade, never reject). */
 function scanLayersAt(
   pos: WorldPoint,
   layers: NormalizedState<Layer>,
@@ -64,7 +67,17 @@ function scanLayersAt(
   for (let i = layers.order.length - 1; i >= 0; i--) {
     const layer = layers.byId[layers.order[i]];
     const localP = layer ? layerHitLocal(pos, layer) : null;
-    if (localP && probe?.(layer!, localP) === true) continue;
+    // The void probe's engine reads, bound at the pick scan (contract in void-probe.ts).
+    if (
+      localP &&
+      probe?.(layer!, localP, {
+        getBitmap: (assetId) => imageBitmapCache.getOrFetch(assetId),
+        getVectorSource: (l) =>
+          layerToVectorSource(l, WORKING_GAMUT, { width: l.bounding.w, height: l.bounding.h }),
+      }) === true
+    ) {
+      continue;
+    }
     if (localP) {
       hits.push(layer!);
       if (options?.stopAtFirst) break;
@@ -239,8 +252,14 @@ export const LayerFactory = {
 
   /**
    * getBlank: Returns a standardized "empty" layer patch. Invisible, non-interactive, no asset.
-   * Per-tool payloads are cleared too: role clones are built via `{...hostLayer, ...getBlank()}`,
-   * and without these the clone would silently inherit penData/strokes/markerData/textData.
+   * The craft-payload container is cleared too: role clones are built via
+   * `{...hostLayer, ...getBlank()}`, and without this the clone would silently
+   * inherit the host's entire craft payload object (text, strokes, pen,
+   * marker, fill — every member at once). Clearing the container as ONE key
+   * keeps this aligned with the bake-time
+   * strip) — containerization turned the former per-field list into a single
+   * key; creation paths are unaffected because callers' config spreads over
+   * this patch.
    */
   getBlank(): Partial<Layer> {
     return {
@@ -250,11 +269,7 @@ export const LayerFactory = {
       vectorMasks: [],
       bitmapMasks: [],
       visibleShape: { type: 'rect', rect: { x: 0, y: 0, w: 0, h: 0 }, __brand: 'local' } as LocalShape,
-      penData: undefined,
-      strokes: undefined,
-      strokeData: undefined,
-      markerData: undefined,
-      textData: undefined,
+      crafts: undefined,
     };
   },
 
@@ -500,8 +515,9 @@ export const LayerFactory = {
   /**
    * getLayersAt: ALL layers whose visible content sits under the world point,
    * topmost first. Content pass-through is on by default (`testAlpha`); the
-   * engine's void probe covers image/brush/pen AND every plugin-registered
-   * content family (declarative SDF coverage from its render source).
+   * void probe covers image/brush AND every plugin-registered content family
+   * (declarative SDF coverage from the render source; plugin payloads via the
+   * `voidProber` slot).
    */
   getLayersAt(pos: WorldPoint, layers: NormalizedState<Layer>, options?: { testAlpha?: boolean }): Layer[] {
     return scanLayersAt(pos, layers, options);

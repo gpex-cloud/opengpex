@@ -35,7 +35,9 @@
  * LAYER-LOCAL, per the payload's own contract.
  */
 
-import type { PenAnchor, PenPathData, PenSubPath, Point2D } from '@opengpex/editor/core/types';
+import type { Point2D } from '@opengpex/editor/core/types';
+import type { PenAnchor, PenPathData, PenSubPath } from './types';
+import { splitCubic } from './bezier';
 
 // ─── State shape ───────────────────────────────────────────────────────────────
 
@@ -466,23 +468,6 @@ export function committableSubpaths(state: PenToolState): PenDraftSubPath[] {
 // ─── Segment insertion (click on a committed path's curve) ────────────────────
 
 /**
- * de Casteljau split of one cubic at t into two halves joining at B(t).
- */
-function splitCubicLocal(p0: Point2D, p1: Point2D, p2: Point2D, p3: Point2D, t: number) {
-  const lerp = (a: Point2D, b: Point2D): Point2D => ({
-    x: a.x + (b.x - a.x) * t,
-    y: a.y + (b.y - a.y) * t,
-  });
-  const a = lerp(p0, p1);
-  const b = lerp(p1, p2);
-  const c = lerp(p2, p3);
-  const d = lerp(a, b);
-  const e = lerp(b, c);
-  const m = lerp(d, e);
-  return { left: [p0, a, d, m] as const, right: [m, e, c, p3] as const, m };
-}
-
-/**
  * Splits the segment `segIdx` of an anchor chain at parameter `t` and returns
  * the REWRITTEN anchor array with the new anchor spliced in. Both halves keep
  * the original curve shape bit-for-bit (de Casteljau: the outer control
@@ -510,17 +495,19 @@ function splitAnchorSegment(
   const to = a[(segIdx + 1) % a.length];
   const c1 = from.handleOut ? { x: from.x + from.handleOut.x, y: from.y + from.handleOut.y } : from;
   const c2 = to.handleIn ? { x: to.x + to.handleIn.x, y: to.y + to.handleIn.y } : to;
-  const { left, right, m } = splitCubicLocal(
+  const [left, right] = splitCubic(
     { x: from.x, y: from.y }, c1, c2, { x: to.x, y: to.y }, t,
   );
+  // The halves join exactly at B(t): left.p3 === right.p0 is the split point.
+  const m = left.p3;
 
   const rel = (base: Point2D, pt: Point2D): { x: number; y: number } | null => {
     const v = { x: pt.x - base.x, y: pt.y - base.y };
     return Math.hypot(v.x, v.y) < 1e-9 ? null : v;
   };
 
-  // left = [from, a, d, m], right = [m, e, c, to]: the outer control points
-  // become the anchors' new handles.
+  // left.p1 / left.p2 and right.p1 / right.p2 are the de Casteljau inner
+  // control points: the outer ones become the anchors' new handles.
   const collinear = (base: Point2D, ctrl: Point2D, tip: Point2D): boolean => {
     const v1x = ctrl.x - base.x, v1y = ctrl.y - base.y;
     const v2x = tip.x - base.x, v2y = tip.y - base.y;
@@ -528,16 +515,16 @@ function splitAnchorSegment(
   };
   const nextFrom = { ...from };
   nextFrom.handleOut = from.handleOut
-    ? rel(from, left[1])
-    : collinear(from, left[1], m) ? null : rel(from, left[1]);
+    ? rel(from, left.p1)
+    : collinear(from, left.p1, m) ? null : rel(from, left.p1);
   const nextTo = { ...to };
   nextTo.handleIn = to.handleIn
-    ? rel(to, right[2])
-    : collinear(to, right[2], m) ? null : rel(to, right[2]);
+    ? rel(to, right.p2)
+    : collinear(to, right.p2, m) ? null : rel(to, right.p2);
   const inserted: PenAnchor = {
     x: m.x, y: m.y,
-    handleIn: rel(m, left[2]) ?? null,
-    handleOut: rel(m, right[1]) ?? null,
+    handleIn: rel(m, left.p2) ?? null,
+    handleOut: rel(m, right.p1) ?? null,
   };
 
   const out = a.slice();

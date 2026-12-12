@@ -108,7 +108,7 @@ const editStartCommand: EditorCommand<{ frameId: string; layerId: string }, void
  * undoable: true → Automatically establish SIGNAL_COMMIT undo baseline before execution.
  * Only used for attribute modifications in non-editing state (editing state modifications should go directly to updateLayer to avoid fragmented snapshots).
  *
- * Text layers render on the GPU from `textData` (vector spine), so a style
+ * Text layers render on the GPU from the crafts `textData` payload (vector spine), so a style
  * patch only needs the model update — no baked asset to refresh. Auto-mode
  * boxes are re-measured here, mirroring the editing commit's DOM measurement
  * (line-box model, top-left anchored), so a larger font is never
@@ -130,7 +130,7 @@ const editStartCommand: EditorCommand<{ frameId: string; layerId: string }, void
 function executeStylePatch(ctx: EditorContextValue, payload: { frameId: string; layerId: string; patch: Partial<TextLayerData> }): void {
   const frame = ctx.state.frames.byId[payload.frameId];
   const layer = frame?.layers.byId[payload.layerId];
-  if (!frame || !layer || !layer.textData) return;
+  if (!frame || !layer || !layer.crafts?.textData) return;
 
   // Measurement baseline during a live editing session: the slow track is
   // frozen while the session runs, so the typed content the box must measure
@@ -141,14 +141,14 @@ function executeStylePatch(ctx: EditorContextValue, payload: { frameId: string; 
   // slow-track content. Outside a session latestLayer IS the slow layer and
   // the expression degenerates to the old baseline.
   const liveLayer = ctx.actions.fast.latestLayer(payload.frameId, payload.layerId) ?? layer;
-  const measureBase: TextLayerData = { ...liveLayer.textData!, ...payload.patch };
+  const measureBase: TextLayerData = { ...liveLayer.crafts!.textData!, ...payload.patch };
 
   // The LEDGERED landing stays slow-track based: only the style fields and
   // the geometry they imply belong in this command's undo step. The draft's
   // typed content is deliberately NOT folded in — content lands to the slow
   // track exclusively at the session's commit exit, and baking it in here
   // would break the commit's dirty baseline.
-  const textData: TextLayerData = { ...layer.textData, ...payload.patch };
+  const textData: TextLayerData = { ...layer.crafts.textData, ...payload.patch };
 
   // The live box (draft geometry) is the comparison baseline: the slow-track
   // geometry is frozen during a session, so comparing against it would turn
@@ -186,7 +186,9 @@ function executeStylePatch(ctx: EditorContextValue, payload: { frameId: string; 
   const visibleShape = asLocalShape({ x: 0, y: 0, w: bounding.w, h: bounding.h });
 
   ctx.actions.updateLayer(payload.frameId, payload.layerId, {
-    textData,
+    // Member-level container change: merge through the single patchCraft
+    // channel so sibling payloads in the container survive.
+    ...LayerUtils.patchCraft(layer, { textData }),
     bounding,
     visibleShape,
     cx,
@@ -204,11 +206,14 @@ function executeStylePatch(ctx: EditorContextValue, payload: { frameId: string; 
     const compositeKey = LayerUtils.getCompositeKey(payload.frameId, payload.layerId);
     ctx.actions.mutateVolatile((v: VolatileState) => {
       const entry = v.buffered.layers[compositeKey];
-      const draftTextData = entry?.patch?.textData;
+      const draftTextData = entry?.patch?.crafts?.textData;
       if (!draftTextData) return;
       v.buffered.layers[compositeKey] = {
         ...entry,
-        patch: { ...entry.patch, textData: { ...textData, content: draftTextData.content } },
+        patch: {
+          ...entry.patch,
+          crafts: { ...entry.patch?.crafts, textData: { ...textData, content: draftTextData.content } },
+        },
       };
     });
   }

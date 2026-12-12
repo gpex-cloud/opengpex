@@ -92,7 +92,7 @@ function markerToVectorSource(
   layer: Layer,
   ctx: VectorSourceContext,
 ): LayerSource | undefined {
-  const data = layer.markerData;
+  const data = layer.crafts?.markerData;
   if (!data || layer.type !== 'vector') return undefined;
 
   const w = Math.max(1, ctx.width ?? 0);
@@ -147,3 +147,9 @@ export const markerContributor: VectorSourceContributor = {
   toolId: 'marker',
   translate: markerToVectorSource,
 };
+
+// The payload-side twin of the translator above: when a uniform document
+// resample scales a marker layer non-destructively, the layer service merges
+// this scaler's patch so the stored px quantities follow the scaled bounding
+// (see `marker/transform.ts` for the complete field contract).
+export { markerResizingScaler } from './marker/transform';

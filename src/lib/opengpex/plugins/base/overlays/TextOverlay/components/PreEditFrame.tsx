@@ -59,7 +59,7 @@ export const PreEditFrame = React.memo(function PreEditFrame() {
   const activeLayer: Layer | null = activeFrame?.activeLayerId
     ? activeFrame.layers.byId[activeFrame.activeLayerId] ?? null
     : null;
-  const isText = !!activeLayer && activeLayer.type === 'text' && !!activeLayer.textData && activeLayer.visible;
+  const isText = !!activeLayer && activeLayer.type === 'text' && !!activeLayer.crafts?.textData && activeLayer.visible;
   const layerId = isText ? activeLayer!.id : null;
 
   const { getAnchorFrame } = useTextHudAnchor(layerId);
@@ -79,7 +79,7 @@ export const PreEditFrame = React.memo(function PreEditFrame() {
     .map((id) => activeFrame.layers.byId[id])
     .filter(
       (l): l is Layer =>
-        !!l && l.type === 'text' && !!l.textData && l.visible && l.id !== layerId,
+        !!l && l.type === 'text' && !!l.crafts?.textData && l.visible && l.id !== layerId,
     );
 
   return (

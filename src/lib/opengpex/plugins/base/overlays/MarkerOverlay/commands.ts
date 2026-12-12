@@ -20,12 +20,13 @@
 'use client';
 
 import { EditorCommand, EditorContextValue, Layer } from '@opengpex/editor/core/types';
+import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import type { MarkerData, MarkerKind } from './marker/types';
 import { MARKER_REGISTRY } from './marker/registry';
 // Side-effect import: ensures built-in markers are registered before cycling or validating kinds.
 import './marker';
 import { isSegmentData, segmentLayoutOf, segmentContainment, shiftSegmentEndpoints } from './marker/shapes/line-segment/geometry';
-import { squareizeMarker } from './marker/squareize';
+import { squareizeMarker } from './marker/transform';
 import { resolveAutoGroupPlacement } from '../../drawers/CraftContainer/protocols';
 import { ACTIVE_CRAFT_SIGNAL_KEY, type MarkerPanelConfig } from './panel/useMarkerPanel';
 import * as P from './protocols';
@@ -105,9 +106,9 @@ const updateMarkerCommand: EditorCommand<{ frameId: string; layerId: string; pat
   execute: (ctx: EditorContextValue, payload: { frameId: string; layerId: string; patch: Partial<MarkerData> },) => {
     const frame = ctx.state.frames.byId[payload.frameId];
     const layer = frame?.layers.byId[payload.layerId];
-    if (!frame || !layer || !layer.markerData) return;
+    if (!frame || !layer || !layer.crafts?.markerData) return;
 
-    const merged = { ...layer.markerData, ...payload.patch } as MarkerData;
+    const merged = { ...layer.crafts.markerData, ...payload.patch } as MarkerData;
 
     // Segment family containment: these shapes paint OUTWARD from their
     // endpoints, so growing the stroke width or head scale grows the ink
@@ -122,11 +123,11 @@ const updateMarkerCommand: EditorCommand<{ frameId: string; layerId: string; pat
     let w = layer.bounding.w;
     let h = layer.bounding.h;
     const widthChanged = payload.patch.stroke?.width !== undefined
-      && payload.patch.stroke.width !== layer.markerData.stroke.width;
+      && payload.patch.stroke.width !== layer.crafts.markerData.stroke.width;
     const headChanged = isSegmentData(merged) && merged.kind !== 'line'
       && 'headScale' in payload.patch
       && payload.patch.headScale !== undefined
-      && payload.patch.headScale !== (layer.markerData as { headScale?: number }).headScale;
+      && payload.patch.headScale !== (layer.crafts.markerData as { headScale?: number }).headScale;
     if (isSegmentData(merged) && (widthChanged || headChanged)) {
       const seg = segmentLayoutOf(merged);
       if (seg) {
@@ -146,7 +147,9 @@ const updateMarkerCommand: EditorCommand<{ frameId: string; layerId: string; pat
     }
 
     ctx.actions.updateLayer(payload.frameId, payload.layerId, {
-      markerData,
+      // Member-level container change: merge into the existing crafts object
+      // via the single patchCraft channel (siblings must survive).
+      ...LayerUtils.patchCraft(layer, { markerData }),
       ...(w !== layer.bounding.w || h !== layer.bounding.h
         ? ctx.layers.factory.rebaseToBounds({ x: cx - w / 2, y: cy - h / 2, w, h })
         : {}),
@@ -174,9 +177,9 @@ const squareizeMarkerCommand: EditorCommand<{ frameId: string; layerId: string }
   execute: (ctx: EditorContextValue, payload: { frameId: string; layerId: string }) => {
     const frame = ctx.state.frames.byId[payload.frameId];
     const layer = frame?.layers.byId[payload.layerId];
-    if (!frame || !layer || !layer.markerData) return;
+    if (!frame || !layer || !layer.crafts?.markerData) return;
 
-    const result = squareizeMarker(layer.markerData, layer.bounding, { kind: 'center' });
+    const result = squareizeMarker(layer.crafts.markerData, layer.bounding, { kind: 'center' });
     if (!result) return;
 
     const M = ctx.geometry.transform.getLayerWorldMatrix(layer);
@@ -193,7 +196,7 @@ const squareizeMarkerCommand: EditorCommand<{ frameId: string; layerId: string }
         w: result.bounding.w,
         h: result.bounding.h,
       }),
-      markerData: result.markerData,
+      ...LayerUtils.patchCraft(layer, { markerData: result.markerData }),
     } as Partial<Layer>);
   },
 };

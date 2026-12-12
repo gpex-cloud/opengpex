@@ -21,7 +21,7 @@
  * translators/solid.ts — the solid arm of the business → engine translation
  * seam (SceneTranslator family): the DECLARATIVE solid-fill source.
  *
- * A `color` layer's `fillColor` is a mathematical description, not pixels: this
+ * A `color` layer's `crafts.fillColor` payload is a mathematical description, not pixels: this
  * translator converts it ONCE into working-gamut (ProPhoto RGB) LINEAR straight
  * alpha RGBA — the currency the composite's solid branch reads from the layer
  * uniform — and the renderer resolves it analytically (colour uniform, shared
@@ -65,7 +65,7 @@ export function layerToSolidSource(
   layer: Layer,
   workingSpace: GamutId,
 ): Extract<LayerSource, { kind: 'solid' }> | undefined {
-  const fillColor = layer.fillColor;
+  const fillColor = layer.crafts?.fillColor;
   if (!fillColor || typeof fillColor !== 'object') return undefined;
   return {
     kind: 'solid',

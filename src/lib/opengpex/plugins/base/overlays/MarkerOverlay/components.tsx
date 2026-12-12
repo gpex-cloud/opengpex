@@ -90,7 +90,7 @@ export const MarkerOverlayMain = React.memo(function MarkerOverlayMain() {
 const MarkerChipHud = React.memo(function MarkerChipHud() {
   const { activeLayer } = useEditorState();
   const isMarkerLayer =
-    !!activeLayer && activeLayer.type === "vector" && !!activeLayer.markerData;
+    !!activeLayer && activeLayer.type === "vector" && !!activeLayer.crafts?.markerData;
   const { getAnchorFrame } = useMarkerHudAnchor(
     isMarkerLayer && activeLayer ? activeLayer.id : null,
   );
@@ -155,7 +155,7 @@ const MarkerSelectionBox = React.memo(function MarkerSelectionBox({ onExit }: { 
     .map((id) => activeFrame.layers.byId[id])
     .filter(
       (l): l is Layer =>
-        !!l && l.type === "vector" && !!l.markerData && l.visible && l.id !== layerId,
+        !!l && l.type === "vector" && !!l.crafts?.markerData && l.visible && l.id !== layerId,
     );
 
   return (
@@ -180,7 +180,7 @@ const MarkerSelectionBox = React.memo(function MarkerSelectionBox({ onExit }: { 
           paint a second chip for the same gesture. Press routing stays
           here: the marker handlers claim the HUD's `data-marker-gizmo`
           scope. */}
-      {layerId && phase === "active" && activeLayer?.markerData && (
+      {layerId && phase === "active" && activeLayer?.crafts?.markerData && (
         <TransformHud
           active
           getAnchorFrame={getAnchorFrame}
@@ -195,8 +195,8 @@ const MarkerSelectionBox = React.memo(function MarkerSelectionBox({ onExit }: { 
           pressScope="marker-gizmo"
           gizmoExtras={
             !isInteracting &&
-            MARKER_REGISTRY.get(activeLayer.markerData.kind)?.renderHandles?.(
-              activeLayer.markerData,
+            MARKER_REGISTRY.get(activeLayer.crafts.markerData.kind)?.renderHandles?.(
+              activeLayer.crafts.markerData,
               activeLayer.bounding,
             )
           }

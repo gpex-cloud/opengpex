@@ -494,12 +494,21 @@ export function createFragmentOperations(
     const cx = worldSelection.rect.x + (offset.x + trimW / 2);
     const cy = worldSelection.rect.y + (offset.y + trimH / 2);
 
-    // The product is a plain bitmap: strip the vector payload so a text /
-    // vector source yields an image layer, not a half-updated original type.
-    const { id: _id, textData: _t, markerData: _m, strokeData: _sd, strokes: _st, penData: _p, penStyle: _ps, ...layerData } = layer as Layer & Record<string, unknown>;
+    // The product is a plain bitmap: strip the craft payload via the
+    // single-source helper (services/merging.ts) so a text / vector source
+    // yields an image layer, not a half-updated original type. Behavior delta
+    // versus the old hand-rolled key list: fillColor is stripped too — dead
+    // data on an image-layer product.
+    const { id: _id, ...layerData } = layer as Layer & Record<string, unknown>;
     // A baked product is a NEW layer: it must not inherit the source's own cut link.
     const newLayer = LayerFactory.createLayer('image', {
       ...layerData,
+      // The strip's explicit undefineds must spread AFTER ...layerData to
+      // clear any stale payload values it carries; the explicit fields below
+      // keep precedence over the strip regardless of order.
+      // The strip's explicit removal must come after ...layerData so a stale
+      // container on the source layer cannot ride onto the baked product.
+      crafts: undefined,
       assetId: assetId,
       vectorMasks: [],
       bitmapMasks: [],

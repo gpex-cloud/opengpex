@@ -108,7 +108,7 @@ export function useTextEditorFastSync(
     // space (px), unaffected by rotation — the matrix above handles rotation/scale.
     // The size belongs to the clip wrapper (which also owns vertical
     // alignment); the contenteditable inside stays auto-height.
-    const mode = normalizeBoxMode(layer.textData?.boxMode);
+    const mode = normalizeBoxMode(layer.crafts?.textData?.boxMode);
     if (mode === 'fixed') {
       const clipEl = el.querySelector('[data-text-clip]') as HTMLElement | null;
       if (clipEl) {
@@ -159,7 +159,7 @@ export function useTextEditorFastSync(
     // the box grows in the direction the alignment pulls it, eliminating the
     // visual jump while typing. Vertical: the top edge stays pinned for every
     // alignment.
-    const newCx = compensateCenterX(lastStateRef.current.cx, lastStateRef.current.w, w, layer.textData?.align);
+    const newCx = compensateCenterX(lastStateRef.current.cx, lastStateRef.current.w, w, layer.crafts?.textData?.align);
     const newCy = compensateCenterY(lastStateRef.current.cy, lastStateRef.current.h, h);
 
     lastStateRef.current = { w, h, cx: newCx, cy: newCy };
@@ -224,7 +224,7 @@ export function usePreEditFrameSync(
     if (!el || !layerId) return;
 
     const layer = f.layers.byId[layerId];
-    if (!layer || layer.type !== 'text' || !layer.textData || !layer.visible) {
+    if (!layer || layer.type !== 'text' || !layer.crafts?.textData || !layer.visible) {
       el.style.display = 'none';
       return;
     }

@@ -283,3 +283,67 @@ export function migrateLegacyArrowEndpoints(result: Record<string, unknown>): vo
   delete md['tail'];
   delete md['head'];
 }
+
+// ─── Craft payloads: flat top-level fields → the `layer.crafts` container ────
+
+/**
+ * The flat top-level craft payload keys the pre-container v2 schema wrote
+ * directly onto the layer record. The seven core `CraftPayloads` members plus
+ * `markerData` (the plugin-merged member whose NAME is part of the persisted
+ * contract; the migrator, like the payload gate, only needs the name).
+ */
+const CRAFT_TOP_LEVEL_KEYS = [
+  'textData', 'strokes', 'dabData', 'strokeData', 'penData', 'penStyle', 'fillColor', 'markerData',
+] as const;
+
+/**
+ * THE shared pure migrator for craft-payload containerization (single source,
+ * wired into BOTH persistence entries):
+ *   1. packed .gpex projects — called by v1t2 `sanitizeLayer` (its payload
+ *      steps run on the unpacked records);
+ *   2. local session replay — `migrateLegacyCraftContainer` below, called by
+ *      `Hydrating.hydrate` on every record the recursion meets.
+ *
+ * Rule: when the layer record still carries ANY flat top-level payload and no
+ * `crafts` container, aggregate every present payload into a fresh container
+ * and DELETE the flat keys. Idempotent by construction — an already-migrated
+ * record (container present, flat keys gone) passes through untouched, and a
+ * record with neither container nor payloads is a no-op.
+ *
+ * ORDER CONTRACT: callers MUST run this AFTER their own legacy payload steps
+ * (v1t2's color sanitation and the metadata.fillColor / strokeData→strokes
+ * lifts; the Hydrating migrateLegacy* family). Those steps read and write the
+ * FLAT top-level fields — running the aggregation first would make them read
+ * empty and strand newly produced fields outside the container.
+ */
+export function migrateCraftsContainer(layer: Record<string, unknown>): void {
+  // LAYER-RECORD GATE: the Hydrating recursion visits EVERY object — the
+  // crafts container itself included. Folding inside a container record would
+  // nest `crafts.crafts` (its members look exactly like flat top-level
+  // payloads). A layer record always carries `id` + `bounding` (the same
+  // signature gate `migrateLegacyLayerGrade` uses); a container record has
+  // neither, so the fold only ever fires on genuine layer records.
+  if (typeof layer['id'] !== 'string' || layer['bounding'] === undefined) return;
+  if (layer['crafts'] !== undefined) return;
+  let moved = false;
+  const crafts: Record<string, unknown> = {};
+  for (const key of CRAFT_TOP_LEVEL_KEYS) {
+    if (layer[key] !== undefined) {
+      crafts[key] = layer[key];
+      delete layer[key];
+      moved = true;
+    }
+  }
+  if (moved) layer['crafts'] = crafts;
+}
+
+/**
+ * Hydrating-side entry (local session replay and undo-snapshot hydration):
+ * every layer the hydration recursion meets flows through here after the
+ * other migrateLegacy* steps have run, so a legacy document lands on the
+ * container schema in memory and the next save persists the new shape
+ * naturally — no format bump. Pure delegation to the shared migrator.
+ */
+export function migrateLegacyCraftContainer(result: Record<string, unknown>): void {
+  migrateCraftsContainer(result);
+}

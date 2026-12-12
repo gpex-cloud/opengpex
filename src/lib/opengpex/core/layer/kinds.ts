@@ -122,13 +122,16 @@ export interface LayerKind {
    * opt-out flag. `assertPayload` enforces:
    *   - `allOf`: EVERY listed field must be present on the creation patch;
    *   - `anyOf`: AT LEAST ONE listed field must be present.
-   * Omitting both columns means no content payload (group containers).
-   * Nested requirements that a flat key list cannot express are handled
-   * inside the kind row's own normalize.
+   * Field names resolve through the two-domain rule of `assertPayload`: a
+   * craft-container member is looked up inside `patch.crafts`, everything
+   * else (the image row's top-level `assetId`) at the patch top level.
+   * Omitting both columns means no content payload
+   * (group containers). Nested requirements that a flat key list cannot
+   * express are handled inside the kind row's own normalize.
    */
   payload: {
-    anyOf?: readonly (keyof Layer)[];
-    allOf?: readonly (keyof Layer)[];
+    anyOf?: readonly string[];
+    allOf?: readonly string[];
   };
   pipeline: LayerPipeline;
   clippable: LayerClippable;
@@ -169,9 +172,9 @@ export interface LayerKind {
 /** Pure passthrough (P2 review decision): payload validation lives in the
  * column-driven `assertPayload`; provenance stamps are handed in directly as
  * `metadata.sourceTool` by the owning overlays; foreign-payload fields pass
- * through deliberately — cross-kind hygiene belongs to merge-time
- * `craftPayloadStrip`, and derivative spreads legitimately carry shared
- * carriers. */
+ * through deliberately — cross-kind hygiene belongs to bake-time
+ * `{ crafts: undefined }` (baked products drop the container wholesale), and derivative spreads legitimately carry
+ * shared carriers. */
 /** A rect with zero extent (the blank template's visibleShape seed). */
 const isZeroRect = (r: { w: number; h: number }): boolean => r.w === 0 && r.h === 0;
 
@@ -207,23 +210,46 @@ function normalizePatch(patch: Partial<Omit<Layer, 'type'>>): Partial<Layer> {
 }
 
 /**
+ * Field names that live INSIDE the craft-payload container (`Layer.crafts.*`)
+ * rather than on the Layer top level — the core seven members of
+ * `CraftPayloads` plus `markerData` (the plugin-merged member whose name the
+ * vector row's gate lists; core knows the NAME as the persistence contract,
+ * the plugin owns the type). `assertPayload` uses this set as the two-domain
+ * resolution rule: a container key is looked up at `patch.crafts?.[f]`, any
+ * other field name at the patch top level.
+ */
+/** Two-domain presence check for one payload-gate field on a creation patch.
+ *  Containerized payloads live at `patch.crafts.[field]` while non-payload
+ *  gate fields (e.g. the image row's `assetId`) stay on the patch top level —
+ *  checking BOTH is strictly equivalent to resolving by a key list, and it
+ *  keeps no name inventory to drift: craft payload fields exist ONLY inside
+ *  the container, gate fields like `assetId` exist ONLY at the top level, so
+ *  at most one of the two lookups can ever hit. */
+function payloadFieldPresent(patch: Partial<Omit<Layer, 'type'>>, field: string): boolean {
+  return (patch as Record<string, unknown>)[field] !== undefined
+    || (patch.crafts as Record<string, unknown> | undefined)?.[field] !== undefined;
+}
+
+/**
  * Payload gate driven ENTIRELY by the kind row's `payload` column (P2
  * review decision — no per-row re-declaration): every field named in
  * `allOf` must be present, and at least one field named in `anyOf` must
- * be present. Nested requirements that a flat key list cannot express
- * (the color row's fillColor shape check) get an explicit check inside
- * that kind row's own normalize.
+ * be present. Field names resolve through the two-domain rule of
+ * `payloadFieldPresent` (container members vs top-level fields), so the
+ * image row's top-level `assetId` gate is untouched while every craft
+ * payload gate reads inside the container. Nested requirements that a flat
+ * key list cannot express (the color row's fillColor shape check) get an
+ * explicit check inside that kind row's own normalize.
  */
 export function assertPayload(kind: LayerKind, patch: Partial<Omit<Layer, 'type'>>): void {
   if (kind.payload.allOf) {
-    const missing = kind.payload.allOf.filter((f) => (patch as Record<string, unknown>)[f as string] === undefined);
+    const missing = kind.payload.allOf.filter((f) => !payloadFieldPresent(patch, f as string));
     if (missing.length > 0) {
       throw new Error(`createLayer(${kind.type}): content payload missing — ALL of [${kind.payload.allOf.join(', ')}] is required`);
     }
   }
   if (kind.payload.anyOf) {
-    const record = patch as Record<string, unknown>;
-    const present = kind.payload.anyOf.some((f) => record[f as string] !== undefined);
+    const present = kind.payload.anyOf.some((f) => payloadFieldPresent(patch, f as string));
     if (!present) {
       throw new Error(
         `createLayer(${kind.type}): content payload missing — one of [${kind.payload.anyOf.join(', ')}] is required`,
@@ -291,8 +317,8 @@ export const LAYER_KINDS: Readonly<Record<Layer['type'], LayerKind>> = {
     clippable: 'bake',
     // The panel follows which payload variant the layer carries.
     ui: (layer) => {
-      if (layer.markerData) return 'marker';
-      if (layer.penData) return 'pen';
+      if (layer.crafts?.markerData) return 'marker';
+      if (layer.crafts?.penData) return 'pen';
       return null; // brush strokes / plain vector content infer no panel
     },
     icon: (layer) => {

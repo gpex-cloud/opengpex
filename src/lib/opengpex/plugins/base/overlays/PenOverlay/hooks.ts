@@ -25,7 +25,8 @@ import type { Frame } from '@opengpex/editor/core/types';
 import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
 import { PenOverlayAPI, PEN_HIT_TOLERANCE_SCREEN_PX } from './protocols';
 import { deleteDraftAnchor, deleteCommittedAnchor, endActiveSubpath } from './pen/penState';
-import { findDraftSubpathAt, hitTestDraftSegment, type PenHitOps } from './pen/hitTest';
+import { findDraftSubpathAt, hitTestDraftSegment } from './pen/hitTest';
+import { nearestPathAnchor } from './pen/bezier';
 import { resolveDraftHoverIntent } from './pen/hoverIntent';
 import { PEN_CURSOR_ADD_POINT, PEN_CURSOR_BASE, PEN_CURSOR_NEW_PATH, PEN_INTENT_CURSORS } from './pen/cursors';
 import { makeLayerPointMapping } from './pen/geometry';
@@ -175,10 +176,6 @@ export function usePenToolLifecycle(isPenMode: boolean) {
     // -, ^, direct-select arrow) that announce what the next press will do.
     actions.fast.cursor.register('pen', PEN_CURSOR_BASE);
 
-    // The curve/area hit tests' L0 ops, assembled from the geometry service
-    // once per effect run (the service namespaces are stable across renders).
-    const hitOps: PenHitOps = { ...geometry.bezier, isPointInPolygon: geometry.polygon.isPointInPolygon };
-
     // Last known pointer position in viewport px — kept so a Cmd/Ctrl/Alt
     // keydown/keyup can re-evaluate the cursor WITHOUT a pointer move
     // (pressing the modifier is a keyboard event; the hover decision depends
@@ -196,7 +193,7 @@ export function usePenToolLifecycle(isPenMode: boolean) {
         // Drawing session: the anchor hover highlight rides a synchronous
         // DOM write (the overlay is pointer-events-none and rebuilt from
         // strings, so CSS :hover cannot fire).
-        const hit = geometry.bezier.nearestPathAnchor({ paths: draft.subpaths }, canvasPt, tol);
+        const hit = nearestPathAnchor({ paths: draft.subpaths }, canvasPt, tol);
         setPenAnchorHover(!hit ? null
           : hit.kind === 'anchor'
             ? penDraftAnchorKey(hit.pathIdx, hit.anchorIdx)
@@ -206,14 +203,14 @@ export function usePenToolLifecycle(isPenMode: boolean) {
         // key is down; the hover declaration keeps element-level consumers
         // in agreement about the target (same pick as the press).
         if (metaHeld) {
-          const metaTarget = !!hit || findDraftSubpathAt(draft, canvasPt, tol * 2, hitOps) !== null;
+          const metaTarget = !!hit || findDraftSubpathAt(draft, canvasPt, tol * 2) !== null;
           actions.fast.cursor.notifyHover(metaTarget ? 'move' : null);
           return;
         }
         // Plain / Alt hover: the same rung order the draw handler's press
         // uses decides the badge (close, resume, convert, handle, delete,
         // insert, continue, new path).
-        const segmentHit = !hit && hitTestDraftSegment(draft, canvasPt, tol * 2, hitOps);
+        const segmentHit = !hit && hitTestDraftSegment(draft, canvasPt, tol * 2);
         const intent = resolveDraftHoverIntent(composePenToolState(frame), canvasPt, tol, hit, segmentHit, altHeld);
         actions.fast.cursor.notifyHover(PEN_INTENT_CURSORS[intent]);
         return;
@@ -229,10 +226,10 @@ export function usePenToolLifecycle(isPenMode: boolean) {
       let overAnchor = false;
       const ordered = frame.layers.order.map((id) => frame.layers.byId[id]).reverse();
       for (const layer of ordered) {
-        if (!layer || layer.type !== 'vector' || !layer.penData || layer.locked || (layer.role && layer.role !== 'host')) continue;
+        if (!layer || layer.type !== 'vector' || !layer.crafts?.penData || layer.locked || (layer.role && layer.role !== 'host')) continue;
         const mapping = makeLayerPointMapping(geometry.transform.getLayerLocalMatrix(layer, frame));
         const layerTol = tol / mapping.scale;
-        const hit = geometry.bezier.nearestPathAnchor(layer.penData, mapping.toLayer(canvasPt), layerTol);
+        const hit = nearestPathAnchor(layer.crafts.penData, mapping.toLayer(canvasPt), layerTol);
         if (hit) {
           overAnchor = true;
           setPenAnchorHover(hit.kind === 'anchor'
@@ -405,8 +402,8 @@ export function usePenToolLifecycle(isPenMode: boolean) {
         if (committed && !draft) {
           e.preventDefault();
           const layer = frame.layers.byId[committed.layerId];
-          if (layer?.penData) {
-            const next = deleteCommittedAnchor(layer.penData, committed);
+          if (layer?.crafts?.penData) {
+            const next = deleteCommittedAnchor(layer.crafts.penData, committed);
             actions.executeCommand(PenOverlayAPI.commands.updatePenData.uid, {
               frameId: frame.id,
               layerId: layer.id,

@@ -54,17 +54,19 @@
  *
  * ── Current whitelist ─────────────────────────────────────────────────────────
  *
- * - `penPathToCubicSegments` / `flattenCubicChain` / `fitCubicsToPolyline` — the face-render
- *   translator (`PenOverlay/contribution.ts`) flattens `penData` during scene
- *   assembly, which runs OUTSIDE any React/service context (no
- *   `GeometryService` instance exists there). Both are pure L0 operators.
  * - `traceAlphaRings` — the alpha-contour tracer (marching squares →
  *   smoothing/simplification). Consumed by the ClipOptions alpha worker
  *   ("Select from Alpha") and the bake family's outline rebuild
  *   (services/baking.ts); the worker runs outside any service context.
+ * - `isPointInPathRings` — the boundary-inclusive even-odd containment test
+ *   over point rings. Consumed by the PenOverlay plugin void probe
+ *   (`penVoidProber`): the layer void probe's slot dispatch runs outside
+ *   any service context, and the probe must keep the same on-edge-inclusive
+ *   semantics the core's built-in hit branches use (`isPointInPolygon` above
+ *   is a non-boundary variant and would silently shrink the hit target).
  */
 
-export { penPathToCubicSegments, flattenCubicChain, fitCubicsToPolyline, mapPathAnchors, nearestPathAnchor } from './operators/bezier';
 export { computeRingArea, isPointInPolygon, polygonToShape } from './operators/polygon';
 export { isPointInRect, isPointInShape } from './operators/space';
+export { isPointInPathRings } from './operators/point2d';
 export { traceAlphaRings } from './operators/alpha';

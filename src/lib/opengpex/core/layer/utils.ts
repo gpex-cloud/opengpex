@@ -19,6 +19,7 @@
 
 import {
   Layer, Frame, asLocalShape, type Point2D, type LocalPolygon, type LocalShape,
+  type CraftPayloads,
 } from '@opengpex/editor/core/types';
 import { intersectPathWithPath } from '@opengpex/editor/core/geometry/poly-clip';
 import { parsePathDataToRings, ringsToPathData, shapeToPoint2D, point2dToLocalPolygon } from '@opengpex/editor/core/geometry/operators/point2d';
@@ -291,6 +292,27 @@ export const LayerUtils = {
     }
 
     return { targetPatch, otherPatches };
+  },
+
+  /**
+   * patchCraft: the ONLY channel for a runtime member-level change inside a
+   * layer's craft-payload container. Sibling payloads legitimately share one
+   * container (e.g. a vector layer scaled by a uniform resize carries both
+   * `strokes` and `penData` in the same object), so a naive
+   * `{ crafts: { strokes } }` literal would silently drop the siblings.
+   * patchCraft merges the patch ON TOP of the current container and returns
+   * the whole-container replacement as a spreadable `Partial<Layer>` patch.
+   *
+   * Write-side discipline (the only two sanctioned shapes):
+   *   - construction: the createLayer config writes `crafts: { ... }` directly;
+   *   - runtime member change: ALWAYS this function.
+   * Multi-member update points must merge their per-member fragments into ONE
+   * `Partial<CraftPayloads>` and call patchCraft exactly once at the end (each
+   * call re-copies the container as it was at call time — merging per-branch
+   * results afterwards would let a later stale copy clobber an earlier member).
+   */
+  patchCraft(layer: Layer, patch: Partial<CraftPayloads>): Partial<Layer> {
+    return { crafts: { ...layer.crafts, ...patch } };
   },
 
   /**

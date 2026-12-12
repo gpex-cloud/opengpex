@@ -18,6 +18,7 @@
  */
 
 import {InteractionHandler, LocalRect, asLocalRect} from '@opengpex/editor/core/types';
+import {LayerUtils} from '@opengpex/editor/core/layer/utils';
 
 import type { TextLayerData } from '@opengpex/editor/core/types/models';
 import {normalizeBoxMode} from '@opengpex/editor/core/types/models';
@@ -170,8 +171,8 @@ export const createTextResizeHandler = (): InteractionHandler => {
       gestureStart = {
         w: layer.bounding.w,
         h: layer.bounding.h,
-        fontSize: layer.textData?.fontSize || 24,
-        lineHeight: layer.textData?.lineHeight || TEXT_DEFAULT_LINE_HEIGHT,
+        fontSize: layer.crafts?.textData?.fontSize || 24,
+        lineHeight: layer.crafts?.textData?.lineHeight || TEXT_DEFAULT_LINE_HEIGHT,
       };
 
       // Rotated / mirrored text → work in the layer's LOCAL axes. Origin is the
@@ -227,7 +228,7 @@ export const createTextResizeHandler = (): InteractionHandler => {
       if (!targetLayerId || !gestureStart || !gestureHandle) return;
       const frame = e.activeFrame;
       const layer = frame.layers.byId[targetLayerId];
-      if (!layer || !layer.textData) return;
+      if (!layer || !layer.crafts?.textData) return;
 
       // Minimum width constraint (the height floor lives inside the patch
       // resolver, tied to the scaled font's own line box).
@@ -239,7 +240,7 @@ export const createTextResizeHandler = (): InteractionHandler => {
         startFontSize: gestureStart.fontSize,
         lineHeight: gestureStart.lineHeight,
         rect: { w: finalW, h: newRect.h },
-        textData: layer.textData,
+        textData: layer.crafts.textData,
       });
 
       // Recover the new world centre.
@@ -282,7 +283,9 @@ export const createTextResizeHandler = (): InteractionHandler => {
       tx.update({
         // Shared pose-preserving rebaser (factory).
         ...e.layers.factory.rebaseToBounds({ x: newCx - patch.w / 2, y: newCy - patch.h / 2, w: patch.w, h: patch.h }),
-        textData: patch.textData,
+        // Member-level container change: merge through the single patchCraft
+        // channel so sibling payloads in the container survive.
+        ...LayerUtils.patchCraft(layer, { textData: patch.textData }),
       }, 'layer', targetLayerId);
     },
 

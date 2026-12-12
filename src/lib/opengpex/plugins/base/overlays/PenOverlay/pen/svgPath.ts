@@ -20,15 +20,16 @@
 /**
  * svg.ts — Local SVG `d` serializer for pen paths, for OVERLAY RENDERING only.
  *
- * The L0 `penPathToSvgD` operator lives behind the GeometryService boundary
- * (plugins must not import geometry operators directly), and the overlay
- * renderer is a pure string builder without service access — so the small
- * M/L/C/Z writer is duplicated here deliberately. Commit paths (mask /
- * selection) use the service's serializer; if the two ever disagree, the
- * service one wins.
+ * The commit-side `penPathToSvgD` operator lives in `./bezier`, and the
+ * overlay renderer is a pure string builder without service access (it must
+ * never import the ops module into the render path) — so the small M/L/C/Z
+ * writer is duplicated here deliberately. Commit paths (mask / selection)
+ * use the `./bezier` serializer; if the two ever disagree, the `./bezier`
+ * one wins.
  */
 
-import type { PenAnchor, PenPathData, Point2D } from '@opengpex/editor/core/types';
+import type { Point2D } from '@opengpex/editor/core/types';
+import type { PenAnchor, PenPathData } from './types';
 
 /** Resolves a relative handle slot to an absolute control point (null → anchor). */
 function handleToAbs(anchor: PenAnchor, h: { x: number; y: number } | null | undefined): Point2D {

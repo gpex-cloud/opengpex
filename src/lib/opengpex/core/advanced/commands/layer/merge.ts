@@ -24,7 +24,7 @@ import * as P from '@opengpex/editor/core/advanced/protocols';
 import { EditorActions } from '@opengpex/editor/core/types';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { LayerFactory } from '@opengpex/editor/core/layer';
-import { craftPayloadStrip, collectGroupRasterizeMembers } from '@opengpex/editor/core/layer/services/merging';
+import { collectGroupRasterizeMembers } from '@opengpex/editor/core/layer/services/merging';
 
 /**
  * removeSourceHoles — remove the given hole masks from one source layer in a
@@ -108,13 +108,13 @@ async function rasterizeSingleLayer(
 
   actions.updateLayer(frameId, layer.id, {
     type: 'image',
-    ...craftPayloadStrip(),
+    // Baked product: the craft-payload container must not ride forward.
+    crafts: undefined,
     // The composite is no longer "one act's mark": drop the craft session
     // stamp so the flattened bitmap is not re-adopted by craft auto grouping.
     metadata: { ...layer.metadata, sourceTool: undefined },
     ...targetPatch,
     contour: undefined,
-    textData: undefined,
     bitmapMasks: [],
     vectorMasks: [],
     adjustMasks: undefined,

@@ -20,10 +20,14 @@
 import {
   GeometryService, PixelService, AssetService,
   Frame, Layer, VectorMask, BitmapMask, LocalRect,
-  asLocalShape, asLocalRect
+  asLocalShape, asLocalRect,
+  type CraftPayloads
 } from '@opengpex/editor/core/types';
 import { scaleFilterParams } from '../filters';
+import { LayerUtils } from '../utils';
 import { scalePolygon } from '@opengpex/editor/core/geometry/operators/polygon';
+import { scaleStrokes } from '@opengpex/editor/core/brush/scale-strokes';
+import { getResizingScalers } from '../contributions/resizingScaler';
 import { highDepthCache, type HighDepthSource } from '../../engine/sources/HighDepthCache';
 import { resampleBilinear } from '@opengpex/editor/core/color';
 
@@ -45,17 +49,24 @@ export function createResampleOperations(
    *   geometric attribute (visibleShape rect + pathData, vectorMasks rect +
    *   pathData + feather, bitmapMasks bounds + feather + grayscale src,
    *   filter masks bounds + grayscale src at the layer's NEW raster density,
-   *   adjustments.blur, textData fontSize/box) is mapped from the old coordinate
-   *   system to the new one.
+   *   adjustments.blur, textData fontSize/box, vector-brush strokes
+   *   points/box/tip/confinement, plugin-owned payload px quantities via the
+   *   resizingScaler slot — pen anchors/handles + style stroke width, marker
+   *   geometry) is mapped from the old coordinate system to the new one.
    *   Zero-copy sharing, visibleShape offset semantics and the full mask list are
    *   all preserved; only the pixel resolution changes.
    *
    * Non-uniform scale:
    *   Destructive bake (flatten) then resample, resetting orientation. Vector /
    *   bitmap masks and the visibleShape offset are collapsed into the baked pixels
-   *   (known trade-off). Also used as the safety fallback when the
-   *   uniform path cannot resolve the source's true dimensions
-   *   — we NEVER fall back to the old buggy `bounding × scale` behavior.
+   *   (known trade-off). Pure live layers (vector / text / color) bake too even
+   *   though their assetId is always the transparent placeholder: their pixels
+   *   exist only as live payload, so skipping the bake while stripping that
+   *   payload would erase the layer's entire content. Group layers are NOT
+   *   baked — they receive a geometry-only patch. Also used as the safety
+   *   fallback when the uniform path cannot resolve the source's true
+   *   dimensions — we NEVER fall back to the old buggy `bounding × scale`
+   *   behavior.
    */
   async function resampleLayer(
     frame: Frame,
@@ -67,6 +78,14 @@ export function createResampleOperations(
     // names "no real pixels" is the built-in transparent-pixel placeholder
     // solid layers carry.
     const hasContent = !!layer.assetId && layer.assetId !== 'asset-transparent-pixel';
+    // The flatten bake gate: real pixels OR a live payload. Pure live layers
+    // (vector / text / color) always carry the transparent placeholder as
+    // assetId — their actual content lives solely in the payload fields
+    // (strokes / penData / textData / markerData / fillColor). A non-uniform
+    // resize must bake them, otherwise the payload strip below would leave an
+    // empty transparent shell (total content loss). Groups are excluded: they
+    // keep the geometry-only patch behavior.
+    const shouldBake = hasContent || (layer.type !== 'image' && layer.type !== 'group');
     const isUniform = Math.abs(scaleX - scaleY) < 0.001;
 
     // ── Non-uniform scale / uniform fallback: bake (flatten) then resample ──
@@ -84,12 +103,19 @@ export function createResampleOperations(
 
       let assetId = layer.assetId;
 
-      if (hasContent) {
+      if (shouldBake) {
         const composited = await pixels.render.compositeResizedLayers([layer], frame, { w: targetW, h: targetH });
         const bundle = await assets.storeBundle(composited);
         assetId = bundle.assetId;
       }
 
+      // Base geometry fields apply unconditionally (a group is never baked but
+      // its geometry must still scale). The type normalization to 'image' and
+      // the craft-payload strip are bake-dependent: they run only when this
+      // layer actually produced real baked pixels, keeping type and payload in
+      // lockstep with the bake (same canonical pairing the merge-down survivor
+      // uses). Stripping a layer that never baked would discard its live
+      // content with nothing to replace it.
       const patch: Partial<Layer> = {
         assetId,
         cx: (aabb.x + aabb.w / 2) * scaleX,
@@ -99,6 +125,7 @@ export function createResampleOperations(
         visibleShape: asLocalShape({ x: 0, y: 0, w: targetW, h: targetH }),
         vectorMasks: [],
         filters: undefined,
+        ...(shouldBake ? { type: 'image' as const, crafts: undefined } : {}),
       };
 
       return { newAssetId: assetId || '', patch };
@@ -191,8 +218,25 @@ export function createResampleOperations(
           // PR-4.1a: a resized 16-bit layer resamples the STRAIGHT high-depth naked
           // pixels DIRECTLY via CPU bilinear (f32 intermediate) to preserve high precision.
           // The element type round-trips, so a 32-bit float layer stays f32.
-          const targetW = Math.max(1, Math.round(hdSource.width * scaleX));
-          const targetH = Math.max(1, Math.round(hdSource.height * scaleY));
+          //
+          // The truth's target dims are the WORKER's own answer (`resampled.
+          // dimensions`) — the same numbers the stored light record adopts below —
+          // never a local `round(source dims × scale)` re-derivation. The uniform
+          // gate only requires |scaleX - scaleY| < 0.001, so the two scales may be
+          // slightly asymmetric; the Worker resolves its target from the pooled
+          // record's extent with the SINGLE `scaleX` scalar applied to both axes,
+          // while a per-axis re-derivation rounds the height against `scaleY`.
+          // When the scaled height lands near a .5 boundary the two roundings
+          // land one row apart: the record then declares one row more than the
+          // naked buffer carries, and the product's first float-texture upload
+          // fails validation (WriteTexture "required size for texture data
+          // layout exceeds the linear data size" — e.g. a 3010×2258 source
+          // resampled to a 2258×1693 canvas produced a 2258×1694 record over
+          // 2258×1693 rows). Adopting the Worker's dims keeps the record dims,
+          // the naked-pixel dims and the 8-bit proxy geometry one single
+          // quantity by construction.
+          const targetW = Math.max(1, resampled.dimensions.w);
+          const targetH = Math.max(1, resampled.dimensions.h);
           const scaledData = resampleBilinear(
             hdSource.data,
             hdSource.width,
@@ -370,16 +414,27 @@ export function createResampleOperations(
         filtersPatch = { filters: nextFilters };
       }
 
+      // ── Craft-payload container fragments ──────────────────────────────
+      // Every payload branch below produces only a `Partial<CraftPayloads>`
+      // fragment. They merge into ONE `craftUpdates` object and a SINGLE
+      // `LayerUtils.patchCraft` call applies it at the end: each patchCraft
+      // call re-copies the container as it was at call time, so per-branch
+      // calls followed by spreading their results would let a later stale
+      // copy clobber an earlier member (a plugin fragment would overwrite
+      // the scaled strokes). Sibling payloads legitimately share one
+      // container (a uniform-scaled vector layer carries strokes AND pen
+      // / marker payloads), hence the synthesis-then-one-write discipline.
+
       // textData: text layers render LIVE from textData via fillText (their src is the
       // transparent pixel), so bounding/visibleShape scaling alone leaves the glyphs at
       // the old size. Scale the px-quantity fields (fontSize + fixed-box dims) by the
       // uniform factor so text grows/shrinks with the document. `lineHeight` is a
       // UNITLESS multiplier of fontSize — it must NOT be scaled (fontSize already carries
       // the size change); font family / weight / color / align are style, left untouched.
-      let textDataPatch: Partial<Layer> = {};
-      if (layer.type === 'text' && layer.textData) {
-        const td = layer.textData;
-        textDataPatch = {
+      let textDataFragment: Partial<CraftPayloads> = {};
+      if (layer.type === 'text' && layer.crafts?.textData) {
+        const td = layer.crafts.textData;
+        textDataFragment = {
           textData: {
             ...td,
             fontSize: td.fontSize * featherScale,
@@ -388,6 +443,58 @@ export function createResampleOperations(
           },
         };
       }
+
+      // strokes: committed vector-brush collection layers (type 'vector' + a
+      // non-empty `strokes` payload) render LIVE from the strokes (their src is
+      // the transparent pixel), so scaling bounding/cx/cy alone leaves the brush
+      // marks at their old absolute px footprint and line width — the same gap
+      // textData had. The whole payload is handed to the stroke domain scaler:
+      // points/box/tip diameter/confinement scale, dimensionless fields
+      // (pressure, hardness, color, tip shape...) ride through. No per-field
+      // stroke arithmetic is inlined here — this orchestrator only wires the
+      // patch, the field knowledge lives in the stroke domain.
+      //
+      // Deliberately NOT handled: the legacy single `strokeData` field. This
+      // orchestrator walks committed frame layers only, and a committed layer
+      // carrying `strokeData` is unreachable: the sole live writer of that
+      // field is the brush gesture's transient preview layer (BrushOverlay
+      // streamPreview), which never enters `frame.layers.order`, and the
+      // persisted legacy single-stroke shape is lifted into `strokes:
+      // [strokeData]` (original field deleted) by the load-time migrators.
+      // No branch is written for a dead path; should a stray ever surface, the
+      // bake side's `crafts: undefined` removes it as the backstop.
+      let strokesFragment: Partial<CraftPayloads> = {};
+      if (layer.type === 'vector' && layer.crafts?.strokes && layer.crafts.strokes.length > 0) {
+        strokesFragment = { strokes: scaleStrokes(layer.crafts.strokes, scaleX, scaleY) };
+      }
+
+      // Plugin-owned live payload members (the pen and marker payloads today —
+      // the pen family pluginized out of a former built-in `penFragment`
+      // branch and now rides the same slot). Core knows these payload FIELD
+      // NAMES but not their internal shapes, so each registered plugin scaler
+      // (wired through `contributions.layer.resizingScaler` →
+      // `core/plugin/registry.ts` → `contributions/resizingScaler.ts`)
+      // receives the container SLICE and returns its own fragment, or
+      // `undefined` for layers it does not own. Members never collide, so the
+      // fragments just merge into `craftUpdates`. With no scalers registered
+      // this loop is a no-op (zero overhead). A scaler that throws is
+      // deliberately unguarded: the exception reaches `resampleLayer`'s catch
+      // and takes the layer through the flatten fallback instead of silently
+      // skipping a payload resize.
+      let contributedFragment: Partial<CraftPayloads> = {};
+      for (const scaler of getResizingScalers()) {
+        const contribution = scaler(layer.crafts, scaleX, scaleY);
+        if (contribution) contributedFragment = { ...contributedFragment, ...contribution };
+      }
+
+      const craftUpdates: Partial<CraftPayloads> = {
+        ...textDataFragment,
+        ...strokesFragment,
+        ...contributedFragment,
+      };
+      const craftPatch = Object.keys(craftUpdates).length > 0
+        ? LayerUtils.patchCraft(layer, craftUpdates)
+        : {};
 
       const patch: Partial<Layer> = {
         assetId,
@@ -400,7 +507,7 @@ export function createResampleOperations(
         ...bitmapMasksPatch,
         ...adjustmentsPatch,
         ...filtersPatch,
-        ...textDataPatch,
+        ...craftPatch,
       };
 
       return { newAssetId: assetId || '', patch };

@@ -189,7 +189,7 @@ export function useTextPanel() {
   // re-render this hook anyway). Outside a session this degenerates to the
   // plain Redux layer.
   const liveTargetLayer = targetLayerId && activeFrame ? actions.fast.latestLayer(activeFrame.id, targetLayerId) : null;
-  const layerTextData = liveTargetLayer?.textData ?? targetLayer?.textData;
+  const layerTextData = liveTargetLayer?.crafts?.textData ?? targetLayer?.crafts?.textData;
 
   // ─── Pending Text Data (pre-edit state persistence) ─────────────────────────
   const pendingTextData = effectiveConfig.pendingTextData || DEFAULT_TEXT_STYLE;

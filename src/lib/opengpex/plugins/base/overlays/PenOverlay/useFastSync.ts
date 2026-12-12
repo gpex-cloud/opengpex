@@ -31,6 +31,7 @@ import {
   refreshPenAnchorHover,
 } from './interactions';
 import { buildPenOverlaySvg, canvasToScreen, getPenRubberTip } from './pen/render';
+import { mapPathAnchors } from './pen/bezier';
 
 /**
  * usePenSurfaceSync: drives the pen tool's SVG surface.
@@ -124,7 +125,7 @@ export function usePenSurfaceSync(
         straightenPreviewPose(v.transient, layer, frame.canvas),
       ),
       outline ? null : getPenDraftSelection(),
-      (path, map) => geometry.bezier.mapPathAnchors(path, map),
+      (path, map) => mapPathAnchors(path, map),
       outline,
       straightenPreviewPointMap(v.transient),
     );
@@ -149,5 +150,5 @@ export function collectCommittedPenLayers(f: Frame): Layer[] {
   return f.layers.order
     .map((id) => f.layers.byId[id])
     .filter((l): l is Layer =>
-      !!l && l.type === 'vector' && !!l.penData && !l.locked && (!l.role || l.role === 'host'));
+      !!l && l.type === 'vector' && !!l.crafts?.penData && !l.locked && (!l.role || l.role === 'host'));
 }

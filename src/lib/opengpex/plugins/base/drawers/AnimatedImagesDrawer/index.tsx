@@ -81,5 +81,3 @@ export const plugin: EditorPlugin = {
    // --- 5. Capabilities ---
    commands: Object.values(ANIMATED_IMAGES_COMMANDS),
 };
-
-export default plugin;

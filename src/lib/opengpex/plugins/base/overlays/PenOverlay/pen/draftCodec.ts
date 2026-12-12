@@ -32,8 +32,9 @@
  */
 
 import type { DraftCodec } from '@opengpex/editor/core/state/drafts';
-import { mapPathAnchors } from '@opengpex/editor/core/geometry/public';
-import type { PenAnchor, PenSubPath, Point2D } from '@opengpex/editor/core/types';
+import { mapPathAnchors } from './bezier';
+import type { Point2D } from '@opengpex/editor/core/types';
+import type { PenAnchor, PenSubPath } from './types';
 import type { PenDraft } from './penState';
 
 /** Structural guard: a payload that fails this is treated as "no draft". */

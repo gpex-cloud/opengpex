@@ -220,15 +220,9 @@ export interface MergeDeps {
 // P5: the paint kind merged into image — every bake merge product is an
 // image layer; provenance (mosaic canvas etc.) lives in `metadata.sourceTool`
 // stamps, and cross-kind payload hygiene still runs through
-// `craftPayloadStrip` below.
+// `{ crafts: undefined }` (baked products drop the container wholesale).
 
-/** Craft payload keys that must not ride forward on a baked product. */
-const CRAFT_PAYLOAD_KEYS = ['textData', 'markerData', 'strokeData', 'strokes', 'penData', 'penStyle', 'fillColor'] as const;
 
-/** Spreadable patch clearing every craft payload (explicit undefined removes). */
-export function craftPayloadStrip(): Record<string, undefined> {
-  return Object.fromEntries(CRAFT_PAYLOAD_KEYS.map(k => [k, undefined]));
-}
 
 // ─── Executors ───────────────────────────────────────────────────────────────
 
@@ -295,7 +289,8 @@ export async function physicalMerge(
     // the merged pixels; the survivor must not carry any of it forward.
     actions.updateLayer(frame.id, target.id, {
       type: 'image',
-      ...craftPayloadStrip(),
+      // Baked product: the craft-payload container must not ride forward.
+      crafts: undefined,
       bitmapMasks: [],
       adjustMasks: undefined,
       filters: undefined,

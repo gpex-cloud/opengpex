@@ -81,5 +81,3 @@ export const plugin: EditorPlugin = {
   // --- 4. Commands (P3 chain + Q4 fast gesture trio; P4 jump) ---
   commands: Object.values(EFFECT_COMMANDS),
 };
-
-export default plugin;

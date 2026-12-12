@@ -162,8 +162,8 @@ export function resolveMarkerToolState(
   layer: Layer | null | undefined,
   armedKind: MarkerKind | undefined,
 ): MarkerToolState {
-  if (!layer || layer.type !== 'vector' || !layer.markerData) return IDLE;
-  const selectedKind = layer.markerData.kind;
+  if (!layer || layer.type !== 'vector' || !layer.crafts?.markerData) return IDLE;
+  const selectedKind = layer.crafts.markerData.kind;
   return {
     phase: selectedKind === armedKind ? 'active' : 'inactive',
     layerId: layer.id,

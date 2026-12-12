@@ -39,7 +39,8 @@
  * cursor is a marching-ants line owned by PenRubberBand.
  */
 
-import type { Frame, IMatrix3x3, Layer, PenAnchor, PenPathData, Point2D } from '@opengpex/editor/core/types';
+import type { Frame, IMatrix3x3, Layer, Point2D } from '@opengpex/editor/core/types';
+import type { PenAnchor, PenPathData } from './types';
 import { penPathToSvgD } from './svgPath';
 import type { PenDraftSelection, PenToolState } from './penState';
 
@@ -137,7 +138,7 @@ export function buildPenOverlaySvg(
     for (const layer of committedLayers) {
       const matrix = getLayerMatrix(layer, frame);
       const toScreen: PointMap = (p) => canvasToView(matrix.apply(p));
-      const data: PenPathData = layer.penData!;
+      const data: PenPathData = layer.crafts!.penData!;
       const d = penPathToSvgD({
         paths: mapOps(data, toScreen).paths,
       });

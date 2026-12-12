@@ -18,30 +18,30 @@
  */
 
 /**
- * hitTest.ts — The pen's draft hit tests (the anchor-element query lives in
- * the L0 layer as `bezier.nearestPathAnchor`):
+ * hitTest.ts — The pen's draft hit tests (the committed-payload anchor-element
+ * query is `nearestPathAnchor` in `./bezier`):
  *
  * - `hitTestDraftSegment` — a draft's bézier curves (whole-draft drag outline).
  * - `hitTestDraftArea`    — a draft's enclosed area (whole-drag interior).
  *
  * All coordinates are in the payload's own space (frame-local for the draft,
  * layer-local for committed paths) — callers map the pointer first. The L0
- * flattening/curve ops arrive injected (`PenHitOps`, satisfied by
- * `geometry.bezier` + `geometry.polygon`): plugins must not import the
- * internal geometry operators directly.
+ * primitives these tests build on are consumed DIRECTLY, with no injected ops
+ * bundle: the bézier operators (`nearestPointOnPath` / `flattenCubicChain`)
+ * come from the plugin-local `./bezier` (the bézier base math's single home,
+ * beside its sole consumer) and the polygon test (`isPointInPolygon`) comes
+ * through the `core/geometry/public` whitelist — the sanctioned import
+ * channel for plugin code (the internal `operators/*` modules stay
+ * ESLint-blocked) — while the anchor-path → segment-chain converters are the
+ * plugin-local `./bezier` ones. The former injected ops-bundle seam predates
+ * that whitelist and is retired; the imports are stable module singletons, so
+ * every historical injection site produced this exact combination anyway.
  */
 
-import type { CubicSegment, PenPathData, Point2D } from '@opengpex/editor/core/types';
+import type { Point2D } from '@opengpex/editor/core/types';
 import type { PenDraft } from './penState';
-
-/** The L0 ops the curve/area hit tests need (see module doc for injection). */
-export interface PenHitOps {
-  penPathToCubicSegments(path: PenPathData): CubicSegment[];
-  nearestPointOnPath(path: readonly CubicSegment[], pt: Point2D, tolerance: number): { t: number; dist: number; segmentIndex: number } | null;
-  flattenCubicChain(segments: readonly CubicSegment[], toleranceDocPx: number): Point2D[];
-  isPointInPolygon(point: Point2D, rings: Point2D[][]): boolean;
-}
-
+import { nearestPointOnPath, flattenCubicChain, penPathToCubicSegments } from './bezier';
+import { isPointInPolygon } from '@opengpex/editor/core/geometry/public';
 
 /**
  * Hit-tests a DRAFT's segments: true when any bézier curve of any subpath
@@ -51,8 +51,8 @@ export interface PenHitOps {
  * committed-side convention: a segment is a lower-value target than an
  * anchor — the anchor scan runs first anyway).
  */
-export function hitTestDraftSegment(draft: PenDraft, pt: Point2D, tolerance: number, ops: PenHitOps): boolean {
-  return findDraftSegmentHit(draft, pt, tolerance, ops) !== null;
+export function hitTestDraftSegment(draft: PenDraft, pt: Point2D, tolerance: number): boolean {
+  return findDraftSegmentHit(draft, pt, tolerance) !== null;
 }
 
 /** Where a draft's curve passes nearest to `pt` (frame-local px). */
@@ -72,12 +72,12 @@ export interface DraftSegmentHit {
  * tolerance for segments (the committed-side convention: a segment is a
  * lower-value target than an anchor — the anchor scan runs first anyway).
  */
-export function findDraftSegmentHit(draft: PenDraft, pt: Point2D, tolerance: number, ops: PenHitOps): DraftSegmentHit | null {
+export function findDraftSegmentHit(draft: PenDraft, pt: Point2D, tolerance: number): DraftSegmentHit | null {
   let best: DraftSegmentHit | null = null;
   draft.subpaths.forEach((sub, pathIdx) => {
     if (sub.anchors.length < 2) return;
-    const segs = ops.penPathToCubicSegments({ paths: [sub] });
-    const near = ops.nearestPointOnPath(segs, pt, tolerance);
+    const segs = penPathToCubicSegments({ paths: [sub] });
+    const near = nearestPointOnPath(segs, pt, tolerance);
     if (!near) return;
     if (!best || near.dist < best.dist) best = { pathIdx, segIdx: near.segmentIndex, t: near.t, dist: near.dist };
   });
@@ -95,14 +95,14 @@ export function findDraftSegmentHit(draft: PenDraft, pt: Point2D, tolerance: num
  * no area and never hit here — {@link hitTestDraftSegment} covers their
  * outline. The flatten tolerance matches the commit pipeline (0.25 doc px).
  */
-export function hitTestDraftArea(draft: PenDraft, pt: Point2D, ops: PenHitOps): boolean {
+export function hitTestDraftArea(draft: PenDraft, pt: Point2D): boolean {
   const rings: Point2D[][] = [];
   for (const sub of draft.subpaths) {
-    const segs = ops.penPathToCubicSegments({ paths: [sub] });
-    const ring = ops.flattenCubicChain(segs, 0.25);
+    const segs = penPathToCubicSegments({ paths: [sub] });
+    const ring = flattenCubicChain(segs, 0.25);
     if (ring.length >= 3) rings.push(ring);
   }
-  return rings.length > 0 && ops.isPointInPolygon(pt, rings);
+  return rings.length > 0 && isPointInPolygon(pt, rings);
 }
 
 /**
@@ -114,13 +114,13 @@ export function hitTestDraftArea(draft: PenDraft, pt: Point2D, ops: PenHitOps): 
  * the component the user is pointing at. Returns null when the press misses
  * every subpath.
  */
-export function findDraftSubpathAt(draft: PenDraft, pt: Point2D, segmentTolerance: number, ops: PenHitOps): number | null {
-  const seg = findDraftSegmentHit(draft, pt, segmentTolerance, ops);
+export function findDraftSubpathAt(draft: PenDraft, pt: Point2D, segmentTolerance: number): number | null {
+  const seg = findDraftSegmentHit(draft, pt, segmentTolerance);
   if (seg) return seg.pathIdx;
   for (let pi = draft.subpaths.length - 1; pi >= 0; pi--) {
-    const segs = ops.penPathToCubicSegments({ paths: [draft.subpaths[pi]] });
-    const ring = ops.flattenCubicChain(segs, 0.25);
-    if (ring.length >= 3 && ops.isPointInPolygon(pt, [ring])) return pi;
+    const segs = penPathToCubicSegments({ paths: [draft.subpaths[pi]] });
+    const ring = flattenCubicChain(segs, 0.25);
+    if (ring.length >= 3 && isPointInPolygon(pt, [ring])) return pi;
   }
   return null;
 }

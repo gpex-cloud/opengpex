@@ -28,6 +28,7 @@ import {
   type LegacyBrushFields,
 } from '../../overlays/BrushOverlay/panel/useBrushPanel';
 import { TextOverlayAPI } from '../../overlays/TextOverlay/protocols';
+import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { getDynamicTextSizeMax } from '../../overlays/TextOverlay/sizing';
 import * as P from './protocols';
 import type { CraftType } from './protocols';
@@ -247,8 +248,8 @@ function adjustCraftSize(ctx: EditorContextValue, direction: 1 | -1): void {
     containerCraft === 'text' ||
     (containerCraft === null && activeLayer?.type === 'text')
   ) {
-    if (activeLayer && activeLayer.type === 'text' && activeLayer.textData) {
-      const currentSize = activeLayer.textData.fontSize || 24;
+    if (activeLayer && activeLayer.type === 'text' && activeLayer.crafts?.textData) {
+      const currentSize = activeLayer.crafts.textData.fontSize || 24;
       // Dynamic step: finer control at small sizes, coarser at large sizes.
       const step = currentSize < 50 ? 1 : currentSize < 200 ? 2 : 4;
       const targetSize = currentSize + step * direction;
@@ -259,9 +260,11 @@ function adjustCraftSize(ctx: EditorContextValue, direction: 1 | -1): void {
         TextOverlayAPI.signals.editingTextLayerId
       ] as string | null;
       if (editingLayerId) {
-        ctx.actions.updateLayer(frameId!, activeLayer.id, {
-          textData: { ...activeLayer.textData, fontSize: newSize },
-        });
+        // Member-level container change: merge through the single patchCraft
+        // channel so sibling payloads in the container survive.
+        ctx.actions.updateLayer(frameId!, activeLayer.id, LayerUtils.patchCraft(activeLayer, {
+          textData: { ...activeLayer.crafts.textData, fontSize: newSize },
+        }));
       } else {
         ctx.actions.executeCommand(TextOverlayAPI.commands.updateProperties.uid, {
           frameId: frameId!,

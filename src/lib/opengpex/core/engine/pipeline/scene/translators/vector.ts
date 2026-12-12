@@ -172,7 +172,7 @@ function packStrokePoints(
  * Map a logic-brush layer to a `vector` {@link LayerSource} (`renderer: 'stroke'`),
  * or `undefined` if the layer carries no stroke payload.
  *
- * A collection layer (`Layer.strokes`) maps EVERY stroke to its own
+ * A collection layer (`Layer.crafts.strokes`) maps EVERY stroke to its own
  * {@link StrokeParams}: each stroke extrudes and draws separately, but they all
  * render into the layer's ONE shared transient (the strokes composite into each
  * other inside the layer, then the layer composites once). The in-drag payload
@@ -190,7 +190,7 @@ export function strokeToVectorSource(
   workingSpace: GamutId,
 ): LayerSource | undefined {
   if (layer.type !== 'vector') return undefined;
-  const strokesData: readonly StrokeData[] | undefined = layer.strokes ?? (layer.strokeData ? [layer.strokeData] : undefined);
+  const strokesData: readonly StrokeData[] | undefined = layer.crafts?.strokes ?? (layer.crafts?.strokeData ? [layer.crafts.strokeData] : undefined);
   if (!strokesData || strokesData.length === 0) return undefined;
 
   const w = Math.max(1, layer.bounding?.w ?? 0);
@@ -347,7 +347,7 @@ export function textToVectorSource(
   workingSpace: GamutId,
   measureContext?: TextMeasureContext,
 ): LayerSource | undefined {
-  const data = layer.textData;
+  const data = layer.crafts?.textData;
   if (!data || layer.type !== 'text') return undefined;
   const mc = measureContext ?? getMeasureContext();
   if (!mc) return undefined;
@@ -392,7 +392,7 @@ export function textToVectorSource(
  * effort.
  */
 export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSource | undefined {
-  const data: DabStrokeData | undefined = layer.dabData;
+  const data: DabStrokeData | undefined = layer.crafts?.dabData;
   if (!data) return undefined;
 
   const color = toWorkingLinearRgba(data.color, workingSpace);

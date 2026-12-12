@@ -46,7 +46,8 @@
  * frame — this cache is why that is affordable.
  */
 
-import type { Layer, PenPathData, PenSubPath } from '@opengpex/editor/core/types';
+import type { Layer } from '@opengpex/editor/core/types';
+import type { PenPathData, PenSubPath } from './pen/types';
 import type { ColorValue } from '@opengpex/editor/core/color/ColorValue';
 import { toWorkingLinearRgba } from '@opengpex/editor/core/color';
 import type {
@@ -54,20 +55,11 @@ import type {
   VectorSourceContributor,
   VectorSourceContext,
 } from '@opengpex/editor/core/engine/pipeline/scene/translators';
-import {
-  penPathToCubicSegments,
-  flattenCubicChain,
-  fitCubicsToPolyline,
-} from '@opengpex/editor/core/geometry/public';
 import { computeRingArea, isPointInPolygon } from '@opengpex/editor/core/geometry/public';
-import { flattenSubPath, type PenBezierOps } from './pen/geometry';
+import { flattenSubPath } from './pen/geometry';
 import { triangulateFaces, type Pt, type SimplePolygon } from '@opengpex/editor/core/geometry/tessellate';
 import { unionRingsMulti } from '@opengpex/editor/core/geometry/poly-clip';
 import { PEN_FLATTEN_TOLERANCE_DOC_PX } from './protocols';
-
-/** The L0 operator module satisfies the PenBezierOps structural contract. */
-export const L0_OPS: PenBezierOps = { penPathToCubicSegments, flattenCubicChain, fitCubicsToPolyline };
-
 
 // ─── Ring classification (parity nesting) ──────────────────────────────────────
 
@@ -149,7 +141,7 @@ function flattenPenData(penData: PenPathData): Pt[][] {
     // subpaths are implicitly closed (a 2-anchor sliver has zero area and
     // simply contributes nothing after normalization).
     const closedSub: PenSubPath = { ...sub, closed: true };
-    const pts = flattenSubPath(closedSub, L0_OPS, PEN_FLATTEN_TOLERANCE_DOC_PX);
+    const pts = flattenSubPath(closedSub, PEN_FLATTEN_TOLERANCE_DOC_PX);
     if (pts && pts.length >= 3) rings.push(pts);
   }
   return rings;
@@ -291,9 +283,9 @@ function faceToVectorSource(
   layer: Layer,
   ctx: VectorSourceContext,
 ): LayerSource | undefined {
-  const data = layer.penData;
+  const data = layer.crafts?.penData;
   if (!data || layer.type !== 'vector' || data.paths.length === 0) return undefined;
-  const style = layer.penStyle;
+  const style = layer.crafts?.penStyle;
   const fill = style?.fill ?? null;
   const stroke = style?.stroke ?? null;
   if (!fill && !stroke) return undefined; // nothing to paint → not mappable
@@ -335,6 +327,15 @@ export const penContributor: VectorSourceContributor = {
   toolId: 'pen',
   translate: faceToVectorSource,
 };
+
+// ─── Layer-slot re-exports (wired by core/plugin/registry.ts) ─────────────────
+// Same shape as MarkerOverlay's contribution surface: the plugin registry
+// mounts `contributions.layer.{resizingScaler, voidProber}` from here, while
+// the implementations live in their own domain files (pen/transform.ts and
+// pen/voidProber.ts). The mount is a reference, never a re-implementation.
+
+export { penResizingScaler } from './pen/transform';
+export { penVoidProber } from './pen/voidProber';
 
 // ─── Style helpers shared with the panel ───────────────────────────────────────
 

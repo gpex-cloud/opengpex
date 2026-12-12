@@ -1,0 +1,22 @@
+{
+  "$schema": "./node_modules/knip/schema.json",
+  "entry": [
+    "src/app/**/*.{ts,tsx}",
+    "src/lib/opengpex/core/context/index.tsx",
+    "src/lib/opengpex/core/plugin/registry.ts",
+    "src/lib/opengpex/plugins/registry-user.ts",
+    "scripts/**/*.{js,mjs}",
+    "tests/**/*.{ts,tsx}",
+    "vitest.config.ts"
+  ],
+  "ignore": [
+    ".next/**",
+    "coverage/**",
+    "data/**",
+    "dist/**",
+    "public/**",
+    "next-env.d.ts",
+    "src/lib/opengpex/plugins/user/**"
+  ],
+  "ignoreExportsUsedInFile": true
+}

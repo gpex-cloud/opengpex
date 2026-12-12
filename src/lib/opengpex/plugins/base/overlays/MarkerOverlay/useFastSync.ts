@@ -48,7 +48,7 @@ export function useMarkerSelectionFastSync(
     if (!el || !layerId) return;
 
     const layer = f.layers.byId[layerId];
-    if (!layer || layer.type !== 'vector' || !layer.markerData) {
+    if (!layer || layer.type !== 'vector' || !layer.crafts?.markerData) {
       el.style.display = 'none';
       return;
     }

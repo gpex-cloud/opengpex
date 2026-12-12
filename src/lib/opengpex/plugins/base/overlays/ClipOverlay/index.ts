@@ -81,5 +81,3 @@ export const plugin: EditorPlugin = {
   // commands dispatched by id through the central executeCommand registry.
   commands: [...Object.values(PEEL_COMMANDS), ...Object.values(CLIP_ENTRY_COMMANDS)],
 };
-
-export default plugin;

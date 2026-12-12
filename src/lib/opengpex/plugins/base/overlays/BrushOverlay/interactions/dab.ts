@@ -153,26 +153,28 @@ export const createDabStrokeHandler = (): InteractionHandler => {
         visible: true,
         opacity: params.opacity,
         blendMode: 'source-over',
-        dabData: {
-          points,
-          box: { x: 0, y: 0, w, h },
-          color: params.color,
-          size: params.size,
-          spacing: params.spacing,
-          tipAssetId: params.tipAssetId,
-          roundness: params.roundness,
-          angleDeg: params.angleDeg,
-          followDirection: params.followDirection,
-          seed: params.seed,
-          sizeJitter: params.sizeJitter > 0 ? params.sizeJitter : undefined,
-          angleJitterDeg: params.angleJitterDeg > 0 ? params.angleJitterDeg : undefined,
-          scatter: params.scatter > 0 ? params.scatter : undefined,
-          // Preview/commit parity: the drag-time preview MUST carry the same
-          // frozen selection snapshot the bake will multiply by — otherwise a
-          // confined stroke paints unclipped while dragging and snaps clipped
-          // on pointerup. The preview box origin is (0,0), so the canvas-space
-          // snapshot attaches verbatim.
-          confinement,
+        crafts: {
+          dabData: {
+            points,
+            box: { x: 0, y: 0, w, h },
+            color: params.color,
+            size: params.size,
+            spacing: params.spacing,
+            tipAssetId: params.tipAssetId,
+            roundness: params.roundness,
+            angleDeg: params.angleDeg,
+            followDirection: params.followDirection,
+            seed: params.seed,
+            sizeJitter: params.sizeJitter > 0 ? params.sizeJitter : undefined,
+            angleJitterDeg: params.angleJitterDeg > 0 ? params.angleJitterDeg : undefined,
+            scatter: params.scatter > 0 ? params.scatter : undefined,
+            // Preview/commit parity: the drag-time preview MUST carry the same
+            // frozen selection snapshot the bake will multiply by — otherwise a
+            // confined stroke paints unclipped while dragging and snaps clipped
+            // on pointerup. The preview box origin is (0,0), so the canvas-space
+            // snapshot attaches verbatim.
+            confinement,
+          },
         },
       }),
       id: previewLayerId,

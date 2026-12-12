@@ -519,7 +519,7 @@ export const LayerItem = React.memo(
                   (layer.adjustMasks?.length || 0)
                 }
                 canDelete={canDelete}
-                canReleasePath={layer.type === "vector" && !!layer.penData && (!layer.role || layer.role === "host")}
+                canReleasePath={layer.type === "vector" && !!layer.crafts?.penData && (!layer.role || layer.role === "host")}
                 isSubLayersExpanded={isSubLayersExpanded}
                 setIsSubLayersExpanded={setIsSubLayersExpanded}
                 isMasksExpanded={isMasksExpanded}

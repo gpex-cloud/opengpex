@@ -18,7 +18,9 @@
  */
 
 /**
- * Pure geometry helpers for whole-layer transforms of committed pen layers.
+ * transform.ts — the pen transform domain's single home (mirroring the marker
+ * domain's `marker/transform.ts`): whole-layer transform helpers, the
+ * document-resize scalers and their container-slice adapter.
  *
  * The layer model has no scale channel (`Layer.scale` is deprecated at 1.0),
  * so a whole-layer resize must BAKE into `penData`: every anchor coordinate
@@ -34,20 +36,9 @@
  * against the mapped anchor).
  */
 
-import type { CubicSegment, PenLayerStyle, PenPathData, Point2D } from '@opengpex/editor/core/types';
-
-/**
- * The two L0 flattening ops the rebase needs, injected by the caller. Plugins
- * must not import the internal geometry operators directly (ESLint
- * no-restricted-imports) — handlers pass `geometry.bezier` from the
- * InteractionEvent; tests may pass the operators directly.
- */
-export interface PenFlattenOps {
-  penPathToCubicSegments(path: PenPathData): CubicSegment[];
-  flattenCubicChain(segments: readonly CubicSegment[], toleranceDocPx: number): Point2D[];
-}
-
-
+import type { CraftPayloads } from '@opengpex/editor/core/types';
+import type { PenAnchor, PenLayerStyle, PenPathData } from './types';
+import { flattenCubicChain, penPathToCubicSegments } from './bezier';
 
 // ─── Anchor-edit bounds rebase ─────────────────────────────────────────────────
 
@@ -75,20 +66,22 @@ export interface PenDataRebase {
 
 /**
  * Re-anchors an edited pen payload to the commit convention: the flattened
- * curve's extents are measured exactly (adaptive flattening, the same L0 ops
- * the commit path uses), every anchor is shifted so the extents start at
- * (pad, pad) inside the layer-local frame, and the bounding is the inflated
- * extents. `pad` comes from {@link penBoundsPad}; `ops` from
- * `geometry.bezier`. Returns null for a payload with no flattenable geometry
- * (nothing to bound). Pure.
+ * curve's extents are measured exactly (adaptive flattening, the same L0
+ * flattener the commit path uses — `flattenCubicChain` from the
+ * `core/geometry/public` whitelist, over the plugin-local
+ * `penPathToCubicSegments` converter), every anchor is shifted so the extents
+ * start at (pad, pad) inside the layer-local frame, and the bounding is the
+ * inflated extents. `pad` comes from {@link penBoundsPad}.
+ * Returns null for a payload with no flattenable geometry (nothing to bound).
+ * Pure.
  */
-export function rebasePenDataToBounds(penData: PenPathData, pad: number, ops: PenFlattenOps): PenDataRebase | null {
+export function rebasePenDataToBounds(penData: PenPathData, pad: number): PenDataRebase | null {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-  for (const seg of ops.penPathToCubicSegments(penData)) {
-    for (const pt of ops.flattenCubicChain([seg], 0.25)) {
+  for (const seg of penPathToCubicSegments(penData)) {
+    for (const pt of flattenCubicChain([seg], 0.25)) {
       if (pt.x < minX) minX = pt.x;
       if (pt.y < minY) minY = pt.y;
       if (pt.x > maxX) maxX = pt.x;
@@ -110,5 +103,101 @@ export function rebasePenDataToBounds(penData: PenPathData, pad: number, ops: Pe
       w: Math.max(1, maxX - minX + pad * 2),
       h: Math.max(1, maxY - minY + pad * 2),
     },
+  };
+}
+
+// ─── Document uniform-resample scaling (the resizingScaler slot) ───────────────
+
+/**
+ * The pen-path family's document-resize scalers. A `type:'vector'` layer
+ * created by the pen tool renders LIVE from its `penData`/`penStyle`
+ * payloads, so a document resize must rescale every pixel quantity they
+ * carry:
+ *   - `PenPathData`: anchors are layer-local px, so `anchors[].x/y` scale
+ *     per-axis by (sx, sy). Handles are stored RELATIVE to their anchor
+ *     (the offset to the curve's control point), and a linear map moves the
+ *     control point exactly as much as it moves the anchor — so non-null
+ *     handle offsets scale by the same factors. Null handles stay null (a
+ *     sharp side has no offset to scale).
+ *   - `PenLayerStyle`: `stroke.width` is a px quantity and scales by the
+ *     uniform factor; `stroke.color` and `fill` are resolution-independent
+ *     and pass through verbatim. Absent/null channels stay absent/null —
+ *     an absent channel paints nothing before the resize and must still
+ *     paint nothing after it.
+ *
+ * Pure: inputs are never mutated; the returned objects share nothing with
+ * the input beyond immutable colour values, so undo steps and snapshots
+ * stay intact.
+ */
+
+/**
+ * Scales a pen path payload's geometry by (sx, sy), per axis.
+ *
+ * Anchors and relative handles scale; the `closed` flag and the subpath
+ * structure ride through verbatim. Handles that are absent stay absent and
+ * handles that are null stay null (the canonical sharp-side encodings).
+ */
+export function scalePenData(penData: PenPathData, sx: number, sy: number): PenPathData {
+  // A relative handle offset is the anchor→control-point vector; both the
+  // anchor and the control point are px coordinates mapped by the same
+  // per-axis multiply, so the offset between them scales by the same factors.
+  const scaleHandle = (h: { x: number; y: number } | null): { x: number; y: number } | null =>
+    h === null ? null : { x: h.x * sx, y: h.y * sy };
+
+  return {
+    paths: penData.paths.map((sub) => ({
+      closed: sub.closed,
+      anchors: sub.anchors.map((a): PenAnchor => {
+        const next: PenAnchor = { x: a.x * sx, y: a.y * sy };
+        if (a.handleIn !== undefined) next.handleIn = scaleHandle(a.handleIn);
+        if (a.handleOut !== undefined) next.handleOut = scaleHandle(a.handleOut);
+        return next;
+      }),
+    })),
+  };
+}
+
+/**
+ * Scales a pen shape layer style's pixel quantity by the uniform factor `s`.
+ *
+ * Only the stroke channel's `width` is a px quantity; the stroke/fill colours
+ * and the channel presence encoding (absent vs null) pass through unchanged.
+ */
+export function scalePenStyle(penStyle: PenLayerStyle, s: number): PenLayerStyle {
+  return {
+    ...(penStyle.fill !== undefined ? { fill: penStyle.fill } : {}),
+    ...(penStyle.stroke !== undefined
+      ? {
+          stroke:
+            penStyle.stroke === null
+              ? null
+              : { ...penStyle.stroke, width: penStyle.stroke.width * s },
+        }
+      : {}),
+  };
+}
+
+/**
+ * Resize a pen layer's `penData`/`penStyle` px quantities for a uniform
+ * document resample. Takes the CRAFT-PAYLOAD CONTAINER SLICE (the
+ * `ResizingScaler` contract) and returns the fragments to merge into the one
+ * container update, or `undefined` when the container carries no pen payload.
+ *
+ * The two channels scale independently — a container slice with only
+ * `penData` yields no `penStyle` key and vice versa (sibling payloads in the
+ * same container are never touched: the orchestrator merges every scaler's
+ * fragment into ONE container update and applies it with a single
+ * `LayerUtils.patchCraft` call). Scalar px quantities follow the orchestrator
+ * convention of scaling by `sx` (the uniform branch guarantees `sx ≈ sy`).
+ */
+export function penResizingScaler(
+  crafts: CraftPayloads | undefined,
+  sx: number,
+  sy: number,
+): Partial<CraftPayloads> | undefined {
+  if (!crafts?.penData && !crafts?.penStyle) return undefined;
+  return {
+    ...(crafts.penData ? { penData: scalePenData(crafts.penData, sx, sy) } : {}),
+    ...(crafts.penStyle ? { penStyle: scalePenStyle(crafts.penStyle, sx) } : {}),
   };
 }

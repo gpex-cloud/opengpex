@@ -7,7 +7,8 @@
  * DO NOT EDIT MANUALLY — run `pnpm gen-plugin-types` to regenerate.
  */
 
-import type { CommandInstance, InteractionSignalValue, PenPathData } from '@opengpex/editor/core/types';
+import type { CommandInstance, InteractionSignalValue } from '@opengpex/editor/core/types';
+import type { PenPathData } from './pen/types';
 import type { PenShapeStylePayload } from './contribution';
 import type { ColorValue } from '@opengpex/editor/core/color';
 

@@ -76,5 +76,3 @@ export const plugin: EditorPlugin = {
   // --- 5. Capabilities ---
   commands: Object.values(IMAGE_INFO_COMMANDS),
 };
-
-export default plugin;

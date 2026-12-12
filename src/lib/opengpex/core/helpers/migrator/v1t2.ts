@@ -22,6 +22,7 @@ import { AssetDriver, LegacyAssetDriver, LegacyStateDriver, ShardedStateDriver, 
 import { GlobalHistoryState, UIConfig } from '@opengpex/editor/core/types';
 import { fromHex, type ColorValue } from '@opengpex/editor/core/color';
 import { Hydrating } from '@opengpex/editor/core/storage/state/Hydrating';
+import { migrateCraftsContainer } from '@opengpex/editor/core/storage/state/migrators';
 
 /** Structure of persistent project metadata */
 interface ProjectMeta {
@@ -220,6 +221,23 @@ export function sanitizeLayer(layer: Record<string, unknown>): boolean {
   // WebGPU textToVectorSource relies on bounding.w/h
   if (!layer.bounding && layer.rect && typeof layer.rect === 'object') {
     layer.bounding = { ...(layer.rect as Record<string, unknown>) };
+    changed = true;
+  }
+
+  // 6. Craft-payload containerization (Phase 2): aggregate every flat
+  // top-level payload into the single `layer.crafts` container. This MUST run
+  // LAST — steps 1~5 read and write the FLAT fields (the metadata fillColor
+  // lift in step 4, the strokeData→strokes lift in step 2b and the bounding
+  // heal above all produce top-level fields), so aggregating earlier would
+  // make them read empty, strand their products outside the container, and
+  // defeat the migrator's id+bounding layer-record gate (a bounding-less
+  // legacy record must be healed BEFORE the fold can see a layer at all).
+  // The shared migrator is idempotent (already-migrated records pass through
+  // untouched); the change flag rides on "a container appeared", so the
+  // healing pass persists the migrated shape.
+  const hadCrafts = (layer as Record<string, unknown>)['crafts'] !== undefined;
+  migrateCraftsContainer(layer as Record<string, unknown>);
+  if (!hadCrafts && (layer as Record<string, unknown>)['crafts'] !== undefined) {
     changed = true;
   }
 

@@ -35,6 +35,7 @@ import {
   migrateLegacyStrokeCollection,
   migrateLegacyPaintType,
   migrateLegacyFillColorCarrier,
+  migrateLegacyCraftContainer,
 } from './migrators';
 
 /**
@@ -338,6 +339,12 @@ export const Hydrating = {
     migrateLegacyClipBoxes(result);
     migrateLegacyBmaskInverted(result);
     migrateLegacyArrowEndpoints(result);
+    // Craft-payload containerization runs LAST: the migrators above read and
+    // write the FLAT top-level payload fields (the metadata.fillColor lift,
+    // the strokeData→strokes lift, the arrow endpoint rename inside
+    // markerData), so aggregating first would make them read empty and strand
+    // newly produced fields outside the container.
+    migrateLegacyCraftContainer(result);
 
     return result;
   },

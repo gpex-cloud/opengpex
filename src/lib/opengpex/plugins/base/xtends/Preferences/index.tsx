@@ -72,5 +72,3 @@ export const plugin: EditorPlugin = {
     initPresetsStorage();
   },
 };
-
-export default plugin;

@@ -50,7 +50,7 @@ export function useMarkerHudAnchor(layerId: string | null) {
   ): ScreenRotationBox | null => {
     if (!layerId) return null;
     const layer = f.layers.byId[layerId];
-    if (!layer || layer.type !== 'vector' || !layer.markerData) return null;
+    if (!layer || layer.type !== 'vector' || !layer.crafts?.markerData) return null;
 
     // Fold the live canvas-straighten preview pose in so the HUD tracks
     // the GPU preview pixels exactly (same expressions as the engine seam).

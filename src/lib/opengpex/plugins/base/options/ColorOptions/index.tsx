@@ -62,5 +62,3 @@ export const plugin: EditorPlugin = {
   // representation every `pendingColor` writer converges on.
   initialConfig: { pendingColor: convertColorGamut(fromHex("#EAB308"), WORKING_GAMUT) },
 };
-
-export default plugin;

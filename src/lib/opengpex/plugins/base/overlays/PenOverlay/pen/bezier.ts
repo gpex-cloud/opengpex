@@ -18,39 +18,52 @@
  */
 
 /**
- * bezier.ts — L0 cubic bézier operator family.
+ * bezier.ts — the pen-domain bézier library's single home, in two parts:
+ * the L0 bézier primitives plus the pen path-model operations.
  *
- * Pure, DOM-free math for pen-path curve data: evaluation (de Casteljau),
+ * Part 1 — L0 cubic bézier operator family (SEGMENT currency). Pure,
+ * DOM-free math over flat cubic segment chains: evaluation (de Casteljau),
  * tangents, arc-length tabulation, midpoint splitting, adaptive flattening
  * (the single exit form that feeds mask baking / selections / stroke
- * rendering), nearest-point queries for interaction, Schneider-style
- * least-squares fitting of polylines back into draggable anchor chains, and
- * SVG path `d` serialization/parsing.
+ * rendering), and nearest-point queries for interaction.
  *
- * Data-model discipline: curve payloads persist as `PenPathData` (anchors +
- * relative handles); everything downstream of the pen tool consumes the
- * flattened `Point2D[]` polylines. This mirrors the existing Shape vs Polygon
- * split and MUST NOT be merged into a single representation — flattening is
- * lossy by design (bounded by the tolerance argument), fitting is lossy by
- * design (bounded the same way in the opposite direction).
+ * Part 2 — Path-model operations (ANCHOR currency, `PenPathData`: paths →
+ * subpaths → anchors with RELATIVE handles, typed in `./types`). The pen
+ * tool's persistence vocabulary, one level above the segment currency:
+ * conversions between the currencies, Schneider-style polyline fitting,
+ * SVG `d` serialization/parsing, and pure anchor→anchor payload ops.
+ *
+ * Ownership: this is the bézier base math's single home, beside its sole
+ * consumer — the pen plugin. The whole family relocated here from
+ * `core/geometry/operators/bezier.ts` (its `GeometryService.bezier` namespace
+ * and `core/geometry/public` whitelist entries were retired with it) once
+ * grep showed every consumer lived in PenOverlay; the path-model ops were
+ * then briefly split into a sibling module when that relocation first
+ * landed and are merged back here, restoring the original single-module
+ * form. The `CubicSegment` type itself stays in `core/types`: it is a
+ * generic geometry primitive other modules legitimately import.
  *
  * All coordinates are layer-local document pixels unless noted otherwise.
  * Screen-pixel thresholds (hit radius, handle size) are converted by the
- * caller in the plugin layer before reaching these functions.
+ * caller before reaching these functions.
+ *
+ * @module plugins/base/overlays/PenOverlay/pen/bezier
  */
 
-import { Point2D, CubicSegment, PenAnchor, PenSubPath, PenPathData } from '@opengpex/editor/core/types';
+import { Point2D, CubicSegment } from '@opengpex/editor/core/types';
+import type { PenAnchor, PenPathData, PenSubPath } from './types';
 
-/** A turn angle above this many degrees (exterior) marks a sharp corner. */
-const CORNER_TURN_DEG_DEFAULT = 60;
-/** Hard recursion caps so pathological data cannot hang the flatten/fit loops. */
+// ═══════════════════════════ Part 1 · L0 bézier primitives (SEGMENT currency) ═══════════════════════════
+
+/** Hard recursion caps so pathological data cannot hang the flatten loops. */
 const MAX_FLATTEN_DEPTH = 24;
-const MAX_FIT_DEPTH = 24;
 /** Subdivision flatness margin: the true curve-to-chord distance of a cubic
  *  is at most 3/4 of the largest middle-control-point offset from the chord,
  *  so subdividing while that offset exceeds tolerance/2 bounds the real
  *  deviation well under the caller's tolerance. */
 const FLATTEN_SAFETY = 0.5;
+
+// ─────────────────────────── Vector helpers (shared by both parts) ───────────────────────────
 
 type Vec2 = Point2D;
 
@@ -70,10 +83,10 @@ function normalize(v: Vec2): Vec2 {
 /** Perpendicular distance from point to the infinite line through a→b.
  *  Falls back to the point distance when the line degenerates. */
 function perpDistance(p: Vec2, a: Vec2, b: Vec2): number {
-  const ab = sub(b, a);
-  const l = len(ab);
+  const abx = b.x - a.x, aby = b.y - a.y;
+  const l = Math.hypot(abx, aby);
   if (l < 1e-12) return dist(p, a);
-  return Math.abs((p.x - a.x) * ab.y - (p.y - a.y) * ab.x) / l;
+  return Math.abs((p.x - a.x) * aby - (p.y - a.y) * abx) / l;
 }
 
 // ─────────────────────────── Evaluation & splitting ───────────────────────────
@@ -245,6 +258,20 @@ export function nearestPointOnPath(path: readonly CubicSegment[], pt: Vec2, tole
   if (bestIndex < 0 || bestDist > tolerance) return null;
   return { t: bestT, dist: bestDist, segmentIndex: bestIndex };
 }
+
+// ═══════════════════════════ Part 2 · Path-model operations (ANCHOR currency) ═══════════════════════════
+
+// The ANCHOR currency (`PenPathData`: paths → subpaths → anchors with RELATIVE
+// handles, typed in `./types`) sits one level above the SEGMENT currency
+// above. Everything here is pure, DOM-free math: currency conversions,
+// Schneider-style polyline fitting, SVG `d` serialization/parsing, and
+// payload→payload ops named for the payload and the operation — never for a
+// consuming tool or interaction.
+
+/** A turn angle above this many degrees (exterior) marks a sharp corner. */
+const CORNER_TURN_DEG_DEFAULT = 60;
+/** Hard recursion caps so pathological data cannot hang the fit loops. */
+const MAX_FIT_DEPTH = 24;
 
 // ─────────────────────────── Anchor ↔ segment conversion ───────────────────────────
 
@@ -655,7 +682,7 @@ const TOKEN_RE = /[MLHVCSQTAZmlhvcsqtaz]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+
  * in both absolute and relative forms; every curved command normalizes to a
  * cubic (Q/T convert exactly, S/T resolve reflected controls), lines become
  * null-handle anchors. Arc (`A`) commands throw — arc-to-cubic conversion is
- * out of scope for the L0 family and callers should fail closed rather than
+ * out of scope for this family and callers should fail closed rather than
  * silently drop geometry.
  */
 export function svgDToPenPath(d: string): PenPathData {
@@ -782,12 +809,10 @@ export function svgDToPenPath(d: string): PenPathData {
   return { paths };
 }
 
-// ─── Anchor-payload operations ─────────────────────────────────────────────────
-//
-// The anchor currency (PenPathData: paths → subpaths → anchors with RELATIVE
-// handles) sits one level above the segment currency above. Ops here are pure
-// payload→payload math, named for the payload and the operation — never for a
-// consuming tool or interaction.
+// ─────────────────────────── Anchor-payload operations ───────────────────────────
+
+// Ops here are pure payload→payload math over the anchor currency, named for
+// the payload and the operation — never for a consuming tool or interaction.
 
 /**
  * mapPathAnchors: Applies an arbitrary point map to every anchor position of

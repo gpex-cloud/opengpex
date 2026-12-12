@@ -20,11 +20,12 @@
 import {Frame, GeometryService, IMatrix3x3, InteractionEvent, InteractionHandler, Layer, LayerService, LocalRect, asLocalRect} from '@opengpex/editor/core/types';
 import type { MarkerData } from './marker/types';
 import {isSegmentData, segmentLayoutOf, segmentContainment, shiftSegmentEndpoints} from './marker/shapes/line-segment/geometry';
-import {rescaleLocalGeometry} from './marker/shapes/shared';
 import {resolveNextMarkerData} from './marker/pending';
-import {squareizeMarker, type CornerHandle} from './marker/squareize';
+import {rescaleLocalGeometry, squareizeMarker, type CornerHandle} from './marker/transform';
 
 import {LayerFactory} from '@opengpex/editor/core/layer';
+import {LayerUtils} from '@opengpex/editor/core/layer/utils';
+import type { CraftPayloads } from '@opengpex/editor/core/types';
 import {VECTOR_TRANSIENT_KEY} from '@opengpex/editor/core/state/volatile/stations/vector';
 import {InteractionTransaction} from '@opengpex/editor/stage/interaction/Transaction';
 import {createTransformHandler, ResizeHandle} from '@opengpex/editor/stage/interaction/handlers/TransformHandler';
@@ -64,7 +65,7 @@ let markerPreviewSeq = 0;
 function findMarkerLayerAtPoint(layers: LayerService, geometry: GeometryService, frame: Frame, point: { x: number; y: number }): Layer | null {
   const worldPoint = geometry.space.localToWorld(point.x, point.y, frame.canvas);
   const hits = layers.factory.getLayersAt(worldPoint, frame.layers);
-  return hits.find((l: Layer) => l.type === 'vector' && !!l.markerData) || null;
+  return hits.find((l: Layer) => l.type === 'vector' && !!l.crafts?.markerData) || null;
 }
 
 /**
@@ -201,7 +202,11 @@ const CORNER_HANDLES: ReadonlySet<string> = new Set(['nw', 'ne', 'sw', 'se']);
 export const createMarkerResizeHandler = (): InteractionHandler => {
   // Snapshot of the marker being resized, captured at gesture start.
   let resizeLayerId: string | null = null;
-  let startMarkerData: MarkerData | null = null;
+  // Container snapshot at gesture start: the drag swaps only markerData, so
+  // the whole-container replacement must start from the captured crafts to
+  // keep sibling payloads (a marker layer can share its container with other
+  // plugin members) alive.
+  let startCrafts: CraftPayloads | null = null;
   let startBounding = { w: 0, h: 0 };
   // Orientation-aware resize snapshot (non-null only for rotated/mirrored markers):
   // the world centre and the local-axes rect at gesture start, used to map the
@@ -235,10 +240,10 @@ export const createMarkerResizeHandler = (): InteractionHandler => {
       const frame = e.activeFrame;
       const activeId = frame.activeLayerId;
       const layer = activeId ? frame.layers.byId[activeId] : null;
-      if (!layer || layer.type !== 'vector' || !layer.markerData) return null;
+      if (!layer || layer.type !== 'vector' || !layer.crafts?.markerData) return null;
 
       resizeLayerId = layer.id;
-      startMarkerData = layer.markerData;
+      startCrafts = layer.crafts;
       startBounding = { w: layer.bounding.w, h: layer.bounding.h };
       startMatrix = e.geometry.transform.getLayerWorldMatrix(layer);
 
@@ -294,8 +299,9 @@ export const createMarkerResizeHandler = (): InteractionHandler => {
     },
 
     onUpdate: (e, newRect, tx, context) => {
-      if (!resizeLayerId || !startMarkerData) return;
+      if (!resizeLayerId || !startCrafts?.markerData) return;
       const frame = e.activeFrame;
+      const startMarkerData = startCrafts.markerData;
       const canvas = frame.canvas;
 
       let finalW = Math.max(MIN_SIZE, newRect.w);
@@ -361,13 +367,15 @@ export const createMarkerResizeHandler = (): InteractionHandler => {
         // Shared pose-preserving rebaser (factory): the quartet stays
         // consistent by construction; this gesture keeps the layer pose.
         ...e.layers.factory.rebaseToBounds({ x: newCx - finalW / 2, y: newCy - finalH / 2, w: finalW, h: finalH }),
-        markerData: nextMarkerData,
+        // Whole-container replacement from the gesture-start snapshot (only
+        // markerData swaps; siblings ride through verbatim).
+        crafts: { ...startCrafts, markerData: nextMarkerData },
       }, 'layer', resizeLayerId);
     },
 
     onEnd: () => {
       resizeLayerId = null;
-      startMarkerData = null;
+      startCrafts = null;
       startCenter = null;
       startLocalRect = null;
       startMatrix = null;
@@ -375,7 +383,6 @@ export const createMarkerResizeHandler = (): InteractionHandler => {
 
     onCancel: () => {
       resizeLayerId = null;
-      startMarkerData = null;
       startCenter = null;
       startLocalRect = null;
       startMatrix = null;
@@ -445,7 +452,7 @@ export const createMarkerSquareizeHandler = (): InteractionHandler => {
       const frame = e.activeFrame;
       const activeId = frame.activeLayerId;
       const layer = activeId ? frame.layers.byId[activeId] : null;
-      if (!layer || layer.type !== 'vector' || !layer.markerData) return false;
+      if (!layer || layer.type !== 'vector' || !layer.crafts?.markerData) return false;
 
       targetLayerId = layer.id;
       gestureHandle = handle as CornerHandle;
@@ -456,9 +463,9 @@ export const createMarkerSquareizeHandler = (): InteractionHandler => {
       if (!targetLayerId || !gestureHandle) return;
       const frame = e.activeFrame;
       const layer = frame.layers.byId[targetLayerId];
-      if (!layer || !layer.markerData) return;
+      if (!layer || !layer.crafts?.markerData) return;
 
-      const result = squareizeMarker(layer.markerData, layer.bounding, { kind: 'corner', handle: gestureHandle });
+      const result = squareizeMarker(layer.crafts.markerData, layer.bounding, { kind: 'corner', handle: gestureHandle });
       if (!result) return;
 
       // Project the layer-local centre delta through the gesture-start world
@@ -480,7 +487,9 @@ export const createMarkerSquareizeHandler = (): InteractionHandler => {
           w: result.bounding.w,
           h: result.bounding.h,
         }),
-        markerData: result.markerData,
+        // Member-level container change: merge through the single patchCraft
+        // channel so sibling payloads in the container survive.
+        ...LayerUtils.patchCraft(layer, { markerData: result.markerData }),
       }, 'layer', targetLayerId);
       tx.commit();
 
@@ -527,7 +536,7 @@ export const createMarkerRotateHandler = (): InteractionHandler =>
       const frame = e.activeFrame;
       const activeId = frame.activeLayerId;
       const layer = activeId ? frame.layers.byId[activeId] : null;
-      if (!layer || layer.type !== 'vector' || !layer.markerData) return null;
+      if (!layer || layer.type !== 'vector' || !layer.crafts?.markerData) return null;
       return layer;
     },
     useIncreComp: true,
@@ -630,7 +639,7 @@ export const createMarkerDrawHandler = (): InteractionHandler => {
           cy: worldCenter.y,
           bounding: { w: alignedRect.w, h: alignedRect.h },
           visible: true,
-          markerData: previewData,
+          crafts: { markerData: previewData },
         }),
         id: previewLayerId,
       };
@@ -691,7 +700,7 @@ export const createMarkerDrawHandler = (): InteractionHandler => {
         cy: worldCenter.y,
         bounding: { w: alignedRect.w, h: alignedRect.h },
         visible: true,
-        markerData: finalData,
+        crafts: { markerData: finalData },
         metadata: { sourceTool: 'marker' },
       });
 
@@ -777,7 +786,7 @@ export const createMarkerDblClickActivateHandler = (): InteractionHandler => {
       // Pan-mode gate above guarantees the marker craft is not active, so the
       // toggle semantics of activateCraft cannot deactivate it here.
       e.actions.executeCommand(CraftContainerAPI.commands.activateMarker.uid);
-      const kind = hit.markerData?.kind;
+      const kind = hit.crafts?.markerData?.kind;
       if (kind) {
         e.actions.executeCommand(MarkerOverlayAPI.commands.setMarkerKind.uid, { kind });
       }

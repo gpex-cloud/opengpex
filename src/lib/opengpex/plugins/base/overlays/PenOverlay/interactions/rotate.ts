@@ -48,7 +48,7 @@ export const createPenRotateHandler = (): InteractionHandler =>
       const frame = e.activeFrame;
       const activeId = frame.activeLayerId;
       const layer = activeId ? frame.layers.byId[activeId] : null;
-      if (!layer || layer.type !== 'vector' || !layer.penData) return null;
+      if (!layer || layer.type !== 'vector' || !layer.crafts?.penData) return null;
       return layer;
     },
     useIncreComp: true,

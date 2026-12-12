@@ -64,5 +64,3 @@ export const plugin: EditorPlugin = {
 
   commands: Object.values(GPEX_HUB_COMMANDS),
 };
-
-export default plugin;

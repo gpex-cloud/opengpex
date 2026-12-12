@@ -23,7 +23,7 @@
  * regular radial polygon with n tips whose sharpness m sweeps the valley
  * radius; m = 2 is exactly the regular n-gon) and therefore share this one
  * vertex source, one SVG preview builder and one SDF translation — nothing
- * family-private may live in the cross-family `shapes/shared.ts`. Pure — no
+ * family-private may live in the cross-family shared helpers (`marker/transform.ts`). Pure — no
  * React (checked by render-purity.test.ts).
  */
 

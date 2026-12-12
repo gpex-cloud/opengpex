@@ -31,6 +31,7 @@
  */
 
 import type { InteractionHandler } from '@opengpex/editor/core/types';
+import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 
 import { InteractionTransaction } from '@opengpex/editor/stage/interaction/Transaction';
 import type { PenSelection } from '../pen/penState';
@@ -90,8 +91,10 @@ export const createPenEditHandler = (): InteractionHandler => {
       tx.begin(false);
       if (!anchorHit) {
         const layer = e.activeFrame.layers.byId[sel.layerId];
-        const inserted = insertAnchorOnSegment(layer.penData!, sel.pathIdx, segHit!.segIdx, segHit!.t);
-        if (inserted) tx.update({ penData: inserted.path }, 'layer', sel.layerId);
+        const inserted = insertAnchorOnSegment(layer.crafts!.penData!, sel.pathIdx, segHit!.segIdx, segHit!.t);
+        // Member-level container change: whole-container replacement through
+        // the single patchCraft channel (siblings must survive).
+        if (inserted) tx.update(LayerUtils.patchCraft(layer, { penData: inserted.path }), 'layer', sel.layerId);
       }
       e.actions.fast.cursor.notifyDragging('grabbing');
     },
@@ -100,10 +103,10 @@ export const createPenEditHandler = (): InteractionHandler => {
       if (!target || !tx) return;
       const frame = e.activeFrame;
       const layer = frame.layers.byId[target.layerId];
-      if (!layer?.penData) return;
+      if (!layer?.crafts?.penData) return;
       const mapping = makeLayerPointMapping(e.geometry.transform.getLayerLocalMatrix(layer, frame));
       const localPt = mapping.toLayer(e.point.canvas);
-      const next = dragCommittedAnchor(layer.penData, target, localPt, e.keys.alt);
+      const next = dragCommittedAnchor(layer.crafts.penData, target, localPt, e.keys.alt);
 
       // Track the layer's bounds to the edited geometry: the commit convention
       // pads the flattened extents by half the stroke (+AA headroom) and keeps
@@ -113,7 +116,7 @@ export const createPenEditHandler = (): InteractionHandler => {
       // extents moved, re-anchor the payload and re-derive the world centre so
       // every path point stays exactly where the pointer put it. The layer's
       // rotation/flip ride the world matrix's linear part (scale is 1.0).
-      const rebase = rebasePenDataToBounds(next, penBoundsPad(layer.penStyle), e.geometry.bezier);
+      const rebase = rebasePenDataToBounds(next, penBoundsPad(layer.crafts.penStyle));
       if (rebase) {
         const M = e.geometry.transform.getLayerWorldMatrix(layer);
         const growX = (rebase.bounding.w - layer.bounding.w) / 2;
@@ -123,12 +126,14 @@ export const createPenEditHandler = (): InteractionHandler => {
         const newCx = layer.cx + M.a * dx + M.c * dy;
         const newCy = layer.cy + M.b * dx + M.d * dy;
         tx.update({
-          penData: rebase.penData,
+          // Member-level container change: whole-container replacement from
+          // the layer's current container (siblings must survive).
+          ...LayerUtils.patchCraft(layer, { penData: rebase.penData }),
           // Shared pose-preserving rebaser (factory).
           ...e.layers.factory.rebaseToBounds({ x: newCx - rebase.bounding.w / 2, y: newCy - rebase.bounding.h / 2, w: rebase.bounding.w, h: rebase.bounding.h }),
         }, 'layer', target.layerId);
       } else {
-        tx.update({ penData: next }, 'layer', target.layerId);
+        tx.update(LayerUtils.patchCraft(layer, { penData: next }), 'layer', target.layerId);
       }
     },
 

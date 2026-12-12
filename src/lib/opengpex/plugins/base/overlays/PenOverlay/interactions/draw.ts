@@ -58,7 +58,8 @@ import {
   startDraft,
   toggleDraftAnchorSmooth,
 } from '../pen/penState';
-import { findDraftSegmentHit, findDraftSubpathAt, type PenHitOps } from '../pen/hitTest';
+import { findDraftSegmentHit, findDraftSubpathAt } from '../pen/hitTest';
+import { mapPathAnchors, nearestPathAnchor } from '../pen/bezier';
 import {
   beginPenGesture,
   canvasTolerance,
@@ -111,12 +112,12 @@ export const createPenDrawHandler = (): InteractionHandler => {
   let draftMoved = false;
 
   /** The subpath a Cmd press lands on: element → segment → enclosed ring. */
-  const subpathUnderPress = (e: InteractionEvent, draft: PenDraft, hitOps: PenHitOps): number | null => {
+  const subpathUnderPress = (e: InteractionEvent, draft: PenDraft): number | null => {
     const tol = canvasTolerance(e);
     const pt = e.point.canvas;
-    const element = e.geometry.bezier.nearestPathAnchor({ paths: draft.subpaths }, pt, tol);
+    const element = nearestPathAnchor({ paths: draft.subpaths }, pt, tol);
     if (element) return element.pathIdx;
-    return findDraftSubpathAt(draft, pt, tol * 2, hitOps);
+    return findDraftSubpathAt(draft, pt, tol * 2);
   };
 
   return {
@@ -144,8 +145,7 @@ export const createPenDrawHandler = (): InteractionHandler => {
         if (target.closest('button, a, input, [data-role="ui"], [data-handle], [data-pen-gizmo] [data-gizmo-handle], [data-pen-gizmo] [data-gizmo-rotate]')) return false;
         const frame = e.activeFrame;
         if (!e.geometry.space.isPointInRect(e.point.canvas, { x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h })) return false;
-        const hitOps: PenHitOps = { ...e.geometry.bezier, isPointInPolygon: e.geometry.polygon.isPointInPolygon };
-        return subpathUnderPress(e, draft, hitOps) !== null;
+        return subpathUnderPress(e, draft) !== null;
       }
       // Cmd/Ctrl is the transform modifier: during a session it translates
       // the SUBPATH under the pointer (anchor, handle, curve or enclosed
@@ -160,8 +160,7 @@ export const createPenDrawHandler = (): InteractionHandler => {
         // other layers stay Cmd-draggable while a draft is alive. Because
         // the claim itself requires the hit, no anchor can be placed by a
         // missed Cmd+drag (only this handler places anchors).
-        const hitOps: PenHitOps = { ...e.geometry.bezier, isPointInPolygon: e.geometry.polygon.isPointInPolygon };
-        return subpathUnderPress(e, draft, hitOps) !== null;
+        return subpathUnderPress(e, draft) !== null;
       }
       return true;
     },
@@ -170,7 +169,6 @@ export const createPenDrawHandler = (): InteractionHandler => {
       const tol = canvasTolerance(e);
       const pt = e.point.canvas;
       const frame = e.activeFrame;
-      const hitOps: PenHitOps = { ...e.geometry.bezier, isPointInPolygon: e.geometry.polygon.isPointInPolygon };
 
       // Working copy: a fresh mutable clone of the persisted payload (null
       // seeds nothing — the startDraft call below opens the session). No
@@ -203,7 +201,7 @@ export const createPenDrawHandler = (): InteractionHandler => {
       // table. test() already guaranteed the hit; this re-derivation only
       // names the subpath.
       if (e.keys.meta) {
-        moveSubpathIdx = subpathUnderPress(e, st.draft!, hitOps) ?? -1;
+        moveSubpathIdx = subpathUnderPress(e, st.draft!) ?? -1;
         mode = moveSubpathIdx >= 0 ? 'drag-subpath' : 'idle';
         return;
       }
@@ -256,7 +254,7 @@ export const createPenDrawHandler = (): InteractionHandler => {
       // anchor: Alt+press toggles smooth/corner (one persisted step); a plain
       // press picks it up for a move — and if it ends without moving, the
       // plain CLICK deletes it (the hover cursor announced `-` beforehand).
-      const hit = e.geometry.bezier.nearestPathAnchor({ paths: st.draft!.subpaths }, pt, tol);
+      const hit = nearestPathAnchor({ paths: st.draft!.subpaths }, pt, tol);
       if (hit) {
         const sub = st.draft!.subpaths[hit.pathIdx];
         const isJustPlaced = hit.kind === 'anchor'
@@ -285,7 +283,7 @@ export const createPenDrawHandler = (): InteractionHandler => {
       // segment tolerance doubles the anchor tolerance (lower-value target;
       // the anchor scan above already ran first). Without this branch a
       // click meant to add a point would append a stray end anchor instead.
-      const segHit = findDraftSegmentHit(st.draft!, pt, tol * 2, hitOps);
+      const segHit = findDraftSegmentHit(st.draft!, pt, tol * 2);
       if (segHit) {
         const inserted = insertDraftSegmentAnchor(st, segHit.pathIdx, segHit.segIdx, segHit.t);
         if (inserted) {
@@ -342,7 +340,7 @@ export const createPenDrawHandler = (): InteractionHandler => {
         const map = (p: Point2D): Point2D => ({ x: p.x + dx, y: p.y + dy });
         const source = before.subpaths[moveSubpathIdx];
         if (!source) return;
-        const translated = e.geometry.bezier.mapPathAnchors({ paths: [source] }, map).paths[0];
+        const translated = mapPathAnchors({ paths: [source] }, map).paths[0];
         const subpaths = before.subpaths.map((s, i) => (i === moveSubpathIdx ? translated : s));
         commitPenToolState({ draft: { subpaths }, selected: null, frozen: st.frozen });
       }

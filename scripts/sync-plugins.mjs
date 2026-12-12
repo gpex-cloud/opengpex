@@ -96,6 +96,8 @@ const registryTemplate = `/**
 
 import { registerVectorSourceContributor } from '../../core/engine/pipeline/scene/translators';
 import { registerFrameDraftCodec } from '../../core/state/drafts';
+import { registerResizingScaler } from '../../core/layer/contributions/resizingScaler';
+import { registerVoidProber } from '../../core/layer/contributions/voidProber';
 
 ${importStatements.join('\n')}
 
@@ -111,6 +113,28 @@ for (const p of PLUGINS) {
   const contributor = p.contributions?.engine?.vectorSource;
   if (contributor) {
     registerVectorSourceContributor(contributor);
+  }
+}
+
+// Plugin resizing-scaler wiring: every plugin declaring
+// contributions.layer.resizingScaler is registered here, so importing this
+// registry is sufficient for the uniform resample path to resize plugin-owned
+// payloads (the marker payload's px quantities today).
+for (const p of PLUGINS) {
+  const scaler = p.contributions?.layer?.resizingScaler;
+  if (scaler) {
+    registerResizingScaler(scaler);
+  }
+}
+
+// Plugin void-probe wiring: every plugin declaring
+// contributions.layer.voidProber is registered here, so importing this
+// registry is sufficient for the layer void probe to adjudicate plugin-owned
+// payloads (the pen family today) without core knowing their internals.
+for (const p of PLUGINS) {
+  const probe = p.contributions?.layer?.voidProber;
+  if (probe) {
+    registerVoidProber(probe);
   }
 }
 

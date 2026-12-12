@@ -78,7 +78,7 @@ export const TextOverlayMain = React.memo(function TextOverlayMain() {
 const TextChipHud = React.memo(function TextChipHud() {
   const { activeLayer } = useEditorState();
   const isTextLayer =
-    !!activeLayer && activeLayer.type === 'text' && !!activeLayer.textData;
+    !!activeLayer && activeLayer.type === 'text' && !!activeLayer.crafts?.textData;
   const { getAnchorFrame } = useTextHudAnchor(
     isTextLayer && activeLayer ? activeLayer.id : null,
   );

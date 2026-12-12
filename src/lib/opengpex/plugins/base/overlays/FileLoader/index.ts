@@ -57,5 +57,3 @@ export const plugin: EditorPlugin = {
   ] },
   commands: Object.values(FILE_LOADER_COMMANDS)
 };
-
-export default plugin;

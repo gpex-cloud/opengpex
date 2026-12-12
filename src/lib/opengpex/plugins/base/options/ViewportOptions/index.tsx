@@ -47,5 +47,3 @@ export const plugin: EditorPlugin = {
   show: "frame-required",
   component: ViewportComponent,
 };
-
-export default plugin;
