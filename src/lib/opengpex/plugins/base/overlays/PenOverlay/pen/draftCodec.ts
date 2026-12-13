@@ -28,7 +28,8 @@
  * draft once per gesture — the generic structuredClone traversal would scan
  * every handle object on every press), and routes the payload through the
  * viewport D4 transform so the draft stays aligned with the pixels across
- * canvas rotate/flip.
+ * canvas rotate/flip, and through the linear canvas ops (resample scale,
+ * resize shift) the same way.
  */
 
 import type { DraftCodec } from '@opengpex/editor/core/state/drafts';
@@ -38,7 +39,7 @@ import type { PenAnchor, PenSubPath } from './types';
 import type { PenDraft } from './penState';
 
 /** Structural guard: a payload that fails this is treated as "no draft". */
-function validatePenDraft(v: unknown): PenDraft | null {
+function validateDraft(v: unknown): PenDraft | null {
   if (!v || typeof v !== 'object') return null;
   const subpaths = (v as { subpaths?: unknown }).subpaths;
   if (!Array.isArray(subpaths)) return null;
@@ -62,7 +63,7 @@ function validatePenDraft(v: unknown): PenDraft | null {
  * out the SAME handle object when null — handles are `{x,y}|null`, so null
  * travels for free.
  */
-function clonePenDraft(draft: PenDraft): PenDraft {
+function cloneDraft(draft: PenDraft): PenDraft {
   return {
     subpaths: draft.subpaths.map((s) => ({
       closed: s.closed,
@@ -121,12 +122,29 @@ function mapDraftPoint(
 
 export const penDraftCodec: DraftCodec<PenDraft> = {
   toolId: 'pen',
-  validate: validatePenDraft,
-  clone: clonePenDraft,
+  validate: validateDraft,
+  clone: cloneDraft,
   transform: (draft, container, operation, pivotRotation) => ({
     subpaths: mapPathAnchors(
       { paths: draft.subpaths },
       (p) => mapDraftPoint(p, container, operation, pivotRotation),
+    ).paths as PenSubPath[],
+  }),
+  // Linear canvas ops ride the same mapPathAnchors machinery as the D4 maps
+  // above: each handle's absolute endpoint is mapped and re-based against the
+  // mapped anchor, so a relative handle vector scales by (sx, sy) under a
+  // resample and survives a canvas translation verbatim. Anchor positions
+  // stay unrounded floats — a draft is vector geometry, not pixels.
+  scale: (draft, scaleX, scaleY) => ({
+    subpaths: mapPathAnchors(
+      { paths: draft.subpaths },
+      (p) => ({ x: p.x * scaleX, y: p.y * scaleY }),
+    ).paths as PenSubPath[],
+  }),
+  offset: (draft, dx, dy) => ({
+    subpaths: mapPathAnchors(
+      { paths: draft.subpaths },
+      (p) => ({ x: p.x + dx, y: p.y + dy }),
     ).paths as PenSubPath[],
   }),
 };

@@ -18,21 +18,30 @@
  */
 
 /**
- * PenDblClickActivateHandler — double-click a pen layer from OUTSIDE the pen
- * tool (pan mode) to enter the tool with that layer selected.
+ * PenDblClickActivateHandler — double-click from OUTSIDE the pen tool (pan
+ * mode) to enter it, on two kinds of target:
  *
- * MarkerDblClickActivateHandler parity (priority 175, pan mode only): in pan
- * mode the first press of the pair goes to the stage LayerMoveHandler
- * (priority 10, selects the layer), the second press is claimed here and
- * fully consumed (empty onMove/onEnd) so it can never degrade into a stray
- * drag. Inside the pen tool the handler stays out of the way (pan-mode gate):
- * a single click already moves the layer through pen-move, and there is no
- * deeper state a double-click could enter.
+ * - A committed pen layer: enters the tool with that layer selected (the
+ *   MarkerDblClickActivateHandler parity read).
+ * - A surviving draft curve (the PS-style work path the tool keeps across
+ *   exits): enters the tool with that CURVE as the interaction focus. The
+ *   draft belongs to no layer, so no setActiveLayer runs; the focus lands
+ *   through the same setters the in-tool picks use, and the panel's
+ *   curve-gated actions light up with the published focus.
+ *
+ * Pan mode only (priority 175): the first press of the pair goes to the
+ * stage LayerMoveHandler (priority 10, selects the layer), the second press
+ * is claimed here and fully consumed (empty onMove/onEnd) so it can never
+ * degrade into a stray drag. Inside the pen tool the handler stays out of
+ * the way (pan-mode gate): a single click already moves the layer through
+ * pen-move, and there is no deeper state a double-click could enter.
  */
 
 import type { InteractionHandler } from '@opengpex/editor/core/types';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
-import { findPenLayerBoxAt } from './shared';
+import { PEN_HIT_TOLERANCE_SCREEN_PX } from '../protocols';
+import { cameraZoom, findPenLayerBoxAt, getDraft, publishActiveTargetScope, setActiveTarget, setDraftAnchorSelection } from './shared';
+import { findDraftPathAt } from '../pen/hitTest';
 
 /** Max gap between two presses to count as a double-click (fallback path). */
 const DBL_CLICK_INTERVAL_MS = 450;
@@ -66,13 +75,39 @@ export const createPenDblClickActivateHandler = (): InteractionHandler => {
 
       if (!isDoubleClick) return false;
       // Activatable = a visible, unlocked HOST pen layer under the press
-      // (the host-only + locked/visible filter lives in the shared pick).
-      return findPenLayerBoxAt(e.layers, e.geometry, e.activeFrame, e.point.canvas) !== null;
+      // (the host-only + locked/visible filter lives in the shared pick),
+      // OR a draft curve under the press — a surviving work path is
+      // activatable without any layer. The draft hit tolerance matches the
+      // anchor tolerance, converted to canvas px through the camera zoom.
+      if (findPenLayerBoxAt(e.layers, e.geometry, e.activeFrame, e.point.canvas) !== null) return true;
+      const draft = getDraft(e.activeFrame);
+      return draft !== null
+        && findDraftPathAt(draft, e.point.canvas, PEN_HIT_TOLERANCE_SCREEN_PX / cameraZoom(e)) !== null;
     },
 
     onStart: (e) => {
       const layerId = findPenLayerBoxAt(e.layers, e.geometry, e.activeFrame, e.point.canvas);
-      if (!layerId) return;
+      if (!layerId) {
+        // No committed layer under the press: a draft-curve hit enters the
+        // tool and takes the curve pointer instead. The draft belongs to NO
+        // layer, so setActiveLayer must not run. Selection order is
+        // deliberate: the unified pointer lands first, then any anchor
+        // selection drops (a curve-level pointer carries no anchor pick).
+        const draft = getDraft(e.activeFrame);
+        const draftHit = draft
+          ? findDraftPathAt(draft, e.point.canvas, PEN_HIT_TOLERANCE_SCREEN_PX / cameraZoom(e))
+          : null;
+        if (draftHit === null) return;
+        e.actions.executeCommand(CraftContainerAPI.commands.activatePen.uid);
+        // Selection order is deliberate: the unified pointer lands on the
+        // draft curve first (its draft-scope linkage drops any committed
+        // pick), then the draft anchor selection drops explicitly — a
+        // curve-level pointer carries no anchor pick.
+        setActiveTarget({ scope: 'draft', pathIdx: draftHit });
+        setDraftAnchorSelection(null);
+        publishActiveTargetScope(e.actions.setStateSignal, e.activeFrame);
+        return;
+      }
       // Pan-mode gate above guarantees the pen craft is not active, so the
       // toggle semantics of activateCraft cannot deactivate it here.
       e.actions.executeCommand(CraftContainerAPI.commands.activatePen.uid);

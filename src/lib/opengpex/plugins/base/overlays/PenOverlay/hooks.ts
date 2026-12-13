@@ -21,43 +21,53 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useEditorState, useEditorServices } from '@opengpex/editor/core/context';
-import type { Frame } from '@opengpex/editor/core/types';
+import type { Frame, Layer } from '@opengpex/editor/core/types';
 import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
+import { LayersDrawerAPI, type LayerRowSelectedDetail } from '../../drawers/LayersDrawer/protocols';
 import { PenOverlayAPI, PEN_HIT_TOLERANCE_SCREEN_PX } from './protocols';
 import { deleteDraftAnchor, deleteCommittedAnchor, endActiveSubpath } from './pen/penState';
-import { findDraftSubpathAt, hitTestDraftSegment } from './pen/hitTest';
+import { hitTestDraftSegment } from './pen/hitTest';
 import { nearestPathAnchor } from './pen/bezier';
 import { resolveDraftHoverIntent } from './pen/hoverIntent';
-import { PEN_CURSOR_ADD_POINT, PEN_CURSOR_BASE, PEN_CURSOR_NEW_PATH, PEN_INTENT_CURSORS } from './pen/cursors';
+import { PEN_CURSOR_ADD_POINT, PEN_CURSOR_BASE, PEN_CURSOR_CONVERT, PEN_CURSOR_DIRECT_SELECT, PEN_CURSOR_NEW_PATH, PEN_CURSOR_REMOVE_POINT, PEN_INTENT_CURSORS } from './pen/cursors';
 import { makeLayerPointMapping } from './pen/geometry';
 import { canvasToScreen, getPenRubberTip } from './pen/render';
 import {
+  aimTargetAtPenLayer,
   beginPenGesture,
   clearPenFreezeIntent,
   commitPenToolState,
   composePenToolState,
   discardPenWork,
   endPenGesture,
+  findCommittedPenLayerAt,
   findSegmentHitAt,
+  getActiveTarget,
+  getEffectiveActiveTarget,
   getPenCommittedSelection,
-  getPenDraft,
-  getPenDraftSelection,
+  getDraft,
+  getDraftAnchorSelection,
+  isDraftUnderMetaPress,
   isOwnDraftWrite,
+  isUsablePenLayer,
   settlePenFreezeIntent,
   movePenRubberTip,
   penCommittedAnchorKey,
   penCommittedHandleKey,
-  penDraftAnchorKey,
-  penDraftHandleKey,
-  penDraftEquals,
+  draftAnchorKey,
+  draftHandleKey,
+  draftEquals,
   penPhaseFromDraft,
-  persistPenDraft,
+  persistDraft,
   placePenRubberTip,
+  publishActiveTargetScope,
   publishPenPhase,
+  resolvePenSurfaceClaim,
   setPenAnchorHover,
   setPenCommittedSelection,
-  setPenDraftSelection,
-  snapshotPenDraft,
+  setActiveTarget,
+  setDraftAnchorSelection,
+  snapshotDraft,
 } from './interactions';
 
 /**
@@ -81,12 +91,15 @@ import {
  *   write — only the session's freeze intent moves, so undoing afterwards
  *   hits the last real anchor placement, never an invisible step. Dropping a
  *   lone dangling anchor is a real geometry change and persists undoably.
- * - Esc ladder: draft-anchor selection → committed-path selection → freeze
- *   (Enter-equivalent) → leave the tool with the draft PRESERVED (PS-style
- *   work path). While the rubber band is live, deselect and freeze collapse
- *   into one press. Mid-gesture lets the viewport handler cancel first.
+ * - Esc ladder: BOTH anchor-level selections (draft + committed) → the
+ *   unified curve pointer → freeze (Enter-equivalent) → leave the tool with
+ *   the draft PRESERVED (PS-style work path). Mid-gesture lets the viewport
+ *   handler cancel first.
  * - Delete/Backspace deletes the selected anchor — draft anchor (undoable
- *   draft write) or committed anchor (undoable command).
+ *   draft write) or committed anchor (undoable command) — or, with no
+ *   anchor picked, the whole curve holding the effective pointer through the
+ *   registered command (draft scope splices the draft; layer scope splices
+ *   the active layer's penData).
  * - Undo/redo need no interception here: the draft IS document state on
  *   `frame.drafts.pen`, so the plain per-frame history serves undo/redo and
  *   the resync pass below re-aligns session memory with the restored frame.
@@ -95,13 +108,20 @@ import {
  * by something OTHER than this tool's own write (undo/redo, frame switch,
  * another tool's commit), session memory that references draft geometry by
  * index must be invalidated or it goes stale: the freeze intent clears, the
- * draft-anchor selection is validated against the restored payload (and
- * dropped when its target is gone — a stale selection would delete the
- * wrong anchor), and the phase signal re-publishes. The tool's own writes
- * are recognized by payload reference and pass through untouched.
+ * draft-anchor selection and the unified pointer are validated against the
+ * restored payload (and dropped when their target is gone — a stale pick
+ * would delete the wrong anchor), and the phase signal re-publishes. The
+ * tool's own writes are recognized by payload reference and pass through
+ * untouched.
+ *
+ * Layer linkage: the selectable curve set is `draft ∪ active pen layer`, so
+ * the pointer's layer half must track the ACTIVE layer's real state as an
+ * object (id + usability), acting only on genuine transitions — a style
+ * patch replaces the layer record without touching any fact the set depends
+ * on and must never move the pointer.
  */
 export function usePenToolLifecycle(isPenMode: boolean) {
-  const { state, activeFrame } = useEditorState();
+  const { state, activeFrame, activeLayer } = useEditorState();
   const { actions, geometry } = useEditorServices();
   const frameRef = useRef<Frame | null>(activeFrame);
   useLayoutEffect(() => { frameRef.current = activeFrame; });
@@ -128,7 +148,7 @@ export function usePenToolLifecycle(isPenMode: boolean) {
   const lastFrameIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (!activeFrame) return;
-    const draft = getPenDraft(activeFrame);
+    const draft = getDraft(activeFrame);
     const hadDraft = hadDraftRef.current;
     const wasPenMode = wasPenModeRef.current;
     const frameSwitched = lastFrameIdRef.current !== activeFrame.id;
@@ -147,16 +167,100 @@ export function usePenToolLifecycle(isPenMode: boolean) {
     // write never reaches this line.
     const materialized = draft !== null && (!hadDraft || contextChanged);
     settlePenFreezeIntent(draft, materialized);
-    const sel = getPenDraftSelection();
+    const sel = getDraftAnchorSelection();
     if (sel && (!draft
       || !draft.subpaths[sel.pathIdx]
       || !draft.subpaths[sel.pathIdx].anchors[sel.anchorIdx])) {
-      setPenDraftSelection(null);
+      setDraftAnchorSelection(null);
+    }
+    // The unified pointer validates the same way: a draft-scope index
+    // restored past the payload (e.g. undo of a whole-subpath delete) must
+    // not silently land on a DIFFERENT curve, and a layer-scope pointer
+    // naming a layer that is gone, lost its pen data, got locked or hidden
+    // — or a subpath index past that layer's payload — must not keep the
+    // focus. An invalid pointer drops (the effective default re-derives).
+    const target = getActiveTarget();
+    if (target?.scope === 'draft' && (!draft || target.pathIdx >= draft.subpaths.length)) {
+      setActiveTarget(null);
+    } else if (target?.scope === 'layer') {
+      const layer = activeFrame.layers.byId[target.layerId];
+      if (!isUsablePenLayer(layer) || target.pathIdx >= (layer.crafts?.penData?.paths.length ?? 0)) {
+        setActiveTarget(null);
+      }
     }
     if (isPenMode) {
       publishPenPhase(actions.setStateSignal, penPhaseFromDraft(draft));
+      // The resync pass also covers undo/redo, frame switches and tool
+      // re-entry — every path that can invalidate the pointer — so the
+      // panel's gates re-derive here alongside the phase.
+      publishActiveTargetScope(actions.setStateSignal, activeFrame);
     }
   }, [activeFrame, isPenMode, actions]);
+
+  // ─── Layer linkage: the pointer follows the ACTIVE layer's real state ──────
+  // The selectable curve set is `draft ∪ active pen layer`. The active layer
+  // is compared by FACTS (id + usability), not by object identity: a style
+  // patch replaces the layer record without changing any fact the set
+  // depends on, and re-aiming the pointer on every patch would silently
+  // reset the user's focused subpath. Only genuine transitions act:
+  // - the active layer CHANGED to another usable pen layer → the pointer
+  //   re-aims at that layer's first subpath (none → no pointer); the draft
+  //   anchor selection drops through setActiveTarget's own linkage;
+  // - the active layer left the usable set (deleted / not a pen vector /
+  //   lost penData / locked / hidden), or a NEW non-usable layer took the
+  //   slot → any 'layer'-scope pointer clears (the committed curves left the
+  //   selectable set; the set is draft-only again);
+  // - a same-layer usability loss acts only when the pointer names THAT
+  //   layer. Everything else (unlock re-entry, style patches) keeps the
+  //   pointer exactly where the user put it.
+  // Runs in BOTH tool modes — the set semantics do not depend on the pen
+  // craft being active. The first run only records the baseline: a mount
+  // must not invent a transition.
+  const lastLayerFactsRef = useRef<{ id: string | null; usable: boolean } | null>(null);
+  useEffect(() => {
+    const usable = !!activeFrame && isUsablePenLayer(activeLayer);
+    const facts = {
+      id: activeFrame && activeLayer ? activeLayer.id : null,
+      usable,
+    };
+    const prev = lastLayerFactsRef.current;
+    lastLayerFactsRef.current = facts;
+    if (!prev) return;
+    if (prev.id === facts.id && prev.usable === facts.usable) return;
+
+    if (facts.id !== prev.id) {
+      if (usable && activeLayer) {
+        aimTargetAtPenLayer(actions.setStateSignal, activeFrame, activeLayer);
+      } else if (getActiveTarget()?.scope === 'layer') {
+        setActiveTarget(null);
+        publishActiveTargetScope(actions.setStateSignal, activeFrame);
+      }
+    } else if (prev.usable && !usable) {
+      const target = getActiveTarget();
+      if (target?.scope === 'layer' && target.layerId === facts.id) {
+        setActiveTarget(null);
+        publishActiveTargetScope(actions.setStateSignal, activeFrame);
+      }
+    }
+  }, [activeFrame, activeLayer, actions]);
+
+  // Re-selecting an ALREADY-active pen layer in the Layers panel does not
+  // change `activeLayer.id`, so the transition effect above skips it; listen
+  // for the explicit row click so the unified pointer still switches back
+  // from a draft curve onto that pen layer.
+  useEffect(() => {
+    const onRowSelected = (e: Event) => {
+      const detail = (e as CustomEvent<LayerRowSelectedDetail>).detail;
+      if (!activeFrame || !activeLayer || !detail) return;
+      if (detail.frameId !== activeFrame.id || detail.layerId !== activeLayer.id) return;
+      if (!isUsablePenLayer(activeLayer)) return;
+      const cur = getActiveTarget();
+      if (cur?.scope === 'layer' && cur.layerId === activeLayer.id) return;
+      aimTargetAtPenLayer(actions.setStateSignal, activeFrame, activeLayer);
+    };
+    window.addEventListener(LayersDrawerAPI.events.layerRowSelected, onRowSelected);
+    return () => window.removeEventListener(LayersDrawerAPI.events.layerRowSelected, onRowSelected);
+  }, [activeFrame, activeLayer, actions]);
 
   // ─── Cursor: crosshair base; move over committed anchors (draft idle) ──────
   useEffect(() => {
@@ -188,58 +292,92 @@ export function usePenToolLifecycle(isPenMode: boolean) {
       const canvasPt = geometry.space.screenToLocal(vx, vy, cam);
       const tol = PEN_HIT_TOLERANCE_SCREEN_PX / (cam?.k ?? 1);
 
-      const draft = getPenDraft(frame);
+      const zoom = cam?.k ?? 1;
+      const draft = getDraft(frame);
+      const activeId = frame.activeLayerId;
+      const activeLayerCandidate = activeId ? frame.layers.byId[activeId] : undefined;
+      const activePenLayer = isUsablePenLayer(activeLayerCandidate) ? activeLayerCandidate : null;
+
+      // Helper: nearest committed anchor/handle on `layer`.
+      const hitCommittedAnchorOn = (layer: Layer) => {
+        const mapping = makeLayerPointMapping(geometry.transform.getLayerLocalMatrix(layer, frame));
+        const layerTol = tol / mapping.scale;
+        const hit = nearestPathAnchor(layer.crafts!.penData!, mapping.toLayer(canvasPt), layerTol);
+        if (!hit) return null;
+        return {
+          kind: hit.kind,
+          key: hit.kind === 'anchor'
+            ? penCommittedAnchorKey(layer.id, hit.pathIdx, hit.anchorIdx)
+            : penCommittedHandleKey(layer.id, hit.pathIdx, hit.anchorIdx, hit.kind),
+        };
+      };
+
+      const committedElementCursor = (kind: 'anchor' | 'handleIn' | 'handleOut') =>
+        altHeld ? PEN_CURSOR_CONVERT : kind !== 'anchor' ? PEN_CURSOR_DIRECT_SELECT : PEN_CURSOR_REMOVE_POINT;
+
       if (draft !== null) {
-        // Drawing session: the anchor hover highlight rides a synchronous
-        // DOM write (the overlay is pointer-events-none and rebuilt from
-        // strings, so CSS :hover cannot fire).
-        const hit = nearestPathAnchor({ paths: draft.subpaths }, canvasPt, tol);
-        setPenAnchorHover(!hit ? null
-          : hit.kind === 'anchor'
-            ? penDraftAnchorKey(hit.pathIdx, hit.anchorIdx)
-            : penDraftHandleKey(hit.pathIdx, hit.anchorIdx, hit.kind));
-        // Cmd/Ctrl held: the press translates the subpath under the pointer
-        // — the cursor service's spring rule already shows `move` while the
-        // key is down; the hover declaration keeps element-level consumers
-        // in agreement about the target (same pick as the press).
         if (metaHeld) {
-          const metaTarget = !!hit || findDraftSubpathAt(draft, canvasPt, tol * 2) !== null;
-          actions.fast.cursor.notifyHover(metaTarget ? 'move' : null);
+          if (isDraftUnderMetaPress(frame, canvasPt, zoom)) {
+            const draftHit = nearestPathAnchor({ paths: draft.subpaths }, canvasPt, tol);
+            setPenAnchorHover(!draftHit ? null
+              : draftHit.kind === 'anchor'
+                ? draftAnchorKey(draftHit.pathIdx, draftHit.anchorIdx)
+                : draftHandleKey(draftHit.pathIdx, draftHit.anchorIdx, draftHit.kind));
+            actions.fast.cursor.notifyHover('move');
+            return;
+          }
+          const committedHit = activePenLayer ? hitCommittedAnchorOn(activePenLayer) : null;
+          const onActiveLayer = !!committedHit
+            || (activePenLayer && findCommittedPenLayerAt(geometry, frame, canvasPt, zoom) === activePenLayer.id);
+          setPenAnchorHover(committedHit ? committedHit.key : null);
+          actions.fast.cursor.notifyHover(onActiveLayer ? 'move' : null);
           return;
         }
-        // Plain / Alt hover: the same rung order the draw handler's press
-        // uses decides the badge (close, resume, convert, handle, delete,
-        // insert, continue, new path).
-        const segmentHit = !hit && hitTestDraftSegment(draft, canvasPt, tol * 2);
-        const intent = resolveDraftHoverIntent(composePenToolState(frame), canvasPt, tol, hit, segmentHit, altHeld);
+
+        // Plain / Alt hover: share resolvePenSurfaceClaim with pen-edit so
+        // hover highlight + cursor always match press arbitration.
+        const claim = resolvePenSurfaceClaim(geometry, frame, canvasPt, zoom);
+        if (claim.scope === 'committed') {
+          if (claim.anchor) {
+            setPenAnchorHover(claim.anchor.kind === 'anchor'
+              ? penCommittedAnchorKey(claim.anchor.layerId, claim.anchor.pathIdx, claim.anchor.anchorIdx)
+              : penCommittedHandleKey(claim.anchor.layerId, claim.anchor.pathIdx, claim.anchor.anchorIdx, claim.anchor.kind));
+            actions.fast.cursor.notifyHover(committedElementCursor(claim.anchor.kind));
+          } else {
+            setPenAnchorHover(null);
+            actions.fast.cursor.notifyHover(PEN_CURSOR_ADD_POINT);
+          }
+          return;
+        }
+
+        const draftHit = claim.anchor;
+        setPenAnchorHover(!draftHit ? null
+          : draftHit.kind === 'anchor'
+            ? draftAnchorKey(draftHit.pathIdx, draftHit.anchorIdx)
+            : draftHandleKey(draftHit.pathIdx, draftHit.anchorIdx, draftHit.kind));
+        const segmentHit = !draftHit && hitTestDraftSegment(draft, canvasPt, tol * 2);
+        const intent = resolveDraftHoverIntent(composePenToolState(frame), canvasPt, tol, draftHit, segmentHit, altHeld);
         actions.fast.cursor.notifyHover(PEN_INTENT_CURSORS[intent]);
         return;
       }
 
       // Idle (no session): hover a committed anchor/handle → enlarge it +
-      // move cursor (pen-edit wins the press and drags it); a committed
-      // SEGMENT previews the insert (pen-edit splits it on press); anything
-      // else is the "new path" read — the next press opens a session.
-      // Off-geometry hover never shows a move affordance: moving a layer
-      // requires the spring key.
+      // pen element cursor (mirrors draft hoverIntent); a committed SEGMENT
+      // previews the insert; anything else is the "new path" read.
       setPenAnchorHover(null);
-      let overAnchor = false;
+      let overKind: 'anchor' | 'handleIn' | 'handleOut' | null = null;
       const ordered = frame.layers.order.map((id) => frame.layers.byId[id]).reverse();
       for (const layer of ordered) {
         if (!layer || layer.type !== 'vector' || !layer.crafts?.penData || layer.locked || (layer.role && layer.role !== 'host')) continue;
-        const mapping = makeLayerPointMapping(geometry.transform.getLayerLocalMatrix(layer, frame));
-        const layerTol = tol / mapping.scale;
-        const hit = nearestPathAnchor(layer.crafts.penData, mapping.toLayer(canvasPt), layerTol);
+        const hit = hitCommittedAnchorOn(layer);
         if (hit) {
-          overAnchor = true;
-          setPenAnchorHover(hit.kind === 'anchor'
-            ? penCommittedAnchorKey(layer.id, hit.pathIdx, hit.anchorIdx)
-            : penCommittedHandleKey(layer.id, hit.pathIdx, hit.anchorIdx, hit.kind));
+          overKind = hit.kind;
+          setPenAnchorHover(hit.key);
           break;
         }
       }
-      if (overAnchor) {
-        actions.fast.cursor.notifyHover('move');
+      if (overKind) {
+        actions.fast.cursor.notifyHover(committedElementCursor(overKind));
         return;
       }
       const overSegment = !metaHeld && findSegmentHitAt(geometry, frame, canvasPt, cam?.k ?? 1) !== null;
@@ -271,7 +409,7 @@ export function usePenToolLifecycle(isPenMode: boolean) {
       // tip follows the pointer with a synchronous DOM write that has no
       // clock dependency (the idle ticker throttles to 4fps after 2s without
       // button-held input, which would stall any ticker-driven follow).
-      if (getPenDraft(frame) !== null) {
+      if (getDraft(frame) !== null) {
         const tip = getPenRubberTip(composePenToolState(frame));
         if (tip) {
           placePenRubberTip(canvasToScreen(tip, actions.fast.latestCamera(frame.id)));
@@ -312,30 +450,26 @@ export function usePenToolLifecycle(isPenMode: boolean) {
     };
   }, [isPenMode, actions, geometry]);
 
-  // ─── Escape ladder: draft-anchor selection → committed selection → freeze
-  // receptive subpath (lone anchor dropped) → exit the tool (draft PRESERVED —
-  // re-activating pen resumes it; discard lives only in the panel's Clear
-  // Draft button). ONE implementation, two triggers: this keyboard leg and
-  // the gizmo HUD's Exit button. Returns whether the press was consumed.
+  // ─── Escape ladder: BOTH anchor-level selections → the unified curve
+  // pointer → freeze the receptive subpath (lone anchor dropped) → exit the
+  // tool (draft PRESERVED — re-activating pen resumes it; discard lives only
+  // in the panel's Clear Draft button). ONE implementation, two triggers:
+  // this keyboard leg and the gizmo HUD's Exit button. Returns whether the
+  // press was consumed.
   const runEscape = useCallback((): boolean => {
     if (isInteractingRef.current) return false;
     const frame = frameRef.current;
     if (!frame) return false;
-    const draft = getPenDraft(frame);
+    const draft = getDraft(frame);
     const subs = draft?.subpaths;
     const receptive = subs?.[subs.length - 1];
     const frozenPending = composePenToolState(frame).frozen;
     const canFreeze = !!receptive && !receptive.closed && receptive.anchors.length >= 1 && !frozenPending;
-    if (getPenDraftSelection()) {
-      setPenDraftSelection(null);
-      // A selection is a by-product of dragging an anchor while drawing;
-      // when the rubber band is still live the user's Esc means "stop this
-      // line", so the deselect and the freeze happen in ONE press (the
-      // freeze below clears the selection itself). Only with no live line
-      // does Esc stop at the deselect.
-      if (!canFreeze) return true;
-    }
-    if (getPenCommittedSelection()) {
+    // Rung 1 — anchor-level picks of BOTH families. Either pick means the
+    // user first wants the anchor highlight gone; both drop together so no
+    // half-deselected state survives the press.
+    if (getDraftAnchorSelection() || getPenCommittedSelection()) {
+      setDraftAnchorSelection(null);
       setPenCommittedSelection(null);
       return true;
     }
@@ -362,7 +496,7 @@ export function usePenToolLifecycle(isPenMode: boolean) {
 
       const frame = frameRef.current;
       if (!frame) return;
-      const draft = getPenDraft(frame);
+      const draft = getDraft(frame);
 
       // Enter — freeze the receptive subpath; the session continues.
       if (e.key === 'Enter') {
@@ -384,22 +518,30 @@ export function usePenToolLifecycle(isPenMode: boolean) {
         return;
       }
 
-      // Delete / Backspace — remove the selected anchor (draft or committed).
+      // Delete / Backspace — remove the selected anchor (draft or committed),
+      // or, with no anchor picked, the whole curve holding the effective
+      // pointer (draft scope → draft curve; layer scope → the active layer's
+      // committed curve), through the registered command.
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        const draftSel = getPenDraftSelection();
+        const draftSel = getDraftAnchorSelection();
         if (draftSel && draft) {
           e.preventDefault();
           const st = beginPenGesture(frame);
-          const before = snapshotPenDraft(st.draft);
+          const before = snapshotDraft(st.draft);
           const next = deleteDraftAnchor({ draft: st.draft, selected: null, frozen: st.frozen }, draftSel.pathIdx, draftSel.anchorIdx);
-          setPenDraftSelection(null);
+          // The deleted anchor's curve may have been spliced out (it fell
+          // below the anchor minimum), which shifts every surviving index:
+          // the pointer cannot keep naming the old index, so it drops and
+          // the effective default re-derives the working focus.
+          setActiveTarget(null);
+          setDraftAnchorSelection(null);
           commitPenToolState({ ...next, selected: null });
           endPenGesture(actions, frame, before, true);
           if (!next.draft) publishPenPhase(actions.setStateSignal, 'idle');
           return;
         }
         const committed = getPenCommittedSelection();
-        if (committed && !draft) {
+        if (committed) {
           e.preventDefault();
           const layer = frame.layers.byId[committed.layerId];
           if (layer?.crafts?.penData) {
@@ -411,6 +553,21 @@ export function usePenToolLifecycle(isPenMode: boolean) {
             });
             setPenCommittedSelection(null);
           }
+          return;
+        }
+        // No anchor selection: a whole-curve pointer deletes that path
+        // through the REGISTERED command — the gesture grammar and the
+        // undoable write live there, shared with the panel's Clear Selected
+        // Path button, and the command resolves BOTH pointer scopes (a draft
+        // curve splices from the draft; the active layer's curve splices
+        // from its penData, re-basing the bounds or removing the emptied
+        // layer). The effective check here only guards against dispatching
+        // the command for a keypress with no focus at all; the command
+        // re-derives the target through the same EFFECTIVE reader and
+        // re-guards internally.
+        if (getEffectiveActiveTarget(draft) !== null) {
+          e.preventDefault();
+          actions.executeCommand(PenOverlayAPI.commands.deleteDraftPath.uid);
         }
         return;
       }
@@ -447,11 +604,18 @@ function freezeActiveSubpath(
 ): boolean {
   const st = beginPenGesture(frame);
   if (!st.draft) return false;
-  const before = snapshotPenDraft(st.draft);
+  const before = snapshotDraft(st.draft);
   const next = endActiveSubpath(st);
   commitPenToolState(next);
-  setPenDraftSelection(null);
-  const changed = !penDraftEquals(before, next.draft);
+  setDraftAnchorSelection(null);
+  // Freezing yields the working focus (Enter/Esc = the user stepping away
+  // from drawing): the effective pointer may disappear, so the panel gates
+  // must follow. The publish passes the post-freeze draft explicitly — a
+  // lone-anchor drop already emptied the gesture working copy, and
+  // endPenGesture below may stale the frame — and the frozen-default rule
+  // reads the module freeze flag directly.
+  publishActiveTargetScope(actions.setStateSignal, frame, next.draft);
+  const changed = !draftEquals(before, next.draft);
   endPenGesture(actions, frame, before, changed);
   if (!next.draft) publishPenPhase(actions.setStateSignal, 'idle');
   return true;
@@ -471,10 +635,10 @@ function pruneLoneAnchors(
   frame: Frame | null,
 ): void {
   if (!frame) return;
-  const draft = getPenDraft(frame);
+  const draft = getDraft(frame);
   if (!draft) return;
   const kept = draft.subpaths.filter((s) => s.anchors.length >= 2 || s.closed);
   if (kept.length === draft.subpaths.length) return;
-  persistPenDraft(actions, frame.id, kept.length > 0 ? { subpaths: kept } : null);
+  persistDraft(actions, frame.id, kept.length > 0 ? { subpaths: kept } : null);
   if (kept.length === 0) publishPenPhase(actions.setStateSignal, 'idle');
 }

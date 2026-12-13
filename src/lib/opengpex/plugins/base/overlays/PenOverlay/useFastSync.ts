@@ -24,7 +24,8 @@ import { straightenPreviewPointMap, straightenPreviewPose, straightenPreviewRota
 import type { CameraState, Frame, Layer, VolatileState } from '@opengpex/editor/core/types';
 import {
   composePenToolState,
-  getPenDraftSelection,
+  getEffectiveActiveTarget,
+  getDraftAnchorSelection,
   getPenSelectionVersion,
   getPenWorkVersion,
   placePenRubberTip,
@@ -124,7 +125,12 @@ export function usePenSurfaceSync(
         frame,
         straightenPreviewPose(v.transient, layer, frame.canvas),
       ),
-      outline ? null : getPenDraftSelection(),
+      outline ? null : getDraftAnchorSelection(),
+      // The curve pointer repaints in BOTH modes (the outline read keeps the
+      // solid/dashed distinction), so it is not gated on the outline flag.
+      // The EFFECTIVE resolution includes the explicit pick of either scope
+      // plus the draft working-focus defaults.
+      getEffectiveActiveTarget(toolState.draft),
       (path, map) => mapPathAnchors(path, map),
       outline,
       straightenPreviewPointMap(v.transient),

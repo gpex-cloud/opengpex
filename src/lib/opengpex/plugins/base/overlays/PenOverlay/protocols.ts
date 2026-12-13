@@ -39,6 +39,18 @@ export const PLUGIN_AUTHOR = 'opengpex';
  */
 export const SIGNAL_PEN_PHASE = 'signal.pen_phase';
 
+/**
+ * The scope of the unified curve pointer's EFFECTIVE target — 'draft' when a
+ * draft subpath owns the focus, 'layer' when the active pen layer's
+ * committed subpath does, null when nothing does (no explicit pointer and no
+ * working draft focus). Drives the panel's "Clear Selected Path" enablement,
+ * the three commit buttons' 'selected'-scope guard, and the Fill/Stroke
+ * binding target (layer penStyle vs drawing preset); published after every
+ * explicit pointer/freeze mutation and re-published by the lifecycle resync
+ * (undo/redo, frame switch, tool re-entry).
+ */
+export const SIGNAL_PEN_ACTIVE_TARGET_SCOPE = 'signal.pen_active_target_scope';
+
 // ─── Command IDs ───────────────────────────────────────────────────────────────
 
 /** Applies the session's closed rings to the active layer as a feathered VectorMask (undoable). */
@@ -52,6 +64,15 @@ export const CMD_APPLY_AS_BEZIER = 'cmd.pen_apply_as_bezier';
 
 /** Clears the drawing draft (panel "Clear Draft"; undoable). */
 export const CMD_CANCEL_DRAFT = 'cmd.pen_cancel_draft';
+
+/**
+ * Deletes the WHOLE curve holding the effective pointer: a 'draft'-scope
+ * pointer removes that draft subpath; a 'layer'-scope pointer removes that
+ * committed subpath from the layer's penData (re-basing the padded bounds,
+ * or removing the layer when it was the last curve). Keyboard Delete with no
+ * anchor pick + the panel's "Clear Selected Path"; undoable.
+ */
+export const CMD_DELETE_PATH = 'cmd.pen_delete_path';
 
 /** Patches a committed layer's `penData` (anchor deletion etc., undoable). */
 export const CMD_UPDATE_PEN_DATA = 'cmd.pen_update_data';
@@ -75,6 +96,7 @@ export const _CMD_APPLY_MASK_UID = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_APPLY_MA
 export const _CMD_TO_SELECTION_UID = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_TO_SELECTION}`;
 export const _CMD_APPLY_AS_BEZIER_UID = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_APPLY_AS_BEZIER}`;
 export const _CMD_CANCEL_DRAFT_UID = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_CANCEL_DRAFT}`;
+export const _CMD_DELETE_PATH_UID = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_DELETE_PATH}`;
 export const _CMD_UPDATE_PEN_DATA_UID = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_UPDATE_PEN_DATA}`;
 export const _CMD_UPDATE_PEN_STYLE_UID = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_UPDATE_PEN_STYLE}`;
 export const _CMD_CREATE_SHAPE_UID = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_CREATE_SHAPE}`;
@@ -86,22 +108,41 @@ export const PenOverlayAPI = {
   signals: {
     /** Pen tool phase ('idle' | 'drawing' | 'editing') */
     phase: `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${SIGNAL_PEN_PHASE}` as const,
+    /** Effective curve-pointer scope ('draft' | 'layer' | null) */
+    activeTargetScope: `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${SIGNAL_PEN_ACTIVE_TARGET_SCOPE}` as const,
   },
   commands: {
-    /** Apply the session's closed rings as a feathered mask on the active layer */
-    applyMask: { uid: _CMD_APPLY_MASK_UID } as { uid: string; _payload: void },
-    /** Commit the session's closed rings as the frame's pen-slot selection */
-    toSelection: { uid: _CMD_TO_SELECTION_UID } as { uid: string; _payload: void },
+    /**
+     * Apply the committed curves' closed rings as a feathered mask on the
+     * active layer. Scope: omit (or omit `scope`) = 'all' — every committable
+     * curve joins the mask and the whole draft clears; `scope: 'selected'` =
+     * only the focused curve joins the mask, the rest of the draft survives.
+     */
+    applyMask: { uid: _CMD_APPLY_MASK_UID } as { uid: string; _payload: { feather?: number; scope?: 'selected' } },
+    /**
+     * Commit the committed curves' closed rings as the frame's pen-slot
+     * selection. Scope: omit = 'all' (whole draft clears); `scope: 'selected'`
+     * = only the focused curve joins the selection, the rest of the draft
+     * survives.
+     */
+    toSelection: { uid: _CMD_TO_SELECTION_UID } as { uid: string; _payload: { scope?: 'selected' } },
 /** Convert the frame's current selection into an editable pen draft (activates the pen tool) */
     applyAsBezier: { uid: _CMD_APPLY_AS_BEZIER_UID } as { uid: string; _payload: void },
     /** Abort the drawing session (clear the draft) */
     cancelDraft: { uid: _CMD_CANCEL_DRAFT_UID } as { uid: string; _payload: void },
+    /** Delete the whole curve holding the effective pointer (draft or layer scope) */
+    deleteDraftPath: { uid: _CMD_DELETE_PATH_UID } as { uid: string; _payload: void },
     /** Patch a committed layer's penData (set null to clear) */
     updatePenData: { uid: _CMD_UPDATE_PEN_DATA_UID } as { uid: string; _payload: { frameId: string; layerId: string; penData: import('./pen/types').PenPathData | null } },
     /** Patch a committed shape layer's penStyle colors (colors only; stroke width stays panel-pending) */
     updatePenStyle: { uid: _CMD_UPDATE_PEN_STYLE_UID } as { uid: string; _payload: { frameId: string; layerId: string; patch: { fill?: import('@opengpex/editor/core/color').ColorValue | null; strokeColor?: import('@opengpex/editor/core/color').ColorValue; strokeWidth?: number } } },
-    /** Commit the session's paths as a new vector shape layer */
-    createShape: { uid: _CMD_CREATE_SHAPE_UID } as { uid: string; _payload: import('./contribution').PenShapeStylePayload },
+    /**
+     * Commit the committed curves as a new vector shape layer. Scope: omit =
+     * 'all' (every committable curve lands, whole draft clears);
+     * `scope: 'selected'` = only the focused curve lands, the rest of the
+     * draft survives.
+     */
+    createShape: { uid: _CMD_CREATE_SHAPE_UID } as { uid: string; _payload: { scope?: 'selected' } & import('./contribution').PenShapeStylePayload },
     /** Release a committed pen layer's path into the drawing session and remove the layer */
     releaseToDraft: { uid: _CMD_RELEASE_TO_DRAFT_UID } as { uid: string; _payload: { frameId: string; layerId: string } },
   },

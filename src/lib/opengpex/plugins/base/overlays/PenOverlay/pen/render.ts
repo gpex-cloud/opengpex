@@ -35,18 +35,34 @@
  *
  * Visual spec (screen px): 1.75px bright path stroke, 7px white anchor
  * squares with 1.5px borders (solid fill when selected), 1.5px handle lines
- * with 5px round tips, 10% fill on closed rings. The rubber band to the
- * cursor is a marching-ants line owned by PenRubberBand.
+ * with 5px round tips, 10% fill on closed rings. A WHOLE-CURVE selection
+ * (the unified pointer, orthogonal to an anchor selection) is carried by
+ * line style, in edit and outline mode alike, over the UNIFIED set `draft ∪
+ * active pen layer`: a draft-scope pointer keeps that draft subpath solid
+ * and dashes every other draft curve plus every committed layer curve; a
+ * layer-scope pointer keeps that committed subpath solid and dashes the rest
+ * of the layer plus every draft curve; a null pointer keeps ALL curves solid
+ * (nothing is compared against anything). The rubber band to the cursor is a
+ * marching-ants line owned by PenRubberBand.
  */
 
 import type { Frame, IMatrix3x3, Layer, Point2D } from '@opengpex/editor/core/types';
 import type { PenAnchor, PenPathData } from './types';
 import { penPathToSvgD } from './svgPath';
 import type { PenDraftSelection, PenToolState } from './penState';
+import type { PenActiveTarget } from '../interactions/shared';
 
 const STROKE = '#0d99ff';
 const FILL = 'rgba(13, 153, 255, 0.1)';
 const SELECTED_FILL = '#0d99ff';
+/**
+ * Whole-curve selection is expressed by LINE STYLE, not by a second hue: the
+ * focused subpath keeps the solid blue stroke while every other draft curve
+ * draws dashed (long dash, short gap), so the selection reads as "drawn" vs
+ * "ghosted" without recoloring anything. Screen px, tuned against the
+ * 1.75px stroke width.
+ */
+const UNSELECTED_DASH_ARRAY = '6 3';
 
 const PATH_STROKE_PX = 1.75;
 const MARKER_STROKE_PX = 1.5;
@@ -83,8 +99,9 @@ function handleGraphics(anchor: PenAnchor, toScreen: PointMap, selected: boolean
 }
 
 /** One visible path: a single bright stroke (plus the optional ring fill). */
-function pathGraphic(d: string, fill: string): string {
-  return `<path d="${d}" fill="${fill}" stroke="${STROKE}" stroke-width="${PATH_STROKE_PX}" stroke-linejoin="round" fill-rule="evenodd"/>`;
+function pathGraphic(d: string, fill: string, stroke: string, dash?: string): string {
+  const dashAttr = dash ? ` stroke-dasharray="${dash}"` : '';
+  return `<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="${PATH_STROKE_PX}"${dashAttr} stroke-linejoin="round" fill-rule="evenodd"/>`;
 }
 
 /**
@@ -103,6 +120,15 @@ export function buildPenOverlaySvg(
   frame: Frame,
   getLayerMatrix: LayerMatrixFn,
   draftSelected?: PenDraftSelection | null,
+  /**
+   * The unified curve pointer (the effective resolution — explicit pick or
+   * the draft working focus), or null. It drives the line-style selection
+   * over the UNIFIED set in BOTH modes: the pointed-at curve keeps the SOLID
+   * stroke while every OTHER curve of the set (both families) draws dashed;
+   * null keeps every curve solid. Anchor/handle highlights keep their own
+   * anchor-level logic untouched.
+   */
+  activeTarget?: PenActiveTarget,
   /** The L0 anchor-map op (handles re-basing) — injected by the caller. */
   mapPathAnchors?: (path: PenPathData, map: PointMap) => PenPathData,
   outlineOnly = false,
@@ -130,26 +156,54 @@ export function buildPenOverlaySvg(
   const canvasToView: PointMap = (p) => canvasToScreen(p, cam);
   let svg = '';
 
+  // Line-style selection over the unified set: with NO pointer every curve
+  // is solid; with a draft pointer that curve is the only solid one of the
+  // whole set; with a layer pointer that committed curve is the only solid
+  // one. `focus` carries the pointer's curve identity, `dashOthers` says
+  // whether the pointer is active at all.
+  const focus = activeTarget ?? null;
+  const draftFocused = (pi: number): boolean => focus?.scope === 'draft' && focus.pathIdx === pi;
+  const layerFocused = (layerId: string, pi: number): boolean =>
+    focus?.scope === 'layer' && focus.layerId === layerId && focus.pathIdx === pi;
+
   // ── Committed pen layers: curves + unselected anchors; handles only for
   //    the selected anchor (Illustrator's keep-the-noise-down convention).
-  //    Skipped in outline mode — committed layers are engine-rendered
-  //    document content; their overlay drawing is a pen-tool edit affordance.
+  //    Each SUBPATH is its own path element so the pointer can dash the
+  //    non-focused curves individually. Skipped in outline mode — committed
+  //    layers are engine-rendered document content; their overlay drawing is
+  //    a pen-tool edit affordance.
   if (!outlineOnly) {
     for (const layer of committedLayers) {
       const matrix = getLayerMatrix(layer, frame);
       const toScreen: PointMap = (p) => canvasToView(matrix.apply(p));
       const data: PenPathData = layer.crafts!.penData!;
-      const d = penPathToSvgD({
-        paths: mapOps(data, toScreen).paths,
-      });
-      if (d) svg += pathGraphic(d, FILL);
+      const mapped = mapOps(data, toScreen).paths;
+      for (let pi = 0; pi < data.paths.length; pi++) {
+        const sub = data.paths[pi];
+        const d = penPathToSvgD({ paths: [mapped[pi]] });
+        if (!d) continue;
+        svg += pathGraphic(
+          d,
+          sub.closed ? FILL : 'none',
+          STROKE,
+          focus !== null && !layerFocused(layer.id, pi) ? UNSELECTED_DASH_ARRAY : undefined,
+        );
+      }
       const selected = state.selected;
       for (let pi = 0; pi < data.paths.length; pi++) {
         const sub = data.paths[pi];
         for (let ai = 0; ai < sub.anchors.length; ai++) {
           const a = sub.anchors[ai];
-          const isSel = selected && selected.pathIdx === pi && selected.anchorIdx === ai;
-          if (isSel) svg += handleGraphics(a, toScreen, true, `c:${layer.id}:${pi}:${ai}`);
+          // The selection is layer-scoped: the owning layerId must match too,
+          // or two pen layers holding same-index anchors would both render
+          // the picked anchor as selected.
+          const isSel =
+            !!selected && selected.layerId === layer.id && selected.pathIdx === pi && selected.anchorIdx === ai;
+          // Show handles for the focused committed curve (mirrors the draft
+          // surface) as well as any individually selected anchor.
+          if (isSel || layerFocused(layer.id, pi)) {
+            svg += handleGraphics(a, toScreen, !!isSel, `c:${layer.id}:${pi}:${ai}`);
+          }
           svg += anchorSquare(toScreen({ x: a.x, y: a.y }), !!isSel, `c:${layer.id}:${pi}:${ai}`);
         }
       }
@@ -171,11 +225,19 @@ export function buildPenOverlaySvg(
       if (sub.anchors.length === 0) continue;
       const d = penPathToSvgD({ paths: [mapOps({ paths: [sub] }, draftToView).paths[0]] });
       if (!d) continue;
-      if (outlineOnly) {
-        svg += pathGraphic(d, sub.closed ? FILL : 'none');
-        continue;
-      }
-      svg += pathGraphic(d, sub.closed ? FILL : 'none');
+      // The pointed-at draft curve keeps the SOLID stroke while every other
+      // curve of the unified set draws dashed — line style carries the
+      // selection in both modes (the outline read still tells the selected
+      // curve apart); anchor/handle highlights keep their own anchor-level
+      // selected logic untouched.
+      const isFocused = draftFocused(pi);
+      svg += pathGraphic(
+        d,
+        sub.closed ? FILL : 'none',
+        STROKE,
+        focus !== null && !isFocused ? UNSELECTED_DASH_ARRAY : undefined,
+      );
+      if (outlineOnly) continue;
       for (let ai = 0; ai < sub.anchors.length; ai++) {
         const a = sub.anchors[ai];
         const isSel = !!draftSelected && draftSelected.pathIdx === pi && draftSelected.anchorIdx === ai;

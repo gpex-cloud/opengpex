@@ -41,6 +41,7 @@ import EditableLabel from "@opengpex/editor/widgets/EditableLabel";
 import ImageAsset from "@opengpex/editor/widgets/ImageAsset";
 import Tooltip from "@opengpex/editor/widgets/Tooltip";
 import { Layer, Dimensions } from "@opengpex/editor/core/types";
+import { LayersDrawerAPI, type LayerRowSelectedDetail } from "../../protocols";
 import { SubLayerItem } from "./SubLayerItem";
 import { MaskItem } from "../mask/MaskItem";
 import {
@@ -215,7 +216,11 @@ export const LayerItem = React.memo(
         <motion.div
           layout="position"
           className={`group/layer relative flex items-center h-[32px] cursor-pointer transition-opacity ${isScrolling ? "opacity-90" : "opacity-100"}`}
-          onClick={() => actions.setActiveLayer(activeFrameId, layer.id)}
+          onClick={() => {
+            actions.setActiveLayer(activeFrameId, layer.id);
+            const detail: LayerRowSelectedDetail = { frameId: activeFrameId, layerId: layer.id };
+            window.dispatchEvent(new CustomEvent(LayersDrawerAPI.events.layerRowSelected, { detail }));
+          }}
           onMouseEnter={() => {
             if (isScrolling) return;
             // Row hover rides the volatile fast lane, mirroring the canvas

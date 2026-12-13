@@ -22,6 +22,7 @@
 import {EditorContextValue, EditorCommand, Layer} from '@opengpex/editor/core/types';
 
 import {getDefaultCanvasClipBox} from '@opengpex/editor/core/helpers/selection';
+import {remapDraftsForCanvasShift, remapDraftsForResize} from '@opengpex/editor/core/state/drafts';
 import {presets} from '@opengpex/editor/core/helpers/preferences';
 const VIEWPORT_FIT_PADDING = presets.get('VIEWPORT_FIT_PADDING');
 import * as P from '@opengpex/editor/core/advanced/protocols';
@@ -66,11 +67,20 @@ export const FrameResizeCommands = {
         nextById[id] = { ...layer, cx: snapHalf(layer.cx - shiftX), cy: snapHalf(layer.cy - shiftY) };
       });
 
+      // Un-committed tool drafts ride the same shift the layer poses take
+      // (cx − shiftX ⇒ anchor + (−shiftX, −shiftY)). Anchors keep their exact
+      // floats: a draft is vector geometry, so the layers' defensive
+      // half-pixel snap does not apply to it. The remap yields undefined for
+      // a frame without drafts — the key is then omitted from the patch
+      // entirely instead of writing a `drafts: undefined` entry.
+      const remappedDrafts = remapDraftsForCanvasShift(-shiftX, -shiftY)(activeFrame.drafts);
+
       actions.updateFrame(activeFrame.id, {
         canvas: newCanvas,
         layers: { byId: nextById, order: layers.order },
         confinement: null,
-        canvasClipBox: getDefaultCanvasClipBox(newCanvas)
+        canvasClipBox: getDefaultCanvasClipBox(newCanvas),
+        ...(remappedDrafts !== undefined ? { drafts: remappedDrafts } : {})
       });
     }
   } as EditorCommand<void, void>,
@@ -112,11 +122,17 @@ export const FrameResizeCommands = {
         { padding: VIEWPORT_FIT_PADDING, maxScale: 1, offsetTop: insets.top, offsetLeft: insets.fixed.left, offsetRight: insets.fixed.right }
       );
 
+      // Drafts scale about the top-left origin with the same per-axis factors
+      // the pixels take. The dispatch-time snapshot's drafts are safe to remap
+      // here: within this command's execution it is the only drafts writer.
+      const remappedDrafts = remapDraftsForResize(scaleX, scaleY)(activeFrame.drafts);
+
       actions.updateFrame(activeFrame.id, {
         canvas: targetDim,
         camera: newCamera,
         confinement: null,
         canvasClipBox: getDefaultCanvasClipBox(targetDim),
+        ...(remappedDrafts !== undefined ? { drafts: remappedDrafts } : {}),
         ...(dpi ? { dpi } : {})
       });
 
@@ -231,11 +247,17 @@ export const FrameResizeCommands = {
         { padding: VIEWPORT_FIT_PADDING, maxScale: 1, offsetTop: insets.top, offsetLeft: insets.fixed.left, offsetRight: insets.fixed.right }
       );
 
+      // Drafts scale about the top-left origin with the same per-axis factors
+      // the canvas change applies (new/old), matching the non-primary layers'
+      // proportional resample above.
+      const remappedDrafts = remapDraftsForResize(scaleX, scaleY)(activeFrame.drafts);
+
       actions.updateFrame(activeFrame.id, {
         canvas: targetDim,
         camera: newCamera,
         confinement: null,
         canvasClipBox: getDefaultCanvasClipBox({ w: newW, h: newH }),
+        ...(remappedDrafts !== undefined ? { drafts: remappedDrafts } : {}),
         ...(dpi ? { dpi } : {})
       });
 

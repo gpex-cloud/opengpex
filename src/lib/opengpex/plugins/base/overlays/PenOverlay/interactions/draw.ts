@@ -58,7 +58,7 @@ import {
   startDraft,
   toggleDraftAnchorSmooth,
 } from '../pen/penState';
-import { findDraftSegmentHit, findDraftSubpathAt } from '../pen/hitTest';
+import { findDraftSegmentHit, findDraftPathAt } from '../pen/hitTest';
 import { mapPathAnchors, nearestPathAnchor } from '../pen/bezier';
 import {
   beginPenGesture,
@@ -67,11 +67,13 @@ import {
   commitPenToolState,
   discardPenWork,
   endPenGesture,
-  getPenDraft,
+  getDraft,
   passesBaseGate,
+  publishActiveTargetScope,
   publishPenPhase,
-  setPenDraftSelection,
-  snapshotPenDraft,
+  setActiveTarget,
+  setDraftAnchorSelection,
+  snapshotDraft,
 } from './shared';
 
 type DrawMode =
@@ -98,7 +100,7 @@ export const createPenDrawHandler = (): InteractionHandler => {
   let mode: DrawMode = null;
   let dragTarget: DragTarget | null = null;
   let clickAction: ClickAction = null;
-  let before: ReturnType<typeof snapshotPenDraft> = null;
+  let before: ReturnType<typeof snapshotDraft> = null;
   // Whether a drag-draft-anchor gesture actually moved the anchor: a plain
   // click on an anchor resolves its click action instead, and must not
   // persist a step whose payload equals the live draft (an invisible undo).
@@ -117,7 +119,7 @@ export const createPenDrawHandler = (): InteractionHandler => {
     const pt = e.point.canvas;
     const element = nearestPathAnchor({ paths: draft.subpaths }, pt, tol);
     if (element) return element.pathIdx;
-    return findDraftSubpathAt(draft, pt, tol * 2);
+    return findDraftPathAt(draft, pt, tol * 2);
   };
 
   return {
@@ -133,7 +135,7 @@ export const createPenDrawHandler = (): InteractionHandler => {
     springOverride: ['meta', 'alt'],
 
     test: (e) => {
-      const draft = getPenDraft(e.activeFrame);
+      const draft = getDraft(e.activeFrame);
       // Outside the pen tool the draft is a visible outline (PS Work Path
       // read), and the spring philosophy is "Cmd = move what is under the
       // pointer" — so a Cmd press landing on draft geometry claims the
@@ -185,7 +187,7 @@ export const createPenDrawHandler = (): InteractionHandler => {
         st = composePenToolState(frame);
       }
 
-      before = snapshotPenDraft(st.draft);
+      before = snapshotDraft(st.draft);
       anchorMoved = false;
       draftMoved = false;
       clickAction = null;
@@ -202,7 +204,22 @@ export const createPenDrawHandler = (): InteractionHandler => {
       // names the subpath.
       if (e.keys.meta) {
         moveSubpathIdx = subpathUnderPress(e, st.draft!) ?? -1;
-        mode = moveSubpathIdx >= 0 ? 'drag-subpath' : 'idle';
+        if (moveSubpathIdx >= 0) {
+          mode = 'drag-subpath';
+          // The press doubles as a curve pick in BOTH modes (pen tool active
+          // and pan/other-tool outline mode share this branch): the unified
+          // pointer moves first (its null/draft linkage drops any committed
+          // anchor pick), then the draft anchor selection drops — a
+          // curve-level pointer carries no anchor pick. A release without a
+          // drag was a plain select; a drag translates the same curve.
+          setActiveTarget({ scope: 'draft', pathIdx: moveSubpathIdx });
+          setDraftAnchorSelection(null);
+          // The press doubles as a curve pick: publish the pointer scope so
+          // the panel's gates light up with the highlight.
+          publishActiveTargetScope(e.actions.setStateSignal, frame);
+        } else {
+          mode = 'idle';
+        }
         return;
       }
 
@@ -215,7 +232,14 @@ export const createPenDrawHandler = (): InteractionHandler => {
       if (last && !last.closed && last.anchors.length >= 3) {
         const first = last.anchors[0];
         if (Math.hypot(first.x - pt.x, first.y - pt.y) <= tol) {
+          // Closing is an interaction with the receptive tail itself: the
+          // unified pointer lands on that curve (its index is unchanged by
+          // the in-place close), so the just-closed ring stays solid instead
+          // of relying on the effective default.
+          const closedIdx = st.draft!.subpaths.length - 1;
           commitPenToolState(closeActiveSubpath(st));
+          setActiveTarget({ scope: 'draft', pathIdx: closedIdx });
+          publishActiveTargetScope(e.actions.setStateSignal, frame);
           mode = 'drag-close-seam';
           return;
         }
@@ -235,11 +259,15 @@ export const createPenDrawHandler = (): InteractionHandler => {
       if (frozenIdx >= 0) {
         commitPenToolState(resumeFrozenSubpath(st, frozenIdx));
         const resumed = composePenToolState(frame);
+        // The resume moves the subpath to the receptive tail, so the pointer
+        // aims at the POST-resume index (not the frozen one the press hit).
         const pi = resumed.draft!.subpaths.length - 1;
         const ai = resumed.draft!.subpaths[pi].anchors.length - 1;
-        setPenDraftSelection(null);
+        setActiveTarget({ scope: 'draft', pathIdx: pi });
+        publishActiveTargetScope(e.actions.setStateSignal, frame);
+        setDraftAnchorSelection(null);
         dragTarget = { pathIdx: pi, anchorIdx: ai, kind: 'anchor' };
-        before = snapshotPenDraft(resumed.draft);
+        before = snapshotDraft(resumed.draft);
         mode = 'drag-draft-anchor';
         return;
       }
@@ -265,10 +293,20 @@ export const createPenDrawHandler = (): InteractionHandler => {
             ? retractDraftOutHandle(st, hit.pathIdx, hit.anchorIdx)
             : toggleDraftAnchorSmooth(st, hit.pathIdx, hit.anchorIdx);
           commitPenToolState({ ...next, selected: null });
-          setPenDraftSelection(null);
+          // The Alt press is still an interaction with that curve: the
+          // pointer lands on it (its linkage drops any committed pick).
+          setActiveTarget({ scope: 'draft', pathIdx: hit.pathIdx });
+          publishActiveTargetScope(e.actions.setStateSignal, frame);
+          setDraftAnchorSelection(null);
           mode = 'idle';
         } else {
-          setPenDraftSelection({ pathIdx: hit.pathIdx, anchorIdx: hit.anchorIdx });
+          // An anchor pick moves the unified pointer to its curve first (the
+          // linkage drops any committed pick), then the anchor selection
+          // lands; the publish keeps the panel gates in step with the moved
+          // pointer.
+          setActiveTarget({ scope: 'draft', pathIdx: hit.pathIdx });
+          setDraftAnchorSelection({ pathIdx: hit.pathIdx, anchorIdx: hit.anchorIdx });
+          publishActiveTargetScope(e.actions.setStateSignal, frame);
           dragTarget = { pathIdx: hit.pathIdx, anchorIdx: hit.anchorIdx, kind: hit.kind };
           mode = hit.kind === 'anchor' ? 'drag-draft-anchor' : 'drag-draft-handle';
           if (hit.kind === 'anchor') clickAction = isJustPlaced ? 'retract' : 'delete';
@@ -288,7 +326,11 @@ export const createPenDrawHandler = (): InteractionHandler => {
         const inserted = insertDraftSegmentAnchor(st, segHit.pathIdx, segHit.segIdx, segHit.t);
         if (inserted) {
           commitPenToolState(inserted.state);
-          setPenDraftSelection({ pathIdx: segHit.pathIdx, anchorIdx: inserted.anchorIdx });
+          // The insertion's anchor pick moves the unified pointer to that
+          // curve; publish keeps the panel gates in step.
+          setActiveTarget({ scope: 'draft', pathIdx: segHit.pathIdx });
+          setDraftAnchorSelection({ pathIdx: segHit.pathIdx, anchorIdx: inserted.anchorIdx });
+          publishActiveTargetScope(e.actions.setStateSignal, frame);
           dragTarget = { pathIdx: segHit.pathIdx, anchorIdx: inserted.anchorIdx, kind: 'anchor' };
           anchorMoved = true; // the insertion is already a real change
           mode = 'drag-draft-anchor';
@@ -297,7 +339,15 @@ export const createPenDrawHandler = (): InteractionHandler => {
       }
 
       // Fresh anchor; the drag (if any) pulls out its symmetric handles.
-      commitPenToolState(placeAnchor(st, pt));
+      // A blank-canvas press ALWAYS belongs to the draft (the draw-hole /
+      // keep-drawing contract): the pointer lands on the receptive tail the
+      // placement extends — the index is read from the POST-placement draft,
+      // so a tail that advanced (startDraft's husk consumed) names the right
+      // curve.
+      const placed = placeAnchor(st, pt);
+      commitPenToolState(placed);
+      setActiveTarget({ scope: 'draft', pathIdx: placed.draft!.subpaths.length - 1 });
+      publishActiveTargetScope(e.actions.setStateSignal, frame);
       dragTarget = null;
       mode = 'pull-handles';
     },
@@ -360,7 +410,15 @@ export const createPenDrawHandler = (): InteractionHandler => {
         if (clickAction === 'delete') {
           const next = deleteDraftAnchor(st, dragTarget.pathIdx, dragTarget.anchorIdx);
           commitPenToolState({ ...next, selected: null });
-          setPenDraftSelection(null);
+          setDraftAnchorSelection(null);
+          // The deleted anchor's curve may have been spliced out (it fell
+          // below the anchor minimum), shifting every surviving index: the
+          // pointer drops and the effective default re-derives the focus
+          // from the surviving curves. The publish passes the
+          // post-deletion draft explicitly — a draft-emptying deletion has
+          // already dropped the gesture working copy.
+          setActiveTarget(null);
+          publishActiveTargetScope(e.actions.setStateSignal, frame, next.draft);
           if (!next.draft) publishPenPhase(e.actions.setStateSignal, 'idle');
           anchorMoved = true;
         } else {

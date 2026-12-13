@@ -15,12 +15,13 @@ import type { ColorValue } from '@opengpex/editor/core/color';
 /** Type map for usePluginCommands<PenOverlayCommandsMap>() */
 export interface PenOverlayCommandsMap {
   [key: string]: { execute: (payload: never) => unknown; readonly name: string; readonly shortcutLabel: string };
-  penApplyMaskCmd: CommandInstance<{ feather?: number }>;
-  penToSelectionCmd: CommandInstance;
+  penApplyMaskCmd: CommandInstance<{ feather?: number; scope?: 'selected' }>;
+  penToSelectionCmd: CommandInstance<{ scope?: 'selected' }>;
   penApplyAsBezierCmd: CommandInstance;
   penUpdateDataCmd: CommandInstance<{ frameId: string; layerId: string; penData: PenPathData | null }>;
   penCancelDraftCmd: CommandInstance;
-  penCreateShapeCmd: CommandInstance<PenShapeStylePayload | undefined>;
+  penDeletePathCmd: CommandInstance;
+  penCreateShapeCmd: CommandInstance<(PenShapeStylePayload & { scope?: 'selected' }) | undefined>;
   penReleaseToDraftCmd: CommandInstance<{ frameId: string; layerId: string }>;
   penUpdateStyleCmd: CommandInstance<{
   frameId: string;
@@ -35,5 +36,9 @@ export interface PenOverlaySignalsMap {
   penPhaseSignal: {
     value: string;
     set: (val: string) => void;
+  };
+  penActiveTargetScopeSignal: {
+    value: unknown;
+    set: (val: unknown) => void;
   };
 }

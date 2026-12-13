@@ -325,6 +325,25 @@ export function deleteDraftAnchor(state: PenToolState, pathIdx: number, anchorId
   return alive ? { ...state, selected: null } : cancelDraft(state);
 }
 
+/**
+ * Deletes the WHOLE draft path `pathIdx` — keyboard Delete with no anchor
+ * selection, or the panel's Clear Selected Path. The removal is a pure
+ * splice: the surviving paths' geometry is neither joined nor renumbered;
+ * their indices shift down by one wholesale, so callers own invalidating any
+ * selection index that could now point past the removal at a DIFFERENT
+ * curve. Without a live session, or when `pathIdx` names no path, the
+ * state returns untouched. When nothing survives, the session ends through
+ * {@link cancelDraft} (draft dropped, selections and freeze cleared),
+ * mirroring deleteDraftAnchor's lifetime rule.
+ */
+export function deleteDraftPath(state: PenToolState, pathIdx: number): PenToolState {
+  const draft = state.draft;
+  if (!draft || !draft.subpaths[pathIdx]) return state;
+  draft.subpaths.splice(pathIdx, 1);
+  const alive = draft.subpaths.some((s) => s.anchors.length > 0);
+  return alive ? { ...state, selected: null } : cancelDraft(state);
+}
+
 /** Moves a draft anchor (its relative handles travel with it). */
 function moveDraftAnchor(
   state: PenToolState,
@@ -432,6 +451,18 @@ export function openSubpathHasArea(sub: PenDraftSubPath): boolean {
   return sub.anchors.some((a) => !!a.handleIn || !!a.handleOut);
 }
 
+/**
+ * True when ONE draft subpath carries committable geometry: a closed ring of
+ * 2+ anchors, or an open polyline that encloses area once implicitly closed
+ * (see {@link openSubpathHasArea}). The single-curve commit path ('selected'
+ * scope on the panel's commit targets) validates its focus curve through
+ * this exact predicate, so a per-curve commit accepts precisely what the
+ * whole-session commit would.
+ */
+export function isCommittableSubpath(sub: PenDraftSubPath): boolean {
+  return sub.closed ? sub.anchors.length >= MIN_CLOSED_ANCHORS : openSubpathHasArea(sub);
+}
+
 /** True when the session holds at least one committable closed ring. */
 export function hasClosedSubpath(state: PenToolState): boolean {
   return !!state.draft?.subpaths.some((s) => s.closed && s.anchors.length >= MIN_CLOSED_ANCHORS);
@@ -439,8 +470,7 @@ export function hasClosedSubpath(state: PenToolState): boolean {
 
 /** True when the session holds anything committable at all. */
 export function hasCommittableGeometry(state: PenToolState): boolean {
-  return !!state.draft?.subpaths.some((s) =>
-    s.closed ? s.anchors.length >= MIN_CLOSED_ANCHORS : openSubpathHasArea(s));
+  return !!state.draft?.subpaths.some(isCommittableSubpath);
 }
 
 /** Total anchors across the draft (HUD diagnostics). */
@@ -451,7 +481,7 @@ export function draftAnchorCount(state: PenToolState): number {
 /** Projects the draft into the persistent `PenPathData` shape (empties dropped). */
 export function draftToPenPathData(state: PenToolState): PenPathData {
   const paths: PenSubPath[] = (state.draft?.subpaths ?? [])
-    .filter((s) => (s.closed ? s.anchors.length >= MIN_CLOSED_ANCHORS : openSubpathHasArea(s)))
+    .filter(isCommittableSubpath)
     .map((s) => ({ anchors: s.anchors.map((a) => ({ ...a })), closed: s.closed }));
   return { paths };
 }
@@ -461,8 +491,7 @@ export function draftToPenPathData(state: PenToolState): PenPathData {
  * service); this returns the committable subpaths in session order.
  */
 export function committableSubpaths(state: PenToolState): PenDraftSubPath[] {
-  return (state.draft?.subpaths ?? []).filter((s) =>
-    s.closed ? s.anchors.length >= MIN_CLOSED_ANCHORS : openSubpathHasArea(s));
+  return (state.draft?.subpaths ?? []).filter(isCommittableSubpath);
 }
 
 // ─── Segment insertion (click on a committed path's curve) ────────────────────

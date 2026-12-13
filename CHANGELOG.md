@@ -2,6 +2,14 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.2.19
+
+- Workspace: Pen path drafts now follow canvas resizing, resampling and image replacement instead of staying behind the artwork.
+- Pen: Curve focus now spans the working draft and the selected shape layer. Selecting a layer on the canvas or in the layers panel moves the focus onto it, the focused curve draws solid while every other pen curve draws dashed, and anchor highlights no longer bleed onto matching indices of other layers.
+- Pen: Curve actions now tell "selected" from "all". "Apply as Mask", "Convert to Selection" and "Create Shape Layer" convert the selected curve with an all-curves option in their dropdowns, clearing splits into "Clear Selected Path" and "Clear All Drafts", and "Release Path to Draft" appends to the existing draft instead of replacing it.
+- Pen: Shape layers stay editable while an unsaved draft is on the canvas. Anchors remain draggable (the closer surface wins a click), and Fill / Stroke / Stroke Width always follow the focused curve family.
+- Pen: Double-clicking a draft curve while another tool is active now jumps into the pen tool with that curve selected.
+
 ## 2.2.18
 
 - Workspace: Layer list rows now align edge-to-edge with the panel header, and the Channels view matches.

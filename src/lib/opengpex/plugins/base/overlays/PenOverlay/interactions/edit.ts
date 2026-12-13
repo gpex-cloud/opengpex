@@ -26,30 +26,84 @@
  * commit's padded-bounds convention and re-derives bounding/visibleShape/cx/cy
  * so the GPU crop and the gizmo track the edited geometry. The selection
  * PERSISTS after the gesture so Delete has a target; the next edit gesture
- * replaces it and a new drawing session clears it. During a draft session the
- * handler yields entirely — every click belongs to pen-draw.
+ * replaces it.
+ *
+ * Arbitration is NEAREST-SURFACE over the unified selectable set `draft ∪
+ * active pen layer`: the press distance to the draft geometry (anchor band
+ * at 1x tolerance, segment band at 2x — the same widths pen-draw's press
+ * routing uses) competes with the distance to the ACTIVE pen layer's
+ * committed geometry (the same band widths). The committed side claims this
+ * handler only when it is STRICTLY closer than every draft surface; a tie or
+ * a nearer draft surface yields to pen-draw. Overlapping geometry therefore
+ * keeps protecting the draft (coincident surfaces tie), and a click that
+ * merely passes near the in-progress curve never hijacks the pointer to the
+ * layer. Everything else (blank canvas, geometry of non-active layers) falls
+ * through to pen-draw: a blank click keeps placing draft anchors, and the
+ * same applies over other layers' geometry so drawing is never hijacked.
  */
 
-import type { InteractionHandler } from '@opengpex/editor/core/types';
+import type { InteractionEvent, InteractionHandler, Layer } from '@opengpex/editor/core/types';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 
 import { InteractionTransaction } from '@opengpex/editor/stage/interaction/Transaction';
 import type { PenSelection } from '../pen/penState';
-import { dragCommittedAnchor, insertAnchorOnSegment } from '../pen/penState';
+import { deleteCommittedAnchor, dragCommittedAnchor, insertAnchorOnSegment } from '../pen/penState';
+import type { PenPathData } from '../pen/types';
 import { makeLayerPointMapping } from '../pen/geometry';
 import { penBoundsPad, rebasePenDataToBounds } from '../pen/transform';
 import {
-  findAnchorHit,
-  findSegmentHit,
-  getPenDraft,
+  cameraZoom,
   passesBaseGate,
+  publishActiveTargetScope,
+  resolvePenSurfaceClaim,
+  setActiveTarget,
   setPenCommittedSelection,
+  type PenAnchorHit,
+  type PenSegmentHit,
 } from './shared';
+
+function resolveEditTarget(e: InteractionEvent): { anchor: PenAnchorHit | null; seg: PenSegmentHit | null } | null {
+  if (!passesBaseGate(e)) return null;
+  const claim = resolvePenSurfaceClaim(e.geometry, e.activeFrame, e.point.canvas, cameraZoom(e));
+  return claim.scope === 'committed' ? { anchor: claim.anchor, seg: claim.seg } : null;
+}
+
+function applyRebasedPenData(
+  e: InteractionEvent,
+  tx: InteractionTransaction,
+  layer: Layer,
+  next: PenPathData,
+): void {
+  const rebase = rebasePenDataToBounds(next, penBoundsPad(layer.crafts?.penStyle));
+  if (rebase) {
+    const M = e.geometry.transform.getLayerWorldMatrix(layer);
+    const growX = (rebase.bounding.w - layer.bounding.w) / 2;
+    const growY = (rebase.bounding.h - layer.bounding.h) / 2;
+    const dx = rebase.shift.x + growX;
+    const dy = rebase.shift.y + growY;
+    const newCx = layer.cx + M.a * dx + M.c * dy;
+    const newCy = layer.cy + M.b * dx + M.d * dy;
+    tx.update({
+      ...LayerUtils.patchCraft(layer, { penData: rebase.penData }),
+      ...e.layers.factory.rebaseToBounds({
+        x: newCx - rebase.bounding.w / 2,
+        y: newCy - rebase.bounding.h / 2,
+        w: rebase.bounding.w,
+        h: rebase.bounding.h,
+      }),
+    }, 'layer', layer.id);
+  } else {
+    tx.update(LayerUtils.patchCraft(layer, { penData: next }), 'layer', layer.id);
+  }
+}
 
 export const createPenEditHandler = (): InteractionHandler => {
   let tx: InteractionTransaction | null = null;
   let target: PenSelection | null = null;
-  let segHit: { layerId: string; pathIdx: number; segIdx: number; t: number } | null = null;
+  let segHit: PenSegmentHit | null = null;
+  let startPt = { x: 0, y: 0 };
+  let anchorMoved = false;
+  let pendingClickDelete = false;
 
   return {
     id: 'pen-edit',
@@ -61,30 +115,37 @@ export const createPenEditHandler = (): InteractionHandler => {
     springOverride: 'alt',
 
     test: (e) => {
-      if (!passesBaseGate(e)) return false;
-      // During a drawing session every click belongs to pen-draw.
-      if (getPenDraft(e.activeFrame) !== null) return false;
-      return findAnchorHit(e, e.point.canvas) !== null || findSegmentHit(e, e.point.canvas) !== null;
+      return resolveEditTarget(e) !== null;
     },
 
     onStart: (e) => {
-      const anchorHit = findAnchorHit(e, e.point.canvas);
-      const layerId = anchorHit?.layerId ?? findSegmentHit(e, e.point.canvas)?.layerId;
-      if (!layerId) return;
+      const claim = resolveEditTarget(e);
+      if (!claim) return;
+      const anchorHit = claim.anchor;
 
       let sel: PenSelection;
       segHit = null;
       if (anchorHit) {
-        sel = anchorHit;
+        // Persist the plain payload-address selection: the arbitration-only
+        // hit distance rides on PenAnchorHit and never enters the tool store.
+        sel = { layerId: anchorHit.layerId, pathIdx: anchorHit.pathIdx, anchorIdx: anchorHit.anchorIdx, kind: anchorHit.kind };
       } else {
         // Click on a curve: split the segment there and drag the fresh anchor.
-        const segHitLocal = findSegmentHit(e, e.point.canvas)!;
+        const segHitLocal = claim.seg!;
         segHit = segHitLocal;
         sel = { layerId: segHitLocal.layerId, pathIdx: segHitLocal.pathIdx, anchorIdx: 0, kind: 'anchor' };
       }
 
       target = sel;
+      startPt = { x: e.point.canvas.x, y: e.point.canvas.y };
+      anchorMoved = !anchorHit;
+      pendingClickDelete = !!anchorHit && anchorHit.kind === 'anchor';
       setPenCommittedSelection(sel);
+      // The claimed committed curve owns the unified pointer: the layer-scope
+      // write drops any draft anchor pick through its linkage, and the scope
+      // publish keeps the panel gates in step with the moved pointer.
+      setActiveTarget({ scope: 'layer', layerId: sel.layerId, pathIdx: sel.pathIdx });
+      publishActiveTargetScope(e.actions.setStateSignal, e.activeFrame);
       // Open the transaction BEFORE the split write so the insertion is part
       // of the same undoable gesture as the subsequent drag.
       tx = new InteractionTransaction(e, { useIncreComp: true });
@@ -101,55 +162,56 @@ export const createPenEditHandler = (): InteractionHandler => {
 
     onMove: (e) => {
       if (!target || !tx) return;
+      if (!anchorMoved) {
+        if (Math.hypot(e.point.canvas.x - startPt.x, e.point.canvas.y - startPt.y) < 1 / cameraZoom(e)) return;
+        anchorMoved = true;
+      }
       const frame = e.activeFrame;
       const layer = frame.layers.byId[target.layerId];
       if (!layer?.crafts?.penData) return;
       const mapping = makeLayerPointMapping(e.geometry.transform.getLayerLocalMatrix(layer, frame));
       const localPt = mapping.toLayer(e.point.canvas);
       const next = dragCommittedAnchor(layer.crafts.penData, target, localPt, e.keys.alt);
-
-      // Track the layer's bounds to the edited geometry: the commit convention
-      // pads the flattened extents by half the stroke (+AA headroom) and keeps
-      // the origin at the INFLATED bounds' top-left, and the scene assembler
-      // crops the GPU render by visibleShape — an anchor dragged past the old
-      // extents would be clipped and the gizmo box would lag behind. When the
-      // extents moved, re-anchor the payload and re-derive the world centre so
-      // every path point stays exactly where the pointer put it. The layer's
-      // rotation/flip ride the world matrix's linear part (scale is 1.0).
-      const rebase = rebasePenDataToBounds(next, penBoundsPad(layer.crafts.penStyle));
-      if (rebase) {
-        const M = e.geometry.transform.getLayerWorldMatrix(layer);
-        const growX = (rebase.bounding.w - layer.bounding.w) / 2;
-        const growY = (rebase.bounding.h - layer.bounding.h) / 2;
-        const dx = rebase.shift.x + growX;
-        const dy = rebase.shift.y + growY;
-        const newCx = layer.cx + M.a * dx + M.c * dy;
-        const newCy = layer.cy + M.b * dx + M.d * dy;
-        tx.update({
-          // Member-level container change: whole-container replacement from
-          // the layer's current container (siblings must survive).
-          ...LayerUtils.patchCraft(layer, { penData: rebase.penData }),
-          // Shared pose-preserving rebaser (factory).
-          ...e.layers.factory.rebaseToBounds({ x: newCx - rebase.bounding.w / 2, y: newCy - rebase.bounding.h / 2, w: rebase.bounding.w, h: rebase.bounding.h }),
-        }, 'layer', target.layerId);
-      } else {
-        tx.update(LayerUtils.patchCraft(layer, { penData: next }), 'layer', target.layerId);
-      }
+      applyRebasedPenData(e, tx, layer, next);
     },
 
     onEnd: (e) => {
+      const frame = e.activeFrame;
+      if (!anchorMoved && pendingClickDelete && target && tx) {
+        const layer = frame.layers.byId[target.layerId];
+        const penData = layer?.crafts?.penData;
+        if (layer && penData) {
+          const next = deleteCommittedAnchor(penData, target);
+          setPenCommittedSelection(null);
+          if (next) {
+            applyRebasedPenData(e, tx, layer, next);
+            tx.commit();
+          } else {
+            tx.abort();
+            e.layers.factory.removeLayers(frame.id, layer.id);
+            setActiveTarget(null);
+            publishActiveTargetScope(e.actions.setStateSignal, frame);
+          }
+          tx = null;
+          target = null;
+          segHit = null;
+          pendingClickDelete = false;
+          e.actions.fast.cursor.notifyDragging(null);
+          e.actions.fast.cursor.notifyHover(null);
+          return;
+        }
+      }
       if (tx) {
         tx.commit();
         tx = null;
       }
-      // The selection PERSISTS after the gesture so Delete has a target; the
-      // next edit gesture replaces it and a new drawing session clears it.
+      // The selection PERSISTS after a drag gesture so Delete has a target;
+      // the next edit gesture replaces it.
       target = null;
       segHit = null;
-      // Pointer is still over the anchor just dragged — hand the hover cursor
-      // back directly (same convention as MarkerMoveHandler).
+      pendingClickDelete = false;
       e.actions.fast.cursor.notifyDragging(null);
-      e.actions.fast.cursor.notifyHover('move');
+      e.actions.fast.cursor.notifyHover(null);
     },
 
     onCancel: (e) => {

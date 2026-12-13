@@ -114,6 +114,23 @@ export interface DraftCodec<T = unknown> {
     operation: DraftTransformOperation,
     pivotRotation?: DraftPivotRotation,
   ): T;
+  /**
+   * Optional linear remap for canvas resample / replace. Every frame-local
+   * point p maps to `(p.x · scaleX, p.y · scaleY)` about the frame's
+   * top-left origin — the same axis map the resampled pixels take, so an
+   * in-progress draft stays glued to the artwork it was drawn over.
+   * Absent ⇒ the payload passes through untouched (same
+   * absent-means-unchanged contract as {@link DraftCodec.transform}).
+   */
+  scale?(payload: T, scaleX: number, scaleY: number): T;
+  /**
+   * Optional linear remap for canvas resize (crop/expand). Every frame-local
+   * point p maps to `(p.x + dx, p.y + dy)` — the same translation the layer
+   * poses take when the canvas origin moves. Absent ⇒ the payload passes
+   * through untouched (same absent-means-unchanged contract as
+   * {@link DraftCodec.transform}).
+   */
+  offset?(payload: T, dx: number, dy: number): T;
 }
 
 // ─── Codec registry ────────────────────────────────────────────────────────────
@@ -305,6 +322,64 @@ export function remapDraftsForPivotRotation(
       if (transformed !== payload) {
         next ??= { ...drafts };
         next[toolId] = transformed;
+      }
+    }
+    return next ?? drafts;
+  };
+}
+
+/**
+ * Draft-side remap for canvas resample / replace: every payload whose codec
+ * declares a {@link DraftCodec.scale} hook scales about the frame's
+ * top-left origin by the same per-axis factors the pixels take. Entries
+ * without the hook pass through by reference; the record itself is copied
+ * only when at least one entry actually changed, and an absent record stays
+ * absent (undefined in, undefined out).
+ */
+export function remapDraftsForResize(
+  scaleX: number,
+  scaleY: number,
+): (drafts: Record<string, unknown> | undefined) => Record<string, unknown> | undefined {
+  return (drafts) => {
+    if (!drafts) return undefined;
+    let next: Record<string, unknown> | null = null;
+    for (const [toolId, payload] of Object.entries(drafts)) {
+      const codec = getFrameDraftCodec(toolId);
+      const scaled = codec?.scale && payload && typeof payload === 'object'
+        ? codec.scale(payload, scaleX, scaleY)
+        : payload;
+      if (scaled !== payload) {
+        next ??= { ...drafts };
+        next[toolId] = scaled;
+      }
+    }
+    return next ?? drafts;
+  };
+}
+
+/**
+ * Draft-side remap for canvas resize (crop/expand): every payload whose codec
+ * declares a {@link DraftCodec.offset} hook translates by the same offset the
+ * layer poses take when the canvas origin moves (the command passes that
+ * shift directly, already negated). Entries without the hook pass through by
+ * reference; the record is copied only when at least one entry changed, and
+ * an absent record stays absent.
+ */
+export function remapDraftsForCanvasShift(
+  dx: number,
+  dy: number,
+): (drafts: Record<string, unknown> | undefined) => Record<string, unknown> | undefined {
+  return (drafts) => {
+    if (!drafts) return undefined;
+    let next: Record<string, unknown> | null = null;
+    for (const [toolId, payload] of Object.entries(drafts)) {
+      const codec = getFrameDraftCodec(toolId);
+      const shifted = codec?.offset && payload && typeof payload === 'object'
+        ? codec.offset(payload, dx, dy)
+        : payload;
+      if (shifted !== payload) {
+        next ??= { ...drafts };
+        next[toolId] = shifted;
       }
     }
     return next ?? drafts;

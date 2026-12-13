@@ -108,5 +108,11 @@ export const plugin: EditorPlugin = {
       defaultValue: 'idle',
       scope: 'public',
     },
+    {
+      id: P.SIGNAL_PEN_ACTIVE_TARGET_SCOPE,
+      name: 'Pen Active Target Scope',
+      defaultValue: null,
+      scope: 'public',
+    },
   ],
 };

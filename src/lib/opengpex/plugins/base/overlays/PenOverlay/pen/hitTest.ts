@@ -114,7 +114,7 @@ export function hitTestDraftArea(draft: PenDraft, pt: Point2D): boolean {
  * the component the user is pointing at. Returns null when the press misses
  * every subpath.
  */
-export function findDraftSubpathAt(draft: PenDraft, pt: Point2D, segmentTolerance: number): number | null {
+export function findDraftPathAt(draft: PenDraft, pt: Point2D, segmentTolerance: number): number | null {
   const seg = findDraftSegmentHit(draft, pt, segmentTolerance);
   if (seg) return seg.pathIdx;
   for (let pi = draft.subpaths.length - 1; pi >= 0; pi--) {

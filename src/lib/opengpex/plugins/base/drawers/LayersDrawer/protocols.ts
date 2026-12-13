@@ -77,11 +77,21 @@ export type MaskFocusSignal = boolean;
 /**
  * LayerDrawerAPI: Cross-plugin typed facade for external consumers.
  */
+/** Detail payload for `LayersDrawerAPI.events.layerRowSelected`. */
+export interface LayerRowSelectedDetail {
+  frameId: string;
+  layerId: string;
+}
+
 export const LayersDrawerAPI = {
   signals: {
     maskEditing: MASK_EDITING_KEY,
     maskFocus: MASK_FOCUS_KEY,
     showSubLayers: `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${SHOW_SUB_LAYERS_KEY}` as const,
+  },
+  events: {
+    /** Dispatched on `window` when the user clicks a layer row (including an already-active row). */
+    layerRowSelected: 'editor:layer-row-selected',
   },
   commands: {
     /** Remove a layer (undoable; group removal takes its children with it) */

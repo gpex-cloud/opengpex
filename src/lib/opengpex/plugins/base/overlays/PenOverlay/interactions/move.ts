@@ -35,18 +35,20 @@
  * - Outside every pen layer's visible shape: pen-draw places a new anchor.
  *
  * Fragment-triplet sub-layers (frag/exchange) never hit (host-only filter in
- * the shared pick), and during a draft session the whole layer-transform
- * surface yields (test requires the slot draft to be null — every click
- * belongs to pen-draw while a session is alive).
+ * the shared pick). When a draft session is alive, draft geometry keeps
+ * overlap priority (Cmd over a draft subpath routes to pen-draw); outside
+ * draft geometry, Cmd+press over a committed pen layer still claims it,
+ * selects the layer and aims the unified pointer at its first subpath.
  */
 
 import type { InteractionHandler } from '@opengpex/editor/core/types';
 import { InteractionTransaction } from '@opengpex/editor/stage/interaction/Transaction';
 import {
+  aimTargetAtPenLayer,
   cameraZoom,
   findCommittedPenLayerAt,
   findPenLayerBoxAt,
-  getPenDraft,
+  isDraftUnderMetaPress,
   passesBaseGate,
 } from './shared';
 
@@ -65,8 +67,9 @@ export const createPenMoveHandler = (): InteractionHandler => {
 
     test: (e) => {
       if (!passesBaseGate(e)) return false;
-      // During a drawing session every click belongs to pen-draw.
-      if (getPenDraft(e.activeFrame) !== null) return false;
+      // Overlap protection: a Cmd press landing on draft geometry belongs to
+      // pen-draw's subpath drag/select, never a committed layer behind it.
+      if (isDraftUnderMetaPress(e.activeFrame, e.point.canvas, cameraZoom(e))) return false;
 
       // Spring key ONLY: a bare press over a pen layer belongs to the pen
       // gestures (anchor edit on geometry, anchor placement while drawing) —
@@ -87,8 +90,11 @@ export const createPenMoveHandler = (): InteractionHandler => {
       if (!layer) return;
 
       // Moving a layer selects it: the gizmo (and any follow-up resize or
-      // rotate) should land on what was just dragged.
+      // rotate) should land on what was just dragged, and the unified pointer
+      // moves onto its first subpath so the layer renders solid and the panel
+      // binds to it even when a draft is also present on the frame.
       e.actions.setActiveLayer(frame.id, targetLayerId);
+      aimTargetAtPenLayer(e.actions.setStateSignal, frame, layer);
 
       startCanvas = { x: e.point.canvas.x, y: e.point.canvas.y };
       startLayerPos = { x: layer.cx, y: layer.cy };

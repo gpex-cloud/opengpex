@@ -56,7 +56,7 @@ import type {
   VectorSourceContext,
 } from '@opengpex/editor/core/engine/pipeline/scene/translators';
 import { computeRingArea, isPointInPolygon } from '@opengpex/editor/core/geometry/public';
-import { flattenSubPath } from './pen/geometry';
+import { flattenDraftPath } from './pen/geometry';
 import { triangulateFaces, type Pt, type SimplePolygon } from '@opengpex/editor/core/geometry/tessellate';
 import { unionRingsMulti } from '@opengpex/editor/core/geometry/poly-clip';
 import { PEN_FLATTEN_TOLERANCE_DOC_PX } from './protocols';
@@ -141,7 +141,7 @@ function flattenPenData(penData: PenPathData): Pt[][] {
     // subpaths are implicitly closed (a 2-anchor sliver has zero area and
     // simply contributes nothing after normalization).
     const closedSub: PenSubPath = { ...sub, closed: true };
-    const pts = flattenSubPath(closedSub, PEN_FLATTEN_TOLERANCE_DOC_PX);
+    const pts = flattenDraftPath(closedSub, PEN_FLATTEN_TOLERANCE_DOC_PX);
     if (pts && pts.length >= 3) rings.push(pts);
   }
   return rings;

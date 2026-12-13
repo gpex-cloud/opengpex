@@ -845,14 +845,17 @@ export function mapPathAnchors(path: PenPathData, map: (pt: Point2D) => Point2D)
 /**
  * nearestPathAnchor: Closest anchor ELEMENT within `tolerance` (same space as
  * the coordinates) — anchors and handle endpoints compete, and the smaller
- * handle targets win ties. Returns the payload indices plus which part of the
- * anchor was hit; null when nothing is within tolerance.
+ * handle targets win ties. Returns the payload indices, which part of the
+ * anchor was hit, and the winning distance `dist` (same space as the
+ * coordinates — callers compare surfaces by proximity, e.g. the edit
+ * arbitration's draft-vs-committed distance contest); null when nothing is
+ * within tolerance.
  */
 export function nearestPathAnchor(
   path: PenPathData,
   pt: Point2D,
   tolerance: number,
-): { pathIdx: number; anchorIdx: number; kind: 'anchor' | 'handleIn' | 'handleOut' } | null {
+): { pathIdx: number; anchorIdx: number; kind: 'anchor' | 'handleIn' | 'handleOut'; dist: number } | null {
   let best: { pathIdx: number; anchorIdx: number; kind: 'anchor' | 'handleIn' | 'handleOut'; dist: number } | null = null;
   const consider = (pathIdx: number, anchorIdx: number, kind: 'anchor' | 'handleIn' | 'handleOut', d: number) => {
     if (d > tolerance) return;
@@ -872,6 +875,8 @@ export function nearestPathAnchor(
     });
   });
   if (!best) return null;
-  const hit = best as { pathIdx: number; anchorIdx: number; kind: 'anchor' | 'handleIn' | 'handleOut' };
-  return { pathIdx: hit.pathIdx, anchorIdx: hit.anchorIdx, kind: hit.kind };
+  // The cast re-widens the closure-mutated accumulator, which control-flow
+  // analysis alone types as `never` past the null guard.
+  const hit = best as { pathIdx: number; anchorIdx: number; kind: 'anchor' | 'handleIn' | 'handleOut'; dist: number };
+  return { pathIdx: hit.pathIdx, anchorIdx: hit.anchorIdx, kind: hit.kind, dist: hit.dist };
 }

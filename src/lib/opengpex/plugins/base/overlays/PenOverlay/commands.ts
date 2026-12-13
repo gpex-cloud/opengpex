@@ -30,12 +30,25 @@ import {penBoundsPad, rebasePenDataToBounds} from './pen/transform';
 import {CraftContainerAPI, resolveAutoGroupPlacement} from '../../drawers/CraftContainer/protocols';
 import type { ColorValue } from '@opengpex/editor/core/color';
 import * as P from './protocols';
-import {committableSubpaths, draftToPenPathData} from './pen/penState';
-import {flattenSubPath, penDataToFrameSubPaths, ringsToPenSubPathsBudgeted} from './pen/geometry';
-import {composePenToolState, getPenCommittedSelection, getPenDraft, publishPenPhase, replacePenDraft, setPenCommittedSelection, PEN_TOOL_ID} from './interactions';
+import {committableSubpaths, deleteDraftPath, draftToPenPathData, isCommittableSubpath, type PenDraft, type PenDraftSubPath} from './pen/penState';
+import {flattenDraftPath, penDataToFrameDraftPaths, ringsToPenSubPathsBudgeted} from './pen/geometry';
+import {beginPenGesture, commitPenToolState, composePenToolState, endPenGesture, getActiveTarget, getEffectiveActiveTarget, getDraft, isUsablePenLayer, penPhaseFromDraft, publishActiveTargetScope, publishPenPhase, replaceDraft, setActiveTarget, setPenCommittedSelection, setDraftAnchorSelection, snapshotDraft, PEN_TOOL_ID} from './interactions';
 import {srgbHexToColorValue, PEN_DEFAULT_FILL_HEX, type PenShapeStylePayload} from './contribution';
 
 // ─── Shared helpers ────────────────────────────────────────────────────────────
+
+/** Point ring in frame-local document pixels. */
+type Ring = { x: number; y: number }[];
+
+/**
+ * The commit scope of the panel's three commit targets:
+ * - 'all': every committable curve of the session (the historical behavior,
+ *   also what a MISSING payload/scope field means — keyboard and API callers
+ *   keep the old shape working unchanged).
+ * - 'selected': only the curve holding the EFFECTIVE focus; every other
+ *   curve stays in the draft for further editing.
+ */
+type PenCommitScope = 'all' | 'selected';
 
 /**
  * Clears the frame's pen draft inside the CALLING command's undoable step:
@@ -45,26 +58,89 @@ import {srgbHexToColorValue, PEN_DEFAULT_FILL_HEX, type PenShapeStylePayload} fr
  * selection / shape TOGETHER with the draft (the "undo brings the path
  * back" contract).
  */
-function clearPenDraftInStep(ctx: EditorContextValue, frameId: string): void {
+function clearDraftInStep(ctx: EditorContextValue, frameId: string): void {
   const frame = ctx.state.frames.byId[frameId];
   if (!frame?.drafts?.[PEN_TOOL_ID]) return;
   ctx.actions.updateFrame(frameId, writeFrameDraft(frame, PEN_TOOL_ID, null));
+  // The cleared draft invalidates a draft-scope pointer immediately (a
+  // layer-scope pointer is untouched — the committed curve it names still
+  // exists). The lifecycle resync would catch the stale pointer on the
+  // frame change anyway; owning it here keeps the step self-contained.
+  if (getActiveTarget()?.scope === 'draft') setActiveTarget(null);
 }
 
 /**
- * Flattens the session's committable subpaths (frame-local) to point rings.
- * Closed subpaths become closed rings; open subpaths become polylines (they
- * still mask fine as degenerate-thin rings — same as the lasso's open shape —
- * but the primary mask path is closed rings).
+ * Consumes ONE draft curve (the 'selected' commit scope) inside the CALLING
+ * command's undoable step — the same-step companion of
+ * {@link clearDraftInStep}: the commit target (mask / selection / shape) and
+ * this partial draft write land between the same pre-execution checkpoint,
+ * so undo restores the committed result AND the full pre-commit draft.
+ *
+ * The curve is spliced out of the draft by index; every surviving curve
+ * keeps its geometry untouched (indices shift down past the removal, exactly
+ * like the whole-curve delete). When nothing with anchors survives the
+ * removal, the entry is dropped entirely — the same lifetime rule the
+ * whole-curve delete applies, so a husk-only draft never lingers as a
+ * phantom "drawing" session. Both selection families clear here: the
+ * consumed index is dead (it names nothing, or — for survivors — a DIFFERENT
+ * curve), and a stale anchor pick on the consumed curve must not outlive it.
+ * Returns the surviving draft (or null), so the caller can publish the
+ * follow-up phase ('drawing' while curves remain, 'idle' otherwise).
  */
-function flattenDraftRings(ctx: EditorContextValue): { closed: { x: number; y: number }[][]; open: { x: number; y: number }[][] } {
+function removeDraftPathInStep(ctx: EditorContextValue, frameId: string, pathIdx: number): PenDraft | null {
+  const frame = ctx.state.frames.byId[frameId];
+  const draft = frame ? getDraft(frame) : null;
+  if (!draft) return null;
+  const remainingSubs = draft.subpaths.filter((_, i) => i !== pathIdx);
+  const remaining = remainingSubs.some((s) => s.anchors.length > 0) ? { subpaths: remainingSubs } : null;
+  ctx.actions.updateFrame(frameId, writeFrameDraft(frame, PEN_TOOL_ID, remaining));
+  setDraftAnchorSelection(null);
+  // The consumed index is dead for the unified pointer too — but only in
+  // its draft scope (a layer-scope pointer names committed geometry the
+  // splice never touches).
+  if (getActiveTarget()?.scope === 'draft') setActiveTarget(null);
+  return remaining;
+}
+
+/**
+ * Resolves a commit scope into the subpaths the commit consumes:
+ * - 'all' → every committable subpath of the session, `consumedIdx: null`
+ *   (the whole draft clears in the same step).
+ * - 'selected' → the single draft curve holding the EFFECTIVE pointer in its
+ *   DRAFT scope, validated through the same committability predicate the
+ *   whole-session commit uses (`consumedIdx` = its draft index, spliced out
+ *   of the draft in the same step). Returns null when there is no effective
+ *   pointer, the pointer sits on the LAYER scope (a committed curve must
+ *   never be re-committed through the draft targets), or the focused curve
+ *   carries no committable geometry — the caller HUD-errors and
+ *   early-returns; the command self-guards here because keyboard and future
+ *   callers bypass the panel's per-click scope check.
+ */
+function resolveScopeSubpaths(ctx: EditorContextValue, scope: PenCommitScope): { subs: PenDraftSubPath[]; consumedIdx: number | null } | null {
   const frame = ctx.activeFrame;
-  const closed: { x: number; y: number }[][] = [];
-  const open: { x: number; y: number }[][] = [];
-  if (!frame) return { closed, open };
+  if (!frame) return null;
   const state = composePenToolState(frame);
-  for (const sub of committableSubpaths(state)) {
-    const pts = flattenSubPath(sub, P.PEN_FLATTEN_TOLERANCE_DOC_PX);
+  if (scope !== 'selected') {
+    return { subs: committableSubpaths(state), consumedIdx: null };
+  }
+  const target = getEffectiveActiveTarget(state.draft);
+  if (!target || target.scope !== 'draft') return null;
+  const sub = state.draft?.subpaths[target.pathIdx];
+  if (!sub || !isCommittableSubpath(sub)) return null;
+  return { subs: [sub], consumedIdx: target.pathIdx };
+}
+
+/**
+ * Flattens the given draft subpaths (frame-local) to point rings. Closed
+ * subpaths become closed rings; open subpaths become polylines (they still
+ * mask fine as degenerate-thin rings — same as the lasso's open shape — but
+ * the primary mask path is closed rings).
+ */
+function flattenSubpathsToRings(subs: PenDraftSubPath[]): { closed: Ring[]; open: Ring[] } {
+  const closed: Ring[] = [];
+  const open: Ring[] = [];
+  for (const sub of subs) {
+    const pts = flattenDraftPath(sub, P.PEN_FLATTEN_TOLERANCE_DOC_PX);
     if (!pts) continue;
     (sub.closed ? closed : open).push(pts);
   }
@@ -128,9 +204,19 @@ function ringsBounds(rings: { x: number; y: number }[][]): { x: number; y: numbe
 // ─── Commands ──────────────────────────────────────────────────────────────────
 
 /**
- * cmd.pen_apply_mask — "Apply as Mask": flattens the session's closed rings
- * (0.25 doc-px tolerance), converts them to an evenodd path shape, projects
- * frame-local → active-layer-local, and appends a feathered VectorMask.
+ * cmd.pen_apply_mask — "Apply as Mask": flattens the committed curves' closed
+ * rings (0.25 doc-px tolerance), converts them to an evenodd path shape,
+ * projects frame-local → active-layer-local, and appends a feathered
+ * VectorMask.
+ *
+ * Commit scope (payload `scope`): missing/absent = 'all' — every committable
+ * curve of the session joins the mask and the whole draft clears (the
+ * historical behavior, unchanged for keyboard/API callers). `scope:
+ * 'selected'` — only the curve holding the EFFECTIVE focus joins the mask;
+ * every other curve STAYS in the draft (phase re-published from the
+ * surviving draft) and only that curve is removed from it. Both scopes run
+ * inside ONE undoable step; the mask write, the draft write and the craft
+ * deactivation are identical either way apart from the draft's fate.
  *
  * Deliberately commits LINEAR pathData, not cubics: the whole path-mask
  * ecosystem (parsePathDataToRings, boolean clipping, polygonToShape) speaks
@@ -139,11 +225,11 @@ function ringsBounds(rings: { x: number; y: number }[][]): { x: number; y: numbe
  *
  * undoable: true → one mask application is one undo step.
  */
-const applyMaskCommand: EditorCommand<{ feather?: number }, void> = {
+const applyMaskCommand: EditorCommand<{ feather?: number; scope?: 'selected' }, void> = {
   id: P.CMD_APPLY_MASK,
   name: 'Apply Pen Path as Mask',
   undoable: true,
-  execute: (ctx: EditorContextValue, payload?: { feather?: number }) => {
+  execute: (ctx: EditorContextValue, payload?: { feather?: number; scope?: 'selected' }) => {
     const frame = ctx.activeFrame;
     const layer = ctx.activeLayer;
     if (!frame) return;
@@ -156,7 +242,12 @@ const applyMaskCommand: EditorCommand<{ feather?: number }, void> = {
       return;
     }
 
-    const { closed, open } = flattenDraftRings(ctx);
+    const resolved = resolveScopeSubpaths(ctx, payload?.scope === 'selected' ? 'selected' : 'all');
+    if (!resolved) {
+      ctx.actions.setInteraction({ hud: { message: 'Selected path is not committable', type: 'error' } });
+      return;
+    }
+    const { closed, open } = flattenSubpathsToRings(resolved.subs);
     const rings = [...closed, ...open];
     const poly = toLocalPolygon(rings);
     if (!poly) {
@@ -172,37 +263,58 @@ const applyMaskCommand: EditorCommand<{ feather?: number }, void> = {
     ctx.layers.factory.updateLayer(frame.id, (tx) => {
       tx.edit(layer.id).applyMask(shape, { feather });
     });
-    // Commit semantics: the draft is cleared INSIDE this same undoable step
-    // (undo restores the mask AND the path together — "undo brings the path
-    // back"). The pen tool exits so the user lands on the canvas to inspect
-    // the result.
-    clearPenDraftInStep(ctx, frame.id);
-    publishPenPhase(ctx.actions.setStateSignal, 'idle');
+    // Commit semantics: the draft write happens INSIDE this same undoable
+    // step (undo restores the mask AND the path together — "undo brings the
+    // path back"). The pen tool exits so the user lands on the canvas to
+    // inspect the result. 'selected' scope removes only the consumed curve
+    // and keeps the session alive on the surviving curves; 'all' clears the
+    // draft and lands back on idle.
+    if (resolved.consumedIdx !== null) {
+      const remaining = removeDraftPathInStep(ctx, frame.id, resolved.consumedIdx);
+      publishPenPhase(ctx.actions.setStateSignal, penPhaseFromDraft(remaining));
+    } else {
+      clearDraftInStep(ctx, frame.id);
+      publishPenPhase(ctx.actions.setStateSignal, 'idle');
+    }
     ctx.actions.executeCommand(CraftContainerAPI.commands.deactivate.uid);
   },
-} as EditorCommand<{ feather?: number }, void>;
+} as EditorCommand<{ feather?: number; scope?: 'selected' }, void>;
 
 /**
- * cmd.pen_to_selection — "Convert to Selection": flattens the session's
- * closed rings into a LocalPolygon and stores it as the frame's selection
- * (the lasso slot — an irregular polygon like any other), then shows the
- * marching ants by switching to clip mode with latestClipTool='lasso'.
+ * cmd.pen_to_selection — "Convert to Selection": flattens the committed
+ * curves' closed rings into a LocalPolygon and stores it as the frame's
+ * selection (the lasso slot — an irregular polygon like any other), then
+ * shows the marching ants by switching to clip mode with
+ * latestClipTool='lasso'.
  *
- * undoable: the selection write and the same-step draft clear ride the
+ * Commit scope (payload `scope`): missing/absent = 'all' — every committable
+ * curve joins the selection and the whole draft clears (the historical
+ * behavior, unchanged for keyboard/API callers). `scope: 'selected'` — only
+ * the curve holding the EFFECTIVE focus joins the selection; every other
+ * curve STAYS in the draft (phase re-published from the surviving draft) and
+ * only that curve is removed from it. Both scopes switch to clip mode and
+ * run inside ONE undoable step.
+ *
+ * undoable: the selection write and the same-step draft write ride the
  * frame's undoable update path (undo restores selection AND draft).
  */
-const toSelectionCommand: EditorCommand<void, void> = {
+const toSelectionCommand: EditorCommand<{ scope?: 'selected' }, void> = {
   id: P.CMD_TO_SELECTION,
   name: 'Convert Pen Path to Selection',
   undoable: true,
-  execute: (ctx: EditorContextValue) => {
+  execute: (ctx: EditorContextValue, payload?: { scope?: 'selected' }) => {
     const frame = ctx.activeFrame;
     if (!frame) return;
 
-    const { closed, open } = flattenDraftRings(ctx);
+    const resolved = resolveScopeSubpaths(ctx, payload?.scope === 'selected' ? 'selected' : 'all');
+    if (!resolved) {
+      ctx.actions.setInteraction({ hud: { message: 'Selected path is not committable', type: 'error' } });
+      return;
+    }
     // Open subpaths close implicitly (SVG fill semantics) — the same rule
     // the mask and shape-layer targets apply, so a frozen polyline is a
     // selectable region on every commit path.
+    const { closed, open } = flattenSubpathsToRings(resolved.subs);
     const poly = toLocalPolygon([...closed, ...open]);
     if (!poly) {
       ctx.actions.setInteraction({ hud: { message: 'No path to select', type: 'error' } });
@@ -212,13 +324,20 @@ const toSelectionCommand: EditorCommand<void, void> = {
     ctx.actions.setInteraction({ interactionMode: 'clip' });
     // The selection lands in the lasso slot — an irregular polygon like any
     // other, consumed by the existing selection machinery and re-importable
-    // via Apply-as-Bezier. The draft clears in this same undoable step (undo
-    // restores the selection AND the path together).
+    // via Apply-as-Bezier. The draft write happens in this same undoable
+    // step (undo restores the selection AND the path together): 'selected'
+    // scope removes only the consumed curve and keeps the session alive on
+    // the survivors; 'all' clears the draft and lands back on idle.
     ctx.actions.updateFrame(frame.id, { latestClipTool: 'lasso', confinement: poly });
-    clearPenDraftInStep(ctx, frame.id);
-    publishPenPhase(ctx.actions.setStateSignal, 'idle');
+    if (resolved.consumedIdx !== null) {
+      const remaining = removeDraftPathInStep(ctx, frame.id, resolved.consumedIdx);
+      publishPenPhase(ctx.actions.setStateSignal, penPhaseFromDraft(remaining));
+    } else {
+      clearDraftInStep(ctx, frame.id);
+      publishPenPhase(ctx.actions.setStateSignal, 'idle');
+    }
   },
-} as EditorCommand<void, void>;
+} as EditorCommand<{ scope?: 'selected' }, void>;
 
 /**
  * cmd.pen_apply_as_bezier — "Apply as Bezier": converts the frame's
@@ -246,7 +365,7 @@ const applyAsBezierCommand: EditorCommand<void, void> = {
 
     // HUD-confirmed swap: the first press while a draft is alive only arms
     // the confirm; the second press (however much later) performs the swap.
-    if (getPenDraft(frame) !== null && !applyConfirmArmed) {
+    if (getDraft(frame) !== null && !applyConfirmArmed) {
       applyConfirmArmed = true;
       ctx.actions.notifyHUD('Applying replaces the current pen draft — press again to confirm', 'error');
       return;
@@ -279,7 +398,7 @@ const applyAsBezierCommand: EditorCommand<void, void> = {
 
     // Destructive swap: the replaced draft dies with this same undoable step
     // (the HUD confirm above owns the warning; undo restores the old draft).
-    replacePenDraft(ctx.actions, frame, { subpaths: subs });
+    replaceDraft(ctx.actions, frame, { subpaths: subs });
     ctx.actions.notifyHUD(
       `Converted to ${fit.anchorCount} anchors (from ${fit.vertexCount} vertices)`,
       'info',
@@ -322,9 +441,111 @@ const cancelDraftCommand: EditorCommand<void, void> = {
   execute: (ctx: EditorContextValue) => {
     const frame = ctx.activeFrame;
     if (!frame) return;
-    if (!getPenDraft(frame)) return;
-    replacePenDraft(ctx.actions, frame, null);
+    if (!getDraft(frame)) return;
+    replaceDraft(ctx.actions, frame, null);
     publishPenPhase(ctx.actions.setStateSignal, 'idle');
+  },
+} as EditorCommand<void, void>;
+
+/**
+ * cmd.pen_delete_path — deletes the WHOLE curve holding the EFFECTIVE
+ * unified pointer (the explicit Cmd+click / release / dblclick / committed
+ * pick, the receptive tail while drawing, or the lone-curve default). This
+ * is the registered channel for the keyboard Delete key when no anchor is
+ * picked (the keyboard branch only dispatches — the gesture grammar and the
+ * undoable writes live here) and for the pen panel's "Clear Selected Path"
+ * button.
+ *
+ * Pointer scope split:
+ * - 'draft': the gesture grammar (begin → snapshot → splice → commit → end)
+ *   splices the draft through the undoable draft command — one history step.
+ * - 'layer': the named committed subpath is spliced from the layer's
+ *   penData. With curves remaining, the padded-bounds rebase re-anchors the
+ *   payload and re-derives the world centre (the same pose-preserving
+ *   convention the stroke-width style path runs) inside the ONE undoable
+ *   step; with none left, the emptied layer is removed through the standard
+ *   layer-removal channel. The pointer and both anchor families clear
+ *   either way, owned by the deletion (never deferred to the next resync
+ *   pass). Undoable: removing a curve is one history step.
+ *
+ * No effective pointer → early return.
+ */
+const deletePathCommand: EditorCommand<void, void> = {
+  id: P.CMD_DELETE_PATH,
+  name: 'Delete Pen Curve',
+  undoable: true,
+  execute: (ctx: EditorContextValue) => {
+    const frame = ctx.activeFrame;
+    if (!frame) return;
+    const target = getEffectiveActiveTarget(getDraft(frame));
+    if (!target) return;
+
+    if (target.scope === 'draft') {
+      const draft = getDraft(frame);
+      if (!draft) return;
+      const st = beginPenGesture(frame);
+      const before = snapshotDraft(st.draft);
+      const next = deleteDraftPath({ draft: st.draft, selected: null, frozen: st.frozen }, target.pathIdx);
+      commitPenToolState({ ...next, selected: null });
+      // The consumed index invalidates the pointer and both anchor picks.
+      // The publish passes the post-deletion draft explicitly: a
+      // draft-emptying write has already dropped the gesture working copy,
+      // and the frame object here still holds the pre-write payload.
+      setActiveTarget(null);
+      setDraftAnchorSelection(null);
+      publishActiveTargetScope(ctx.actions.setStateSignal, frame, next.draft);
+      endPenGesture(ctx.actions, frame, before, true);
+      if (!next.draft) publishPenPhase(ctx.actions.setStateSignal, 'idle');
+      return;
+    }
+
+    // Layer scope: splice the named subpath out of the layer's penData.
+    const layer = frame.layers.byId[target.layerId];
+    if (!isUsablePenLayer(layer)) return;
+    const penData = layer.crafts?.penData;
+    if (!penData || !penData.paths[target.pathIdx]) return;
+    const remaining: PenPathData = { paths: penData.paths.filter((_, i) => i !== target.pathIdx) };
+
+    // The removed index invalidates the pointer and both anchor picks inside
+    // the same undoable step (surviving-index invalidation owned by the
+    // deletion, never deferred to the next resync pass).
+    setActiveTarget(null);
+    setDraftAnchorSelection(null);
+
+    if (remaining.paths.length >= 1) {
+      // Remaining geometry re-anchors to the padded-bounds convention and
+      // the world centre re-derives through the layer's world matrix, so
+      // every surviving point stays exactly where it was on canvas — the
+      // same pose-preserving rebaser the stroke-width style path runs.
+      const rebase = rebasePenDataToBounds(remaining, penBoundsPad(layer.crafts?.penStyle));
+      if (rebase) {
+        const M = ctx.geometry.transform.getLayerWorldMatrix(layer);
+        const growX = (rebase.bounding.w - layer.bounding.w) / 2;
+        const growY = (rebase.bounding.h - layer.bounding.h) / 2;
+        const dx = rebase.shift.x + growX;
+        const dy = rebase.shift.y + growY;
+        const newCx = layer.cx + M.a * dx + M.c * dy;
+        const newCy = layer.cy + M.b * dx + M.d * dy;
+        ctx.actions.updateLayer(frame.id, layer.id, {
+          // Two container members change together (rebased anchors + shared
+          // pose-preserving rebaser from the factory): ONE patchCraft
+          // synthesis, per the multi-member update rule.
+          ...LayerUtils.patchCraft(layer, { penData: rebase.penData }),
+          ...ctx.layers.factory.rebaseToBounds({ x: newCx - rebase.bounding.w / 2, y: newCy - rebase.bounding.h / 2, w: rebase.bounding.w, h: rebase.bounding.h }),
+        });
+      } else {
+        // No flattenable geometry survived (defensive — a non-empty payload
+        // always flattens): plain splice keeps the payload container-safe.
+        ctx.actions.updateLayer(frame.id, layer.id, LayerUtils.patchCraft(layer, { penData: remaining }));
+      }
+    } else {
+      // The last curve died: the emptied layer leaves through the standard
+      // removal channel, inside this same undoable step.
+      ctx.layers.factory.removeLayers(frame.id, layer.id);
+    }
+    // The draft was untouched in this branch, so the stale-frame read here
+    // resolves the same effective scope the live draft would.
+    publishActiveTargetScope(ctx.actions.setStateSignal, frame);
   },
 } as EditorCommand<void, void>;
 
@@ -337,29 +558,41 @@ const cancelDraftCommand: EditorCommand<void, void> = {
  * flattened path bounds' top-left; `cx/cy` land at the box center in WORLD
  * space (marker `cmd.place` convention).
  *
- * undoable: true → one shape creation is one undo step. Session ends on
- * success (endDraftSession): the fence lifts, phase returns to idle.
+ * Commit scope (payload `scope`): missing/absent = 'all' — every committable
+ * curve lands on the new layer and the whole draft clears (the historical
+ * behavior, unchanged for keyboard/API callers). `scope: 'selected'` — only
+ * the curve holding the EFFECTIVE focus lands on the layer; every other
+ * curve STAYS in the draft (phase re-published from the surviving draft) and
+ * only that curve is removed from it. Both scopes use the same auto-group
+ * placement and run inside ONE undoable step; the session ends (idle) only
+ * when the 'all' draft clear empties it.
+ *
+ * undoable: true → one shape creation is one undo step.
  */
-const createShapeCommand: EditorCommand<PenShapeStylePayload | undefined, void> = {
+const createShapeCommand: EditorCommand<(PenShapeStylePayload & { scope?: 'selected' }) | undefined, void> = {
   id: P.CMD_CREATE_SHAPE,
   name: 'Create Pen Shape Layer',
   undoable: true,
-  execute: (ctx: EditorContextValue, payload?: PenShapeStylePayload) => {
+  execute: (ctx: EditorContextValue, payload?: PenShapeStylePayload & { scope?: 'selected' }) => {
     const frame = ctx.activeFrame;
     if (!frame) return;
 
-    const state = composePenToolState(frame);
-    const subs = committableSubpaths(state);
+    const resolved = resolveScopeSubpaths(ctx, payload?.scope === 'selected' ? 'selected' : 'all');
+    if (!resolved) {
+      ctx.actions.setInteraction({ hud: { message: 'Selected path is not committable', type: 'error' } });
+      return;
+    }
+    const subs = resolved.subs;
     if (subs.length === 0) {
       ctx.actions.setInteraction({ hud: { message: 'No path to commit', type: 'error' } });
       return;
     }
 
     // Flatten (frame-local == layer-local for the DRAFT) to measure bounds.
-    const rings: { x: number; y: number }[][] = [];
+    const rings: Ring[] = [];
     for (const sub of subs) {
       const closedSub = { ...sub, closed: true };
-      const pts = flattenSubPath(closedSub, P.PEN_FLATTEN_TOLERANCE_DOC_PX);
+      const pts = flattenDraftPath(closedSub, P.PEN_FLATTEN_TOLERANCE_DOC_PX);
       if (pts && pts.length >= 3) rings.push(pts);
     }
     if (rings.length === 0) {
@@ -428,21 +661,33 @@ const createShapeCommand: EditorCommand<PenShapeStylePayload | undefined, void> 
     ctx.layers.factory.addLayer(frame.id, layer, placement.insertAt);
     ctx.layers.factory.activate(frame.id, layer.id);
 
-    // Same-step draft clear: undo restores the shape layer AND the path.
-    clearPenDraftInStep(ctx, frame.id);
-    publishPenPhase(ctx.actions.setStateSignal, 'idle');
+    // Same-step draft write: undo restores the shape layer AND the draft.
+    // 'selected' scope removes only the consumed curve and keeps the session
+    // alive on the surviving curves; 'all' clears the draft and lands on
+    // idle.
+    if (resolved.consumedIdx !== null) {
+      const remaining = removeDraftPathInStep(ctx, frame.id, resolved.consumedIdx);
+      publishPenPhase(ctx.actions.setStateSignal, penPhaseFromDraft(remaining));
+    } else {
+      clearDraftInStep(ctx, frame.id);
+      publishPenPhase(ctx.actions.setStateSignal, 'idle');
+    }
   },
-} as EditorCommand<PenShapeStylePayload | undefined, void>;
-
-/** Confirm latch for the destructive release swap (armed by the first press). */
-let releaseConfirmArmed = false;
+} as EditorCommand<(PenShapeStylePayload & { scope?: 'selected' }) | undefined, void>;
 
 /**
  * cmd.pen_release_to_draft — "Release Path to Draft" (LayerMenu on pen shape
  * layers): maps the layer's `penData` (layer-local) back into frame-local
- * draft subpaths, seeds the frame's draft with it and removes the layer.
- * Both writes ride this ONE undoable step: undo re-adds the layer AND
- * restores the previous draft.
+ * draft subpaths and APPENDS them to the frame's existing draft as
+ * independent new subpaths — never spliced onto an already-open tail — then
+ * removes the layer. Because appending is lossless (the user's accumulated
+ * draft survives), the old press-again destructive confirmation is retired;
+ * a mistaken release is one undo away, and individual released curves can
+ * be deleted one at a time afterwards (per-curve Delete, later batch).
+ *
+ * The selection focus moves to the FIRST released curve so the overlay
+ * highlights what just landed. All writes ride this ONE undoable step:
+ * undo re-adds the layer AND restores the previous draft in full.
  */
 const releaseToDraftCommand: EditorCommand<{ frameId: string; layerId: string }, void> = {
   id: P.CMD_RELEASE_TO_DRAFT,
@@ -454,28 +699,38 @@ const releaseToDraftCommand: EditorCommand<{ frameId: string; layerId: string },
     if (!frame || !layer || layer.type !== 'vector' || !layer.crafts?.penData) return;
     if (layer.role && layer.role !== 'host') return; // never release engine clones
 
-    // HUD-confirmed swap when a draft is already alive (same latch
-    // discipline as Apply-as-Bezier).
-    if (getPenDraft(frame) !== null && !releaseConfirmArmed) {
-      releaseConfirmArmed = true;
-      ctx.actions.notifyHUD('Releasing replaces the current pen draft — press again to confirm', 'error');
-      return;
-    }
-    releaseConfirmArmed = false;
-
     // Layer-local → frame-local with handle rebasing (handles are relative).
     const matrix = ctx.geometry.transform.getLayerLocalMatrix(layer, frame);
-    const subs = penDataToFrameSubPaths(layer.crafts.penData, (p) => matrix.apply(p));
+    const subs = penDataToFrameDraftPaths(layer.crafts.penData, (p) => matrix.apply(p));
     if (subs.length === 0) {
       ctx.actions.setInteraction({ hud: { message: 'Layer holds no path to release', type: 'error' } });
       return;
     }
 
-    // The draft write and the layer removal land inside this command's
-    // single undoable step.
-    replacePenDraft(ctx.actions, frame, { subpaths: subs });
+    // Lossless append: existing subpaths stay untouched, the released ones
+    // land after them as independent components. The draft write and the
+    // layer removal land inside this command's single undoable step (the
+    // replace channel also drops both anchor-level selections and settles
+    // the freeze intent for the materialized draft).
+    const existing = getDraft(frame);
+    const newPathIdx = existing ? existing.subpaths.length : 0;
+    const merged = existing ? { subpaths: [...existing.subpaths, ...subs] } : { subpaths: subs };
+    replaceDraft(ctx.actions, frame, merged);
     publishPenPhase(ctx.actions.setStateSignal, 'drawing');
-    if (getPenCommittedSelection()?.layerId === layer.id) setPenCommittedSelection(null);
+
+    // Focus handoff, explicit and ordered: the unified pointer lands on the
+    // first released subpath (its draft-scope linkage drops any committed
+    // pick), then both anchor-level selections drop explicitly. replaceDraft
+    // already cleared the anchors; the null writes here keep the contract
+    // local to this command so a future refactor of the replace channel
+    // cannot silently strand a stale anchor selection.
+    setActiveTarget({ scope: 'draft', pathIdx: newPathIdx });
+    setPenCommittedSelection(null);
+    setDraftAnchorSelection(null);
+    // The release lands an explicit pointer; publishing keeps the panel
+    // gates in step with the overlay highlight (the explicit pointer wins
+    // over whatever the stale frame payload still holds).
+    publishActiveTargetScope(ctx.actions.setStateSignal, frame);
 
     ctx.layers.factory.removeLayers(frame.id, layer.id);
     ctx.actions.notifyHUD(`Path released to the pen tool (${subs.length} subpath${subs.length > 1 ? 's' : ''})`, 'info');
@@ -553,6 +808,7 @@ export const PEN_OVERLAY_COMMANDS = [
   toSelectionCommand,
   applyAsBezierCommand,
   cancelDraftCommand,
+  deletePathCommand,
   updatePenDataCommand,
   updatePenStyleCommand,
   createShapeCommand,

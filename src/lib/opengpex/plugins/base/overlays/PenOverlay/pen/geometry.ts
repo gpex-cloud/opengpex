@@ -77,7 +77,7 @@ export function screenToleranceToLayer(screenPx: number, cameraZoom: number, map
  * convention); open subpaths yield the bare polyline. Returns null for
  * subpaths that produce fewer than 2 points.
  */
-export function flattenSubPath(sub: PenSubPath, toleranceDocPx: number): Point2D[] | null {
+export function flattenDraftPath(sub: PenSubPath, toleranceDocPx: number): Point2D[] | null {
   const pts = flattenCubicChain(penPathToCubicSegments({ paths: [sub] }), toleranceDocPx);
   if (pts.length < 2) return null;
   if (sub.closed) {
@@ -159,7 +159,7 @@ export function ringsToPenSubPathsBudgeted(
  * mapped as an absolute endpoint and re-based onto the mapped anchor — a plain
  * copy would ignore the map's translation and scale.
  */
-export function penDataToFrameSubPaths(penData: PenPathData, map: (p: Point2D) => Point2D): PenSubPath[] {
+export function penDataToFrameDraftPaths(penData: PenPathData, map: (p: Point2D) => Point2D): PenSubPath[] {
   return penData.paths.map((sub) => ({
     closed: sub.closed,
     anchors: sub.anchors.map((a: PenAnchor) => {

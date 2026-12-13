@@ -27,7 +27,6 @@ import { FancyButton } from '@opengpex/editor/widgets/FancyButton';
 import FancySvgSlider from '@opengpex/editor/widgets/FancySvgSlider';
 import ColorSwatchRow from '@opengpex/editor/widgets/ColorSwatchRow';
 import ComboInput from '@opengpex/editor/widgets/ComboInput';
-import DelayedConfirm from '@opengpex/editor/widgets/DelayedConfirm';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import {
   PenOverlayAPI,
@@ -55,7 +54,11 @@ const ROW_LABEL =
  * - Feather slider (0-100px) for "Apply as Mask"
  * - Dual-mode shape style controls (Fill, Stroke, Stroke Width)
  * - Commit targets (Apply as Mask, Convert to Selection, Create Shape Layer)
- *   and hold-to-confirm Clear Draft action
+ *   as FancyButton dropdowns — the primary click commits the focused curve
+ *   (`scope: 'selected'`), the attached chevron menu commits every committable
+ *   curve (`scope` omitted = 'all'); plus the clear actions (delete the
+ *   focused curve, or clear every draft) — all through undoable commands, no
+ *   hold-to-confirm gate
  */
 export const PenPanel = React.memo(function PenPanel() {
   const { state, activeFrame, activeLayer } = useEditorState();
@@ -79,6 +82,15 @@ export const PenPanel = React.memo(function PenPanel() {
     hasCommittableGeometry({ draft, selected: null, frozen: false }) &&
     state.interaction.interactionMode === 'craft';
 
+  // The unified curve pointer's EFFECTIVE scope ('draft' | 'layer' | null),
+  // published by the tool after every pointer or freeze mutation. Gates the
+  // per-curve clear button, the three commit buttons' 'selected'-scope
+  // guard, and the Fill/Stroke binding target below.
+  const activeTargetScope = state.interaction.signals[
+    PenOverlayAPI.signals.activeTargetScope
+  ] as 'draft' | 'layer' | null | undefined;
+  const hasSelectedPath = activeTargetScope === 'draft' || activeTargetScope === 'layer';
+
   const updateFeather = useCallback(
     (value: number) => {
       setPenConfig({ penFeather: Math.max(0, Math.min(100, Math.round(value))) });
@@ -100,20 +112,23 @@ export const PenPanel = React.memo(function PenPanel() {
     [setPenConfig],
   );
 
-  // Shape layer style, DUAL-MODE like the marker panel:
-  // - LAYER mode (the selected layer is a committed shape AND no draft
-  //   session is being drawn): the style controls edit that layer's penStyle
-  //   through the undoable updatePenStyle command (colors AND stroke width —
-  //   the command re-runs the padded-bounds rebase for width changes), and
+  // Shape layer style, DUAL-MODE keyed on the unified pointer's scope (not
+  // on the live drawing phase — Create Shape Layer keeps its draft on
+  // purpose, so a kept draft must not lock the user out of editing the
+  // committed shape, and a draft existing must not either):
+  // - LAYER mode (the pointer's effective target is a committed curve of the
+  //   ACTIVE layer): the style controls edit that layer's penStyle through
+  //   the undoable updatePenStyle command (colors AND stroke width — the
+  //   command re-runs the padded-bounds rebase for width changes), and
   //   remember the values as the pending preset for the next session.
-  // - SESSION mode (a draft session is being drawn, or nothing editable is
-  //   selected): the style controls write the pending preset consumed by
-  //   "Create Shape Layer". The gate keys on the LIVE DRAWING PHASE, not on
-  //   draft existence — Create Shape Layer keeps its draft on purpose, so a
-  //   kept draft must not lock the user out of editing the committed shape.
-  const draftSessionLive = phase === 'drawing';
+  // - PRESET mode (the pointer is on a draft curve, or nothing holds the
+  //   focus): the style controls write the pending preset consumed by
+  //   "Create Shape Layer".
   const styleTargetLayer =
-    activeLayer && activeLayer.type === 'vector' && activeLayer.crafts?.penData && !draftSessionLive
+    activeTargetScope === 'layer' &&
+    activeLayer &&
+    activeLayer.type === 'vector' &&
+    activeLayer.crafts?.penData
       ? activeLayer
       : null;
   const layerPenStyle = styleTargetLayer?.crafts?.penStyle;
@@ -159,7 +174,7 @@ export const PenPanel = React.memo(function PenPanel() {
     [styleTargetLayer, activeFrame, actions, setPenConfig],
   );
 
-  // Header SplitButton "Reset to defaults" listener.
+  // CraftContainer header "Reset to defaults" event listener.
   const resetToDefaults = useCallback(() => {
     setPenConfig({
       penFeather: 0,
@@ -256,7 +271,18 @@ export const PenPanel = React.memo(function PenPanel() {
         </div>
       </div>
 
-      {/* Commit targets + session clear */}
+      {/* Commit targets (FancyButton built-in dropdowns, the same pattern as
+          the ImageInfoDrawer Save button): the primary click commits ONLY the
+          curve holding the effective focus (scope: 'selected') — the same
+          target the overlay highlights — while the attached chevron menu
+          commits every committable curve (scope omitted = 'all', the whole
+          session). The whole-key `disabled` stays on canCommit (any
+          committable geometry + drawing phase + craft mode), which is the
+          union both scopes need; the per-curve primary click re-guards on the
+          published effective-focus signal, and the command self-guards the
+          focused curve's committability (keyboard and future callers bypass
+          the panel check). All targets run undoable commands, so no
+          hold-to-confirm gate: a mistake is one Cmd+Z away. */}
       <div className="flex flex-col gap-1.5 p-1">
         <FancyButton
           variant="indigo"
@@ -264,10 +290,26 @@ export const PenPanel = React.memo(function PenPanel() {
           size="sm"
           shape="pill"
           className="w-full"
-          onClick={() => actions.executeCommand(PenOverlayAPI.commands.applyMask.uid, { feather })}
+          onClick={() => {
+            // 'selected' scope commits the DRAFT curve holding the pointer:
+            // a layer-scope pointer must not re-commit an already-committed
+            // curve, so the primary click guards on the draft scope (the
+            // All dropdown below stays available).
+            if (activeTargetScope !== 'draft') return;
+            actions.executeCommand(PenOverlayAPI.commands.applyMask.uid, { feather, scope: 'selected' });
+          }}
           disabled={!canCommit}
+          dropdownOptions={[
+            {
+              label: 'Apply All as Mask',
+              value: 'all',
+            },
+          ]}
+          onDropdownSelect={(value) => {
+            if (value === 'all') actions.executeCommand(PenOverlayAPI.commands.applyMask.uid, { feather });
+          }}
         >
-          Apply as Mask
+          Apply Selected as Mask
         </FancyButton>
         <FancyButton
           variant="cyan"
@@ -275,10 +317,23 @@ export const PenPanel = React.memo(function PenPanel() {
           size="sm"
           shape="pill"
           className="w-full"
-          onClick={() => actions.executeCommand(PenOverlayAPI.commands.toSelection.uid)}
+          onClick={() => {
+            // Same draft-scope guard as the mask target above.
+            if (activeTargetScope !== 'draft') return;
+            actions.executeCommand(PenOverlayAPI.commands.toSelection.uid, { scope: 'selected' });
+          }}
           disabled={!canCommit}
+          dropdownOptions={[
+            {
+              label: 'Convert All to Selection',
+              value: 'all',
+            },
+          ]}
+          onDropdownSelect={(value) => {
+            if (value === 'all') actions.executeCommand(PenOverlayAPI.commands.toSelection.uid);
+          }}
         >
-          Convert to Selection
+          Convert Selected to Selection
         </FancyButton>
         <FancyButton
           variant="green"
@@ -286,43 +341,83 @@ export const PenPanel = React.memo(function PenPanel() {
           size="sm"
           shape="pill"
           className="w-full"
-          onClick={() =>
+          onClick={() => {
+            // Same draft-scope guard as the mask target above.
+            if (activeTargetScope !== 'draft') return;
             actions.executeCommand(PenOverlayAPI.commands.createShape.uid, {
               fill: srgbHexToColorValue(fillHex),
               stroke:
                 strokeWidth > 0
                   ? { color: srgbHexToColorValue(strokeHex), width: strokeWidth }
                   : null,
-            })
-          }
+              scope: 'selected',
+            });
+          }}
           disabled={!canCommit}
+          dropdownOptions={[
+            {
+              label: 'Create Shape From All',
+              value: 'all',
+            },
+          ]}
+          onDropdownSelect={(value) => {
+            if (value !== 'all') return;
+            actions.executeCommand(PenOverlayAPI.commands.createShape.uid, {
+              fill: srgbHexToColorValue(fillHex),
+              stroke:
+                strokeWidth > 0
+                  ? { color: srgbHexToColorValue(strokeHex), width: strokeWidth }
+                  : null,
+            });
+          }}
         >
-          Create Shape Layer
+          Create Shape From Selected
         </FancyButton>
-        {/* Hold-to-confirm: Clear Draft is undoable, but a whole work path
-            vanishing on a stray click still reads as loss — the delay makes
-            the intent explicit. */}
-        <DelayedConfirm
-          onConfirm={() => actions.executeCommand(PenOverlayAPI.commands.cancelDraft.uid)}
-          confirmClassName="bg-red-500/10 dark:bg-red-400/5"
-          roundedClassName="rounded-full"
-        >
+        {/* Curve-level clear (FancyButton built-in dropdown, the same pattern
+            as the ImageInfoDrawer Save button): the primary click deletes the
+            curve holding the effective focus — the same target the overlay
+            highlights and keyboard Delete removes — while the attached chevron
+            menu clears the whole session. FancyButton has a single whole-key
+            `disabled`, so the key gates on the drawing phase only (keeping
+            "Clear All Drafts" reachable mid-drawing) and the per-curve click
+            re-guards on the published effective-focus signal; the frozen-focus
+            edge (effective focus null) is also covered by the command's own
+            early return. Both run undoable commands, so no hold-to-confirm
+            gate: a mistake is one Cmd+Z away. The pill spans the column like
+            the FancyButton rows above it. */}
+        <div className="pt-0.5">
           <FancyButton
             variant="red"
             subtle
             size="sm"
             shape="pill"
             className="w-full"
+            onClick={() => {
+              // The pointer may sit on EITHER family: the command resolves a
+              // draft-scope pointer to the draft curve and a layer-scope
+              // pointer to the active layer's committed curve.
+              if (!hasSelectedPath) return;
+              actions.executeCommand(PenOverlayAPI.commands.deleteDraftPath.uid);
+            }}
             disabled={phase !== 'drawing'}
+            dropdownOptions={[
+              {
+                label: 'Clear All Drafts',
+                value: 'clear-all',
+              },
+            ]}
+            onDropdownSelect={(value) => {
+              if (value === 'clear-all') actions.executeCommand(PenOverlayAPI.commands.cancelDraft.uid);
+            }}
           >
-            Clear Draft
+            Clear Selected Path
           </FancyButton>
-        </DelayedConfirm>
+        </div>
       </div>
 
       {/* Session hint (mirrors the on-canvas grammar) */}
       <p className="px-1 pb-0.5 text-[8px] text-[var(--text-muted)] leading-relaxed">
-        Click: corner anchor · drag: smooth anchor · click first anchor / Enter: finish · Esc: finish / leave (draft kept) · Clear Draft (click twice): discard
+        Click: corner anchor · drag: smooth anchor · click first anchor / Enter: finish · Esc: finish / leave (draft kept) · Delete: remove selected anchor / curve · dropdown: clear all drafts
       </p>
     </div>
   );
