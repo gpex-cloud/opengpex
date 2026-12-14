@@ -29,6 +29,12 @@ import { cleanInheritedEffects as cleanLayerEffects } from './effects';
 import { cleanInheritedFilters as cleanLayerFilters } from './filters';
 import { createVectorMask, cleanInheritedVectorMasks as cleanLayerVectorMasks } from './vmask';
 import { createBitmapMask, cleanInheritedBitmapMasks as cleanLayerBitmapMasks } from './bmask';
+import {
+  isClipEligibleLayer,
+  resolveClipBaseId,
+  collectClipGroupMemberIds,
+  collectClipGroupReleaseIds,
+} from './cmask';
 import { LAYER_ROLE_CONFIGS, HOST_LAYER_ORDER } from '@opengpex/editor/core/helpers/config';
 import {
   Layer, Frame, VectorMask, BitmapMask, EffectInstance, LayerFilterInstance, LayerRole,
@@ -771,6 +777,15 @@ patchEdgeFeatherRepad(
       visibleShape: asLocalShape({ x: 0, y: 0, w: bounds.w, h: bounds.h }),
     };
   },
+
+  // =================================================================================
+  // Clipping-Mask Domain Wrappers
+  // =================================================================================
+
+  isClipEligible: isClipEligibleLayer,
+  resolveClipBaseId,
+  collectClipGroupMemberIds,
+  collectClipGroupReleaseIds,
 
 };
 

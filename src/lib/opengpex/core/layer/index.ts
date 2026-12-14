@@ -20,6 +20,8 @@
 import { GeometryService, PixelService, AssetService, LayerService, LayerUpdateTx, LayerEditor, asLocalShape, EditorActions, EditorData, Layer, VectorMask, BitmapMask, GamutId } from '@opengpex/editor/core/types';
 import { sniffPngGamut } from '@opengpex/editor/core/files/utils';
 import { LayerFactory } from './factory';
+import { buildCutLinkUnlinkPatches } from './cut-link';
+import { createPropagatingPolicies } from './propagating';
 import { createFragmentOperations } from './services/clipping/strategies';
 import { createResampleOperations } from './services/resizing';
 import { createBakeOperations } from './services/baking';
@@ -46,6 +48,12 @@ export function createLayerService(
     },
   };
   const clipRoutingOps = createClipRoutingOperations(assets, fragmentOps, bakeOps);
+  const {
+    propagatingAddPolicies,
+    propagatingRemovePolicies,
+    propagatingReorderPolicies,
+    propagatingPatchPolicies,
+  } = createPropagatingPolicies(actions);
 
   // The merge entry consumes the service itself (bakeToAsset, updateLayer,
   // removeLayers, activate), so it cannot be built inside the literal — the
@@ -209,14 +217,37 @@ export function createLayerService(
 
       // Summarize and commit
       if (Object.keys(finalPatches).length > 0) {
+        const prevLayers = getState().frames.byId[frameId]?.layers;
         actions.batchUpdateLayers(frameId, finalPatches);
+        if (prevLayers) {
+          propagatingPatchPolicies(frameId, prevLayers, finalPatches);
+        }
       }
     },
 
+    patchLayer: (frameId, layerId, patch) => {
+      const prevLayers = getState().frames.byId[frameId]?.layers;
+      actions.updateLayer(frameId, layerId, patch);
+      if (prevLayers) {
+        propagatingPatchPolicies(frameId, prevLayers, { [layerId]: patch });
+      }
+    },
+
+    patchLayers: (frameId, patches) => {
+      const prevLayers = getState().frames.byId[frameId]?.layers;
+      actions.batchUpdateLayers(frameId, patches);
+      if (prevLayers) {
+        propagatingPatchPolicies(frameId, prevLayers, patches);
+      }
+    },
 
     addLayer: (frameId, layer, index) => {
+      const prevLayers = getState().frames.byId[frameId]?.layers;
       const expanded = LayerFactory.expandLayers([layer]);
       actions.addLayers(frameId, expanded, index);
+      if (prevLayers) {
+        propagatingAddPolicies(frameId, prevLayers, expanded, index);
+      }
     },
 
     addFrame: (frame, switchFrame = true) => {
@@ -251,35 +282,14 @@ export function createLayerService(
       //     the picture, and a backed hole re-rendered unlinked would grow by
       //     the backing bias). Writing from this snapshot would also clobber
       //     those callers' just-dispatched mask writes.
-      const cutLinks: 'break-link' | 'ignore-link' = opts?.cutLinks ?? 'break-link';
       const targetIds = Array.isArray(layerIds) ? layerIds : [layerIds];
       const allLayers = frame.layers.order.map(id => frame.layers.byId[id]);
       const idsToRemove = LayerFactory.collectDescendants(targetIds, allLayers);
 
-      // Per source layer: mask ids whose pointer to unlink (delete).
-      // Collected up front to avoid stale-snapshot overwrites when multiple
-      // fragments / triplet sub-layers target the same source.
-      const maskIdsBySource = new Map<string, Set<string>>();
-      for (const removeId of cutLinks === 'ignore-link' ? [] : idsToRemove) {
-        const layer = frame.layers.byId[removeId];
-        if (!layer || layer.hostId) continue; // Only host layers trigger cleanup (skip exchange/frag triplet sub-layers)
-        const sourceLayerId = layer.metadata?.sourceLayerId as string | undefined;
-        const assocMaskId = layer.metadata?.assocMaskId as string | undefined;
-        if (sourceLayerId && assocMaskId && !idsToRemove.has(sourceLayerId)) {
-          if (!maskIdsBySource.has(sourceLayerId)) maskIdsBySource.set(sourceLayerId, new Set());
-          maskIdsBySource.get(sourceLayerId)!.add(assocMaskId);
-        }
-      }
-      for (const [sourceLayerId, maskIds] of maskIdsBySource) {
-        const sourceLayer = frame.layers.byId[sourceLayerId];
-        if (!sourceLayer?.vectorMasks) continue;
-        const updatedMasks = sourceLayer.vectorMasks
-          .map(m => (cutLinks === 'break-link' && maskIds.has(m.id)) ? { ...m, assocLayerId: undefined } : m);
-        const original = sourceLayer.vectorMasks;
-        const changed = updatedMasks.length !== original.length
-          || updatedMasks.some((m, i) => m !== original[i]);
-        if (changed) {
-          actions.updateLayer(frameId, sourceLayerId, { vectorMasks: updatedMasks });
+      // Clear assocLayerId on surviving sources when cut fragments are deleted.
+      if (opts?.cutLinks !== 'ignore-link') {
+        for (const { layerId: sourceLayerId, patch } of buildCutLinkUnlinkPatches(frame.layers, idsToRemove)) {
+          actions.updateLayer(frameId, sourceLayerId, patch);
         }
       }
 
@@ -292,7 +302,39 @@ export function createLayerService(
         nextActiveId = candidates[safeIndex >= 0 ? safeIndex : 0]?.id ?? null;
       }
 
+      const prevLayers = frame.layers;
       actions.removeLayers(frameId, Array.from(idsToRemove), nextActiveId);
+      propagatingRemovePolicies(frameId, prevLayers, idsToRemove);
+    },
+
+    reorderLayers: (frameId: string, oldIndex: number, newIndex: number) => {
+      const prevLayers = getState().frames.byId[frameId]?.layers;
+      actions.reorderLayers(frameId, oldIndex, newIndex);
+      const movedId = prevLayers?.order[oldIndex];
+      if (!prevLayers || !movedId) return;
+      const nextOrder = [...prevLayers.order];
+      nextOrder.splice(oldIndex, 1);
+      nextOrder.splice(newIndex, 0, movedId);
+      propagatingReorderPolicies(
+        frameId,
+        prevLayers,
+        { order: nextOrder, byId: prevLayers.byId },
+        [movedId],
+      );
+    },
+
+    setLayers: (frameId: string, layers: Layer[], movedIds?: string[]) => {
+      const prevLayers = getState().frames.byId[frameId]?.layers;
+      actions.setLayers(frameId, layers, movedIds);
+      if (!prevLayers) return;
+      const nextById: Record<string, Layer> = {};
+      for (const l of layers) nextById[l.id] = l;
+      propagatingReorderPolicies(
+        frameId,
+        prevLayers,
+        { order: layers.map(l => l.id), byId: nextById },
+        movedIds,
+      );
     },
 
     removeFrame: (frameId: string) => {
@@ -425,6 +467,8 @@ export function createLayerService(
 
 export * from './factory';
 export * from './amask';
+export * from './cmask';
+export * from './cut-link';
 export * from './vmask';
 export * from './bmask';
 export * from './effects';

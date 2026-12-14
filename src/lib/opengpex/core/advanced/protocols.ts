@@ -86,6 +86,10 @@ export const ADV_LAYER_BITMAP_MASK_REMOVE = 'adv.layer.bitmapMask.remove';
 export const ADV_LAYER_BITMAP_MASK_TOGGLE = 'adv.layer.bitmapMask.toggle';
 export const ADV_LAYER_BITMAP_MASK_CLEAR = 'adv.layer.bitmapMask.clear_all';
 
+// 4c. Clipping Mask Operations
+export const ADV_LAYER_CLIP_MASK_TOGGLE = 'adv.layer.clipMask.toggle';
+export const ADV_LAYER_CLIP_MASK_RELEASE_GROUP = 'adv.layer.clipMask.release_group';
+
 // Adjustment masks (the grade chain) — toggle / remove one entry.
 export const ADV_LAYER_ADJUST_MASK_TOGGLE = 'adv.layer.adjustMask.toggle';
 export const ADV_LAYER_ADJUST_MASK_REMOVE = 'adv.layer.adjustMask.remove';

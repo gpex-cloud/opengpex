@@ -57,6 +57,7 @@ import { translateLayerFilters, isFilterMaskLiveKey } from './translators/filter
 import { translateLayer } from './translators';
 import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
 import { resolveCompositeDensity } from '@opengpex/editor/core/engine/pipeline/runtime/densityComposite';
+import { resolveClipBaseId } from '@opengpex/editor/core/layer/cmask';
 import type { VectorPreviewPayload } from '@opengpex/editor/core/state/volatile';
 
 /**
@@ -309,6 +310,31 @@ export interface SceneViewOptions {
 // and render tags is documented there.)
 
 /**
+ * Whether a clipping member would be dropped during scene assembly because
+ * its document-level base cannot render: the base does not resolve at all
+ * (orphan — the member must not silently re-pair onto the next visible layer
+ * further down), the base layer is hidden, or the base sits inside a hidden
+ * group. Pairing is resolved against the DOCUMENT layer list because the
+ * scene list has already dropped hidden/grouped entries at this point.
+ *
+ * Shared by buildScene's skip chain and the gain-map sole-visible-layer probe
+ * so both stay consistent: content the composite will never draw must not be
+ * counted as present by any other path.
+ */
+function clipMemberDroppedByAssembly(
+  layer: Layer,
+  layers: Frame['layers'],
+  hiddenGroupIds: Set<string>,
+): boolean {
+  if (!layer.clipMasked) return false;
+  const baseId = resolveClipBaseId(layers.order, layers.byId, layer.id);
+  if (!baseId) return true;
+  const base = layers.byId[baseId];
+  if (!base || !base.visible) return true;
+  return !!base.groupId && hiddenGroupIds.has(base.groupId);
+}
+
+/**
  * Gain-map presentation eligibility — the view-pass single-source ruling. The
  * HDR gain application is only CORRECT when the presented composite IS the
  * gain-map asset's pixels: a second visible layer would composite un-gained
@@ -342,6 +368,10 @@ export function resolveGainMapEligibility(frame: Frame): { readonly assetId: str
     const l = frame.layers.byId[id];
     if (!l || l.hostId || l.visible === false || l.type === 'group') continue;
     if (l.groupId && hiddenGroups.has(l.groupId)) continue;
+    // A clip member whose base will not render is dropped by buildScene — it
+    // must not be counted as the frame's one visible layer here either, or
+    // the gain-map fast path would present it unclipped on an empty scene.
+    if (clipMemberDroppedByAssembly(l, frame.layers, hiddenGroups)) continue;
     if (sole) return null; // a second visible layer → no single source
     sole = l;
   }
@@ -594,6 +624,15 @@ export class SceneAssembler {
       // If parent group is hidden, skip
       const groupId = layer.groupId;
       if (groupId && hiddenGroupIds.has(groupId)) continue;
+
+      // A clip member whose document-level base is gone, hidden, or inside a
+      // hidden group is dropped too. The member must never reach scene.layers
+      // without its base: the renderer resolves the clip base by scanning the
+      // assembled list, so a member alone here would re-pair onto the next
+      // visible layer BELOW the missing base and paint on the wrong backdrop.
+      // Resolution uses the document layer list (f.layers) — the scene list
+      // has already lost the hidden entries this check needs.
+      if (clipMemberDroppedByAssembly(layer, f.layers, hiddenGroupIds)) continue;
 
       // Construct layer snapshot (rotation is read straight from committed state;
       // the ±90° canvas-rotation transition is a DOM-transform compensation, not a

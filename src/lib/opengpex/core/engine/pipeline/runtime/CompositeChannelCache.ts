@@ -720,7 +720,11 @@ export class CompositeChannelCache {
     } = opts;
 
     const last = scene.layers.length > 0 ? scene.layers[scene.layers.length - 1] : undefined;
-    if (!last?.useIncreComp || scene.layers.length < 2) return null;
+    // A clip member as the top layer must fall back to full compositing: the
+    // below-cache split renders `last` in an activeScene WITHOUT its base, so
+    // the clip resolution would skip the layer entirely (it would vanish
+    // during live interaction) instead of being clipped to its base's alpha.
+    if (!last?.useIncreComp || last.clipMasked || scene.layers.length < 2) return null;
 
     const belowScene: Scene = { ...scene, layers: scene.layers.slice(0, -1) };
     const activeScene: Scene = { ...scene, layers: [scene.layers[scene.layers.length - 1]] };

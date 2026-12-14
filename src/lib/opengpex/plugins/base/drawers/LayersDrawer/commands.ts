@@ -19,6 +19,7 @@
 
 import { Layer, Frame, EditorContextValue, EditorCommand, asLocalShape, LayerBlendMode } from '@opengpex/editor/core/types';
 import { LayerFactory } from '@opengpex/editor/core/layer';
+export { collectClipGroupReleaseIds } from '@opengpex/editor/core/layer/cmask';
 
 import { commitRefocusToOverlay, RefocusTarget } from './utils';
 
@@ -45,12 +46,17 @@ export const LAYERS_COMMANDS = {
         id: P.CMD_REORDER,
         name: 'Reorder Layers',
         undoable: true,
-        execute: (ctx: EditorContextValue, payload: { frameId: string; layers: Layer[] }) => {
+        // movedIds carries the gesture's ground truth (which row the user
+        // actually dragged). Order-array diffs alone cannot disambiguate a
+        // transpose — dragging D between [L, T] and moving T above D produce
+        // the identical order pair — and picking the wrong id misroutes the
+        // settle rules (e.g. releasing a member that never moved).
+        execute: (ctx: EditorContextValue, payload: { frameId: string; layers: Layer[]; movedIds?: string[] }) => {
             if (payload.frameId && payload.layers) {
-                ctx.actions.setLayers(payload.frameId, payload.layers);
+                ctx.layers.factory.setLayers(payload.frameId, payload.layers, payload.movedIds);
             }
         }
-    } as EditorCommand<{ frameId: string; layers: Layer[] }, void>,
+    } as EditorCommand<{ frameId: string; layers: Layer[]; movedIds?: string[] }, void>,
 
     remove: {
         id: P.CMD_REMOVE,
@@ -465,7 +471,7 @@ export const LAYERS_COMMANDS = {
                 for (const id of validIds) {
                     patches[id] = { groupId: group.id };
                 }
-                ctx.actions.batchUpdateLayers(activeFrame.id, patches);
+                ctx.layers.factory.patchLayers(activeFrame.id, patches);
 
                 // Insert the group header just below the bottommost selected layer.
                 const orderArr = activeFrame.layers.order;
@@ -510,7 +516,7 @@ export const LAYERS_COMMANDS = {
             }
 
             if (Object.keys(patches).length > 0) {
-                ctx.actions.batchUpdateLayers(activeFrame.id, patches);
+                ctx.layers.factory.patchLayers(activeFrame.id, patches);
             }
 
             // Remove the group layer itself
@@ -558,7 +564,7 @@ export const LAYERS_COMMANDS = {
             for (const id of validIds) {
                 patches[id] = { groupId: payload.groupId };
             }
-            ctx.actions.batchUpdateLayers(activeFrame.id, patches);
+            ctx.layers.factory.patchLayers(activeFrame.id, patches);
         }
     } as EditorCommand<{ layerIds: string[]; groupId: string }, void>,
 
@@ -580,7 +586,7 @@ export const LAYERS_COMMANDS = {
             for (const id of validIds) {
                 patches[id] = { groupId: undefined };
             }
-            ctx.actions.batchUpdateLayers(activeFrame.id, patches);
+            ctx.layers.factory.patchLayers(activeFrame.id, patches);
         }
-    } as EditorCommand<{ layerIds: string[] }, void>
+    } as EditorCommand<{ layerIds: string[] }, void>,
 };

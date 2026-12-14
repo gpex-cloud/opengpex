@@ -21,6 +21,7 @@
 
 import { EditorContextValue, EditorCommand } from '@opengpex/editor/core/types';
 import * as P from '@opengpex/editor/core/advanced/protocols';
+import { buildMaskRemoveCutLinkPatch } from '@opengpex/editor/core/layer/cut-link';
 
 /**
  * MASK_COMMANDS: Mask management command set.
@@ -115,14 +116,9 @@ export const LayerMaskCommands = {
 
       // ── Cut-link degradation: if the removed mask has assocLayerId,
       //    clear the fragment layer's assocMaskId (degrades cut → copy) ──
-      if (mask.assocLayerId) {
-        const fragLayer = frame.layers.byId[mask.assocLayerId];
-        if (fragLayer && fragLayer.metadata?.assocMaskId === payload.maskId) {
-          const { assocMaskId: _, ...restMeta } = fragLayer.metadata || {};
-          actions.updateLayer(frame.id, mask.assocLayerId, {
-            metadata: { ...restMeta },
-          });
-        }
+      const degradePatch = buildMaskRemoveCutLinkPatch(frame.layers, payload.maskId, mask.assocLayerId);
+      if (degradePatch) {
+        actions.updateLayer(frame.id, degradePatch.layerId, degradePatch.patch);
       }
     }
   } as EditorCommand<{ frameId?: string, layerId: string, maskId: string }, void>,

@@ -376,9 +376,10 @@ export function useEditorStore() {
           type: 'REMOVE_LAYERS',
           payload: { frameId, layerIds, nextActiveLayerId }
         }),
-      reorderLayers: (frameId: string, oldIndex: number, newIndex: number) => enhancedDispatch({ type: 'REORDER_LAYERS', payload: { frameId, oldIndex, newIndex } }),
-      setLayers: (frameId: string, layers: Layer[]) => {
-        enhancedDispatch({ type: 'SET_LAYERS', payload: { frameId, layers } });
+      reorderLayers: (frameId: string, oldIndex: number, newIndex: number) =>
+        enhancedDispatch({ type: 'REORDER_LAYERS', payload: { frameId, oldIndex, newIndex } }),
+      setLayers: (frameId: string, layers: Layer[], movedIds?: string[]) => {
+        enhancedDispatch({ type: 'SET_LAYERS', payload: { frameId, layers, movedIds } });
       },
       setActiveLayer: (frameId: string, layerId: string | null) => {
         enhancedDispatch({ type: 'SET_ACTIVE_LAYER', payload: { frameId, layerId } });
@@ -625,6 +626,10 @@ export function useEditorStore() {
             toggle: advRef(P.ADV_LAYER_BITMAP_MASK_TOGGLE, (payload: { frameId?: string; layerId: string; maskId: string }) => executeCommand(P.ADV_LAYER_BITMAP_MASK_TOGGLE, payload)),
             remove: advRef(P.ADV_LAYER_BITMAP_MASK_REMOVE, (payload: { frameId?: string; layerId: string; maskId: string }) => executeCommand(P.ADV_LAYER_BITMAP_MASK_REMOVE, payload)),
             clearAll: advRef(P.ADV_LAYER_BITMAP_MASK_CLEAR, (payload: { frameId?: string; layerId: string }) => executeCommand(P.ADV_LAYER_BITMAP_MASK_CLEAR, payload)),
+          },
+          clipMask: {
+            toggle: advRef(P.ADV_LAYER_CLIP_MASK_TOGGLE, (payload?: { frameId?: string; layerIds?: string[] }) => executeCommand(P.ADV_LAYER_CLIP_MASK_TOGGLE, payload)),
+            releaseGroup: advRef(P.ADV_LAYER_CLIP_MASK_RELEASE_GROUP, (payload?: { frameId?: string; layerId?: string }) => executeCommand(P.ADV_LAYER_CLIP_MASK_RELEASE_GROUP, payload)),
           },
           adjustMask: {
             toggle: advRef(P.ADV_LAYER_ADJUST_MASK_TOGGLE, (payload: { frameId?: string; layerId: string; maskId: string }) => executeCommand(P.ADV_LAYER_ADJUST_MASK_TOGGLE, payload)),

@@ -435,6 +435,13 @@ function SubMenuOption({ option, onSelect }: { option: ActionOption; onSelect: (
               >
                 {child.icon && <span className="opacity-70 flex items-center justify-center scale-90">{child.icon}</span>}
                 <span className="truncate">{child.label}</span>
+                {child.description && (
+                  // Same shortcut-hint treatment as top-level options, pushed
+                  // to the row's right edge so labels stay left-aligned.
+                  <span className="ml-auto text-[7.5px] font-bold opacity-40 tabular-nums">
+                    {child.description}
+                  </span>
+                )}
               </button>
             ))}
           </motion.div>

@@ -33,7 +33,6 @@ import {
 } from "lucide-react";
 import { Reorder, useDragControls, type DragControls } from "framer-motion";
 import {
-  usePluginCommands,
   usePluginSignals,
   usePluginSelfConfig,
 } from "@opengpex/editor/core/context";
@@ -41,15 +40,14 @@ import { Layer, Frame } from "@opengpex/editor/core/types";
 import ActionButton from "@opengpex/editor/widgets/ActionButton";
 import ActionDropdown from "@opengpex/editor/widgets/ActionDropdown";
 import { DrawerHeader } from "@opengpex/editor/workspace/components/DrawerHeader";
-import { useLayerCommands, useMaskEditMonitor, useMergeSelected } from "../hooks";
+import { useLayerCommands, useLayerReorderDraft, useMaskEditMonitor, useMergeSelected } from "../hooks";
+import { computeClipDisplayMap, computeClipBaseAvailability } from "@opengpex/editor/core/layer/cmask";
+import { canMergeBackFragment, countLiveCutFragments } from "@opengpex/editor/core/layer/cut-link";
 import { MergeDownIcon, MergeVisibleIcon } from "@opengpex/editor/icons";
 import { LayerItem } from "./layer/LayerItem";
 import { GroupCollapsedRow, GroupCapLine } from "./layer/LayerGroupItem";
 import { LayerPropsBar } from "./LayerPropsBar";
-import type {
-  LayersDrawerCommandsMap,
-  LayersDrawerSignalsMap,
-} from "../commands.d";
+import type { LayersDrawerSignalsMap } from "../commands.d";
 import * as P from "../protocols";
 
 interface LayersPanelProps {
@@ -72,9 +70,8 @@ export function LayersPanel({
     toggleAll,
     isolateSelection,
     addBlankLayerCmd,
+    createGroupCmd,
   } = useLayerCommands();
-
-  const { createGroupCmd } = usePluginCommands<LayersDrawerCommandsMap>();
 
   // Visible-row preference (settings panel → self config): the list's max
   // height derives from the row limit. An absent field falls back to the
@@ -109,19 +106,8 @@ export function LayersPanel({
   // fragment is gone are kept content (deletion never heals) and are
   // excluded from the count; Merge Back additionally requires a live source.
   const cutLinkStats = (l: Layer) => {
-    let liveFragments = 0;
-    for (const m of l.vectorMasks ?? []) {
-      // Bidirectional: the target layer must point BACK at this mask
-      // (`assocMaskId`). A bake demotes its survivor while the source hole
-      // keeps the survivor's id as a dead end; that one-way id must not
-      // count as a mergeable fragment.
-      const target = m.assocLayerId ? activeFrame.layers.byId[m.assocLayerId] : undefined;
-      if (target && target.metadata?.assocMaskId === m.id) liveFragments++;
-    }
-    const meta = l.metadata as { sourceLayerId?: string; assocMaskId?: string } | undefined;
-    const canMergeBack = Boolean(
-      meta?.sourceLayerId && meta?.assocMaskId && activeFrame.layers.byId[meta.sourceLayerId],
-    );
+    const liveFragments = countLiveCutFragments(activeFrame.layers, l);
+    const canMergeBack = canMergeBackFragment(activeFrame.layers, l);
     return { canMergeBack, canMergeBackAll: liveFragments > 0, mergeFragmentsCount: liveFragments };
   };
 
@@ -173,6 +159,41 @@ export function LayersPanel({
     () => [...topLevelLayers].reverse(),
     [topLevelLayers],
   );
+
+  // ─── Clipping-mask display derivation ─────────────────────────────────
+  // Pure derivation from the bottom-up host list: one pass produces the
+  // per-row clip role map, a second the "a legal base exists below" map the
+  // context menu needs. activeClipBaseId anchors the active-row highlight to
+  // its whole clip run: the active member highlights via its base, the active
+  // base highlights itself.
+  const clipDisplayMap = useMemo(
+    () => computeClipDisplayMap(hostLayers),
+    [hostLayers],
+  );
+  const clipBaseAvailability = useMemo(
+    () => computeClipBaseAvailability(hostLayers),
+    [hostLayers],
+  );
+  const activeClipBaseId = useMemo(() => {
+    if (!activeLayerId) return undefined;
+    const info = clipDisplayMap.get(activeLayerId);
+    if (info?.role === "member") return info.baseId;
+    if (info?.role === "base") return activeLayerId;
+    return undefined;
+  }, [clipDisplayMap, activeLayerId]);
+
+  /** Per-row props shared by the top-level list and the group-children path. */
+  const rowClipProps = (layer: Layer) => {
+    const info = clipDisplayMap.get(layer.id);
+    // A row belongs to the active clip run when its run base (its own id for
+    // a base row, its baseId for a member row) is the active row's base.
+    const rowBaseId = info?.role === "base" ? layer.id : info?.baseId;
+    return {
+      clipInfo: info,
+      isInActiveClipGroup: activeClipBaseId !== undefined && rowBaseId === activeClipBaseId,
+      canCreateClipMask: clipBaseAvailability.get(layer.id) === true,
+    };
+  };
 
   // Reveal the active layer row on an ACTIVE-LAYER CHANGE driven from outside
   // this panel (the seek path: the animation player selects the target frame's
@@ -273,22 +294,12 @@ export function LayersPanel({
     collapseGuardTimerRef.current = setTimeout(() => setCollapseAnimGuard(false), 220);
   }, []);
 
-  const handleReorder = (newDisplayOrder: Layer[], childrenOverrides?: Map<string, Layer[]>) => {
-    // Reconstruct the full host-layer order from the top-level display order.
-    // For each group layer, insert its children right after it (preserving
-    // their internal order, or the freshly dragged order passed in
-    // childrenOverrides).
-    const fullHostOrder: Layer[] = [];
-    for (const layer of [...newDisplayOrder].reverse()) {
-      fullHostOrder.push(layer);
-      if (layer.type === "group") {
-        const children =
-          childrenOverrides?.get(layer.id) ?? groupChildrenMap.get(layer.id);
-        if (children) fullHostOrder.push(...children);
-      }
-    }
-    reorder(fullHostOrder);
-  };
+  const {
+    renderedDisplayLayers,
+    draftChildrenMap,
+    markDraggedRow,
+    handleReorder,
+  } = useLayerReorderDraft(activeFrame.id, displayLayers, groupChildrenMap, reorder);
 
   // Renders one group-child layer row; shared by the expanded group block.
   const renderChild = (child: Layer) => (
@@ -304,6 +315,7 @@ export function LayersPanel({
       }
       canDelete={hostLayers.length > 1}
       {...cutLinkStats(child)}
+      {...rowClipProps(child)}
       isScrolling={isScrolling}
       childLayers={childLayersMap.get(child.id) || emptyChildLayers}
       showSubLayers={showSubLayers}
@@ -311,6 +323,7 @@ export function LayersPanel({
       onToggleMarking={toggleMergeMark}
       markedColor={mergeStatus}
       availableGroups={availableGroups}
+      onReorderDragStart={markDraggedRow}
     />
   );
 
@@ -488,18 +501,20 @@ export function LayersPanel({
 
                 <Reorder.Group
                   axis="y"
-                  values={displayLayers}
+                  values={renderedDisplayLayers}
                   onReorder={handleReorder}
                   className="flex flex-col gap-0.5"
                 >
-                  {displayLayers.map((layer) => {
+                  {renderedDisplayLayers.map((layer) => {
                     // ── Group layer: collapsed = a mask-group-style row;
                     // expanded = a slim cap line over a gray surface holding
                     // the children. The group itself never renders as a
                     // LayerItem. ──
                     if (layer.type === "group") {
                       const groupChildren =
-                        groupChildrenMap.get(layer.id) || emptyChildLayers;
+                        draftChildrenMap?.get(layer.id) ??
+                        groupChildrenMap.get(layer.id) ??
+                        emptyChildLayers;
                       const isCollapsed = layer.collapsed ?? false;
                       const hasActiveChild = groupChildren.some(
                         (cl) =>
@@ -540,7 +555,7 @@ export function LayersPanel({
                                   values={[...groupChildren].reverse()}
                                   onReorder={(newChildren) =>
                                     handleReorder(
-                                      displayLayers,
+                                      renderedDisplayLayers,
                                       new Map([[layer.id, [...newChildren].reverse()]]),
                                     )
                                   }
@@ -577,6 +592,7 @@ export function LayersPanel({
                         }
                         canDelete={hostLayers.length > 1}
                         {...cutLinkStats(layer)}
+                        {...rowClipProps(layer)}
                         isScrolling={isScrolling}
                         childLayers={
                           childLayersMap.get(layer.id) || emptyChildLayers
@@ -586,6 +602,7 @@ export function LayersPanel({
                         onToggleMarking={toggleMergeMark}
                         markedColor={mergeStatus}
                         availableGroups={availableGroups}
+                        onReorderDragStart={markDraggedRow}
                       />
                     );
                   })}

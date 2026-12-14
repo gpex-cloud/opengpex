@@ -24,6 +24,7 @@ import * as P from '@opengpex/editor/core/advanced/protocols';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { createFrameFromAsset } from '../frame/importers';
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
+import { stripCutLinkMetadata } from '@opengpex/editor/core/layer/cut-link';
 
 /**
  * Shared body of Copy and Cut: route the active layer through the clip
@@ -280,10 +281,7 @@ export const LayerClipCommands = {
           // continued the cut.
           // (The clipboard Cut's source hole is unlinked for the same reason,
           // see the clipboard Cut above.)
-          const {
-            assocMaskId: _assocMaskId, sourceLayerId: _sourceLayerId,
-            ...pastedMetadata
-          } = source.metadata ?? {};
+          const pastedMetadata = stripCutLinkMetadata(source.metadata);
               // Pose rule: identical canvas sizes share one
           // world coordinate system → keep the source pose verbatim (branch
           // frames match their parent's canvas — in-place paste). Different

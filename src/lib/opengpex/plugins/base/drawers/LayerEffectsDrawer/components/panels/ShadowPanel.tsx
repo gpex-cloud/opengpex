@@ -268,7 +268,7 @@ export function ShadowPanel({
             onExpandedChange={setDialExpanded}
           />
           {!dialExpanded && (
-            <div className="flex flex-col text-[10px] tabular-nums text-[var(--text-secondary)] leading-tight pt-1">
+            <div className="flex flex-col pt-1 text-[10px] tabular-nums text-[var(--text-secondary)] leading-tight">
               <span>Distance {Math.round(polar.distance)} px</span>
               <span className="text-[var(--text-muted)]">Angle {Math.round(polar.angleDeg)}°</span>
             </div>

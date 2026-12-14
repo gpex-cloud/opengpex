@@ -65,6 +65,10 @@ import {
 import type { AdjustCoverageBinding } from './support/adjustBindGroup';
 import { prepareBmaskCombineSources } from './build/prepareBmaskCombine';
 import { prepareMaskedFilterSources } from './build/prepareMaskedFilterSources';
+import {
+  prepareClipBaseCoverage,
+  type ClipBaseCoverage,
+} from './build/prepareClipBaseCoverage';
 import type { BuildContext, PreparedSource } from './build/types';
 import type { RenderHints } from '../IEngine';
 import { resolveDrawSourceParams, resolveLayerDrawGeometry } from './build/support/resolveDrawSource';
@@ -99,14 +103,25 @@ type ClipDrawResolution =
  * draw makes, and the doc→frame mapping from the SAME viewport fields the
  * draw passes fold into their foreground inverse — the gate and the base's
  * own rasterization cannot disagree about where "frame pixel" is.
+ *
+ * COVERAGE TAKEOVER: when the frame build baked a base-coverage texture for
+ * the resolved base (the base carried masks the compositor cannot bake into
+ * its own pixels — bitmap mask, polygon vmask, parsed analytic vmask), the
+ * gate samples the BAKED texture instead of the raw one: the baked alpha IS
+ * the base's actual masked coverage, and the UV rect comes from the coverage
+ * record (the coverage texture's own POT-bucket-scaled rect, resolved through
+ * the SAME geometry inputs the base's draw uses — never a hardcoded
+ * [0,0,1,1]). Without a record the historical raw-texture path runs
+ * unchanged.
  */
-function resolveClipDraw(
+export function resolveClipDraw(
   scene: Scene,
   node: LayerNode,
   sources: ReadonlyMap<string, PreparedSource>,
   bmaskSources: ReadonlyMap<string, LayerTexture>,
   vmaskSources: ReadonlyMap<string, VmaskBake>,
   adjustCoverageSources: ReadonlyMap<string, AdjustCoverageBinding>,
+  clipCoverageSources: ReadonlyMap<string, ClipBaseCoverage>,
   docToFrame: DocToFrameMapping,
 ): ClipDrawResolution {
   if (!node.clipMasked) return { action: 'unclipped' };
@@ -119,6 +134,20 @@ function resolveClipDraw(
     adjustCoverageSources.get(base.id),
   );
   if (!baseDraw) return { action: 'skip' };
+  const coverage = clipCoverageSources.get(base.id);
+  if (coverage) {
+    // The coverage texture replaces the base's raw texture; the frame→base
+    // affine resolves against the coverage geometry (identical content rect
+    // to the base's own draw — only the allocation bucket differs), and the
+    // record's UV rect is the authority for sampling the baked alpha.
+    const baseGeometry = resolveLayerDrawGeometry(base, coverage.texture, coverage.geometryInputs);
+    const sampling = computeClipBaseSampling(baseGeometry, base.transform, docToFrame);
+    return {
+      action: 'clipped',
+      clipBase: { frameToLocal: sampling.frameToLocal, uvRect: coverage.uvRect },
+      clipBaseTexture: coverage.texture,
+    };
+  }
   const baseGeometry = resolveLayerDrawGeometry(base, baseDraw.texture, baseDraw);
   return {
     action: 'clipped',
@@ -477,6 +506,25 @@ export class RenderGraph {
     // outermost visible silhouette).
     prepareEffectSources(commandEncoder, compiled, buildCtx, sources, adjustCoverageSources, vmaskSources, bmaskSources);
 
+    // Base-coverage prepass (clipping masks): bake the un-baked masks of
+    // every clip base with visible members into ONE coverage texture per
+    // base, so a member's clip gate samples the base's ACTUAL masked
+    // coverage instead of its raw silhouette. Runs after the effect prepass
+    // (its maskFree outputs are the trigger's exclusion half) and before the
+    // composite render passes open (compute cannot nest inside a render
+    // pass). The baked textures flow out through the build scratch —
+    // released after submit alongside the filter transients.
+    const clipCoverageSources = prepareClipBaseCoverage(
+      commandEncoder,
+      compiled,
+      buildCtx,
+      sources,
+      bmaskSources,
+      vmaskSources,
+      adjustCoverageSources,
+      vectorScale,
+    );
+
     if (compiled.isPureDirect) {
       // ── Pure separable: composite all layers into ONE target. ──
       // Reuse the engine-owned exact-size target when provided; otherwise
@@ -539,7 +587,7 @@ export class RenderGraph {
           const draw = resolveDrawSourceParams(src, layer, { bmaskSources, vmaskSources }, adjustCoverageSources.get(layer.id));
           if (!draw) continue;
           // A clipped member without a drawable base draws nothing.
-          const clipRes = resolveClipDraw(compiled.scene, layer, sources, bmaskSources, vmaskSources, adjustCoverageSources, clipDocToFrame);
+          const clipRes = resolveClipDraw(compiled.scene, layer, sources, bmaskSources, vmaskSources, adjustCoverageSources, clipCoverageSources, clipDocToFrame);
           if (clipRes.action === 'skip') continue;
           CompositePass.drawLayer(renderPass, passCtx, {
             layer,
@@ -576,6 +624,7 @@ export class RenderGraph {
       adjustCoverageSources,
       vmaskSources,
       bmaskSources,
+      clipCoverageSources,
       filterScratch,
       passViewport,
     );
@@ -601,6 +650,7 @@ export class RenderGraph {
     adjustCoverageSources: Map<string, AdjustCoverageBinding>,
     vmaskSources: Map<string, VmaskBake>,
     bmaskSources: Map<string, LayerTexture>,
+    clipCoverageSources: ReadonlyMap<string, ClipBaseCoverage>,
     filterScratch: GPUTexture[],
     exportViewport?: ExportViewport,
   ): CompositeResult {
@@ -702,7 +752,7 @@ export class RenderGraph {
           const draw = resolveDrawSourceParams(src, layer, { bmaskSources, vmaskSources }, adjustCoverageSources.get(layer.id));
           if (!draw) continue;
           // A clipped member without a drawable base draws nothing.
-          const clipRes = resolveClipDraw(compiled.scene, layer, sources, bmaskSources, vmaskSources, adjustCoverageSources, clipDocToFrame);
+          const clipRes = resolveClipDraw(compiled.scene, layer, sources, bmaskSources, vmaskSources, adjustCoverageSources, clipCoverageSources, clipDocToFrame);
           if (clipRes.action === 'skip') continue;
           CompositePass.drawLayer(renderPass, passCtx, {
             layer,
@@ -726,7 +776,7 @@ export class RenderGraph {
         if (!fgDraw) continue;
         // A clipped node (body OR split effect step — both carry `clip`)
         // without a drawable base draws nothing.
-        const clipRes = resolveClipDraw(compiled.scene, layer, sources, bmaskSources, vmaskSources, adjustCoverageSources, clipDocToFrame);
+        const clipRes = resolveClipDraw(compiled.scene, layer, sources, bmaskSources, vmaskSources, adjustCoverageSources, clipCoverageSources, clipDocToFrame);
         if (clipRes.action === 'skip') continue;
         const fgTexture = fgDraw.texture;
 

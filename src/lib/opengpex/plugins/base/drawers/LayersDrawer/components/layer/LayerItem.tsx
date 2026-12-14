@@ -24,7 +24,8 @@
 import { getLayerKind } from '@opengpex/editor/core/layer/kinds';
 import React, { useRef, useEffect } from "react";
 import { Eye, EyeOff, Lock, Unlock, Star, Paintbrush, PenTool, Image as ImageIcon, Folder } from "lucide-react";
-import { DoubleSquareIcon, HealIcon, MosaicIcon, SharpenIcon, StampIcon } from "@opengpex/editor/icons";
+import { ClipMaskIcon, DoubleSquareIcon, HealIcon, MosaicIcon, SharpenIcon, StampIcon } from "@opengpex/editor/icons";
+import type { ClipDisplayInfo } from '@opengpex/editor/core/layer/cmask';
 import { Motion } from "@opengpex/editor/core/motion";
 import {
   Reorder,
@@ -32,10 +33,7 @@ import {
   motion,
   AnimatePresence,
 } from "framer-motion";
-import {
-  useEditorServices,
-  usePluginCommands,
-} from "@opengpex/editor/core/context";
+import { useEditorServices } from "@opengpex/editor/core/context";
 import ActionButton from "@opengpex/editor/widgets/ActionButton";
 import EditableLabel from "@opengpex/editor/widgets/EditableLabel";
 import ImageAsset from "@opengpex/editor/widgets/ImageAsset";
@@ -62,7 +60,7 @@ import {
   planFilterGroup,
 } from '../mask/FilterGroupItem';
 import { getFilterChain, filterInstanceOrdinal } from '@opengpex/editor/core/layer/filters';
-import type { LayersDrawerCommandsMap } from "../../commands.d";
+import { useLayerCommands } from "../../hooks";
 
 interface LayerItemProps {
   layerId: string;
@@ -87,10 +85,18 @@ interface LayerItemProps {
   currentGroupName?: string;
   /** Merge Back is offered only while BOTH pointers resolve (fragment link + live source) */
   canMergeBack?: boolean;
+  /** Clip display role of this row, derived from the document clip pairing */
+  clipInfo?: ClipDisplayInfo;
+  /** This row belongs to the clip run that contains the active layer */
+  isInActiveClipGroup?: boolean;
+  /** A legal unclipped base exists below and this row is not clipped itself */
+  canCreateClipMask?: boolean;
   /** Hole masks whose assocLayerId still resolves to a living fragment */
   canMergeBackAll?: boolean;
   /** Count behind `canMergeBackAll`, for the menu description */
   mergeFragmentsCount?: number;
+  /** Notifies the panel which row's thumbnail the user pressed to drag — the settle's moved-id ground truth */
+  onReorderDragStart?: (layerId: string) => void;
 }
 
 export const LayerItem = React.memo(
@@ -110,15 +116,19 @@ export const LayerItem = React.memo(
     availableGroups,
     currentGroupName,
     canMergeBack,
+    clipInfo,
+    isInActiveClipGroup,
+    canCreateClipMask,
     canMergeBackAll,
     mergeFragmentsCount,
+    onReorderDragStart,
   }: LayerItemProps) => {
     const { actions, assets, volatileRef } = useEditorServices();
     const {
       visibilityCmd,
       lockCmd,
       renameCmd,
-    } = usePluginCommands<LayersDrawerCommandsMap>();
+    } = useLayerCommands();
 
     const containerRef = useRef<HTMLDivElement>(null);
     const dragControls = useDragControls();
@@ -240,18 +250,40 @@ export const LayerItem = React.memo(
             actions.fast.setHover(null, false);
           }}
         >
+          {clipInfo?.runPosition && (
+            <div
+              // Continuous soft-yellow card always spanning every clip run
+              // (base + contiguous members) without wrapping Reorder.Item
+              // nodes in a nested container. Each slot extends 1px into the
+              // 2px list gap so adjacent rows fuse into one card.
+              className={`absolute left-0 right-0 pointer-events-none ${
+                isInActiveClipGroup
+                  ? "bg-yellow-400/10 dark:bg-yellow-400/[0.08]"
+                  : "bg-yellow-400/[0.07] dark:bg-yellow-400/[0.06]"
+              } ${
+                clipInfo.runPosition === "top"
+                  ? "top-0 -bottom-[1px] rounded-t-lg"
+                  : clipInfo.runPosition === "middle"
+                    ? "-top-[1px] -bottom-[1px] rounded-none"
+                    : "-top-[1px] bottom-0 rounded-b-lg"
+              }`}
+            />
+          )}
           <div
             ref={containerRef}
             className={`absolute top-0 bottom-0 right-0 left-0 rounded-lg transition-all duration-200 pointer-events-none
  ${
-   // Light mode must NOT use the stage gray: the expanded group's member
-   // surface is also a near-identical light gray (black/5%), and a selected
-   // member inside a group would melt into it. The indigo selected-pair
-   // variables are reserved for exactly this; dark keeps the stage chip —
-   // its stage shade already reads against the group surface there.
+   // Step light-mode selection one shade darker (bg-black/[0.12]) than the
+   // hover fill (bg-black/[0.09]) while dark mode keeps --bg-stage. Active
+   // rows inside a clip run retain their yellow tint.
    isActive
-     ? "bg-[var(--layer-selected-bg)] ring-1 ring-[var(--layer-selected-border)] dark:bg-[var(--bg-stage)] dark:ring-[var(--border-light)]"
-     : "ring-1 ring-transparent group-hover/layer:bg-[var(--bg-stage)] group-hover/layer:ring-[var(--border-light)]"
+     ? isInActiveClipGroup
+       ? "bg-yellow-400/20 ring-1 ring-yellow-500/60 dark:bg-yellow-400/18 dark:ring-yellow-400/55"
+       : "bg-black/[0.12] dark:bg-[var(--bg-stage)] ring-1 ring-[var(--border-light)]"
+     // In light mode --bg-stage (#f1f1f1) matches the group surface
+     // (bg-black/[0.05]); step the light hover fill two shades darker so
+     // hovering a row inside a group remains clearly distinguishable.
+     : "ring-1 ring-transparent group-hover/layer:bg-black/[0.09] dark:group-hover/layer:bg-[var(--bg-stage)] group-hover/layer:ring-[var(--border-light)]"
  }
 `}
           >
@@ -281,7 +313,10 @@ export const LayerItem = React.memo(
 
           <div className="relative z-10 flex-1 min-w-0 flex items-center h-full px-1.5 gap-2">
             <div
-              onPointerDown={(e) => dragControls.start(e)}
+              onPointerDown={(e) => {
+                onReorderDragStart?.(layer.id);
+                dragControls.start(e);
+              }}
               style={{ touchAction: "none" }}
               className={`relative w-[24px] h-[24px] shrink-0 rounded-md border overflow-hidden flex items-center justify-center transition-all cursor-grab active:cursor-grabbing hover:ring-2 hover:ring-[var(--border-light)] select-none
  ${
@@ -292,7 +327,23 @@ export const LayerItem = React.memo(
  ${!layer.visible ? "opacity-30 grayscale" : "opacity-100"}
 `}
             >
-              {(() => {
+              {clipInfo?.role === "base" ? (
+                // Clipping-base badge: while the layers directly above are
+                // clipped to this one, its thumbnail slot shows the yellow
+                // clip marker instead of pixels — one badge per clip run,
+                // restored automatically as soon as the pairing breaks.
+                <Tooltip
+                  content={`Clipping base · ${clipInfo.memberCount ?? 0} layer${(clipInfo.memberCount ?? 0) === 1 ? "" : "s"} clipped`}
+                  position="top"
+                  align="center"
+                  uppercase={false}
+                >
+                  <div className="w-full h-full flex items-center justify-center">
+                    <ClipMaskIcon size={24} className="w-full h-full" />
+                  </div>
+                </Tooltip>
+              ) : (
+              (() => {
                 // Glyph routing lives in the LayerKind table's `icon` column;
                 // this block only maps tokens to visuals. 'thumbnail' renders
                 // the layer's real pixels (imported photos, baked bitmaps).
@@ -401,7 +452,8 @@ export const LayerItem = React.memo(
                       />
                     );
                 }
-              })()}
+              })()
+              )}
             </div>
 
             <div className="flex-1 min-w-0 flex items-center gap-1">
@@ -543,6 +595,10 @@ export const LayerItem = React.memo(
                 isFiltersExpanded={isFiltersExpanded}
                 setIsFiltersExpanded={setIsFiltersExpanded}
                 canMergeBack={canMergeBack}
+                clipRole={clipInfo?.role}
+                canCreateClipMask={canCreateClipMask}
+                clipBaseId={clipInfo?.baseId}
+                clipMemberCount={clipInfo?.memberCount}
                 canMergeBackAll={canMergeBackAll}
                 canRasterize={
                   // Logical fragments are image-typed (a crop window on the

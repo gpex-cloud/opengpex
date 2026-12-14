@@ -25,6 +25,8 @@ import { EditorActions } from '@opengpex/editor/core/types';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { LayerFactory } from '@opengpex/editor/core/layer';
 import { collectGroupRasterizeMembers } from '@opengpex/editor/core/layer/services/merging';
+import { resolveClipBaseId } from '@opengpex/editor/core/layer/cmask';
+import { collectDownstreamCutFragments, isCutFragment, readCutLink } from '@opengpex/editor/core/layer/cut-link';
 
 /**
  * removeSourceHoles — remove the given hole masks from one source layer in a
@@ -188,7 +190,7 @@ export const LayerMergeCommands = {
       if (belowGroupId && belowGroupId !== activeLayer.groupId) {
         const insertAt = LayerFactory.getInsertIndexAbove(activeFrame, belowGroupId);
         const oldIndex = activeFrame.layers.order.indexOf(activeLayer.id);
-        actions.updateLayer(activeFrame.id, activeLayer.id, { groupId: belowGroupId });
+        layers.factory.patchLayer(activeFrame.id, activeLayer.id, { groupId: belowGroupId });
         // Show the result: a collapsed target group would swallow the newly
         // absorbed member silently, so expand it in the same undoable step.
         const targetGroup = activeFrame.layers.byId[belowGroupId];
@@ -196,7 +198,7 @@ export const LayerMergeCommands = {
           actions.updateLayer(activeFrame.id, belowGroupId, { collapsed: false });
         }
         if (insertAt !== undefined && oldIndex >= 0 && oldIndex !== insertAt) {
-          actions.reorderLayers(activeFrame.id, oldIndex, insertAt);
+          layers.factory.reorderLayers(activeFrame.id, oldIndex, insertAt);
         }
         return;
       }
@@ -283,9 +285,40 @@ export const LayerMergeCommands = {
         return members.length > 0 && members.every(mid => participantIds.has(mid));
       });
 
+      // Hidden-base release: a VISIBLE member whose clip base is not joining
+      // the bake (base hidden, or the pairing no longer resolves) would be
+      // skipped by the scene assembly inside the bake (a member over a hidden
+      // base renders nothing) — its pixels would silently vanish from the
+      // composite. Release such members to plain layers FIRST, in the SAME
+      // undoable transaction as the merge, and hand the bake the FRESH frame
+      // so it sees the released records. If the merge aborts later, the
+      // release rides the same history step and one undo restores both.
+      const hiddenBaseReleaseIds: string[] = [];
+      for (const member of mergeable) {
+        if (member.clipMasked !== true) continue;
+        const baseId = resolveClipBaseId(activeFrame.layers.order, activeFrame.layers.byId, member.id);
+        if (!baseId || !participantIds.has(baseId)) hiddenBaseReleaseIds.push(member.id);
+      }
+      if (hiddenBaseReleaseIds.length > 0) {
+        const releasePatches: Record<string, Partial<Layer>> = {};
+        for (const id of hiddenBaseReleaseIds) releasePatches[id] = { clipMasked: false };
+        layers.factory.patchLayers(activeFrame.id, releasePatches);
+      }
+      const bakeFrame =
+        hiddenBaseReleaseIds.length > 0
+          ? (actions.fast?.latestFrame?.(activeFrame.id) ?? activeFrame)
+          : activeFrame;
+      // The bake composites the PARTICIPANT RECORDS — hand it fresh ones so a
+      // just-released member enters the composite as a plain layer instead of
+      // still carrying the stale clip flag (which scene assembly would drop).
+      const bakeParticipants =
+        hiddenBaseReleaseIds.length > 0
+          ? mergeable.map(l => actions.fast?.latestLayer?.(activeFrame.id, l.id) ?? l)
+          : mergeable;
+
       if (!acquireMergeLock()) return;
       try {
-        await layers.bake.mergeLayers(activeFrame, mergeable, {
+        await layers.bake.mergeLayers(bakeFrame, bakeParticipants, {
           errorHud: 'Merge visible failed.',
         });
         if (emptyGroupsAfter.length > 0) {
@@ -538,9 +571,6 @@ export const LayerMergeCommands = {
       const layer = activeFrame.layers.byId[layerId];
       if (!layer) return;
 
-      // Snapshot all layers for downstream lookups (stable reference during recursion)
-      const allLayers = activeFrame.layers.order.map(id => activeFrame.layers.byId[id]);
-
       /**
        * Two-phase merge-back algorithm to avoid stale-state issues.
        *
@@ -575,17 +605,15 @@ export const LayerMergeCommands = {
         if (!fragLayer) return;
 
         // Find downstream cut fragments (depth-first: process children before parent)
-        const downstreamFragments = allLayers.filter(l =>
-          !l.hostId && l.metadata?.sourceLayerId === fragLayerId && l.metadata?.assocMaskId
-        );
+        const downstreamFragments = collectDownstreamCutFragments(activeFrame!.layers, fragLayerId);
         for (const downstream of downstreamFragments) {
           collectMergeBack(downstream.id);
         }
 
         // Read this fragment's cut-link pointers
-        const sourceId = fragLayer.metadata?.sourceLayerId as string | undefined;
-        const maskId = fragLayer.metadata?.assocMaskId as string | undefined;
-        if (!sourceId || !maskId) return;
+        const link = readCutLink(fragLayer);
+        if (!link) return;
+        const { sourceLayerId: sourceId, assocMaskId: maskId } = link;
 
         // Record fragment to delete (regardless of whether source still exists)
         fragmentsToRemove.push(fragLayerId);
@@ -599,15 +627,12 @@ export const LayerMergeCommands = {
 
       try {
         // ── Role detection ──
-        const isCutFragment = !!(layer.metadata?.sourceLayerId && layer.metadata?.assocMaskId);
         const hasHoleMasks = !!(layer.vectorMasks?.some(m => m.assocLayerId));
 
-        if (isCutFragment) {
+        if (isCutFragment(layer)) {
           collectMergeBack(layerId);
         } else if (hasHoleMasks) {
-          const directFragments = allLayers.filter(l =>
-            !l.hostId && l.metadata?.sourceLayerId === layerId && l.metadata?.assocMaskId
-          );
+          const directFragments = collectDownstreamCutFragments(activeFrame.layers, layerId);
           for (const frag of directFragments) {
             collectMergeBack(frag.id);
           }

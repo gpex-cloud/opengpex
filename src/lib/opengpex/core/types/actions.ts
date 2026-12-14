@@ -110,7 +110,7 @@ export interface EditorActions {
   batchUpdateLayers: (frameId: string, patches: Record<string, Partial<Layer>>) => void;
   removeLayers: (frameId: string, layerIds: string[], nextActiveLayerId?: string | null) => void;
   reorderLayers: (frameId: string, oldIndex: number, newIndex: number) => void;
-  setLayers: (frameId: string, layers: Layer[]) => void;
+  setLayers: (frameId: string, layers: Layer[], movedIds?: string[]) => void;
   setActiveLayer: (frameId: string, layerId: string | null) => void;
 
   updateCamera: (frameId: string, camera: CameraState) => void;
@@ -267,6 +267,10 @@ export interface EditorActions {
         toggle: AdvCommandRef<{ frameId?: string; layerId: string; maskId: string }>;
         remove: AdvCommandRef<{ frameId?: string; layerId: string; maskId: string }>;
         clearAll: AdvCommandRef<{ frameId?: string; layerId: string }>;
+      };
+      clipMask: {
+        toggle: AdvCommandRef<{ frameId?: string; layerIds?: string[] } | undefined>;
+        releaseGroup: AdvCommandRef<{ frameId?: string; layerId?: string } | undefined>;
       };
       adjustMask: {
         toggle: AdvCommandRef<{ frameId?: string; layerId: string; maskId: string }>;

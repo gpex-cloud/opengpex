@@ -53,7 +53,7 @@ const placeCommand: EditorCommand<{ frameId: string; layer: Layer }, void> = {
       ctx.layers.factory.addLayer(payload.frameId, placement.group.layer, placement.group.insertAt);
     }
     if (placement.hostPatch) {
-      ctx.actions.updateLayer(payload.frameId, placement.hostPatch.layerId, { groupId: placement.hostPatch.groupId });
+      ctx.layers.factory.patchLayer(payload.frameId, placement.hostPatch.layerId, { groupId: placement.hostPatch.groupId });
     }
     if (placement.groupId) payload.layer.groupId = placement.groupId;
     ctx.layers.factory.addLayer(payload.frameId, payload.layer, placement.insertAt);

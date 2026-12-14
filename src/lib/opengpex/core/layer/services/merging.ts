@@ -52,6 +52,8 @@
  */
 
 import { EditorActions, Frame, GeometryService, Layer, LayerService } from '@opengpex/editor/core/types';
+import { isClipEligibleLayer, resolveClipBaseId } from '../cmask';
+import { stripCutLinkMetadata } from '../cut-link';
 
 export type MergeStrategyOp = 'bake' | 'noop';
 
@@ -258,9 +260,77 @@ export async function physicalMerge(
   const target = participants[0];
   const items = participants.slice(1);
 
+  // ── Clip×merge contract (explicit, evaluated on the PRE-merge pairing) ──
+  // The bake composites the participants as seen and the product takes the
+  // BOTTOM participant's slot, so the product's clip state is a DECISION,
+  // never an accident of inheritance:
+  //   1. Same-chain member merge — every clipped participant resolves the ONE
+  //      same base, that base is NOT merging with them, it stays in place
+  //      below the product slot and is still visible → the product keeps
+  //      `clipMasked: true` (it still clips to the original base).
+  //   2. Cross-chain member merge — clipped participants from two DIFFERENT
+  //      chains (two resolved bases) → the product cannot clip two chains at
+  //      once → `clipMasked: false`.
+  //   3. Base+member merge — the chain's base is among the participants (the
+  //      whole chain is absorbed into the product) → `clipMasked: false`.
+  //   4. Hidden / absent base — a member whose base is hidden or unresolvable
+  //      must not drag an invisible pairing forward → `clipMasked: false`
+  //      (mergeVisible additionally RELEASES such members BEFORE the bake so
+  //      they composite as plain layers — see the mergeVisible command).
+  // Reads are FRESH (the fast facade), not the stale command snapshot: a
+  // caller may have released members within the same transaction before the
+  // bake, and the policy must see those writes.
+  const readFresh = (id: string): Layer | undefined =>
+    actions.fast?.latestLayer?.(frame.id, id) ?? frame.layers.byId[id];
+  const orderNow = frame.layers.order;
+  const byIdNow: Record<string, Layer> = {};
+  for (const id of orderNow) {
+    const fresh = readFresh(id);
+    if (fresh) byIdNow[id] = fresh;
+  }
+  let productClipMasked = false;
+  {
+    const bases = new Set<string>();
+    let allClippedHaveBases = true;
+    let clippedCount = 0;
+    for (const participant of participants) {
+      const fresh = readFresh(participant.id);
+      if (!fresh || fresh.clipMasked !== true || !isClipEligibleLayer(fresh)) continue;
+      clippedCount++;
+      const baseId = resolveClipBaseId(orderNow, byIdNow, participant.id);
+      if (!baseId) {
+        allClippedHaveBases = false;
+        break;
+      }
+      bases.add(baseId);
+    }
+    if (clippedCount > 0 && allClippedHaveBases && bases.size === 1) {
+      const soleBaseId = [...bases][0];
+      const soleBase = byIdNow[soleBaseId];
+      const baseJoinsTheMerge = participants.some(p => p.id === soleBaseId);
+      const baseStaysBelowProduct =
+        orderNow.indexOf(soleBaseId) !== -1 &&
+        orderNow.indexOf(soleBaseId) < orderNow.indexOf(target.id);
+      const baseStillVisible = soleBase?.visible !== false;
+      productClipMasked = !baseJoinsTheMerge && baseStaysBelowProduct && baseStillVisible;
+    }
+  }
+
   try {
     // Shared bake primitive (services/baking.ts): composite → register → warm.
-    const bake = await layers.bake.bakeToAsset(frame, [...participants]);
+    // The bake composites the participants inside an ISOLATED subset scene. A
+    // clipped participant whose clip base is NOT among them cannot resolve its
+    // pairing there and would be dropped by the assembly guard — baking an
+    // empty composite. Such a participant bakes as its RAW pixels instead; the
+    // product's own clipMasked policy (resolved above against the real frame)
+    // re-constrains the content at render time.
+    const bakeParticipantIds = new Set(participants.map((p) => p.id));
+    const bakeParticipants = participants.map((p) => {
+      if (p.clipMasked !== true) return p;
+      const baseId = resolveClipBaseId(orderNow, byIdNow, p.id);
+      return baseId && bakeParticipantIds.has(baseId) ? p : { ...p, clipMasked: false };
+    });
+    const bake = await layers.bake.bakeToAsset(frame, bakeParticipants);
 
     // The survivor is no longer "the piece cut from S" — it is a composite.
     // Strip its cut-link pointers in the same transaction (resetWithBounds
@@ -268,10 +338,7 @@ export async function physicalMerge(
     // its source still holds keeps its assocLayerId → survivor id as a
     // dead-end id: Merge Back / Merge Fragments require the target layer to
     // point back, so it restores nothing and is never counted.
-    const stripLineage = (metadata: Layer['metadata']): Layer['metadata'] => {
-      const { sourceLayerId: _src, assocMaskId: _mask, ...rest } = metadata ?? {};
-      return rest;
-    };
+    const stripLineage = stripCutLinkMetadata;
     layers.factory.updateLayer(frame.id, (tx) => {
       tx.edit(target.id)
         .setAsset({ assetId: bake.assetId, url: bake.url })
@@ -286,7 +353,9 @@ export async function physicalMerge(
     });
 
     // The composite burnt every participant's grade chain and payload into
-    // the merged pixels; the survivor must not carry any of it forward.
+    // the merged pixels; the survivor must not carry any of it forward. The
+    // clip state is written EXPLICITLY per the clip×merge contract resolved
+    // above — never inherited from the survivor's stale record.
     actions.updateLayer(frame.id, target.id, {
       type: 'image',
       // Baked product: the craft-payload container must not ride forward.
@@ -294,6 +363,7 @@ export async function physicalMerge(
       bitmapMasks: [],
       adjustMasks: undefined,
       filters: undefined,
+      clipMasked: productClipMasked,
     } as Partial<Layer>);
 
     // Must batch-remove all non-target participants in a single call: the

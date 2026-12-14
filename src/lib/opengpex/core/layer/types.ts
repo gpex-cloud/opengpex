@@ -27,6 +27,35 @@ import type { PaintBakeRequest } from './services/painting';
 import type { CompositedImage } from '../engine/types';
 
 /**
+ * Normalized layer-stack snapshot passed to post-mutation policies.
+ */
+export interface LayerStackSnapshot {
+  readonly order: readonly string[];
+  readonly byId: Readonly<Record<string, Layer>>;
+}
+
+/**
+ * Before/after context delivered to every post-mutation policy.
+ */
+export type LayerMutationEvent = {
+  prevLayers: LayerStackSnapshot;
+  afterLayers: LayerStackSnapshot;
+} & (
+  | { kind: 'add'; addedIds: string[] }
+  | { kind: 'remove'; removedIds: ReadonlySet<string> }
+  | { kind: 'reorder'; movedIds?: string[] }
+  | { kind: 'patch'; patches: Record<string, Partial<Layer>> }
+);
+
+/**
+ * Post-mutation policy: inspects a completed layer mutation and optionally
+ * returns follow-up per-layer patches to apply in the same undo step.
+ */
+export type LayerMutationPolicy = (
+  event: LayerMutationEvent,
+) => Record<string, Partial<Layer>> | null;
+
+/**
  * Cut-link cleanup when removing cut fragments: 'break-link' (default, a plain
  * delete — the hole stays as content, pointer cleared), 'ignore-link' (touch no
  * mask: the caller already wrote the masks, or the rendering must stay
@@ -43,11 +72,30 @@ import type { CompositedImage } from '../engine/types';
  */
 export interface LayerFactoryNamespace {
   getTriplet: (frameId: string, layerId: string) => Triplet | null;
+  /**
+   * Transactional layer editor (`tx.edit(id)...`): use for domain-semantic
+   * operations (masks, asset/shape, `resetToPhysical`), multi-step edits in
+   * one undo step, or geometry pose changes (`cx`/`cy`/`rotation`) that must
+   * cascade to `follow: true` child layers. Runs post-mutation policies.
+   */
   updateLayer: (frameId: string, runner: (tx: LayerUpdateTx) => void) => void;
+  /**
+   * Direct single-layer patch + post-mutation policies. Prefer this over bare
+   * `actions.updateLayer` whenever structural fields (`groupId`, `clipMasked`,
+   * `hostId`) change and `LayerEditor` / pose cascade is not needed.
+   */
+  patchLayer: (frameId: string, layerId: string, patch: Partial<Layer>) => void;
+  /**
+   * Direct multi-layer atomic patch + post-mutation policies (single undo
+   * step), without `LayerEditor` or pose cascade.
+   */
+  patchLayers: (frameId: string, patches: Record<string, Partial<Layer>>) => void;
   addLayer: (frameId: string, layer: Layer, index?: number) => void;
   addFrame: (frame: Frame, switchFrame?: boolean) => void;
   activate: (frameId: string, layerId: string | null) => void;
   removeLayers: (frameId: string, layerIds: string | string[], opts?: { cutLinks?: 'break-link' | 'ignore-link' }) => void;
+  reorderLayers: (frameId: string, oldIndex: number, newIndex: number) => void;
+  setLayers: (frameId: string, layers: Layer[], movedIds?: string[]) => void;
   removeFrame: (frameId: string) => void;
   expandLayers: (layers: Layer[]) => Layer[];
   sortLayers: (layers: Layer[]) => Layer[];

@@ -2,6 +2,13 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.3.0
+
+- Layers: Clipping masks are here — clip any layer to the opaque shape of the layer directly below it. Create or release from the layer row menu or with Cmd+Opt+G; a badge marks the mask layer and shows how many layers it clips.
+- Layers: Clipping groups stay alive when you reorder layers — the group remains anchored around the moved mask, layers left without a mask are released instead of silently re-attaching elsewhere, and masks with eraser strokes or shapes cut the content along their true edges.
+- Workspace: Dropdown submenus now show each item's keyboard shortcut next to its label.
+- Workspace: The drawer corner pill stays visible while the pointer is anywhere over the expanded panel, and the collapsed rail centers on its anchor.
+
 ## 2.2.19
 
 - Workspace: Pen path drafts now follow canvas resizing, resampling and image replacement instead of staying behind the artwork.

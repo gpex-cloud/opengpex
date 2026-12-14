@@ -59,6 +59,7 @@ import { matchRule, type DecisionRule } from '@opengpex/editor/core/helpers/deci
 import { LayerUtils } from '../../utils';
 import { type RegionOverlap } from '@opengpex/editor/core/geometry/poly-clip';
 import { LayerFactory } from '../../factory';
+import { stampCutLinkMetadata, stripAssocMaskId } from '../../cut-link';
 import type { createFragmentOperations } from './strategies';
 import type { createBakeOperations } from '../baking';
 
@@ -171,8 +172,7 @@ export function createClipRoutingOperations(
     let metadata = layerData.metadata;
     if (metadata?.assocMaskId) {
       // A duplicate must not claim the source's own cut relationship.
-      const { assocMaskId: _a, ...rest } = metadata;
-      metadata = rest;
+      metadata = stripAssocMaskId(metadata);
     }
     const intoFrame = !CLIPBOARD_MODES.includes(mode);
     let newLayer = unlocked(LayerFactory.createLayer(layerData.type, {
@@ -194,7 +194,7 @@ export function createClipRoutingOperations(
     } else if (action.sourceAction === 'fullHoleLink') {
       const maskId = `mask-hole-${newLayer.id}`;
       sourceMask = fullBoundsMask(layer, { maskId, assocLayerId: newLayer.id });
-      newLayer = { ...newLayer, metadata: { ...newLayer.metadata, sourceLayerId: layer.id, assocMaskId: maskId } };
+      newLayer = { ...newLayer, metadata: stampCutLinkMetadata(newLayer.metadata, layer.id, maskId) };
     }
 
     let clipboardUrl: string | undefined;
@@ -244,8 +244,7 @@ export function createClipRoutingOperations(
     // The product is an image layer; the source keeps its original type.
     // Drop the source's own cut link pointer — the product starts unlinked
     // and gets its own pointers below when the mode cuts.
-    const { assocMaskId: _a, ...productMetadata } = physical.newLayer.metadata ?? {};
-    const newLayer = unlocked({ ...physical.newLayer, metadata: { ...productMetadata } });
+    const newLayer = unlocked({ ...physical.newLayer, metadata: stripAssocMaskId(physical.newLayer.metadata) });
 
     // Cut modes punch a hole shaped like the selection and link it to the
     // fragment, so Merge Back / Merge Fragments restores the source. The
@@ -260,11 +259,11 @@ export function createClipRoutingOperations(
         inverted: true,
         feather,
       });
-      newLayer.metadata = {
-        ...newLayer.metadata,
-        sourceLayerId: layer.id,
-        ...(linked ? { assocMaskId: maskId } : {}),
-      };
+      newLayer.metadata = stampCutLinkMetadata(
+        newLayer.metadata,
+        layer.id,
+        linked ? maskId : undefined,
+      );
     }
 
     let clipboardUrl: string | undefined;

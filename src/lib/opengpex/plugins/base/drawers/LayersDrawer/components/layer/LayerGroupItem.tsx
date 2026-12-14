@@ -257,15 +257,13 @@ export const GroupCollapsedRow = React.memo(
         />
         {/* Blank stretch between the name and the row actions — click to
             expand. Hit area covers the leftover horizontal space so the
-            gesture is easy to land. A DOUBLE hairline mirrors the cap line's
-            rule so both group states share the same visual language (the
-            twin rule reads as a distinct affordance, not a stray divider). */}
+            gesture is easy to land. A hairline mirrors the cap line's rule
+            so both group states share the same visual language. */}
         <div
           onClick={toggleCollapse}
           title="Expand group"
-          className="flex-1 min-w-0 self-stretch cursor-pointer flex flex-col justify-center gap-[2px]"
+          className="flex-1 min-w-0 self-stretch cursor-pointer flex items-center"
         >
-          <div className="w-full h-px bg-zinc-400/60 dark:bg-zinc-500/60" />
           <div className="w-full h-px bg-zinc-400/60 dark:bg-zinc-500/60" />
         </div>
         <span className="text-[10px] font-bold text-[var(--text-muted)] tabular-nums shrink-0 leading-none">{`×${childCount}`}</span>
@@ -356,9 +354,8 @@ export const GroupCapLine = React.memo(
         <div
           onClick={toggleCollapse}
           title="Collapse group"
-          className="flex-1 self-stretch cursor-pointer flex flex-col justify-center gap-[2px]"
+          className="flex-1 self-stretch cursor-pointer flex items-center"
         >
-          <div className="w-full h-px bg-zinc-400/60 dark:bg-zinc-500/60" />
           <div className="w-full h-px bg-zinc-400/60 dark:bg-zinc-500/60" />
         </div>
         <div

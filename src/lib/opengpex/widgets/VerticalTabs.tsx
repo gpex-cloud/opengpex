@@ -262,8 +262,12 @@ export const VerticalTabs = React.memo(function VerticalTabs({
             ? anchorRect.left + spineOffsetPx
             : anchorRect.right - spineOffsetPx,
         top: anchorRect.top,
+        height: anchorRect.height,
+        display: "flex",
+        flexDirection: "column",
+        justifyContent: "center",
+        pointerEvents: "none",
         transform: side === "left" ? "translateX(-100%)" : "none",
-        maxHeight: anchorRect.height,
         // Window segment: the rail is a body-level portal that must float
         // above every drawer chrome, same band as ActionDropdown menus.
         zIndex: EDITOR_Z_INDEX.WINDOW.CONTEXT_MENU,
@@ -311,6 +315,7 @@ export const VerticalTabs = React.memo(function VerticalTabs({
                     maxHeight: anchorRect?.height,
                     maskImage: maskGradient,
                     WebkitMaskImage: maskGradient,
+                    pointerEvents: "auto",
                   }}
                   className={[
                     // Transparent container (no outer box): extra outer-side

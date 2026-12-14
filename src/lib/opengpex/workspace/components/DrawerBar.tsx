@@ -342,10 +342,13 @@ function SidebarItem({
   const [isDragging, setIsDragging] = React.useState(false);
   const [cornerHot, setCornerHot] = React.useState(false);
   const cornerHideTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Live DOM node of the expanded panel, used to decide whether a pointer
+  // leave still counts as staying inside the drawer (see scheduleHideCorner).
+  const panelElRef = React.useRef<HTMLDivElement | null>(null);
 
-  // Corner pill reveal: shown while the pointer is over the bottom-outer
-  // corner hotspot or the pill itself. The 150ms hide delay bridges the gap
-  // between hotspot and pill so the pill does not flicker in transit.
+  // Corner pill reveal: shown while the pointer is anywhere over the panel
+  // or over the pill itself. The 150ms hide delay bridges the gap between
+  // leaving the panel and reaching the pill so it does not flicker in transit.
   const showCorner = React.useCallback(() => {
     if (cornerHideTimer.current) {
       clearTimeout(cornerHideTimer.current);
@@ -353,7 +356,15 @@ function SidebarItem({
     }
     setCornerHot(true);
   }, []);
-  const scheduleHideCorner = React.useCallback(() => {
+  const scheduleHideCorner = React.useCallback((e: React.MouseEvent) => {
+    // The pill is a DOM child of the panel, so moving from the pill back into
+    // the panel body never fires the panel's mouseenter that would cancel the
+    // pending hide. Decide by the leave target instead: while the pointer
+    // lands anywhere inside the panel subtree, the pill stays up. The related
+    // target can be a non-Node EventTarget when the pointer crosses into
+    // another window/document, so guard with instanceof before contains().
+    const related = e.relatedTarget;
+    if (related instanceof Node && panelElRef.current?.contains(related)) return;
     if (cornerHideTimer.current) clearTimeout(cornerHideTimer.current);
     cornerHideTimer.current = setTimeout(() => setCornerHot(false), 150);
   }, []);
@@ -371,6 +382,7 @@ function SidebarItem({
 
   const observerRef = React.useRef<ResizeObserver | null>(null);
   const panelRef = React.useCallback((node: HTMLDivElement | null) => {
+    panelElRef.current = node;
     if (node) {
       const observer = new ResizeObserver((entries) => {
         for (const entry of entries) {
@@ -413,8 +425,7 @@ function SidebarItem({
     });
   };
 
-  // Collapse button, placed on the outer edge of the pill by the conditional
-  // ordering below (left-docked panel → leftmost, right-docked → rightmost).
+  // Collapse button, rendered as the bottom entry of the vertical corner pill.
   const collapseButton = (
     <div
       onClick={(e) => {
@@ -539,6 +550,8 @@ function SidebarItem({
                 layout={false}
                 onPointerDownCapture={() => markUserEngaged(plugin.uid)}
                 onKeyDownCapture={() => markUserEngaged(plugin.uid)}
+                onMouseEnter={showCorner}
+                onMouseLeave={scheduleHideCorner}
                 initial={{
                   x: side === "left" ? -panelWidth : (panelWidth as number),
                   opacity: 0,
@@ -576,38 +589,28 @@ function SidebarItem({
                   </DrawerDragProvider>
                 </div>
 
-                {/* Corner pill: Switch Side + Collapse, shown when the pointer
-                    hovers the top-outer corner hotspot or the pill itself.
-                    The pill straddles the panel edge (half outside). */}
-                <div
-                  className={`absolute top-0 w-5 h-5 pointer-events-auto ${
-                    side === "left" ? "right-0" : "left-0"
-                  }`}
-                  onMouseEnter={showCorner}
-                  onMouseLeave={scheduleHideCorner}
-                />
+                {/* Corner pill: Switch Side + Collapse. Revealed whenever the
+                    pointer is anywhere over the panel (or the pill itself),
+                    so no corner aiming is needed. The pill is a vertical stack
+                    hugging the panel's outer edge (flush against it, entirely
+                    outside the panel), nudged up by a quarter of its own
+                    height so its top clears the panel's top edge. */}
                 <div
                   onMouseEnter={showCorner}
                   onMouseLeave={scheduleHideCorner}
-                  className={`absolute top-0 flex items-center rounded-full bg-[var(--bg-panel)] border border-[var(--border-subtle)] shadow-md transition-opacity duration-200 ${
+                  className={`absolute top-0 -translate-y-1/4 flex flex-col items-center rounded-full bg-[var(--bg-panel)] border border-[var(--border-subtle)] shadow-md transition-opacity duration-200 ${
                     cornerHot
                       ? "opacity-100"
                       : "opacity-0 pointer-events-none"
                   } ${
                     side === "left"
-                      ? "right-0 translate-x-1/2 -translate-y-1/2"
-                      : "left-0 -translate-x-1/2 -translate-y-1/2"
+                      ? "right-0 translate-x-full"
+                      : "left-0 -translate-x-full"
                   }`}
                 >
-                  {/* Buttons are ordered so Collapse always sits on the outer
-                      edge: left-docked panel → collapse leftmost, right-docked
-                      → rightmost. */}
-                  {/* Collapse panel */}
-                  {side === "left" && collapseButton}
-                  {side === "left" && (
-                    <div className="w-px h-3.5 bg-[var(--border-subtle)]" />
-                  )}
-
+                  {/* Vertical stack: Switch Side on top, Collapse at the
+                      bottom, so the collapse affordance always sits closest to
+                      the panel body regardless of dock side. */}
                   {/* Switch Side (Dock to the other edge) */}
                   <div
                     onClick={switchSide}
@@ -622,10 +625,10 @@ function SidebarItem({
                     )}
                   </div>
 
-                  {side === "right" && (
-                    <div className="w-px h-3.5 bg-[var(--border-subtle)]" />
-                  )}
-                  {side === "right" && collapseButton}
+                  <div className="h-px w-3.5 bg-[var(--border-subtle)]" />
+
+                  {/* Collapse panel */}
+                  {collapseButton}
                 </div>
               </motion.div>
             </motion.div>

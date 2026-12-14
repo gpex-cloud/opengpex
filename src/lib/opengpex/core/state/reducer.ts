@@ -239,6 +239,14 @@ export function editorReducer(state: EditorData, action: EditorAction): EditorDa
       const frame = state.frames.byId[frameId];
       if (!frame || !frame.layers.byId[layerId]) return state;
 
+      const nextLayers: Frame['layers'] = {
+        ...frame.layers,
+        byId: {
+          ...frame.layers.byId,
+          [layerId]: { ...frame.layers.byId[layerId], ...patch }
+        }
+      };
+
       return {
         ...state,
         frames: {
@@ -247,13 +255,7 @@ export function editorReducer(state: EditorData, action: EditorAction): EditorDa
             ...state.frames.byId,
             [frameId]: {
               ...frame,
-              layers: {
-                ...frame.layers,
-                byId: {
-                  ...frame.layers.byId,
-                  [layerId]: { ...frame.layers.byId[layerId], ...patch }
-                }
-              }
+              layers: nextLayers
             }
           }
         }
@@ -272,6 +274,8 @@ export function editorReducer(state: EditorData, action: EditorAction): EditorDa
         }
       });
 
+      const nextLayers: Frame['layers'] = { ...frame.layers, byId: nextById };
+
       return {
         ...state,
         frames: {
@@ -280,7 +284,7 @@ export function editorReducer(state: EditorData, action: EditorAction): EditorDa
             ...state.frames.byId,
             [frameId]: {
               ...frame,
-              layers: { ...frame.layers, byId: nextById }
+              layers: nextLayers
             }
           }
         }

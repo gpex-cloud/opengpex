@@ -145,7 +145,7 @@ export type EditorAction =
   | { type: 'BATCH_UPDATE_LAYER'; payload: { frameId: string; patches: Record<string, Partial<Layer>> } }
   | { type: 'REMOVE_LAYERS'; payload: { frameId: string; layerIds: string[]; nextActiveLayerId?: string | null } }
   | { type: 'REORDER_LAYERS'; payload: { frameId: string; oldIndex: number; newIndex: number } }
-  | { type: 'SET_LAYERS'; payload: { frameId: string; layers: Layer[] } }
+  | { type: 'SET_LAYERS'; payload: { frameId: string; layers: Layer[]; movedIds?: string[] } }
   | { type: 'SET_ACTIVE_LAYER'; payload: { frameId: string; layerId: string | null } }
   | { type: 'UPDATE_CAMERA'; payload: { frameId: string; camera: CameraState } }
   | { type: 'SET_CANVAS_CLIP_BOX'; payload: { frameId: string; clipBox: LocalShape } }

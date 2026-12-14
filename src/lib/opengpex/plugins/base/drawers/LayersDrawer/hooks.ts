@@ -45,7 +45,12 @@ export const useLayerCommands = () => {
         addBlankLayerCmd,
         duplicateLayerCmd,
         syncOverlayCmd,
-        syncMaskCmd
+        syncMaskCmd,
+        createGroupCmd,
+        moveToGroupCmd,
+        moveOutOfGroupCmd,
+        clipMaskToggleCmd,
+        clipMaskReleaseGroupCmd,
     } = usePluginCommands<LayersDrawerCommandsMap>();
 
     return useMemo(() => ({
@@ -59,10 +64,16 @@ export const useLayerCommands = () => {
         duplicateLayerCmd,
         syncOverlayCmd,
         syncMaskCmd,
+        createGroupCmd,
+        moveToGroupCmd,
+        moveOutOfGroupCmd,
+        clipMaskToggleCmd,
+        clipMaskReleaseGroupCmd,
 
         // Advanced Commands (transparently passed AdvCommandRef)
         mergeDown: actions.adv.layer.merge.down,
         mergeVisible: actions.adv.layer.merge.visible,
+        mergeBack: actions.adv.layer.merge.back,
         mergeRasterize: actions.adv.layer.merge.rasterize,
         toggleAll: actions.adv.layer.toggle.all,
         toggleOthers: actions.adv.layer.toggle.others,
@@ -72,10 +83,10 @@ export const useLayerCommands = () => {
         maskClearAll: actions.adv.layer.mask.clearAll,
 
         // Helpers (complex logic that needs local computation)
-        reorder: (newHostLayers: Layer[]) => {
+        reorder: (newHostLayers: Layer[], movedIds?: string[]) => {
             if (!activeFrame) return;
             const fullLayers = calcFullLayerStack(newHostLayers, activeFrame.layers);
-            reorderCmd?.execute({ frameId: activeFrame.id, layers: fullLayers });
+            reorderCmd?.execute({ frameId: activeFrame.id, layers: fullLayers, movedIds });
         },
 
         // Bulk Actions — convenience wrapper for isolateSelection
@@ -91,7 +102,24 @@ export const useLayerCommands = () => {
             return activeFrame.layers.order.map(id => activeFrame.layers.byId[id]).filter(l => l.hostId === hostId);
         }
 
-    }), [actions, activeFrame, reorderCmd, removeCmd, visibilityCmd, lockCmd, renameCmd, addBlankLayerCmd, duplicateLayerCmd, syncOverlayCmd, syncMaskCmd]);
+    }), [
+        actions,
+        activeFrame,
+        reorderCmd,
+        removeCmd,
+        visibilityCmd,
+        lockCmd,
+        renameCmd,
+        addBlankLayerCmd,
+        duplicateLayerCmd,
+        syncOverlayCmd,
+        syncMaskCmd,
+        createGroupCmd,
+        moveToGroupCmd,
+        moveOutOfGroupCmd,
+        clipMaskToggleCmd,
+        clipMaskReleaseGroupCmd,
+    ]);
 };
 
 // ─── useMaskEdit ───────────────────────────────────────────────────────────────
@@ -293,5 +321,98 @@ export function useMergeSelected(activeFrame: Frame) {
         merging,
         toggleMergeMark,
         handleMergeSelected,
+    };
+}
+
+/**
+ * Holds local draft layer ordering while a pointer drag is active so
+ * Reorder.Group's per-row crossings stay at UI speed and commit once on
+ * pointerup (single store dispatch, single undo step, no mid-drag clip settle).
+ */
+export function useLayerReorderDraft(
+    activeFrameId: string,
+    displayLayers: Layer[],
+    groupChildrenMap: Map<string, Layer[]>,
+    reorder: (newHostLayers: Layer[], movedIds?: string[]) => void,
+) {
+    const draggedRowIdRef = useRef<string | null>(null);
+    const [draftDisplayLayers, setDraftDisplayLayers] = useState<Layer[] | null>(null);
+    const [draftChildrenMap, setDraftChildrenMap] = useState<Map<string, Layer[]> | null>(null);
+    const draftHostOrderRef = useRef<Layer[] | null>(null);
+    const dragArmedRef = useRef(false);
+    const onDragEndRef = useRef<() => void>(() => {});
+    const onDragCancelRef = useRef<() => void>(() => {});
+    const onDragEndTrampoline = useRef(() => onDragEndRef.current()).current;
+    const onDragCancelTrampoline = useRef(() => onDragCancelRef.current()).current;
+
+    const disarmDragListeners = useCallback(() => {
+        if (!dragArmedRef.current) return;
+        dragArmedRef.current = false;
+        window.removeEventListener('pointerup', onDragEndTrampoline);
+        window.removeEventListener('pointercancel', onDragCancelTrampoline);
+    }, [onDragEndTrampoline, onDragCancelTrampoline]);
+
+    const armDragListeners = () => {
+        if (dragArmedRef.current) return;
+        dragArmedRef.current = true;
+        window.addEventListener('pointerup', onDragEndTrampoline);
+        window.addEventListener('pointercancel', onDragCancelTrampoline);
+    };
+
+    const resetDragDraft = useCallback(() => {
+        disarmDragListeners();
+        draftHostOrderRef.current = null;
+        draggedRowIdRef.current = null;
+        setDraftDisplayLayers(null);
+        setDraftChildrenMap(null);
+    }, [disarmDragListeners]);
+
+    useEffect(() => {
+        onDragEndRef.current = () => {
+            const pendingHostOrder = draftHostOrderRef.current;
+            const movedId = draggedRowIdRef.current;
+            resetDragDraft();
+            if (pendingHostOrder) {
+                reorder(pendingHostOrder, movedId ? [movedId] : undefined);
+            }
+        };
+
+        onDragCancelRef.current = resetDragDraft;
+    });
+
+    useEffect(() => resetDragDraft, [activeFrameId, resetDragDraft]);
+
+    const markDraggedRow = (layerId: string) => {
+        draggedRowIdRef.current = layerId;
+        armDragListeners();
+    };
+
+    const handleReorder = (newDisplayOrder: Layer[], childrenOverrides?: Map<string, Layer[]>) => {
+        // Arm lazily as well so group-row drags (which don't call markDraggedRow)
+        // still commit on pointerup.
+        armDragListeners();
+        const fullHostOrder: Layer[] = [];
+        for (const layer of [...newDisplayOrder].reverse()) {
+            fullHostOrder.push(layer);
+            if (layer.type === 'group') {
+                const children =
+                    childrenOverrides?.get(layer.id) ??
+                    draftChildrenMap?.get(layer.id) ??
+                    groupChildrenMap.get(layer.id);
+                if (children) fullHostOrder.push(...children);
+            }
+        }
+        draftHostOrderRef.current = fullHostOrder;
+        setDraftDisplayLayers(newDisplayOrder);
+        if (childrenOverrides) {
+            setDraftChildrenMap(childrenOverrides);
+        }
+    };
+
+    return {
+        renderedDisplayLayers: draftDisplayLayers ?? displayLayers,
+        draftChildrenMap,
+        markDraggedRow,
+        handleReorder,
     };
 }

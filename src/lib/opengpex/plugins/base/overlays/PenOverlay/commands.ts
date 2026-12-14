@@ -655,7 +655,7 @@ const createShapeCommand: EditorCommand<(PenShapeStylePayload & { scope?: 'selec
       ctx.layers.factory.addLayer(frame.id, placement.group.layer, placement.group.insertAt);
     }
     if (placement.hostPatch) {
-      ctx.actions.updateLayer(frame.id, placement.hostPatch.layerId, { groupId: placement.hostPatch.groupId });
+      ctx.layers.factory.patchLayer(frame.id, placement.hostPatch.layerId, { groupId: placement.hostPatch.groupId });
     }
     if (placement.groupId) layer.groupId = placement.groupId;
     ctx.layers.factory.addLayer(frame.id, layer, placement.insertAt);

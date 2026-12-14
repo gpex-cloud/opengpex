@@ -24,6 +24,7 @@ import {
 import { intersectPathWithPath } from '@opengpex/editor/core/geometry/poly-clip';
 import { parsePathDataToRings, ringsToPathData, shapeToPoint2D, point2dToLocalPolygon } from '@opengpex/editor/core/geometry/operators/point2d';
 import { layerLocalToFrameLocal } from '@opengpex/editor/core/geometry/operators/polygon';
+import { buildSeverCutLinksPatches } from './cut-link';
 
 /**
  * LayerUtils: High-frequency pure function toolset for layer operations
@@ -250,48 +251,7 @@ export const LayerUtils = {
     targetPatch: Partial<Layer>;
     otherPatches: Array<{ layerId: string; patch: Partial<Layer> }>;
   } {
-    const target = frame.layers.byId[targetId];
-    if (!target) return { targetPatch: {}, otherPatches: [] };
-
-    const sourceLayerId = target.metadata?.sourceLayerId as string | undefined;
-    const assocMaskId = target.metadata?.assocMaskId as string | undefined;
-
-    const targetPatch: Partial<Layer> = {};
-    const otherPatches: Array<{ layerId: string; patch: Partial<Layer> }> = [];
-
-    // Direction 1 — target is a fragment: strip its provenance pair and
-    // unlink the source's hole mask (kept as content, pointer cleared).
-    if (sourceLayerId || assocMaskId) {
-      targetPatch.metadata = { ...target.metadata, sourceLayerId: undefined, assocMaskId: undefined };
-    }
-    if (sourceLayerId && assocMaskId) {
-      const source = frame.layers.byId[sourceLayerId];
-      if (source?.vectorMasks?.some(m => m.id === assocMaskId && m.assocLayerId)) {
-        otherPatches.push({
-          layerId: sourceLayerId,
-          patch: {
-            vectorMasks: source.vectorMasks.map(m =>
-              m.id === assocMaskId ? { ...m, assocLayerId: undefined } : m
-            ),
-          },
-        });
-      }
-    }
-
-    // Direction 2 — target is a cut source: degrade every fragment that
-    // references it (cut fragments via the full pair, copy fragments via
-    // sourceLayerId alone) to a plain layer with no cut lineage.
-    for (const id of frame.layers.order) {
-      if (id === targetId) continue;
-      const fragment = frame.layers.byId[id];
-      if (!fragment || fragment.metadata?.sourceLayerId !== targetId) continue;
-      otherPatches.push({
-        layerId: id,
-        patch: { metadata: { ...fragment.metadata, sourceLayerId: undefined, assocMaskId: undefined } },
-      });
-    }
-
-    return { targetPatch, otherPatches };
+    return buildSeverCutLinksPatches(frame.layers, targetId);
   },
 
   /**

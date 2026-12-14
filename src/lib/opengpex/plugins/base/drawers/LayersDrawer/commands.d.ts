@@ -12,7 +12,7 @@ import type { CommandInstance, InteractionSignalValue, Layer, LayerBlendMode } f
 /** Type map for usePluginCommands<LayersDrawerCommandsMap>() */
 export interface LayersDrawerCommandsMap {
   [key: string]: { execute: (payload: never) => unknown; readonly name: string; readonly shortcutLabel: string };
-  reorderCmd: CommandInstance<{ frameId: string; layers: Layer[] }>;
+  reorderCmd: CommandInstance<{ frameId: string; layers: Layer[]; movedIds?: string[] }>;
   removeCmd: CommandInstance<{ frameId?: string; layerId?: string }>;
   visibilityCmd: CommandInstance<{ frameId?: string; layerId: string; visible: boolean }>;
   lockCmd: CommandInstance<{ frameId?: string; layerId: string; locked: boolean }>;
@@ -30,6 +30,8 @@ export interface LayersDrawerCommandsMap {
   toggleGroupCollapseCmd: CommandInstance<{ frameId?: string; groupId: string; collapsed?: boolean }>;
   moveToGroupCmd: CommandInstance<{ layerIds: string[]; groupId: string }>;
   moveOutOfGroupCmd: CommandInstance<{ layerIds: string[] }>;
+  clipMaskToggleCmd: CommandInstance<{ layerIds?: string[] } | undefined>;
+  clipMaskReleaseGroupCmd: CommandInstance<{ frameId?: string; layerId?: string } | undefined>;
 }
 
 /** Type map for usePluginSignals<LayersDrawerSignalsMap>() */
