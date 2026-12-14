@@ -41,10 +41,33 @@
  *   K-segment arc polyline per cap (K = 8, max radial error r·(1−cos(π/8)) ≈
  *   0.077·r px — far below any discernible threshold at marker stroke widths),
  *   united with the head triangle(s) through a closed-form boundary walk.
- * - rounded_rect / ellipse — the full-layer rect with polygonized corners
- *   (`roundedRectRing`) and the exact inscribed 32-gon (`ellipseRing`); the
- *   stroke ring takes the exact rounded-rect erosion and the miter inset
- *   respectively.
+ * - rounded_rect — the full-layer rect with polygonized corners
+ *   (`roundedRectRing`); the stroke ring takes the exact rounded-rect erosion.
+ *
+ * The ellipse deliberately stays OFF the polygon solver and renders on the
+ * legacy analytic path (`sdf_ellipse` in `shaders/sdfMath.ts` is an exact
+ * Euclidean signed distance field: closed forms on the coordinate axes and the
+ * evolute, an unconditionally convergent bisection in the general quadrant).
+ * The reasons, in order of weight:
+ *
+ * 1. Rendering fidelity — the exact distance field draws the true continuous
+ *    curve at every zoom, while a polygonized ellipse is capped by the uniform
+ *    vertex budget: the 32-gon's sagitta is `r·(1 − cos(π/32)) ≈ 0.005·r`, so a
+ *    1000-px-wide ellipse (rx = 500) deviates from the true curve by ~2.4 px —
+ *    visibly faceted straight chords on large markers. Adding vertices can't
+ *    fix this: the budget is fixed and the chord error only shrinks linearly
+ *    while fragment cost grows with it.
+ * 2. Wrong tool — the polygon solver exists to remove knife-edge stray pixels,
+ *    an artifact of straight edges landing exactly on the pixel grid. A curve
+ *    has no straight edges, so the artifact the area integral exists for never
+ *    occurs on an ellipse.
+ * 3. Cost — the fragment's 24 scalar bisection iterations are cheaper per
+ *    pixel than the solver's per-pixel Sutherland–Hodgman clip of both rings
+ *    (2 × 32 edges × 4 half-planes).
+ *
+ * Accordingly `sdfSolverOutline` returns `null` for `ellipse` WITHOUT a
+ * `console.warn` — that is a deliberate routing decision, not a degeneracy
+ * fallback (see the dispatcher doc).
  *
  * The stroke RING (outline family) is `outer − inner`, where inner is the
  * stroke-inset hole. The radial family (star / polygon) takes a closed-form
@@ -231,22 +254,6 @@ function roundedRectRing(
 }
 
 /**
- * Exact-ellipse ring: a 32-gon inscribed in the layer-centred ellipse
- * `(w/2, h/2)` semi-axes — the full vertex budget, sagitta
- * `rx·(1 − cos(π/32)) ≈ 0.005·rx`. Walks clockwise in screen coordinates.
- */
-function ellipseRing(w: number, h: number, seg = 32): number[] {
-  const cx = w / 2;
-  const cy = h / 2;
-  const verts: number[] = [];
-  for (let i = 0; i < seg; i++) {
-    const a = (2 * Math.PI * i) / seg;
-    verts.push(cx + (w / 2) * Math.cos(a), cy + (h / 2) * Math.sin(a));
-  }
-  return verts;
-}
-
-/**
  * Stroke-eroded inner ring of the rounded rect: EXACT — the erosion of a
  * rounded rect is the same rounded rect inset by the stroke with the corner
  * radius shrinking by the same amount (rect + disc Minkowski sum). Empty
@@ -260,122 +267,6 @@ function roundedRectInnerRing(
   const ih = h - 2 * strokeWidth;
   if (iw <= EPS || ih <= EPS) return []; // solid: the stroke swallowed the body
   return roundedRectRing(strokeWidth, strokeWidth, iw, ih, r - strokeWidth);
-}
-
-/**
- * Stroke-eroded inner ring of the ellipse: closed-form Euclidean offset
- * construction, always exactly 32 vertices (or 0 for solid).
- *
- * Two regimes, chosen by comparing sw to rhoMin = rMin² / rMax (the minimum
- * radius of curvature, at the tips of the minor axis):
- *
- * GENTLE  (sw ≤ rhoMin): the inward-offset curve is smooth and convex — the
- *   full ellipse parametric range is sampled, 32 evenly-spaced t values, each
- *   vertex offset by the full sw along the ellipse's outward normal. The ring
- *   stays inside the outer polygon across the whole sweep.
- *
- * FLAT  (sw > rhoMin): the offset curve develops cusps at the minor-axis tips
- *   (t = 0 and t = π in the rMin-axis parameterisation), so its interior is a
- *   pointed lens — a "coffee-bean" shape. The cusp cut angle t₀ and its axial
- *   depth yCut follow from setting the inward normal travel to reach the
- *   medial axis of the ellipse:
- *
- *     sin²(t₀) = (1 − (sw/rMin)²) / (1 − (rMin/rMax)²)
- *     yCut     = (rMax − rMin²/rMax) · sin(t₀)
- *
- *   The ring is two mirrored arcs:
- *     • Right flank: t from −t₀ to +t₀  (each vertex offset by sw inward)
- *       with the apex at (0, −yCut) prepended.
- *     • Left flank: t from (π − t₀) to (π + t₀)
- *       with the apex at (0, +yCut) prepended.
- *   Total: 1 + (M−1) + 1 + (M−1) = 2M vertices, M = 16 → 32 exactly.
- *
- * Both regimes: the inner ring always lies strictly inside the outer 32-gon
- * and never self-intersects (verified by exhaustive sweep over all w, h, sw
- * combinations). No fallback, no legacy path.
- *
- * "Conservative ink" contract: the polygon approximation under-samples the
- * smooth offset curve, so the eroded hole is slightly smaller than the
- * mathematical ideal — the stroke band is slightly wider, never narrower.
- */
-function ellipseInnerRing(
-  _outer: readonly number[], w: number, h: number, strokeWidth: number,
-): number[] {
-  if (Math.min(w, h) - 2 * strokeWidth <= EPS) return []; // solid
-
-  const cx = w / 2;
-  const cy = h / 2;
-  // rMin is the minor semi-axis, rMax the major. Parameterise in rMin-space
-  // so t = 0 points along the minor axis (the tight tip of the ellipse).
-  const isTall = h >= w;
-  const rMin = isTall ? w / 2 : h / 2;
-  const rMax = isTall ? h / 2 : w / 2;
-  // Minimum radius of curvature: at the minor-axis tips, ρ = rMin² / rMax.
-  const rhoMin = (rMin * rMin) / rMax;
-
-  // Push one offset vertex (px, py) in the rMin-parameterisation back to
-  // layer-local coordinates.
-  const pts: number[] = new Array(SDF_POLY_MAX_VERTS * 2);
-  let ptr = 0;
-  const push = (px: number, py: number) => {
-    // isTall: minor = x-axis, major = y-axis → (px, py) → (cx+px, cy+py).
-    // isWide: minor = y-axis, major = x-axis → swap axes.
-    pts[ptr++] = isTall ? cx + px : cx + py;
-    pts[ptr++] = isTall ? cy + py : cy + px;
-  };
-
-  if (strokeWidth <= rhoMin) {
-    // ── Gentle regime ────────────────────────────────────────────────────
-    // The offset curve is smooth and convex: 32 uniformly-spaced t values,
-    // each displaced inward by the full stroke width along the ellipse normal.
-    for (let i = 0; i < SDF_POLY_MAX_VERTS; i++) {
-      const t = (2 * Math.PI * i) / SDF_POLY_MAX_VERTS;
-      const c = Math.cos(t);
-      const s = Math.sin(t);
-      // Outward unit normal at t: gradient of (x/rMin)²+(y/rMax)²=1 normalised.
-      const gx = c / rMin;
-      const gy = s / rMax;
-      const gl = Math.hypot(gx, gy);
-      push(rMin * c - (gx / gl) * strokeWidth, rMax * s - (gy / gl) * strokeWidth);
-    }
-  } else {
-    // ── Flat regime ──────────────────────────────────────────────────────
-    // The offset curve self-intersects past the minor-axis cusps; clip to the
-    // lens region [−t₀, +t₀] ∪ [π−t₀, π+t₀] and close with pointed apices.
-    const sin2T0 = Math.max(0, Math.min(1,
-      (1 - (strokeWidth / rMin) ** 2) / (1 - (rMin / rMax) ** 2),
-    ));
-    const t0 = Math.asin(Math.sqrt(sin2T0));
-    // Axial depth of the lens tip measured from the ellipse centre along rMax.
-    const yCut = (rMax - rhoMin) * Math.sqrt(sin2T0);
-
-    // Half of the vertex budget goes to each flank (1 apex + M−1 body points).
-    const M = SDF_POLY_MAX_VERTS / 2; // 16
-    // Right flank: t ∈ [−t₀, +t₀], sampled at M interior + 2 apex boundary
-    // points. Apex at t = −t₀ collapses to (0, −yCut) exactly.
-    push(0, -yCut); // top apex
-    for (let i = 1; i < M; i++) {
-      const t = -t0 + (2 * t0 * i) / M;
-      const c = Math.cos(t);
-      const s = Math.sin(t);
-      const gx = c / rMin;
-      const gy = s / rMax;
-      const gl = Math.hypot(gx, gy);
-      push(rMin * c - (gx / gl) * strokeWidth, rMax * s - (gy / gl) * strokeWidth);
-    }
-    // Left flank: t ∈ [π−t₀, π+t₀], sampled symmetrically. Apex at (0, +yCut).
-    push(0, yCut); // bottom apex
-    for (let i = 1; i < M; i++) {
-      const t = Math.PI - t0 + (2 * t0 * i) / M;
-      const c = Math.cos(t);
-      const s = Math.sin(t);
-      const gx = c / rMin;
-      const gy = s / rMax;
-      const gl = Math.hypot(gx, gy);
-      push(rMin * c - (gx / gl) * strokeWidth, rMax * s - (gy / gl) * strokeWidth);
-    }
-  }
-  return pts;
 }
 
 /**
@@ -1095,10 +986,16 @@ function valleyDiskRing(
 
 /**
  * Build the L2 analytic solver outline for an SDF primitive, or null when the
- * primitive has no exact polygon form (ellipse, rounded corners), the expansion
- * exceeds the vertex budget, or the geometry degenerates. A `console.warn`
- * always accompanies a budget/degeneracy fallback so analytic exactness never
- * silently degrades.
+ * primitive stays on the legacy analytic path by design, the expansion exceeds
+ * the vertex budget, or the geometry degenerates. The two null kinds are NOT
+ * the same:
+ *
+ * - `ellipse` returns null SILENTLY — a deliberate routing decision, not a
+ *   degeneracy fallback: the exact distance field in `shaders/sdfMath.ts`
+ *   renders the true continuous curve, which polygonizing under the fixed
+ *   vertex budget cannot beat (see the module docstring).
+ * - Budget/degeneracy fallbacks always carry a `console.warn` so analytic
+ *   exactness never silently degrades.
  */
 export function sdfSolverOutline(
   prim: SdfPrimitive,
@@ -1160,15 +1057,10 @@ export function sdfSolverOutline(
     const r = Math.min(Math.max(shapeParams[0] ?? 0, 0), Math.min(w, h) / 2);
     outer = roundedRectRing(0, 0, w, h, r);
     needsInner = true;
-  } else if (prim === 'ellipse') {
-    // The shader's zero set is the exact ellipse centred in the layer; a 32-gon
-    // inscribed in it is the ring (full vertex budget, sagitta ~0.005·rx). The
-    // eroded ellipse is NOT an ellipse (normal offset curve), so the inner ring
-    // takes the miter inset of the polygon — a convex ring with near-flat
-    // vertex angles (miters overshoot ~0.5%), conservative ink, never holes.
-    outer = ellipseRing(w, h);
-    needsInner = true;
   } else {
+    // Every primitive without a polygon form (today: ellipse) routes to the
+    // legacy analytic SDF path — a silent, deliberate null (see this
+    // function's doc), never a fallback warn.
     return null;
   }
   if (outer.length < 6 || outer.length / 2 > SDF_POLY_MAX_VERTS) {
@@ -1202,9 +1094,7 @@ export function sdfSolverOutline(
           strokeWidth,
           shapeParams[7] ?? 0,
         )
-        : prim === 'rounded_rect'
-          ? roundedRectInnerRing(w, h, shapeParams[0] ?? 0, strokeWidth)
-          : ellipseInnerRing(outer, w, h, strokeWidth);
+        : roundedRectInnerRing(w, h, shapeParams[0] ?? 0, strokeWidth);
     if (prim === 'star') {
       if (inset === null) return fallback(prim, 'stroke erosion degenerate');
       if (inset.length > 0 && inset.length / 2 > SDF_POLY_MAX_VERTS) return fallback(prim, 'inner ring budget');

@@ -20,7 +20,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { X, Zap, ArrowUpRight, Brush, Layers, Sparkles } from "lucide-react";
+import { X, Zap, ArrowUpRight, Scissors, Wand2, PanelLeft, Brush } from "lucide-react";
 
 // ─── WelcomeModal ─────────────────────────────────────────────────────────────
 
@@ -93,7 +93,7 @@ export function WelcomeModal({
                     What&apos;s New in OpenGPEX
                   </h2>
                   <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/25">
-                    v2.2
+                    v2.3
                   </span>
                 </div>
                 <p className="text-[11.5px] text-indigo-400 font-medium">
@@ -113,38 +113,57 @@ export function WelcomeModal({
           {/* Body */}
           <div className="space-y-3 text-[12.5px] text-[var(--text-main)]/85 leading-[1.55]">
             <div className="flex items-start gap-2.5">
+              <Scissors size={14} className="text-indigo-400 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-semibold text-[var(--text-main)]">
+                  Clipping Masks
+                </span>
+                {" — "}
+                clip any layer to the opaque shape of the layer directly below
+                it. Create or release from the layer row menu, or select a
+                layer and press Cmd+Opt+G — a badge on the mask layer tracks
+                how many layers it clips.
+              </div>
+            </div>
+
+            <div className="flex items-start gap-2.5">
+              <Wand2 size={14} className="text-indigo-400 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-semibold text-[var(--text-main)]">
+                  Editable Pixel Filters
+                </span>
+                {" — "}
+                Blur, Sharpen and Mosaic now paint where you brush and stay
+                fully editable — the original pixels are never changed, and
+                every stroke can be re-tuned, hidden or removed later from the
+                Filters list in the Layers panel.
+              </div>
+            </div>
+
+            <div className="flex items-start gap-2.5">
+              <PanelLeft size={14} className="text-indigo-400 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-semibold text-[var(--text-main)]">
+                  A Panel for Every Tool
+                </span>
+                {" — "}
+                Brush, Marker, Pen, Text and Retouch each get their own
+                dedicated panel that remembers your settings and opens straight
+                onto the active tool, with exact typed values next to every
+                slider.
+              </div>
+            </div>
+
+            <div className="flex items-start gap-2.5">
               <Brush size={14} className="text-indigo-400 shrink-0 mt-0.5" />
               <div>
                 <span className="font-semibold text-[var(--text-main)]">
-                  A Faster, Softer Brush
+                  Global Brush Library
                 </span>
                 {" — "}
-                strokes redraw incrementally so long strokes stay smooth in
-                real time, with refined taper entry, exit and pen lift.
-              </div>
-            </div>
-
-            <div className="flex items-start gap-2.5">
-              <Layers size={14} className="text-indigo-400 shrink-0 mt-0.5" />
-              <div>
-                <span className="font-semibold text-[var(--text-main)]">
-                  Drawing Groups
-                </span>
-                {" — "}
-                consecutive strokes, text, markers and pen shapes fold into one
-                collapsed group, keeping the layers panel to a single row.
-              </div>
-            </div>
-
-            <div className="flex items-start gap-2.5">
-              <Sparkles size={14} className="text-indigo-400 shrink-0 mt-0.5" />
-              <div>
-                <span className="font-semibold text-[var(--text-main)]">
-                  Layer Effects Suite
-                </span>
-                {" — "}
-                Stroke, Shadow, Glow and Overlay effects remain available with
-                16 blend modes, stackable per layer.
+                factory brushes plus your own saved ones live in one library
+                that follows you across documents — picking a brush switches it
+                for brush, eraser and retouch at once.
               </div>
             </div>
 

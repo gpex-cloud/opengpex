@@ -30,8 +30,6 @@ export interface LayersDrawerCommandsMap {
   toggleGroupCollapseCmd: CommandInstance<{ frameId?: string; groupId: string; collapsed?: boolean }>;
   moveToGroupCmd: CommandInstance<{ layerIds: string[]; groupId: string }>;
   moveOutOfGroupCmd: CommandInstance<{ layerIds: string[] }>;
-  clipMaskToggleCmd: CommandInstance<{ layerIds?: string[] } | undefined>;
-  clipMaskReleaseGroupCmd: CommandInstance<{ frameId?: string; layerId?: string } | undefined>;
 }
 
 /** Type map for usePluginSignals<LayersDrawerSignalsMap>() */

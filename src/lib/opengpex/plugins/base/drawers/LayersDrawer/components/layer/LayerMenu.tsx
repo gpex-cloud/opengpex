@@ -138,8 +138,8 @@ export const LayerMenu = React.memo(
       moveToGroupCmd,
       moveOutOfGroupCmd,
       syncOverlayCmd,
-      clipMaskToggleCmd: clipMaskCmd,
-      clipMaskReleaseGroupCmd,
+      clipMaskToggle,
+      clipMaskReleaseGroup,
       mergeBack,
       mergeRasterize,
     } = useLayerCommands();
@@ -245,8 +245,8 @@ export const LayerMenu = React.memo(
 
     // ── Clipping mask (one first-level entry, role-dependent submenu) ──
     const clipMaskChildren: ActionOption[] = [];
-    const shortcutLabel = clipMaskCmd?.shortcutLabel || "\u2318\u2325G";
-    const toggleClip = () => clipMaskCmd?.execute({ layerIds: [layerId] });
+    const shortcutLabel = "\u2318\u2325G";
+    const toggleClip = () => clipMaskToggle.execute({ layerIds: [layerId] });
     if (clipRole === "member") {
       clipMaskChildren.push({
         label: "Release",
@@ -280,7 +280,7 @@ export const LayerMenu = React.memo(
           icon: <ClipMaskIcon size={12} />,
         });
         handlers.set("release-clip-group", () =>
-          clipMaskReleaseGroupCmd?.execute({ layerId }),
+          clipMaskReleaseGroup.execute({ layerId }),
         );
       }
     }

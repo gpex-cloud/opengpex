@@ -66,6 +66,7 @@ export {
   dabToVectorSource,
   strokeSourceFingerprint,
   dabSourceFingerprint,
+  sdfSourceFingerprint,
 } from './vector';
 export type {
   VectorSourceContributor,

@@ -2,6 +2,12 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.3.1
+
+- Markers: Large ellipse markers draw with a smooth rounded outline again instead of showing faint flat segments along the edge.
+- Performance: Retouching or moving layers on a canvas that has marker shapes on it no longer stutters — markers keep their already-drawn pixels instead of being redrawn from scratch every frame.
+- Workspace: Deleting an earlier branch no longer causes the next one to reuse an existing number — numbering now continues past the highest existing one.
+
 ## 2.3.0
 
 - Layers: Clipping masks are here — clip any layer to the opaque shape of the layer directly below it. Create or release from the layer row menu or with Cmd+Opt+G; a badge marks the mask layer and shows how many layers it clips.

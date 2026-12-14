@@ -26,16 +26,32 @@ import type { Frame, NormalizedState } from '@opengpex/editor/core/types';
 /**
  * Compute a branch frame's `seqNum` + display name.
  *
+ * Uses `max(existing sibling index) + 1` rather than `siblingCount + 1` so
+ * deleting an earlier branch (e.g. removing `Branch#1` while `Branch#2` and
+ * `Branch#3` remain) never causes the next branch to collide with `Branch#3`.
+ *
  * @param activeFrame - The frame being branched from.
- * @param frames - Full frame store, used to count `activeFrame`'s existing branches.
+ * @param frames - Full frame store, used to scan `activeFrame`'s existing branches.
  */
 export function newBranchName(activeFrame: Frame, frames: NormalizedState<Frame>): { seqNum: string; fullName: string } {
-  const siblingCount = frames.order.map(id => frames.byId[id]).filter(f => f.parentId === activeFrame.id).length;
-  const nextIdx = siblingCount + 1;
+  const prefix = !activeFrame.parentId
+    ? 'Branch#'
+    : `${activeFrame.seqNum || 'Branch#?'}.`;
 
-  const seqNum = !activeFrame.parentId
-    ? `Branch#${nextIdx}`
-    : `${activeFrame.seqNum || 'Branch#?'}.${nextIdx}`;
+  let maxIdx = 0;
+  for (const id of frames.order) {
+    const f = frames.byId[id];
+    if (!f || f.parentId !== activeFrame.id) continue;
+    const candidate = f.seqNum ?? f.name.split('__')[1];
+    if (!candidate || !candidate.startsWith(prefix)) continue;
+    const suffix = candidate.slice(prefix.length);
+    if (/^\d+$/.test(suffix)) {
+      maxIdx = Math.max(maxIdx, Number.parseInt(suffix, 10));
+    }
+  }
+
+  const nextIdx = maxIdx + 1;
+  const seqNum = `${prefix}${nextIdx}`;
 
   const rootName = activeFrame.name.split('__')[0];
   const fullName = `${rootName}__${seqNum}`;

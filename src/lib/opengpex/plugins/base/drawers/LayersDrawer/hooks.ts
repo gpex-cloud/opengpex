@@ -49,8 +49,6 @@ export const useLayerCommands = () => {
         createGroupCmd,
         moveToGroupCmd,
         moveOutOfGroupCmd,
-        clipMaskToggleCmd,
-        clipMaskReleaseGroupCmd,
     } = usePluginCommands<LayersDrawerCommandsMap>();
 
     return useMemo(() => ({
@@ -67,8 +65,6 @@ export const useLayerCommands = () => {
         createGroupCmd,
         moveToGroupCmd,
         moveOutOfGroupCmd,
-        clipMaskToggleCmd,
-        clipMaskReleaseGroupCmd,
 
         // Advanced Commands (transparently passed AdvCommandRef)
         mergeDown: actions.adv.layer.merge.down,
@@ -81,6 +77,8 @@ export const useLayerCommands = () => {
         maskInvert: actions.adv.layer.mask.invert,
         maskRemove: actions.adv.layer.mask.remove,
         maskClearAll: actions.adv.layer.mask.clearAll,
+        clipMaskToggle: actions.adv.layer.clipMask?.toggle,
+        clipMaskReleaseGroup: actions.adv.layer.clipMask?.releaseGroup,
 
         // Helpers (complex logic that needs local computation)
         reorder: (newHostLayers: Layer[], movedIds?: string[]) => {
@@ -117,8 +115,6 @@ export const useLayerCommands = () => {
         createGroupCmd,
         moveToGroupCmd,
         moveOutOfGroupCmd,
-        clipMaskToggleCmd,
-        clipMaskReleaseGroupCmd,
     ]);
 };
 

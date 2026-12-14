@@ -27,8 +27,12 @@
  *   - vector brush strokes → swept-disc trajectory test mirroring the stroke
  *     extrude compute's coverage model;
  *   - declarative SDF shapes (plugin-contributed vector sources — markers)
- *     → even-odd over the render source's own analytic `solverOutline`:
- *     hit and render read ONE produced artifact, so they cannot drift;
+ *     → even-odd over the render source's own analytic `solverOutline`
+ *     (polygon prims: star / callout / line-segment / rounded_rect), or the
+ *     exact analytic distance field for the ellipse family (the ellipse has
+ *     no solver outline by design — the GPU renders it from the closed-form
+ *     `sdf_ellipse` field, so the probe mirrors that same geometry). Hit and
+ *     render read ONE produced artifact, so they cannot drift;
  *   - registered plugin payloads → the `contributions.layer.voidProber`
  *     slot (see below).
  *
@@ -76,6 +80,12 @@ interface ProbeVectorSource {
   readonly kind: string;
   readonly renderer?: string;
   readonly sdf?: {
+    /** The SDF primitive discriminant (`'ellipse'`, `'star'`, …). */
+    readonly prim?: string;
+    /** Shape-local base size [width, height] in layer-local logical px. */
+    readonly size?: readonly [number, number];
+    /** Stroke width in layer-local logical px. */
+    readonly strokeWidth?: number;
     readonly solverOutline?: { readonly outer: readonly number[]; readonly inner: readonly number[] };
     readonly hasFill: boolean;
   };
@@ -273,16 +283,165 @@ function isPointInStrokeLayer(strokes: readonly StrokeData[], p: Point2D): boole
 const ALPHA_TRANSPARENCY_THRESHOLD = 10;
 
 /**
- * Declarative SDF coverage rings for a layer, derived from the layer's
- * TRANSLATED RENDER SOURCE (the same `LayerSource` the compositor consumes —
- * hit and render read one produced artifact, so they cannot drift). Plugin
- * vector-source contributions (markers are the founding case) already hand
- * the engine the analytic `solverOutline` plus `hasFill`; the hit-ring-set
- * semantics follow the paint mode: a filled shape's interior is all content
- * (outer ring only), a stroke-only shape's even-odd over outer+inner is
- * exactly the stroke band (hollow pierces). `null` = no declarative SDF
- * source, no analytic outline, or a degenerate ring — the caller keeps the
- * geometric hit.
+ * Analytic ellipse coverage descriptor: the translated SDF source's ellipse
+ * family resolved to the scalars the analytic ink test needs. The ellipse
+ * carries no `solverOutline` (polygonizing a curve under the fixed vertex
+ * budget visibly facets it — the engine renders it from the exact
+ * `sdf_ellipse` distance field instead), so its void verdict is computed from
+ * the same geometry the GPU solves: an ellipse centred in the layer box with
+ * semi-axes = half the box, plus the paint mode.
+ */
+interface SdfEllipseCoverage {
+  readonly cx: number;
+  readonly cy: number;
+  readonly rx: number;
+  readonly ry: number;
+  readonly strokeWidth: number;
+  readonly hasFill: boolean;
+}
+
+/**
+ * One layer's declarative SDF coverage: even-odd rings for the polygon prims,
+ * the analytic ellipse descriptor for the ellipse family, or `null` = no
+ * declarative SDF source / nothing this probe can adjudicate faithfully (the
+ * caller keeps the geometric hit).
+ */
+type SdfCoverage = Point2D[][] | SdfEllipseCoverage | null;
+
+/**
+ * Exact signed distance from `p` to the axis-aligned ellipse centred at
+ * `(cx, cy)` with semi-axes `(rx, ry)` — negative inside, zero on the outline,
+ * positive outside. This is the TypeScript twin of the WGSL `sdf_ellipse` in
+ * the engine's SDF shader math (the function that actually rasterizes the
+ * ellipse), so the probe answers the SAME field the pixels see:
+ *
+ * - a collapsed semi-axis degenerates to the capsule distance of a segment;
+ * - the centre column's closest point is the minor vertex;
+ * - the centre row: outside the evolute (|qx| > (a²−b²)/a) the closest point
+ *   is the major vertex, INSIDE the evolute it is the perpendicular foot with
+ *   cos t = a·qx/(a²−b²) — the axis endpoints sit on the field's medial-axis
+ *   ridge there and a naive vertex distance would be wrong;
+ * - the general quadrant solves the closest-point Lagrange multiplier λ of
+ *   F(λ) = a²·qx²/(a²+λ)² + b²·qy²/(b²+λ)² − 1 by bisection. F is strictly
+ *   decreasing on (−b², ∞), so the root is unique and bisection is
+ *   unconditionally convergent (no Newton branch flips); 24 iterations match
+ *   the shader's convergence budget. The closest point is
+ *   (a²·qx/(a²+λ), b²·qy/(b²+λ)).
+ *
+ * The SIGN always comes from the exact ellipse inequality
+ * `(qx/a)² + (qy/b)² < 1`, never from the iteration, so the zero set is the
+ * true outline even where the bisection's magnitude is at its tolerance floor.
+ * Kept file-local: the ellipse family has exactly one consumer (this probe's
+ * declarative branch) and the engine must not grow a geometry API for it.
+ */
+function signedDistanceToEllipse(
+  px: number, py: number, cx: number, cy: number, rx: number, ry: number,
+): number {
+  // Normalize so a = the major semi-axis (the WGSL accepts either order).
+  const a = Math.max(rx, ry);
+  const b = Math.min(rx, ry);
+  // Work in the abs() quadrant — the field is symmetric in both axes.
+  const qx = Math.abs(px - cx);
+  const qy = Math.abs(py - cy);
+  // Degenerate: a collapsed semi-axis is a segment (the capsule distance) —
+  // unsigned, mirroring the WGSL's segment building block exactly.
+  if (b < 1e-6) {
+    const a2 = a * a;
+    const h = Math.min(Math.max((qx * a) / Math.max(a2, 1e-4), 0), 1);
+    return Math.hypot(qx - a * h, qy);
+  }
+  // Centre column (qx == 0): the closest point is the minor vertex. The WGSL's
+  // inside/outside select folds to this one expression in exact arithmetic.
+  if (qx < 1e-9) {
+    return qy - b;
+  }
+  // Centre row (qy == 0): outside the evolute the major vertex wins; inside it
+  // the perpendicular foot (cos t = a·qx/(a²−b²)) is the true closest point.
+  if (qy < 1e-9) {
+    const evolute = (a * a - b * b) / a;
+    if (qx >= evolute) {
+      return qx - a;
+    }
+    const ct = (a * qx) / (a * a - b * b);
+    const footX = a * ct;
+    const footY = b * Math.sqrt(1 - ct * ct);
+    return -Math.hypot(qx - footX, footY);
+  }
+  // General quadrant: bisect the Lagrange multiplier λ over (−b², 2a²+1].
+  const a2 = a * a;
+  const b2 = b * b;
+  const qx2 = qx * qx;
+  const qy2 = qy * qy;
+  let lo = -b2;
+  let hi = 2 * a2 + 1;
+  let v1 = 0;
+  let v2 = 0;
+  for (let i = 0; i < 24; i++) {
+    const lam = (lo + hi) * 0.5;
+    v1 = a2 / (a2 + lam);
+    v2 = b2 / (b2 + lam);
+    const f = (v1 * v1 * qx2) / a2 + (v2 * v2 * qy2) / b2 - 1;
+    if (f > 0) {
+      lo = lam;
+    } else {
+      hi = lam;
+    }
+  }
+  const closestX = v1 * qx;
+  const closestY = v2 * qy;
+  const dist = Math.hypot(qx - closestX, qy - closestY);
+  // Exact zero set: |p/r| == 1 is the outline, < 1 inside.
+  const inside = (qx / a) * (qx / a) + (qy / b) * (qy / b) < 1;
+  return inside ? -dist : dist;
+}
+
+/**
+ * Analytic ink verdict for the ellipse family, mirroring the legacy analytic
+ * fragment path's paint model (SVG fill-then-stroke over the exact distance
+ * field `d`):
+ *
+ * - `hasFill`: the fill paints the WHOLE shape (`d ≤ 0`) and the band
+ *   composites over it — every interior point is content;
+ * - stroke-only: the band is the shape minus the stroke-eroded interior,
+ *   i.e. `−strokeWidth < d ≤ 0`; the hollow interior (`d ≤ −strokeWidth`) and
+ *   the exterior (`d > 0`) are void and pierce. A non-positive stroke width
+ *   means no band ink at all — the whole plane is void (pierce), matching the
+ *   render where the stroke paints nothing.
+ *
+ * Frame contract: `p` arrives in LAYER-LOCAL coordinates (the same frame the
+ * pick scan hands every probe) and the helper subtracts the ellipse centre
+ * internally — exactly the `sdf_ellipse(p − c, c)` framing the fragment shader
+ * solves in, so hit and render cannot drift.
+ *
+ * Boundary parity with the rings family: the outline (`d = 0`) is inclusive
+ * ink on both paths, and this branch deliberately adds NO hit tolerance — the
+ * declarative SDF families adjudicate on the exact geometry (the same
+ * no-tolerance convention the rings path runs), unlike the brush-stroke
+ * branch whose swept discs carry the one-pixel slop.
+ */
+function isPointInSdfEllipseInk(p: Point2D, e: SdfEllipseCoverage): boolean {
+  const d = signedDistanceToEllipse(p.x, p.y, e.cx, e.cy, e.rx, e.ry);
+  if (d > 0) return false;
+  return e.hasFill || d > -e.strokeWidth;
+}
+
+/**
+ * Declarative SDF coverage for a layer, derived from the layer's TRANSLATED
+ * RENDER SOURCE (the same `LayerSource` the compositor consumes — hit and
+ * render read one produced artifact, so they cannot drift). Two families:
+ *
+ * - polygon prims (star / callout / line-segment / rounded_rect): even-odd
+ *   rings over the source's own analytic `solverOutline`. The ring-set
+ *   semantics follow the paint mode: a filled shape's interior is all content
+ *   (outer ring only), a stroke-only shape's even-odd over outer+inner is
+ *   exactly the stroke band (hollow pierces);
+ * - the ellipse family: an {@link SdfEllipseCoverage} descriptor — the ellipse
+ *   has no solver outline by design, so the probe adjudicates analytically
+ *   (see `isPointInSdfEllipseInk`) from the same centred box geometry the
+ *   shader's distance field uses.
+ *
+ * `null` = no declarative SDF source, no rings the source declares, or a
+ * degenerate ring — the caller keeps the geometric hit.
  *
  * Cost guards: only `vector` layers can carry a declarative SDF source (text /
  * color / group never do — skipping them avoids wasted translator work such
@@ -290,39 +449,65 @@ const ALPHA_TRANSPARENCY_THRESHOLD = 10;
  * keeps repeated picks over the same untouched layer free (layers are
  * immutable patches: any geometry change produces a new object and a fresh
  * translation — the same reference-identity memo pattern the plugin probes
- * use for their flatten caches).
+ * use for their flatten caches). The memo caches the COVERAGE (rings or
+ * descriptor), not the verdict: the ellipse ink test itself is cheap scalar
+ * math and stays uncached, while the source translation feeding it (colour
+ * conversion + geometry build) is the part worth memoizing.
  */
-const sdfCoverageRingsMemo = new WeakMap<Layer, Point2D[][] | null>();
+const sdfCoverageMemo = new WeakMap<Layer, SdfCoverage>();
 
-function sdfCoverageRings(layer: Layer, deps: VoidProbeDeps): Point2D[][] | null {
+function sdfCoverage(layer: Layer, deps: VoidProbeDeps): SdfCoverage {
   if (layer.type !== 'vector') return null;
-  if (sdfCoverageRingsMemo.has(layer)) return sdfCoverageRingsMemo.get(layer) ?? null;
+  if (sdfCoverageMemo.has(layer)) return sdfCoverageMemo.get(layer) ?? null;
   const source = deps.getVectorSource(layer);
-  let rings: Point2D[][] | null = null;
+  let coverage: SdfCoverage = null;
   if (source && source.kind === 'vector' && source.renderer === 'sdf') {
     const sdf = source.sdf;
-    const outline = sdf?.solverOutline;
-    if (outline && outline.outer.length >= 6) {
-      const toRing = (flat: readonly number[]): Point2D[] => {
-        const ring: Point2D[] = [];
-        for (let i = 0; i + 1 < flat.length; i += 2) {
-          ring.push({ x: flat[i], y: flat[i + 1] });
-        }
-        return ring;
-      };
-      const outer = toRing(outline.outer);
-      if (outer.length >= 3) {
-        if (sdf!.hasFill) {
-          rings = [outer];
-        } else {
-          const inner = toRing(outline.inner);
-          rings = inner.length >= 3 ? [outer, inner] : [outer];
+    if (sdf && sdf.prim === 'ellipse' && sdf.size) {
+      // The shader's ellipse is centred in the layer box with semi-axes =
+      // half the box (shape geometry fully implied by `size`). Degenerate
+      // boxes (non-finite or non-positive extents → non-positive semi-axes)
+      // decline: no descriptor, the caller keeps the geometric hit — the
+      // analytic verdict must never run on geometry the GPU cannot render
+      // meaningfully, and a declined verdict can never produce a NaN answer.
+      const [w, h] = sdf.size;
+      if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+        coverage = {
+          cx: w / 2,
+          cy: h / 2,
+          rx: w / 2,
+          ry: h / 2,
+          // A non-positive stroke width carries no band ink: clamp to 0 so
+          // the stroke-only band test (−sw < d ≤ 0) empties out instead of
+          // inverting into a phantom band.
+          strokeWidth: Math.max(0, sdf.strokeWidth ?? 0),
+          hasFill: sdf.hasFill,
+        };
+      }
+    } else {
+      const outline = sdf?.solverOutline;
+      if (outline && outline.outer.length >= 6) {
+        const toRing = (flat: readonly number[]): Point2D[] => {
+          const ring: Point2D[] = [];
+          for (let i = 0; i + 1 < flat.length; i += 2) {
+            ring.push({ x: flat[i], y: flat[i + 1] });
+          }
+          return ring;
+        };
+        const outer = toRing(outline.outer);
+        if (outer.length >= 3) {
+          if (sdf!.hasFill) {
+            coverage = [outer];
+          } else {
+            const inner = toRing(outline.inner);
+            coverage = inner.length >= 3 ? [outer, inner] : [outer];
+          }
         }
       }
     }
   }
-  sdfCoverageRingsMemo.set(layer, rings);
-  return rings;
+  sdfCoverageMemo.set(layer, coverage);
+  return coverage;
 }
 
 export function hitVoidOfLayerAtPoint(
@@ -354,10 +539,17 @@ export function hitVoidOfLayerAtPoint(
     return !isPointInStrokeLayer(strokes, p);
   }
 
-  // 3. Declarative SDF coverage (plugin-contributed vector sources):
-  //    even-odd over the render source's own analytic outline.
-  const rings = sdfCoverageRings(layer, deps);
-  if (rings) return !isPointInPathRings(p, rings);
+  // 3. Declarative SDF coverage (plugin-contributed vector sources): even-odd
+  //    over the render source's own analytic outline for the polygon prims,
+  //    the exact analytic distance field for the ellipse family (no outline by
+  //    design — see sdfCoverage).
+  const coverage = sdfCoverage(layer, deps);
+  if (coverage) {
+    if (Array.isArray(coverage)) {
+      return !isPointInPathRings(p, coverage);
+    }
+    return !isPointInSdfEllipseInk(p, coverage);
+  }
 
   // 4. Plugin-owned payloads: the first probe claiming the layer decides —
   //    probes answer in the same VOID semantics as this module

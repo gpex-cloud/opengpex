@@ -29,7 +29,7 @@
  * non-separable branches all read the finished transients through one map.
  *
  * STRATEGY DISPATCH: the geometry→coverage step is delegated to the `VectorRenderer`
- * named by `source.renderer` (`sdf` today, `stroke` reserved), resolved through the
+ * named by `source.renderer` (`sdf`, `stroke`, `text`, `dab`), resolved through the
  * exhaustive `resolveVectorRenderer` selector. Everything ELSE here —
  * transient sizing, the filter chain, the domain flags — is shape-agnostic spine
  * and identical for every strategy.
@@ -59,16 +59,22 @@
  * tone-map — the colours were already resolved to working-gamut linear light by the
  * scene-assembly mapper (translators/vector).
  *
- * STATIC RASTER CACHE: a committed `stroke` layer whose writer-contract content
- * fingerprint and placement axes all match the previous frame reuses that
+ * STATIC RASTER CACHE: a committed `stroke` OR `sdf` layer whose writer-contract
+ * content fingerprint and placement axes all match the previous frame reuses that
  * frame's raster verbatim (see `vectorRasterCache`) — zero prepass, zero
  * render pass, zero pool traffic. This is what keeps a large committed brush
  * layer cheap while a gesture elsewhere rebuilds the graph every frame (a
  * retouch stroke below it declares no `useIncreComp`, so the below-cache never
  * engages): without the reuse, such a layer would re-extrude and
  * re-rasterize per frame AND churn the texture pool with its top-bucket
- * transient. The live-edited layer (`useIncreComp`) and export frames bypass
- * the cache entirely.
+ * transient. The `sdf` renderer (markers / shapes) is admitted on the same
+ * terms for the same reason: its payload is a flat immutable value struct
+ * whose full-field fingerprint plus the placement lanes cover every mutation,
+ * and a position-only move leaves the token untouched — so the expensive
+ * analytic fragment solve (for a large marker a full-quad per-pixel
+ * polygon-clip pass) stops re-running every frame during unrelated gestures.
+ * The live-edited layer (`useIncreComp`) and export frames bypass the cache
+ * entirely.
  *
  * @module core/gpu/graph/build/prepareVectorSources
  */
@@ -79,7 +85,11 @@ import { isOversizedTransient, isCanvasSpanningTransient } from '@opengpex/edito
 import { engineContentCache } from '@opengpex/editor/core/engine/gpu/resources/EngineContentCache';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
-import { strokeSourceFingerprint } from '@opengpex/editor/core/engine/pipeline/scene/translators/vector';
+import {
+  strokeSourceFingerprint,
+  sdfSourceFingerprint,
+} from '@opengpex/editor/core/engine/pipeline/scene/translators/vector';
+import type { SdfShapeParams } from '@opengpex/editor/core/engine/pipeline/scene/Scene';
 import { hasMaskedFilters } from '../composite/MaskedFilterPass';
 import { EdgeFeatherPass, resolveFeatherWindow } from '../composite/EdgeFeatherPass';
 import type { VectorRenderContext } from './vectorRenderers/VectorRenderer';
@@ -110,8 +120,12 @@ function bytesPerPixel(format: GPUTextureFormat): number {
 
 export interface StaticVectorRasterKeyInput {
   readonly layerId: string;
+  /** Engine rasterization strategy — selects which payload lane below is read. */
   readonly renderer: string;
-  readonly strokes: readonly unknown[];
+  /** Stroke payload — REQUIRED for `renderer: 'stroke'` (the fingerprint input). */
+  readonly strokes?: readonly unknown[];
+  /** SDF payload — REQUIRED for `renderer: 'sdf'` (the fingerprint input). */
+  readonly sdf?: SdfShapeParams;
   readonly width: number;
   readonly height: number;
   readonly scaleX: number;
@@ -126,7 +140,7 @@ interface StaticVectorCacheEntry {
 }
 
 /**
- * Cross-frame rasterization cache for committed (`stroke` renderer) vector
+ * Cross-frame rasterization cache for committed `stroke`/`sdf` vector
  * layers. Textures are exact-size `device.createTexture` allocations owned by
  * this cache (never pooled or scratch-listed) and destroyed on LRU eviction or
  * `engineContentCache.clear()`. Admission is unconditional so the largest layer
@@ -193,11 +207,27 @@ class VectorRasterCache {
 }
 
 export function staticVectorRasterKey(input: StaticVectorRasterKeyInput): string {
+  // The content lane dispatches by renderer: each admitted strategy contributes
+  // its own writer-contract fingerprint (strokeSourceFingerprint for the stroke
+  // collection, sdfSourceFingerprint for the single SDF shape payload). A
+  // payload missing for its declared renderer degrades to a stable placeholder
+  // instead of crashing — such a key can only come from a malformed call, and
+  // the renderer lane still keeps it out of the other strategy's namespace.
+  let contentFingerprint: string;
+  if (input.renderer === 'sdf') {
+    contentFingerprint = input.sdf
+      ? sdfSourceFingerprint(input.sdf)
+      : 'sdf:missing';
+  } else {
+    contentFingerprint = strokeSourceFingerprint(
+      (input.strokes ?? []) as Parameters<typeof strokeSourceFingerprint>[0],
+    );
+  }
   return [
     'sv',
     input.layerId,
     input.renderer,
-    strokeSourceFingerprint(input.strokes as Parameters<typeof strokeSourceFingerprint>[0]),
+    contentFingerprint,
     `${input.width}x${input.height}`,
     `${input.scaleX}:${input.scaleY}`,
     input.format,
@@ -274,30 +304,52 @@ export function prepareVectorSources(
     // bypass to the single actively live-edited layer (composeView stamps it,
     // gestures are exclusive).
     const isExport = !!ctx.exportViewport;
-    // VECTOR RASTER CACHE gate (see vectorRasterCache): a COMMITTED
-    // stroke layer whose writer-contract content fingerprint and placement
-    // axes all match the previous frame reuses that frame's raster verbatim —
+    // VECTOR RASTER CACHE gate (see vectorRasterCache): a COMMITTED stroke or
+    // SDF layer whose writer-contract content fingerprint and placement axes
+    // all match the previous frame reuses that frame's raster verbatim —
     // zero prepass, zero render pass, zero pool traffic. This is what keeps a
     // large committed brush layer cheap while a gesture elsewhere rebuilds the
     // graph every frame (a retouch stroke below it declares no useIncreComp,
     // so the below-cache never engages): without the reuse, such a layer would
     // re-extrude and re-rasterize per frame AND churn the texture pool with
-    // its top-bucket transient. The live-edited layer (useIncreComp — the
-    // in-drag gesture layer and the ephemeral preview) keeps its own
-    // incremental machinery. The gate keys on INTERACTIVITY, not on
-    // `exportViewport`: an ROI-plan frame (every large document) carries a
+    // its top-bucket transient. SDF markers are admitted for the same reason:
+    // their payload is position-free (a move changes only the layer
+    // transform/bounding the compositor applies downstream), so the same
+    // raster is re-placed at the new position instead of re-solving — for a
+    // large marker that solve is a full-quad per-pixel polygon-clip fragment
+    // pass, measurable frame cost on every unrelated gesture. Parameter edits
+    // flip the content fingerprint lanes; a resize grows the transient's texel
+    // dims and misses on the width×height lanes. The live-edited layer
+    // (useIncreComp — the in-drag gesture layer and the ephemeral preview)
+    // keeps its own incremental machinery (belt-and-suspenders on the sdf
+    // lane: it has no incremental machinery today, but the exclusion stays
+    // uniform across admitted renderers). The gate keys on INTERACTIVITY, not
+    // on `exportViewport`: an ROI-plan frame (every large document) carries a
     // viewport too — the interactive composite is EXPRESSED as a viewport
     // export — and those frames must cache like any other interactive frame
     // (their `vectorScale` is ROI-stable and rides the cache key). Only the
     // true single-shot export (no interactiveScale) bypasses: nothing to
     // reuse, and a store at export scale would pollute the interactive cache.
     const cacheable =
-      !!ctx.interactiveScale && !layer.useIncreComp && source.renderer === 'stroke';
+      !!ctx.interactiveScale &&
+      !layer.useIncreComp &&
+      (source.renderer === 'stroke' || source.renderer === 'sdf');
+    // The cacheable gate admits ONLY the two fingerprinted renderers, but the
+    // compiler cannot narrow the source union through the `cacheable` boolean —
+    // pick the fingerprint payload with an explicit renderer test (text/dab
+    // sources are never cacheable and leave the payload empty, which turns the
+    // key computation off below).
+    const cachePayload: { strokes?: readonly unknown[]; sdf?: SdfShapeParams } = {};
+    if (source.renderer === 'sdf') {
+      cachePayload.sdf = source.sdf;
+    } else if (source.renderer === 'stroke') {
+      cachePayload.strokes = source.strokes;
+    }
     const cacheKey = cacheable
       ? staticVectorRasterKey({
           layerId: layer.id,
           renderer: source.renderer,
-          strokes: source.strokes,
+          ...cachePayload,
           width: reqW,
           height: reqH,
           scaleX: scale[0],

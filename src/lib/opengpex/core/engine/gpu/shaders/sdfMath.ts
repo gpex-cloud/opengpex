@@ -58,6 +58,13 @@ fn sdf_rounded_rect(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
 // constant-width offset of the outline at any stroke width and eccentricity,
 // keeps |∇d| = 1 for the analytic AA, and removes the centre degeneration the
 // gradient form needed a shape-true interior ramp for.
+//
+// HIT-TEST TWIN: the void probe keeps a TypeScript port of this exact solve
+// (signedDistanceToEllipse in core/layer/void-probe.ts — same segment
+// degradation, closed forms, bisection iteration count and sign rule) so a
+// click can be adjudicated against the very field the GPU renders. Any change
+// here (iteration count, thresholds, closed forms) MUST be mirrored there, or
+// hit-testing and rendering drift apart.
 fn sdf_ellipse(p: vec2<f32>, r: vec2<f32>) -> f32 {
   let a = max(r.x, r.y);
   let b = min(r.x, r.y);

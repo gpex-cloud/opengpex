@@ -127,9 +127,12 @@ function markerToVectorSource(
       antiAliased: data.antiAliased !== false,
       shapeParams: geometry.shapeParams,
       // L2 analytic coverage: expand the shape to its exact polygon outline
-      // (null for rect/ellipse/rounded corners — those stay on the L1/legacy
-      // shader paths; null also when the expansion degenerates or exceeds the
-      // vertex budget, which warns).
+      // for the polygon prims (star / callout / line-segment / rounded_rect).
+      // The ellipse deliberately stays OFF the solver (null, no warn): the
+      // exact `sdf_ellipse` distance field renders the true continuous curve
+      // at every zoom, while a polygonized ellipse is capped by the uniform
+      // vertex budget and shows visible facets on large shapes. Null also
+      // when an expansion degenerates or exceeds the vertex budget (warns).
       solverOutline: sdfSolverOutline(
         geometry.prim, [w, h], data.stroke.width, geometry.shapeParams,
         geometry.headScale ?? 0,
@@ -139,10 +142,13 @@ function markerToVectorSource(
 }
 
 /** The marker plugin's entire exposure to the engine's vector-source registry.
- *  The produced source doubles as the hit-test truth: its analytic
- *  `solverOutline` is what the engine's void probe derives coverage rings
- *  from (engine-side `sdfCoverageRings`: filled → outer ring only, stroke-only
- *  → outer+inner even-odd band), so hit and render share one artifact. */
+ *  The produced source doubles as the hit-test truth: the engine's void probe
+ *  adjudicates it from the SAME geometry the renderer paints — polygon prims
+ *  derive even-odd coverage rings from the analytic `solverOutline` (engine-side
+ *  `sdfCoverage`: filled → outer ring only, stroke-only → outer+inner band),
+ *  while the ellipse family is answered analytically from the exact distance
+ *  field the shader itself rasterizes with (the ellipse carries no outline by
+ *  design). Either way hit and render share one artifact. */
 export const markerContributor: VectorSourceContributor = {
   toolId: 'marker',
   translate: markerToVectorSource,
