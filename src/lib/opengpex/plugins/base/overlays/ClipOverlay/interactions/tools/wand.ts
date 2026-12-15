@@ -223,11 +223,23 @@ export const createWandHandler = (): InteractionHandler => {
       // 6. Commit. Boolean combine (P5): Shift unions / Alt subtracts the
       // wand region into the selection that existed before this click
       // (wand never streams, so the pre-click entity is still intact here).
+      // Three-state handling mirrors lasso onEnd: `error` must NOT touch
+      // confinement (the existing selection stays as-is) and surfaces a HUD
+      // error; `empty` is a legal clear; `ok` writes the combined polygon.
       const op = booleanOpFromModifiers(e.spring.shift, e.spring.alt);
       const base = op ? getClipBox(frame) : null;
       if (op && base) {
         const combined = await combineWithSelection(base, framePoly, op, e.geometry);
-        e.actions.updateFrame(e.activeFrame.id, { confinement: combined });
+        if (combined.status === 'error') {
+          e.actions.setInteraction({
+            hud: { message: 'Selection combine failed; the existing selection is kept.', type: 'error' },
+          });
+          return;
+        }
+        e.actions.updateFrame(
+          e.activeFrame.id,
+          { confinement: combined.status === 'ok' ? combined.polygon : null }
+        );
       } else {
         e.actions.updateFrame(e.activeFrame.id, { confinement: framePoly });
       }

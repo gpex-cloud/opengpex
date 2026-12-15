@@ -29,6 +29,13 @@
  * BASE selection's antiAliased entity flag: an existing selection keeps its
  * own edge treatment no matter which tool drew the incoming shape (same rule
  * the AA toggle has always followed across tool switches).
+ *
+ * ERROR/EMPTY SEPARATION: the worker protocol's `error` field and a null
+ * ring payload mean different things, and collapsing them into one null (as
+ * earlier revisions did) let a worker failure silently wipe the user's
+ * selection. {@link BooleanCombineResult} carries the distinction: `error`
+ * = keep the existing selection untouched; `empty` = a legal empty boolean
+ * result the caller may clear with; `ok` = geometry to write.
  */
 
 import {
@@ -51,6 +58,20 @@ interface PolygonBoundsService {
 }
 
 /**
+ * Three-state result of a selection boolean combine:
+ *   `ok`    — the operation produced geometry; the caller writes it.
+ *   `empty` — the boolean LEGALLY produced nothing (e.g. Alt subtracted the
+ *             whole selection); the caller may clear the selection.
+ *   `error` — the worker/combine FAILED; the caller must keep the existing
+ *             selection untouched and surface the failure. A failed combine
+ *             must never be folded into `empty`.
+ */
+export type BooleanCombineResult =
+  | { status: 'ok'; polygon: LocalPolygon }
+  | { status: 'empty' }
+  | { status: 'error'; message: string };
+
+/**
  * Resolve the boolean operation from pointer-event modifier keys.
  * Shift wins over Alt when both are held. Returns null when neither modifier
  * means "combine with the existing selection" (plain replace semantics).
@@ -63,15 +84,19 @@ export function booleanOpFromModifiers(shiftKey: boolean, altKey: boolean): Poly
 
 /**
  * Combine the freshly drawn polygon with the existing selection.
- * Returns null when the boolean result is empty (e.g. Alt-subtracted the
- * whole selection) — the caller writes `confinement: null` in that case.
+ *
+ * Returns the three-state {@link BooleanCombineResult}: `error` when the
+ * worker reported a failure (caller keeps the existing selection), `empty`
+ * when the boolean legally produced nothing such as Alt subtracting the
+ * whole selection (caller may write `confinement: null`), `ok` with the
+ * combined polygon otherwise.
  */
 export async function combineWithSelection(
   base: LocalPolygon,
   incoming: LocalPolygon,
   op: PolyBoolOp,
   geometry: PolygonBoundsService
-): Promise<LocalPolygon | null> {
+): Promise<BooleanCombineResult> {
   const toPoint2D = (poly: LocalPolygon) =>
     poly.rings.map(ring => ring.map(p => ({ x: p.x, y: p.y })));
 
@@ -81,8 +106,11 @@ export async function combineWithSelection(
     incoming: toPoint2D(incoming),
   });
 
-  if (resp.error || !resp.rings || resp.rings.length === 0) {
-    return null;
+  if (resp.error) {
+    return { status: 'error', message: resp.error };
+  }
+  if (!resp.rings || resp.rings.length === 0) {
+    return { status: 'empty' };
   }
 
   const rings = resp.rings.map(ring => ring.map(p => asLocalPoint(p)));
@@ -90,7 +118,10 @@ export async function combineWithSelection(
   // Entity-flag inheritance: the BASE selection owns the combined result's
   // rendering flags (AA / ssdep / feather) — the incoming drawn shape only
   // contributes geometry, matching the AA inheritance rule documented above.
-  return asLocalPolygon(rings as LocalPoint[][], asLocalRect(bounds), base);
+  return {
+    status: 'ok',
+    polygon: asLocalPolygon(rings as LocalPoint[][], asLocalRect(bounds), base),
+  };
 }
 
 /**
@@ -132,10 +163,20 @@ export function intersectPolygonWithCanvas(
  * milliseconds, but pointermove fires at frame rate; each newer tick
  * supersedes stale results via a token, and writes are skipped once the
  * transaction is no longer active (gesture ended or cancelled).
+ *
+ * Error handling follows the three-state contract: an `error` result skips
+ * the transaction write entirely (the current preview stays up — a failed
+ * combine must never clobber it) and logs ONE deduplicated console.warn,
+ * because the 60ms throttle would otherwise spam the console every tick;
+ * `empty` writes null as usual; `ok` writes the combined polygon.
  */
 export function createLiveBooleanPreview() {
   let token = 0;
   let lastEmitAt = 0;
+  // Dedup gate for failure diagnostics: set on the first error warn, reset
+  // by the next successful combine, so a persistent failure warns once
+  // instead of once per throttled tick.
+  let warnedError = false;
 
   return (params: {
     base: LocalPolygon;
@@ -148,7 +189,19 @@ export function createLiveBooleanPreview() {
     const emit = () => {
       combineWithSelection(params.base, params.incoming, params.op, params.geometry).then((combined) => {
         if (my !== token || !params.tx.isActive) return;
-        params.tx.update({ confinement: combined }, 'frame');
+        if (combined.status === 'error') {
+          if (!warnedError) {
+            warnedError = true;
+            console.warn(`[boolean] combine failed: ${combined.message}`);
+          }
+          // Keep the current preview; never write a failed combine.
+          return;
+        }
+        warnedError = false;
+        params.tx.update(
+          { confinement: combined.status === 'ok' ? combined.polygon : null },
+          'frame'
+        );
       });
     };
     const now = Date.now();

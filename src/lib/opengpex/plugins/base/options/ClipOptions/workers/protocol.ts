@@ -90,9 +90,17 @@ export interface InvertRequest {
 /** invert.worker → Main thread */
 export interface InvertResponse {
   reqId: number;
-  /** Inverted rings (polygon-clipping boolean difference), or null if result is empty */
+  /**
+   * Inverted rings (polygon-clipping boolean difference), or null.
+   * ERROR/EMPTY semantics: `error` non-empty = the computation FAILED and
+   * the caller must keep the existing selection; `rings` null with NO
+   * `error` = a LEGAL empty result (e.g. a full-canvas selection inverts to
+   * nothing) that the caller may clear the selection with. The two cases
+   * must never be collapsed.
+   */
   rings: { x: number; y: number }[][] | null;
   debug?: { ms: number };
+  /** Worker-side failure message; absent = the math itself succeeded. */
   error?: string;
 }
 
@@ -116,9 +124,17 @@ export interface BooleanRequest {
 /** invert.worker → Main thread (boolean mode) */
 export interface BooleanResponse {
   reqId: number;
-  /** Combined rings, or null if the result is empty */
+  /**
+   * Combined rings, or null.
+   * ERROR/EMPTY semantics: `error` non-empty = the computation FAILED and
+   * the caller must keep the existing selection; `rings` null with NO
+   * `error` = a LEGAL empty boolean result (e.g. Alt subtracted the whole
+   * selection) that the caller may clear the selection with. The two cases
+   * must never be collapsed.
+   */
   rings: { x: number; y: number }[][] | null;
   debug?: { ms: number };
+  /** Worker-side failure message; absent = the math itself succeeded. */
   error?: string;
 }
 

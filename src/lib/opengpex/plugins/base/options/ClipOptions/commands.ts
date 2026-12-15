@@ -869,7 +869,18 @@ export const CLIP_OPTIONS_COMMANDS = {
         canvasH,
       });
 
-      // 3. Rebox: Point2D[][] → best container, then write
+      // 3. Rebox: Point2D[][] → best container, then write.
+      // ERROR/EMPTY separation: a worker-side failure (`error` non-empty)
+      // must keep the existing selection — a failed invert never clears it —
+      // and surfaces a HUD error instead. Only a rings-null response WITHOUT
+      // an error is a legal empty result (full-canvas selection inverted =
+      // clear), and that alone writes confinement: null.
+      if (response.error) {
+        ctx.actions.setInteraction({
+          hud: { message: 'Invert failed; the existing selection is kept.', type: 'error' },
+        });
+        return;
+      }
       if (response.rings === null) {
         ctx.actions.updateFrame(frame.id, { confinement: null });
       } else {

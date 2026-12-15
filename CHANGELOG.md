@@ -2,6 +2,14 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.3.2
+
+- Selection: Self-crossing selections (a figure eight, a star drawn in one stroke) now show and cut the true enclosed area — the hollow crossing center stays outside the selection, and Layer via Cut no longer punches through it.
+- Selection: Combining selections (Shift/Alt) and Invert Selection now keep every island of a multi-part selection instead of dropping or re-filling half of it.
+- Selection: A failed selection combine or invert now keeps your current selection and shows a notice instead of silently clearing it.
+- Selection: Quick retraced strokes no longer drop the whole selection when the trail doubles back on itself — tiny stray fragments are cleaned up before committing.
+- Selection: Rotating a multi-part selection (Peel) now frames all of its parts, not just the first.
+
 ## 2.3.1
 
 - Markers: Large ellipse markers draw with a smooth rounded outline again instead of showing faint flat segments along the edge.

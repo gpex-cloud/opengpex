@@ -65,6 +65,11 @@ function handleInvert(req: InvertRequest): InvertResponse {
     const rings = computeInvertRings(polygonClipping, req.rings, req.canvasW, req.canvasH);
     return { reqId: req.reqId, rings, debug: { ms: Math.round(now() - t0) } };
   } catch (err) {
+    // Backstop for worker-side surprises: poly-bool folds library throws
+    // into null internally, so anything reaching this catch did NOT come
+    // from the boolean math. It becomes the protocol `error` field, which
+    // callers must treat as "keep the existing selection" (never as an
+    // empty result).
     const errMsg = err instanceof Error ? err.message : String(err);
     console.error('[invert.worker] ERROR:', errMsg, err);
     return { reqId: req.reqId, rings: null, error: errMsg };
@@ -77,6 +82,11 @@ function handleBoolean(req: BooleanRequest): BooleanResponse {
     const rings = computeBooleanRings(polygonClipping, req.op, req.base, req.incoming);
     return { reqId: req.reqId, rings, debug: { ms: Math.round(now() - t0) } };
   } catch (err) {
+    // Backstop for worker-side surprises: poly-bool folds library throws
+    // into null internally, so anything reaching this catch did NOT come
+    // from the boolean math. It becomes the protocol `error` field, which
+    // callers must treat as "keep the existing selection" (never as an
+    // empty result).
     const errMsg = err instanceof Error ? err.message : String(err);
     console.error('[invert.worker] boolean ERROR:', errMsg, err);
     return { reqId: req.reqId, rings: null, error: errMsg };

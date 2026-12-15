@@ -23,7 +23,12 @@ import {
   LocalPolygon,
   Frame,
   GeometryService,
+  Point2D,
+  Rect,
+  PolygonFlags,
   asLocalPoint,
+  asLocalPolygon,
+  asLocalRect,
 } from '@opengpex/editor/core/types';
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
 import { ClipOptionsAPI } from '../../../../options/ClipOptions/protocols';
@@ -73,6 +78,151 @@ function buildScreenPathD(
   return segs.join(' ');
 }
 
+// ─── Commit Hygiene (module-level pure helpers, buildScreenPathD precedent) ────
+
+/**
+ * Commit-time area thresholds (document-coordinate px², like every selection
+ * area in this codebase — canvas px, not screen px):
+ *
+ * - MIN_RING_AREA: micro-fragment rings at or below this area are clipping
+ *   noise, not user intent. A self-crossing trail is split by the clipper
+ *   into several rings, and the crossing seams routinely shed slivers of a
+ *   fraction of a pixel — those slivers would otherwise poison downstream
+ *   boolean/invert classification for zero visual benefit. 1 px² is the
+ *   smallest area a pixel-aligned selection edge loop can meaningfully
+ *   enclose.
+ * - MIN_LASSO_AREA: the whole committed selection (total of surviving rings)
+ *   must exceed this, otherwise the gesture is an accidental micro-drag and
+ *   is discarded. Dropping it is normal UX, not a failure: no HUD.
+ */
+const MIN_RING_AREA = 1;
+const MIN_LASSO_AREA = 8;
+
+/**
+ * Remove degenerate geometry from a finished lasso trail BEFORE the canvas
+ * clip sees it. Hand-drawn trails accumulate three kinds of junk on the
+ * integer pixel grid, and every one of them feeds the clipper degenerate
+ * overlapping edges that raise the odds of spurious clipping failures and
+ * micro-fragment shedding:
+ *
+ *   1. adjacent duplicate vertices — a freehand pause samples the same
+ *      pixel cell repeatedly (snapToPixel quantizes nearby moves identically),
+ *      producing zero-length edges;
+ *   2. zero-area backtracking spikes — a round trip A→B→A encloses nothing
+ *      but self-touches the trail at A. Chained spikes (A→B→A→C→A) collapse
+ *      the same way once the first round trip is gone, so the scan repeats
+ *      until the trail is stable (removals can expose new spikes);
+ *   3. a trailing repeat of the start vertex — a hand-drawn closure (or the
+ *      snap-to-start release) re-emits the start point; the polygon closes
+ *      implicitly, so the duplicate is dropped.
+ *
+ * Pure: the input trail is never mutated; a fresh array is returned.
+ *
+ * Scope: this is lasso-specific input hygiene for hand-drawn trails, not a
+ * shared geometry operator — callers elsewhere never have raw pointer trails,
+ * so it lives here rather than in core/geometry.
+ */
+export function pruneDegenerateSegments(trail: LocalPoint[]): LocalPoint[] {
+  // Repeat until stable: collapsing one round trip can bring a previously
+  // separated pair of points into adjacency or expose a further spike, so
+  // every shortening pass triggers a fresh scan over the shortened trail.
+  let pts = trail;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    // Stack scan: `out` holds the kept prefix. A point is dropped when it
+    // duplicates the last kept point (zero-length edge) or duplicates the
+    // second-to-last kept point — the latter is the returning leg A→B→A,
+    // where the intermediate B is popped and the returning A is skipped.
+    const out: LocalPoint[] = [];
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const prev = out[out.length - 1];
+      if (prev && prev.x === p.x && prev.y === p.y) {
+        changed = true;
+        continue;
+      }
+      const beforePrev = out[out.length - 2];
+      if (beforePrev && beforePrev.x === p.x && beforePrev.y === p.y) {
+        out.pop(); // drop the excursion vertex B; skip the returning A
+        changed = true;
+        continue;
+      }
+      out.push(p);
+    }
+    pts = out;
+  }
+  // Closure duplicate: with the trail stable, an endpoint equal to the start
+  // vertex is a redundant closing repeat. Removing only the tail cannot
+  // expose new duplicates or spikes (the interior triples were just
+  // validated), so a single trim here is sufficient.
+  if (pts.length > 1) {
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    if (first.x === last.x && first.y === last.y) pts = pts.slice(0, -1);
+  }
+  return pts;
+}
+
+/** Result of {@link filterFragmentRings} (kept geometry + trace counters). */
+interface FragmentFilterResult {
+  /** Rebuilt polygon over the surviving rings (bounds recomputed). */
+  polygon: LocalPolygon;
+  /** How many rings survived the per-ring area filter. */
+  keptCount: number;
+  /** How many micro-fragment rings were removed. */
+  droppedCount: number;
+}
+
+/**
+ * Per-ring micro-fragment filter + total-area verdict for a clipped lasso
+ * result. The clipper splits a self-crossing trail into several rings, and
+ * the caller must judge the WHOLE ring set — not just rings[0], which may
+ * itself be a seam sliver while rings[1] is the region the user actually
+ * drew (judging rings[0] alone discarded valid selections).
+ *
+ * Semantics:
+ *   - rings below MIN_RING_AREA are dropped individually (clipping noise);
+ *   - if nothing survives or the surviving total area is below
+ *     MIN_LASSO_AREA, the whole gesture is discarded → null;
+ *   - otherwise the surviving rings are assembled into a fresh LocalPolygon
+ *     with bounds recomputed over SURVIVING rings only (a dropped fragment
+ *     outside the main shape otherwise leaves a stale, inflated bbox — the
+ *     same assembly contract as intersectPolygonWithCanvas /
+ *     combineWithSelection, with the gesture's AA/feather flags preserved).
+ *
+ * Pure: the input rings are never mutated; area and bounds math is injected
+ * (the GeometryService methods) so this stays a unit-testable decision core.
+ * Returns null on discard — a normal-UX drop for micro-drags, NOT a failure
+ * (callers must not surface a HUD for it).
+ */
+export function filterFragmentRings(
+  rings: LocalPoint[][],
+  computeRingArea: (ring: Point2D[]) => number,
+  computePolygonBounds: (rings: Point2D[][]) => Rect,
+  flags?: PolygonFlags
+): FragmentFilterResult | null {
+  const kept: LocalPoint[][] = [];
+  let droppedCount = 0;
+  let totalArea = 0;
+  for (const ring of rings) {
+    const area = computeRingArea(ring);
+    if (area < MIN_RING_AREA) {
+      droppedCount++;
+      continue;
+    }
+    kept.push(ring);
+    totalArea += area;
+  }
+  if (kept.length === 0 || totalArea < MIN_LASSO_AREA) return null;
+  const bounds = computePolygonBounds(kept);
+  return {
+    polygon: asLocalPolygon(kept, asLocalRect(bounds), flags),
+    keptCount: kept.length,
+    droppedCount,
+  };
+}
+
 // Dev-only trace for debugging lasso event dispatch issues.
 const LASSO_TRACE = false;
 function lassoTrace(...args: unknown[]) {
@@ -92,8 +242,10 @@ function clearPreview() {
  *
  * Lifecycle:
  *   onStart     start trail with first frame-local point + clear preview
- *   onMove      append point, repaint preview path d (screen space, no redux)
- *   onEnd       (≥3 points) → compute bounds → asLocalPolygon → write clip slot
+ *   onMove      append point (skipping duplicates), repaint preview path d
+ *               (screen space, no redux)
+ *   onEnd       prune degenerate segments → (≥3 points) → canvas clip →
+ *               fragment filter + total-area verdict → write clip slot
  *               always clear preview + reset trail
  */
 /**
@@ -207,8 +359,16 @@ export const createLassoHandler = (): InteractionHandler => {
         }
       }
 
-      // Not snapped — reset flag and append normally
-      snappedToStart = false;
+      // Not snapped — reset flag and append normally, but skip consecutive
+      // duplicates: a freehand pause re-samples the same integer pixel cell
+      // (snapToPixel quantizes nearby moves identically), and every repeated
+      // vertex adds a zero-length degenerate edge. Those degenerate overlap
+      // edges raise the odds of clipping trouble at commit time and change
+      // nothing about the preview, so drop them at the source.
+      const lastPoint = trail[trail.length - 1];
+      if (lastPoint && lastPoint.x === pointX && lastPoint.y === pointY) {
+        return;
+      }
       const p = asLocalPoint({ x: pointX, y: pointY });
       trail.push(p);
       if (lassoPreviewPathRef.current) {
@@ -221,6 +381,13 @@ export const createLassoHandler = (): InteractionHandler => {
 
     onEnd: (e) => {
       let committed = false;
+      // Dev-trace bookkeeping for the cleanup pipeline: trail size before/
+      // after degeneracy pruning and ring count before/after fragment
+      // filtering. Logged from `finally` so every exit path reports what ran.
+      let pointsBeforePrune = 0;
+      let pointsAfterPrune = 0;
+      let ringsBeforeFilter = 0;
+      let ringsAfterFilter = 0;
       try {
         if (!active) return;
 
@@ -253,7 +420,20 @@ export const createLassoHandler = (): InteractionHandler => {
           }
         }
 
-        const ring = trail.slice();
+        // ── Degeneracy pruning (BEFORE the canvas clip) ──
+        // Drop duplicate vertices, zero-area round trips and the closure
+        // repeat so the clipper only ever sees a degeneracy-free ring (see
+        // pruneDegenerateSegments for why each shape is harmful).
+        pointsBeforePrune = trail.length;
+        const ring = pruneDegenerateSegments(trail);
+        pointsAfterPrune = ring.length;
+        // A trail that collapses below a triangle is a static click under a
+        // different name — same resetBox semantics as the raw trail.length<3
+        // guard above.
+        if (ring.length < 3) {
+          e.actions.executeCommand(ClipOptionsAPI.commands.resetBox.uid);
+          return;
+        }
 
         // ── Draw-entry canvas intersection ──
         // The draw entry is the one canvas-constrained entry: the committed
@@ -270,25 +450,59 @@ export const createLassoHandler = (): InteractionHandler => {
           return;
         }
 
-        // Area validation: discard micro-drags (measured on the clipped ring
-        // — the part that will actually become the selection).
-        const MIN_LASSO_AREA = 8;
-        if (e.geometry.polygon.computeRingArea(clipped.rings[0]) < MIN_LASSO_AREA) {
+        // ── Fragment filter + whole-selection area verdict ──
+        // Judge the WHOLE ring set, not rings[0]: a self-crossing trail is
+        // split into several rings and rings[0] may itself be a seam sliver
+        // while rings[1] is the region the user actually drew (the old
+        // rings[0]-only check discarded such valid selections). Micro
+        // fragment rings are dropped individually; the gesture survives when
+        // the surviving total area is meaningful. A discard here is normal
+        // UX (an accidental micro-drag) — no HUD.
+        ringsBeforeFilter = clipped.rings.length;
+        const filtered = filterFragmentRings(
+          clipped.rings,
+          (ring) => e.geometry.polygon.computeRingArea(ring),
+          (rings) => e.geometry.polygon.computePolygonBounds(rings),
+          { antiAliased: gestureAA, feather: gestureFeather }
+        );
+        if (!filtered) {
           return;
         }
+        ringsAfterFilter = filtered.keptCount;
 
-        const polygon = clipped;
+        // Only rebuild when fragments were actually dropped: the clipped
+        // polygon's bounds cover ALL result rings, so dropping a fragment
+        // invalidates them and the polygon must be reassembled over the
+        // surviving rings (filterFragmentRings already did, bounds included).
+        let polygon = clipped;
+        if (filtered.droppedCount > 0) {
+          polygon = filtered.polygon;
+        }
 
         // Boolean combine (P5): Shift unions / Alt subtracts the new lasso
         // into the selection that existed when the gesture started. The
         // worker roundtrip is awaited in a detached async block — onEnd's
         // return value is ignored by the dispatcher, and the single
         // updateFrame below (whether raw or combined) keeps one undo step.
+        //
+        // Three-state handling: `error` must NOT touch confinement (the
+        // existing selection stays as-is — a failed combine never wipes it)
+        // and surfaces a HUD error; `empty` is a legal clear (Alt subtracted
+        // everything); `ok` writes the combined polygon.
         const op = booleanOpFromModifiers(e.spring.shift, e.spring.alt);
         if (op && gestureBase) {
           const base = gestureBase;
           void combineWithSelection(base, polygon, op, e.geometry).then((combined) => {
-            e.actions.updateFrame(e.activeFrame.id, { confinement: combined });
+            if (combined.status === 'error') {
+              e.actions.setInteraction({
+                hud: { message: 'Selection combine failed; the existing selection is kept.', type: 'error' },
+              });
+              return;
+            }
+            e.actions.updateFrame(
+              e.activeFrame.id,
+              { confinement: combined.status === 'ok' ? combined.polygon : null }
+            );
           });
         } else {
           e.actions.updateFrame(e.activeFrame.id, { confinement: polygon });
@@ -296,7 +510,13 @@ export const createLassoHandler = (): InteractionHandler => {
         committed = true;
 
       } finally {
-        lassoTrace('onEnd  ', 'trail=', trail.length, 'committed=', committed, 'snapped=', snappedToStart);
+        lassoTrace(
+          'onEnd  ',
+          'trail=', trail.length,
+          'pruned=', pointsBeforePrune, '->', pointsAfterPrune,
+          'rings=', ringsBeforeFilter, '->', ringsAfterFilter,
+          'committed=', committed, 'snapped=', snappedToStart
+        );
         trail = [];
         active = false;
         gestureAA = true;

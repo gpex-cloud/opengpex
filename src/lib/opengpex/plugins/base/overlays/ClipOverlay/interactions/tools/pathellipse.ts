@@ -206,7 +206,21 @@ export const createPathEllipseHandler = (): InteractionHandler => {
           });
           if (!incoming) return;
           const combined = await combineWithSelection(base, incoming, op, e.geometry);
-          tx.update({ confinement: combined }, 'frame');
+          if (combined.status === 'error') {
+            // Failed combine: the transaction already streamed the raw drag
+            // shape, so the write that keeps the user's selection is the
+            // pre-gesture base — never leave the streamed shape in place,
+            // and never fold a failure into an empty result.
+            tx.update({ confinement: base }, 'frame');
+            e.actions.setInteraction({
+              hud: { message: 'Selection combine failed; the existing selection is kept.', type: 'error' },
+            });
+            return;
+          }
+          tx.update(
+            { confinement: combined.status === 'ok' ? combined.polygon : null },
+            'frame'
+          );
         }
       },
       {

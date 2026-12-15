@@ -1026,9 +1026,15 @@ export function solveAffineFromTriangles(
  *     box was always the accepted presentation.
  * With angle 0 the projection degenerates to the axis-aligned bounding
  * box exactly, so the plain flavor is bitwise the historical flat box.
+ *
+ * Multi-ring contract: the measurement covers ALL rings' vertices, not
+ * rings[0] alone — a Peel fragment split into several islands (e.g. a
+ * figure-eight after even-odd splitting) must rotate around a box that
+ * encloses every island; measuring the first ring only would under-cover
+ * the others. Ring order and nesting are irrelevant here: this is a pure
+ * vertex-set projection.
  */
 export function computeRotationBox(poly: LocalPolygon, angleRad = 0): RotationBox {
-  const ring = poly.rings[0] ?? [];
   const { rect } = poly;
   const fallback: RotationBox = {
     angleRad: 0,
@@ -1037,7 +1043,6 @@ export function computeRotationBox(poly: LocalPolygon, angleRad = 0): RotationBo
     w: rect.w,
     h: rect.h,
   };
-  if (ring.length < 2) return fallback;
 
   const ux = Math.cos(angleRad);
   const uy = Math.sin(angleRad);
@@ -1047,15 +1052,23 @@ export function computeRotationBox(poly: LocalPolygon, angleRad = 0): RotationBo
   let maxU = -Infinity;
   let minV = Infinity;
   let maxV = -Infinity;
-  for (const p of ring) {
-    const pu = p.x * ux + p.y * uy;
-    const pv = p.x * vx + p.y * vy;
-    if (!Number.isFinite(pu) || !Number.isFinite(pv)) return fallback;
-    if (pu < minU) minU = pu;
-    if (pu > maxU) maxU = pu;
-    if (pv < minV) minV = pv;
-    if (pv > maxV) maxV = pv;
+  let sawVertex = false;
+  for (const ring of poly.rings) {
+    for (const p of ring) {
+      const pu = p.x * ux + p.y * uy;
+      const pv = p.x * vx + p.y * vy;
+      if (!Number.isFinite(pu) || !Number.isFinite(pv)) return fallback;
+      sawVertex = true;
+      if (pu < minU) minU = pu;
+      if (pu > maxU) maxU = pu;
+      if (pv < minV) minV = pv;
+      if (pv > maxV) maxV = pv;
+    }
   }
+  // No vertices at all (no rings / empty rings): nothing to measure. A
+  // non-empty vertex set that collapses to a point is caught by the
+  // zero-extent guard below, same as before.
+  if (!sawVertex) return fallback;
   const w = maxU - minU;
   const h = maxV - minV;
   if (!(w > 0) || !(h > 0)) return fallback;

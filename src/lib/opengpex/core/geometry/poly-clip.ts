@@ -35,12 +35,44 @@
  *   differencePathWithPath(pathDataA, pathDataB) → { pathData, rect } | null
  */
 
+/**
+ * SELF-CROSSING NORMALIZATION CONTRACT (entry-side mirror of the PITFALL
+ * block on `toClippingMultiPolygon` in poly-bool.ts — read that block for
+ * the full implementation story; this block states what every consumer in
+ * THIS file must uphold).
+ *
+ * 1. EVERY ring set handed to a polygon-clipping call below must come out of
+ *    `toClippingMultiPolygon` (poly-bool.ts) first. Measured pitfall:
+ *    polygon-clipping@0.15.7 interprets a SELF-CROSSING input ring by
+ *    NON-ZERO winding — a one-stroke pentagram is read as a solid ~1455 px²
+ *    star where the pipeline-wide even-odd truth is the 5-arm ~1005 px²
+ *    region. The classifier detects proper crossings per ring and rewrites
+ *    a self-crossing ring into its even-odd-equivalent set of simple slab
+ *    quads before the library sees it (clean rings pass through verbatim).
+ * 2. Converted-vertex tolerance: the classifier's output vertices (slab
+ *    trapezoid corners and self-intersection points) all lie ON the original
+ *    ring edges — event ys are original vertex ys or exact segment-crossing
+ *    ys, and each corner x is the linear interpolation of an original edge at
+ *    such a y. The converted geometry therefore carries the same numeric
+ *    tolerance as the original rings (up to plain float rounding of those
+ *    interpolations). This file RELIES on that guarantee as a consumer; it is
+ *    provided by the decomposition in poly-bool.ts and must not be re-guessed
+ *    here.
+ * 3. Feeding a raw ring set straight into polygonClipping.* bypasses the
+ *    classifier and silently switches fill semantics back to non-zero —
+ *    this is exactly how the a10 self-crossing mask-fill defect class
+ *    recurs. Every NEW library consumption point in this file must run its
+ *    operands through `toClippingMultiPolygon`; the static guard test
+ *    (tests/.../poly-clip.normalization-guard.test.ts) enforces it.
+ *
+ * Consumers bound by this contract: unionRingsMulti, intersectRingsWithRect,
+ * unionRings, intersectPathWithPath, differencePathWithPath,
+ * classifyRegionOverlap.
+ */
+
 import type { Rect } from '@opengpex/editor/core/types';
 import { parsePathDataToRings } from './operators/point2d';
-import { isPointInRing } from './operators/polygon';
-
-/** The shared L0 primitive under the file's historical name. */
-const pointInRing = isPointInRing;
+import { toClippingMultiPolygon } from './poly-bool';
 import polygonClipping from 'polygon-clipping';
 
 type Pt = { x: number; y: number };
@@ -48,22 +80,6 @@ type Ring = [number, number][];
 type Polygon = Ring[];
 type MultiPolygon = Polygon[];
 
-
-/**
- * Representative interior point used to test ring-in-ring containment.
- *
- * The centroid (not the first vertex) is used deliberately: a ring produced by
- * a lasso/wand selection can have a vertex sitting exactly ON the parent ring's
- * boundary (a "keyhole" touch), where ray-casting containment is ill-defined.
- * The centroid of a hole/child ring is virtually never on the parent's edge.
- * Caveat: for a strongly non-convex ring the centroid can itself fall outside
- * the ring — still a looser assumption than "first vertex", not a proof.
- */
-function centroid(pts: Pt[]): Pt {
-  let sx = 0, sy = 0;
-  for (const p of pts) { sx += p.x; sy += p.y; }
-  return { x: sx / pts.length, y: sy / pts.length };
-}
 
 /** Shoelace area (unsigned) of an open ring (no closing duplicate required). */
 function ringAreaPts(pts: Pt[]): number {
@@ -82,77 +98,6 @@ function ringAreaFromCoords(coords: Ring): number {
     if (first.x === last.x && first.y === last.y) pts.pop();
   }
   return ringAreaPts(pts);
-}
-
-/**
- * Convert Point2D rings to polygon-clipping format.
- * polygon-clipping expects closed rings: first point === last point.
- * Distinguishes holes (contained in an outer ring) from separate polygon islands.
- *
- * INPUT ORDER CONTRACT: within a single ring set, a ring's outer boundary must
- * appear BEFORE any of its holes/nested rings (matches `Shape.pathData`'s own
- * convention: rings[0] = outer, rings[1..] = holes). Classification below is a
- * single left-to-right pass — a hole listed ahead of its outer has no existing
- * polygon to nest into yet and is silently registered as its own top-level
- * island instead, corrupting the topology. All current producers of the rings
- * fed here (`shape.ts`, `getEffectiveVisibleShape`) already honor this order;
- * the dev-only assertion below exists to catch a future producer that doesn't.
- */
-function ringsToMultiPolygon(rings: Pt[][]): MultiPolygon {
-  if (rings.length === 0) return [];
-
-  const closedRings: { pts: Pt[]; coords: Ring }[] = [];
-  for (const ring of rings) {
-    if (ring.length < 3) continue;
-    const coords: Ring = ring.map(p => [p.x, p.y]);
-    const first = coords[0];
-    const last = coords[coords.length - 1];
-    if (first[0] !== last[0] || first[1] !== last[1]) {
-      coords.push([first[0], first[1]]);
-    }
-    closedRings.push({ pts: ring, coords });
-  }
-
-  if (closedRings.length === 0) return [];
-  if (closedRings.length === 1) return [[closedRings[0].coords]];
-
-  const polygons: { outerPts: Pt[]; rings: Polygon }[] = [];
-  for (const item of closedRings) {
-    const testPt = centroid(item.pts);
-    let parent: { outerPts: Pt[]; rings: Polygon } | null = null;
-    for (const poly of polygons) {
-      if (pointInRing(testPt, poly.outerPts)) {
-        parent = poly;
-        break;
-      }
-    }
-    if (parent) {
-      parent.rings.push(item.coords);
-    } else {
-      polygons.push({ outerPts: item.pts, rings: [item.coords] });
-    }
-  }
-
-  // Dev-only order-contract guard: a hole/nested ring can never be larger than
-  // the outer ring it nests inside. A violation here means a ring was fed out
-  // of order (see contract note above) and got misclassified as a top-level
-  // island rather than folded as a hole.
-  if (process.env.NODE_ENV !== 'production') {
-    for (const poly of polygons) {
-      const outerArea = ringAreaPts(poly.outerPts);
-      for (let k = 1; k < poly.rings.length; k++) {
-        const holeArea = ringAreaFromCoords(poly.rings[k]);
-        console.assert(
-          holeArea <= outerArea,
-          `ringsToMultiPolygon: nested ring area ${holeArea.toFixed(1)} exceeds its outer ring ` +
-          `area ${outerArea.toFixed(1)} — ring input order contract violated (outer ring must ` +
-          `precede its holes; see comment above ringsToMultiPolygon in poly-clip.ts).`
-        );
-      }
-    }
-  }
-
-  return polygons.map(p => p.rings);
 }
 
 /**
@@ -217,13 +162,16 @@ function multiPolygonToPathData(result: MultiPolygon): { pathData: string; rect:
  * in the library's own nesting order. Consumers that need the hole STRUCTURE
  * (CPU tessellation for GPU area fill) use this; consumers that feed an
  * even-odd path consumer keep using {@link unionRings}.
+ *
+ * Bound by the SELF-CROSSING NORMALIZATION CONTRACT (module head): operands
+ * go through `toClippingMultiPolygon` before the library call.
  */
 export function unionRingsMulti(...ringSets: Pt[][][]): Pt[][][] | null {
   if (ringSets.length === 0) return null;
 
   const multiPolygons = ringSets
     .filter(rs => rs.length > 0)
-    .map(rs => ringsToMultiPolygon(rs));
+    .map(rs => toClippingMultiPolygon(rs));
 
   if (multiPolygons.length === 0) return null;
 
@@ -249,17 +197,136 @@ export function unionRingsMulti(...ringSets: Pt[][][]): Pt[][][] | null {
   );
 }
 
+// ─── Manual Rect-Clip Fallback (Sutherland–Hodgman, per ring) ────────────────
+
+/**
+ * Clip ONE open ring against the four half-planes of an axis-aligned rect
+ * anchored at the origin ([0,0]–[rect.w, rect.h]) — the classic
+ * Sutherland–Hodgman polygon clip, run independently per ring.
+ *
+ * Pure geometry, no library dependency: this is the fallback used ONLY when
+ * the boolean library throws (see intersectRingsWithRect). Degraded,
+ * best-effort semantics:
+ *   - each input ring is clipped as-is; a self-intersecting ring is NOT
+ *     topologically re-resolved (no even-odd reclassification), so lobes
+ *     that even-odd semantics would cancel may survive — a slightly-too-large
+ *     selection beats a lost selection;
+ *   - boundary points count as inside (>= / <=), so a ring flush with the
+ *     canvas edge survives;
+ *   - a ring wholly outside the rect clips to an empty list.
+ * The input ring is never mutated.
+ */
+function clipRingToRectHalfPlanes(ring: Pt[], rect: Rect): Pt[] {
+  // One pass per canvas edge. `inside` is the kept half-plane test; `cross`
+  // is the segment intersection with that edge's boundary line. `cross` is
+  // only ever invoked when one endpoint is strictly inside and the other is
+  // not, so the denominators below cannot be zero.
+  const planes: { inside: (p: Pt) => boolean; cross: (a: Pt, b: Pt) => Pt }[] = [
+    { // left edge: x >= 0
+      inside: p => p.x >= 0,
+      cross: (a, b) => {
+        const t = (0 - a.x) / (b.x - a.x);
+        return { x: 0, y: a.y + t * (b.y - a.y) };
+      },
+    },
+    { // right edge: x <= rect.w
+      inside: p => p.x <= rect.w,
+      cross: (a, b) => {
+        const t = (rect.w - a.x) / (b.x - a.x);
+        return { x: rect.w, y: a.y + t * (b.y - a.y) };
+      },
+    },
+    { // top edge: y >= 0
+      inside: p => p.y >= 0,
+      cross: (a, b) => {
+        const t = (0 - a.y) / (b.y - a.y);
+        return { x: a.x + t * (b.x - a.x), y: 0 };
+      },
+    },
+    { // bottom edge: y <= rect.h
+      inside: p => p.y <= rect.h,
+      cross: (a, b) => {
+        const t = (rect.h - a.y) / (b.y - a.y);
+        return { x: a.x + t * (b.x - a.x), y: rect.h };
+      },
+    },
+  ];
+  let poly = ring;
+  for (const plane of planes) {
+    const input = poly;
+    poly = [];
+    for (let i = 0; i < input.length; i++) {
+      const cur = input[i];
+      const prev = input[i === 0 ? input.length - 1 : i - 1];
+      const curIn = plane.inside(cur);
+      const prevIn = plane.inside(prev);
+      if (curIn) {
+        if (!prevIn) poly.push(plane.cross(prev, cur));
+        poly.push(cur);
+      } else if (prevIn) {
+        poly.push(plane.cross(prev, cur));
+      }
+    }
+    if (poly.length === 0) return poly;
+  }
+  return poly;
+}
+
+/**
+ * Best-effort manual clip of a whole ring list against the canvas rect —
+ * the level-1 fallback for intersectRingsWithRect when the boolean library
+ * throws. Each ring is clipped independently (rings with fewer than three
+ * vertices are skipped outright); rings that collapse below a triangle or
+ * degenerate to non-finite vertices (NaN inputs poison the crossing math)
+ * are dropped. Returns null when nothing survives.
+ */
+function manualClipRingsWithRect(rings: Pt[][], rect: Rect): Pt[][] | null {
+  const out: Pt[][] = [];
+  for (const ring of rings) {
+    if (ring.length < 3) continue;
+    const clipped = clipRingToRectHalfPlanes(ring, rect);
+    if (clipped.length < 3) continue;
+    let finite = true;
+    for (const p of clipped) {
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+        finite = false;
+        break;
+      }
+    }
+    if (finite) out.push(clipped);
+  }
+  return out.length > 0 ? out : null;
+}
+
 /**
  * Intersect Point2D rings with an axis-aligned rectangle anchored at the
  * origin (e.g. the canvas), returning the clipped rings in the same open
- * Point2D format. Hole structure is preserved (ringsToMultiPolygon nests
+ * Point2D format. Hole structure is preserved (toClippingMultiPolygon nests
  * holes into their outers); the result flattens the library's polygon
  * nesting back into one flat ring list, matching the even-odd ring list
  * convention of LocalPolygon consumers. Returns null when nothing of the
  * rings lies inside the rect.
+ *
+ * Two-level fallback contract (library failure must not read as "empty
+ * selection" — dropping a whole lasso stroke on a library hiccup is worse
+ * than committing a degraded clip):
+ *   1. If the boolean library throws on degenerate input, the failure
+ *      degrades to a MANUAL per-ring Sutherland–Hodgman clip against the
+ *      rect (clipRingToRectHalfPlanes). That path is best-effort: no
+ *      even-odd topological re-resolution, so a self-crossing ring's
+ *      overlapping lobes may survive in the result (the selection can
+ *      cover slightly more than the true even-odd intersection); every
+ *      output vertex still lies within the rect.
+ *   2. Only when the manual fallback also yields nothing (all rings wholly
+ *      outside the rect, or degenerate input) does the function return
+ *      null. The non-exception library path keeps full even-odd topology.
+ *
+ * Bound by the SELF-CROSSING NORMALIZATION CONTRACT (module head): the
+ * subject goes through `toClippingMultiPolygon` before the library call
+ * (the canvas rect clip operand is itself a clean ring).
  */
 export function intersectRingsWithRect(rings: Pt[][], rect: Rect): Pt[][] | null {
-  const subject = ringsToMultiPolygon(rings);
+  const subject = toClippingMultiPolygon(rings);
   if (subject.length === 0) return null;
 
   const clipRing: Ring = [[0, 0], [rect.w, 0], [rect.w, rect.h], [0, rect.h], [0, 0]];
@@ -269,7 +336,23 @@ export function intersectRingsWithRect(rings: Pt[][], rect: Rect): Pt[][] | null
       subject,
       [[clipRing]]
     );
-  } catch {
+  } catch (err) {
+    // ── Level 1: manual per-ring clip ──
+    // polygon-clipping can throw on degenerate hand-drawn input that survives
+    // upstream trail hygiene (collinear / overlapping edges cannot be fully
+    // excluded). A throw here used to be silently translated into "discard
+    // the whole selection" — a lasso stroke vanishing mid-draw. Re-clip each
+    // input ring against the canvas rect instead.
+    console.warn(
+      '[poly-clip] rect intersection fell back to manual clipping:',
+      err instanceof Error ? err.message : String(err)
+    );
+    const manual = manualClipRingsWithRect(rings, rect);
+    if (manual) return manual;
+    // ── Level 2: nothing survived the fallback ──
+    console.warn(
+      '[poly-clip] manual rect clipping fallback produced no geometry; dropping the selection'
+    );
     return null;
   }
 
@@ -289,12 +372,18 @@ export function intersectRingsWithRect(rings: Pt[][], rect: Rect): Pt[][] | null
   return outputRings.length > 0 ? outputRings : null;
 }
 
+/**
+ * Geometric union of N ring sets serialized to even-odd pathData.
+ *
+ * Bound by the SELF-CROSSING NORMALIZATION CONTRACT (module head): every
+ * ring set goes through `toClippingMultiPolygon` before the library call.
+ */
 export function unionRings(...ringSets: Pt[][][]): { pathData: string; rect: Rect } | null {
   if (ringSets.length === 0) return null;
 
   const multiPolygons = ringSets
     .filter(rs => rs.length > 0)
-    .map(rs => ringsToMultiPolygon(rs));
+    .map(rs => toClippingMultiPolygon(rs));
 
   if (multiPolygons.length === 0) return null;
 
@@ -318,6 +407,10 @@ export function unionRings(...ringSets: Pt[][][]): { pathData: string; rect: Rec
  * @param pathDataA - SVG-like M/L/Z path string (e.g. layer's visibleShape pathData)
  * @param pathDataB - SVG-like M/L/Z path string (e.g. selection's pathData)
  * @returns New pathData representing A ∩ B and its tight bounding rect, or null if empty
+ *
+ * Bound by the SELF-CROSSING NORMALIZATION CONTRACT (module head): both
+ * parsed ring sets go through `toClippingMultiPolygon` before the library
+ * call.
  */
 export function intersectPathWithPath(
   pathDataA: string,
@@ -328,8 +421,8 @@ export function intersectPathWithPath(
 
   if (!ringsA.length || !ringsB.length) return null;
 
-  const multiPolyA = ringsToMultiPolygon(ringsA);
-  const multiPolyB = ringsToMultiPolygon(ringsB);
+  const multiPolyA = toClippingMultiPolygon(ringsA);
+  const multiPolyB = toClippingMultiPolygon(ringsB);
 
   let result: MultiPolygon;
   try {
@@ -356,6 +449,10 @@ export function intersectPathWithPath(
  * @param pathDataB - SVG-like M/L/Z path string (the subtrahend, e.g. hole mask shape)
  * @returns New pathData representing A − B and its tight bounding rect, or null if
  *          the result is empty (A fully covered by B).
+ *
+ * Bound by the SELF-CROSSING NORMALIZATION CONTRACT (module head): both
+ * parsed ring sets (and the no-subtrahend passthrough) go through
+ * `toClippingMultiPolygon` before the library call / serializer.
  */
 export function differencePathWithPath(
   pathDataA: string,
@@ -367,11 +464,11 @@ export function differencePathWithPath(
   if (!ringsA.length) return null;
   if (!ringsB.length) {
     // Nothing to subtract — return A unchanged (normalized through the same serializer)
-    return multiPolygonToPathData(ringsToMultiPolygon(ringsA));
+    return multiPolygonToPathData(toClippingMultiPolygon(ringsA));
   }
 
-  const multiPolyA = ringsToMultiPolygon(ringsA);
-  const multiPolyB = ringsToMultiPolygon(ringsB);
+  const multiPolyA = toClippingMultiPolygon(ringsA);
+  const multiPolyB = toClippingMultiPolygon(ringsB);
 
   let result: MultiPolygon;
   try {
@@ -471,10 +568,13 @@ function minBoundaryDistance(ringsA: Pt[][], ringsB: Pt[][]): number {
  * that routes the caller onto the per-selection fragment path, which is
  * correct for any real overlap, whereas a wrong `full` would hand back the
  * whole layer untouched.
+ *
+ * Bound by the SELF-CROSSING NORMALIZATION CONTRACT (module head): both ring
+ * sets go through `toClippingMultiPolygon` before the library calls.
  */
 export function classifyRegionOverlap(selection: Pt[][], region: Pt[][], featherPx = 0): RegionOverlap {
-  const sel = ringsToMultiPolygon(selection);
-  const reg = ringsToMultiPolygon(region);
+  const sel = toClippingMultiPolygon(selection);
+  const reg = toClippingMultiPolygon(region);
   if (sel.length === 0 || reg.length === 0) return 'none';
 
   let intersection: MultiPolygon;
