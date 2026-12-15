@@ -61,12 +61,24 @@
  * SAME `acquireFilterTransient` slots, and the H/V flags are the SAME as a
  * masked blur's — so the recorded dispatches are bit-identical to the legacy
  * whole-layer `FilterPass` blur over the same window (pinned by the parity
- * test). The fixed-size invariant holds: the slot is the base's full (W, H),
- * the window is clamped into it (adjustment blur has no beyondSource case, so
- * no out-of-bounds source flag is ever set), and pixels OUTSIDE the window
- * keep the seeded base content while pixels INSIDE it carry the premultiplied
- * blur result — alpha is convolved open together with the colour, the legacy
- * whole-layer blur semantics.
+ * test). The fixed-size invariant holds for every legacy frame: the slot is
+ * the base's full (W, H), the window is clamped into it, and pixels OUTSIDE
+ * the window keep the seeded base content while pixels INSIDE it carry the
+ * premultiplied blur result — alpha is convolved open together with the
+ * colour, the legacy whole-layer blur semantics.
+ *
+ * VECTOR beyondSource EXPANSION — the one gated exception: when the builder
+ * sets `allowBeyondSource` (ONLY for a vector layer whose source is the full
+ * frame — never a cropped raster fragment), a maskless blur with kernel reach
+ * expands its window `reach` texels past every base edge instead of
+ * clamping. The output slot/transient IS the expanded window, the first H
+ * dispatch reads the base with transparent-zero OOB semantics
+ * (`GAUSS_FLAG_SRC_ZERO_OOB`), and the stage result stamps the expansion as
+ * `window`, which `run` accumulates across the chain and reports to the
+ * builder so the compositor draws the quad over the whole expanded extent.
+ * A cropped raster fragment must NEVER expand: transparent-zero OOB only
+ * guards the base TEXTURE bounds, not the crop — past the crop lies cut-away
+ * source content that would leak into the halo.
  *
  * A blur stage that DOES carry a scene coverage shape is deliberately
  * EXCLUDED from this direct path: its confinement lives in the baked coverage
@@ -262,7 +274,9 @@ import {
   GAUSS_AXIS_VERTICAL,
   GAUSS_FLAG_PREMULTIPLY_ON_LOAD,
   GAUSS_FLAG_SRC_LINEAR,
+  GAUSS_FLAG_SRC_ZERO_OOB,
   GAUSS_FLAG_UNPREMULTIPLY_ON_STORE,
+  gaussianKernelRadius,
 } from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
 import {
   MASKED_FILTER_COMPOSE_MODE_BLUR,
@@ -287,6 +301,7 @@ import {
 import {
   acquireFilterTransient,
   dispatchGaussian,
+  type FilterWindow,
 } from '../support/filterDispatch';
 
 /**
@@ -414,6 +429,14 @@ class MaskedFilterCache {
   }
 }
 
+/**
+ * The expansion window a maskless blur stage (or the whole chain) stamps on
+ * its result when the gated `beyondSource` expansion ran: the output texture
+ * extends past its INPUT texture's bounds, and `x`/`y` are the input texel
+ * coordinates the output's texel (0,0) anchors at (negative when the window
+ * reaches past the input's top-left edge). The kernel reach is symmetric, so
+ * the window grows equally on all four sides around the input's full extent.
+ */
 /** Result of running one layer's masked-filter stage chain. */
 export interface MaskedFilterChainResult {
   /** The final stage texture (a cache slot, or `base` when nothing ran). */
@@ -426,6 +449,15 @@ export interface MaskedFilterChainResult {
    * anywhere in the chain invalidates everything downstream.
    */
   readonly chainOutputKey: string;
+  /**
+   * The final texture's window relative to the chain's INPUT `base`, in base
+   * texels — present only when a maskless blur took the gated beyondSource
+   * expansion (the accumulated origin of every expanding stage). The builder
+   * converts it to logical px and composes the downstream content window, so
+   * the compositor draws the quad over the expanded extent (the blur halo
+   * outside the content edges is real visible output).
+   */
+  readonly window?: FilterWindow;
 }
 
 /** Parameters of one layer's masked-filter chain run (see the module header). */
@@ -513,6 +545,19 @@ export interface MaskedFilterChainParams {
    *     truthful wrap) and dies with the frame's scratch release.
    */
   readonly preview?: boolean;
+  /**
+   * Gate for the maskless blur's beyondSource window expansion: when true, a
+   * blur with kernel reach grows its window past every base edge (negative
+   * origin, `GAUSS_FLAG_SRC_ZERO_OOB` on the first H dispatch) so the halo is
+   * NOT cut at the base texture's bounds. The vector-only gate lives in the
+   * builder (`layer.source.kind === 'vector' && !!layer.crop`) and must stay
+   * FALSE for cropped raster fragments sharing a larger source asset: the
+   * transparent-zero OOB flag only guards the base TEXTURE bounds, not the
+   * crop, so an expanded window would sample past the crop and leak cut-away
+   * background pixels into the halo. Full-frame rasters keep the clamped
+   * legacy behaviour too.
+   */
+  readonly allowBeyondSource?: boolean;
 }
 
 /**
@@ -601,6 +646,12 @@ interface StageOutcome {
   readonly texture: LayerTexture;
   /** `sourceKey + maskKey` — everything that decides the stage's pixels. */
   readonly validityKey: string;
+  /**
+   * The stage texture's window relative to THIS stage's input `current`, in
+   * its texels — stamped only by a maskless blur that took the gated
+   * beyondSource expansion. `run` accumulates these across the chain.
+   */
+  readonly window?: FilterWindow;
 }
 
 /**
@@ -642,8 +693,12 @@ export class MaskedFilterPass {
   /**
    * Run the layer's masked-filter stage chain over `base`, dispatching only
    * what the per-stage caches cannot already serve, and return the final
-   * texture with its domain flags. See the module header for the path
-   * discipline and the cache key axes.
+   * texture with its domain flags. When a maskless blur stage took the gated
+   * beyondSource expansion, the result also carries `window` — the final
+   * texture's extent relative to the INPUT `base`, in base texels (the
+   * accumulated origin of every expanding stage) — so the builder can
+   * re-anchor the output's content geometry downstream. See the module header
+   * for the path discipline and the cache key axes.
    */
   run(
     encoder: GPUCommandEncoder,
@@ -656,14 +711,47 @@ export class MaskedFilterPass {
     // plus every earlier stage's output identity. An empty chain inherits the
     // caller's key verbatim (pure passthrough).
     let chainedSourceKey = params.upstreamSourceKey;
+    // Accumulated beyondSource expansion, in CHAIN-BASE texels. After an
+    // expanding stage the output texel (0,0) holds base coordinate window.x
+    // (negative — the window grew past the base's top-left edge), so every
+    // downstream stage's input texel (i, j) corresponds to chain-base texel
+    // (i + accOffsetX, j + accOffsetY). The rect/texel quantities the stages
+    // receive in the layer-local frame (texOrigin, contentRectInBase) are
+    // therefore re-expressed per stage below; the caller's params object is
+    // never mutated.
+    let accOffsetX = 0;
+    let accOffsetY = 0;
 
     for (let stageIndex = 0; stageIndex < params.stages.length; stageIndex++) {
       const stage = params.stages[stageIndex];
       if (!stage.enabled) continue;
 
       const slotKey = maskedFilterStageCacheKey(params.layerId, stage.instanceId, stageIndex);
+      // After an expansion, shift the stage's frame inputs so its ROI and
+      // mask-fetch coordinates stay in the layer-local frame: the stage's
+      // input texel (0,0) now sits accOffset texels up-left of the chain
+      // base's origin (texOrigin shrinks by the same amount), while a rect
+      // stated in chain-base texels re-expresses in the current texels at
+      // rect − accOffset (the visible content moved right/down INSIDE the
+      // grown texture).
+      const stageParams =
+        accOffsetX !== 0 || accOffsetY !== 0
+          ? {
+            ...params,
+            texOriginX: params.texOriginX + accOffsetX,
+            texOriginY: params.texOriginY + accOffsetY,
+            contentRectInBase: params.contentRectInBase
+              ? {
+                x: params.contentRectInBase.x - accOffsetX,
+                y: params.contentRectInBase.y - accOffsetY,
+                w: params.contentRectInBase.w,
+                h: params.contentRectInBase.h,
+              }
+              : undefined,
+          }
+          : params;
       const result = this.runStage(
-        encoder, ctx, params, stage, stageIndex, slotKey, chainedSourceKey, current, currentIsLinear,
+        encoder, ctx, stageParams, stage, stageIndex, slotKey, chainedSourceKey, current, currentIsLinear,
       );
       // Preview frames never claim a slot: the sweep must behave as if this
       // layer paused (its resident slots stay untouched-but-unseen and are
@@ -672,6 +760,10 @@ export class MaskedFilterPass {
       if (result) {
         current = result.texture;
         currentIsLinear = true;
+        if (result.window) {
+          accOffsetX += result.window.x;
+          accOffsetY += result.window.y;
+        }
         // The chained key binds the slot AND the stage's full validity: any
         // re-run of this stage (params, upstream, or mask) changes it, so
         // downstream stages take their FULL path next frame — conservative and
@@ -685,6 +777,17 @@ export class MaskedFilterPass {
       texture: current,
       outputIsLinear: currentIsLinear,
       chainOutputKey: chainedSourceKey,
+      ...(accOffsetX !== 0 || accOffsetY !== 0
+        ? {
+          window: {
+            x: accOffsetX,
+            y: accOffsetY,
+            w: current.width,
+            h: current.height,
+            beyondSource: true as const,
+          },
+        }
+        : {}),
     };
   }
 
@@ -927,9 +1030,9 @@ export class MaskedFilterPass {
     // Preview frames stand in a frame-transient for the slot — nothing here
     // touches the cross-frame cache.
     const entry = params.preview
-      ? this.previewSlot(slotKey, ctx, base, params.layerId)
+      ? this.previewSlot(slotKey, ctx, { width: base.width, height: base.height }, params.layerId)
       : (!existing || dimsChanged)
-        ? this.ensureSlot(slotKey, device, ctx, base, params.layerId, stage.instanceId, stageIndex)
+        ? this.ensureSlot(slotKey, device, ctx, { width: base.width, height: base.height }, params.layerId, stage.instanceId, stageIndex)
         : existing;
 
     // FULL path only: re-seed the whole slot with the base (the weight-0
@@ -1094,12 +1197,12 @@ export class MaskedFilterPass {
    *     → dispatchGaussian(H) → dispatchGaussian(V)
    *     → copyTextureToTexture pong → cache slot at the window offset.
    *
- * The window/ROI maths, transient acquisition and H/V flags are the SAME
- * primitives and the SAME clamped-window contract the masked compose path
- * uses (`computeMaskedFilterRoi` with no mask bounds + `runWindowedGaussian`),
- * and the recorded H/V uniforms are pinned by the orchestration test. The
- * copied rect is the READ window (not a write ROI): the whole blurred window
- * lands in the slot, and pixels outside it keep the seeded base content.
+   * The window/ROI maths, transient acquisition and H/V flags are the SAME
+   * primitives and the SAME clamped-window contract the masked compose path
+   * uses (`computeMaskedFilterRoi` with no mask bounds + `runWindowedGaussian`),
+   * and the recorded H/V uniforms are pinned by the orchestration test. The
+   * copied rect is the window (not a write ROI): the whole blurred window
+   * lands in the slot, and pixels outside it keep the seeded base content.
    *
    * CACHE POSTURE — deliberately FULL-or-hit only: without a compose pass
    * there is no INCREMENTAL union blend, and the mask axis is the constant
@@ -1107,10 +1210,19 @@ export class MaskedFilterPass {
    * or fully re-run (seed + H/V + window copy); a σ edit changes the stage's
    * params key and invalidates it.
    *
-   * FIXED-SIZE INVARIANT: the slot is the base's full (W, H) and the window is
-   * clamped into it by the shared ROI maths — adjustment blur has no
-   * beyondSource scenario, so no out-of-bounds source flag is ever set and the
-   * window copy never leaves the slot's bounds.
+   * SLOT GEOMETRY: legacy frames keep the fixed-size invariant — the slot is
+   * the base's full (W, H), the window is clamped into it by the shared ROI
+   * maths, and no out-of-bounds source flag is ever set. The ONE gated
+   * exception is the vector beyondSource expansion (`allowBeyondSource`,
+   * builder-set ONLY for a full-frame vector source): the window grows by the
+   * kernel reach past every base edge and is NOT clamped, the output
+   * slot/transient IS the expanded window (its size varies with σ, so a σ
+   * edit recreates it through the dims check), and the first H dispatch
+   * samples the base with transparent-zero OOB semantics
+   * (`GAUSS_FLAG_SRC_ZERO_OOB`) so halo taps past the base edge read
+   * transparency instead of clamp-repeating the edge texel. The stage result
+   * stamps the expansion as `window`, which `run` accumulates across the
+   * chain.
    */
   private runUnmaskedBlur(
     encoder: GPUCommandEncoder,
@@ -1125,93 +1237,140 @@ export class MaskedFilterPass {
   ): StageOutcome | undefined {
     const { device, workingFormat } = ctx;
 
+    // ── σ resolution (ahead of the window decision) ─────────────────────
+    // σ is dispatched RAW: the 1..20 normalization is the TRANSLATOR's job and
+    // adjustment blur bypasses it; the defensive guard only turns a degenerate
+    // payload into the identity σ of 0 instead of NaN weights. Resolved first
+    // because the beyondSource window's extent is a function of σ alone.
+    const rawSigma = (stage.params as { readonly sigma?: number }).sigma;
+    const sigma = typeof rawSigma === 'number' && Number.isFinite(rawSigma) && rawSigma > 0
+      ? rawSigma
+      : 0;
+
+    // ── Window geometry decision ────────────────────────────────────────
+    // BeyondSource ONLY when the builder gated it on (vector + full-frame
+    // crop — see `allowBeyondSource`) AND the blur actually reaches past the
+    // base edges. The window is the base's full extent grown by the kernel
+    // reach on all four sides, NEVER clamped: the halo must land on real
+    // output texels outside the base bounds.
+    const reach = Math.ceil(gaussianKernelRadius(sigma));
+    const isBeyondSource = params.allowBeyondSource === true && sigma > 0 && reach > 0;
+    // The output extent: the expanded window in the gated case, the base's
+    // full extent in the legacy case (where the window is clamped INTO it).
+    const outW = isBeyondSource ? base.width + reach * 2 : base.width;
+    const outH = isBeyondSource ? base.height + reach * 2 : base.height;
+    const beyondWindow: FilterWindow | undefined = isBeyondSource
+      ? { x: -reach, y: -reach, w: outW, h: outH, beyondSource: true }
+      : undefined;
+
     // ── Validity keys + the FULL-vs-hit decision (no INCREMENTAL path) ──
     // PREVIEW frames never consult the cache (see `preview` on the params):
     // every drag frame reruns the blur against frame transients.
     const existing = params.preview ? undefined : this.cache.get(slotKey, device);
     const sourceKey = `${upstreamStageKey}|${stageParamsKey(stage)}`;
     const maskKey = stageMaskKey(stage, 0);
+    // BeyondSource slots live at the EXPANDED dims (σ-dependent), legacy slots
+    // at the base dims — the self-consistent stored dims make both paths' hit
+    // logic identical.
     const dimsChanged =
-      !!existing && (existing.width !== base.width || existing.height !== base.height);
+      !!existing && (existing.width !== outW || existing.height !== outH);
     const fullRun = !existing || dimsChanged || existing.sourceKey !== sourceKey;
     if (existing && !dimsChanged && existing.key === `${sourceKey}|${maskKey}`) {
-      return { texture: stageTexture(existing, workingFormat), validityKey: existing.key };
+      // A warm beyondSource hit must still stamp its expansion: the slot IS
+      // the expanded window, and the chain result / downstream geometry depend
+      // on the stamp every frame, not only on re-runs.
+      return {
+        texture: stageTexture(existing, workingFormat),
+        validityKey: existing.key,
+        ...(beyondWindow ? { window: beyondWindow } : {}),
+      };
     }
 
     // ── Window maths (base texels) ──────────────────────────────────────
-    // No mask bounds → the write extent is the whole content window; the
-    // window the blur renders (and copies) is that rect expanded by the
-    // kernel reach and clamped to the base, exactly the masked path's read
-    // window.
-    const roi = computeMaskedFilterRoi({
-      stage,
-      maskBounds: undefined,
-      contentWindow: params.contentRectInBase,
-      texOriginX: params.texOriginX,
-      texOriginY: params.texOriginY,
-      texWidth: base.width,
-      texHeight: base.height,
-    });
-    if (!roi || roi.readRoi.w <= 0 || roi.readRoi.h <= 0) {
-      // Nothing to filter. Without a slot the stage's output IS the base — do
-      // not materialize a slot for it (a later content-window change takes the
-      // FULL path because no entry exists). A live slot is re-seeded (its
-      // blurred pixels are stale) and re-keyed.
-      if (!existing || dimsChanged) return undefined;
-      if (fullRun) this.seedCache(encoder, ctx, params, base, baseIsLinear, existing);
-      existing.key = `${sourceKey}|${maskKey}`;
-      existing.sourceKey = sourceKey;
-      if (fullRun) existing.lastWriteRoi = { x: 0, y: 0, w: 0, h: 0 };
-      return { texture: stageTexture(existing, workingFormat), validityKey: existing.key };
+    let win: TexelRect;
+    let winCoversBase: boolean;
+    if (beyondWindow) {
+      // The gated expansion: no ROI clip at all — the window IS the whole
+      // expanded output, unclamped past every base edge.
+      win = beyondWindow;
+      winCoversBase = true;
+    } else {
+      // No mask bounds → the write extent is the whole content window; the
+      // window the blur renders (and copies) is that rect expanded by the
+      // kernel reach and clamped to the base, exactly the masked path's read
+      // window.
+      const roi = computeMaskedFilterRoi({
+        stage,
+        maskBounds: undefined,
+        contentWindow: params.contentRectInBase,
+        texOriginX: params.texOriginX,
+        texOriginY: params.texOriginY,
+        texWidth: base.width,
+        texHeight: base.height,
+      });
+      if (!roi || roi.readRoi.w <= 0 || roi.readRoi.h <= 0) {
+        // Nothing to filter. Without a slot the stage's output IS the base — do
+        // not materialize a slot for it (a later content-window change takes the
+        // FULL path because no entry exists). A live slot is re-seeded (its
+        // blurred pixels are stale) and re-keyed.
+        if (!existing || dimsChanged) return undefined;
+        if (fullRun) this.seedCache(encoder, ctx, params, base, baseIsLinear, existing);
+        existing.key = `${sourceKey}|${maskKey}`;
+        existing.sourceKey = sourceKey;
+        if (fullRun) existing.lastWriteRoi = { x: 0, y: 0, w: 0, h: 0 };
+        return { texture: stageTexture(existing, workingFormat), validityKey: existing.key };
+      }
+      win = roi.readRoi;
+      winCoversBase =
+        win.x === 0 && win.y === 0 && win.w === base.width && win.h === base.height;
     }
-    const win = roi.readRoi;
-    const winCoversBase =
-      win.x === 0 && win.y === 0 && win.w === base.width && win.h === base.height;
 
     // ── Slot acquisition + the FULL seed ────────────────────────────────
     // The seed restores RAW base content across the whole slot before the
     // window copy overwrites the blurred rect, so pixels outside the window
     // are truthful base, never stale blur. Preview frames stand a
     // frame-transient in for the slot (nothing touches the cross-frame cache);
-    // when the window covers the whole base the stand-in is SKIPPED entirely —
-    // the pong itself becomes the base-aligned stage output (the dominant
-    // adjustment-blur drag geometry).
+    // when the window covers the whole output the stand-in is SKIPPED entirely
+    // — the pong itself becomes the stage output (the dominant adjustment-blur
+    // drag geometry, and always true in the beyondSource case whose window IS
+    // the whole output). The slot's target dims are the OUTPUT extent
+    // (base-sized legacy, σ-expanded beyondSource).
+    const entryDims = { width: outW, height: outH };
     const entry = (params.preview && winCoversBase)
       ? undefined
       : params.preview
-        ? this.previewSlot(slotKey, ctx, base, params.layerId)
+        ? this.previewSlot(slotKey, ctx, entryDims, params.layerId)
         : (!existing || dimsChanged)
-          ? this.ensureSlot(slotKey, device, ctx, base, params.layerId, stage.instanceId, stageIndex)
+          ? this.ensureSlot(slotKey, device, ctx, entryDims, params.layerId, stage.instanceId, stageIndex)
           : existing;
     if (entry && fullRun && !winCoversBase) {
       this.seedCache(encoder, ctx, params, base, baseIsLinear, entry);
     }
 
     // ── The windowed H/V blur (same flags as the masked stage's) ────────
-    // σ is dispatched RAW: the 1..20 normalization is the TRANSLATOR's job and
-    // adjustment blur bypasses it; the defensive guard only turns a degenerate
-    // payload into the identity σ of 0 instead of NaN weights.
-    const rawSigma = (stage.params as { readonly sigma?: number }).sigma;
-    const sigma = typeof rawSigma === 'number' && Number.isFinite(rawSigma) && rawSigma > 0
-      ? rawSigma
-      : 0;
     const pong = this.runWindowedGaussian(
-      encoder, ctx, params, base, baseIsLinear, win, sigma, stageIndex, slotKey,
+      encoder, ctx, params, base, baseIsLinear, win, sigma, stageIndex, slotKey, isBeyondSource,
     );
 
-    // PREVIEW fast path: a window covering the whole base makes the pong
-    // itself a base-aligned full-extent texture — the transient is the stage
+    // PREVIEW fast path: a window covering the whole output makes the pong
+    // itself a stage-aligned full-extent texture — the transient is the stage
     // output verbatim (no stand-in, no blit).
     if (!entry) {
-      return { texture: pong, validityKey: `${sourceKey}|${maskKey}` };
+      return {
+        texture: pong,
+        validityKey: `${sourceKey}|${maskKey}`,
+        ...(beyondWindow ? { window: beyondWindow } : {}),
+      };
     }
 
-    // ── Blit the blurred window into the cache slot at its offset ───────
+    // ── Blit the blurred window into the cache slot ─────────────────────
     // `pong` is a filter transient (COPY_SRC), the slot carries COPY_DST; the
     // copy is encoder-ordered after the V dispatch that wrote `pong`.
+    // BeyondSource: the window IS the whole slot, so the copy lands at origin
+    // (0,0); legacy: at the window's clamped offset inside the base-sized slot.
     encoder.copyTextureToTexture(
       { texture: pong.texture },
-      { texture: entry.output, origin: [win.x, win.y, 0] },
+      { texture: entry.output, origin: isBeyondSource ? [0, 0, 0] : [win.x, win.y, 0] },
       [win.w, win.h, 1],
     );
 
@@ -1219,12 +1378,16 @@ export class MaskedFilterPass {
     entry.key = `${sourceKey}|${maskKey}`;
     entry.sourceKey = sourceKey;
     entry.lastWriteRoi = win;
-    return { texture: stageTexture(entry, workingFormat), validityKey: entry.key };
+    return {
+      texture: stageTexture(entry, workingFormat),
+      validityKey: entry.key,
+      ...(beyondWindow ? { window: beyondWindow } : {}),
+    };
   }
 
   /**
-   * The PREVIEW stand-in for a cache slot: a frame-transient at the base's
-   * full extent, wrapped in a cache-entry shape so the seed/compose/copy
+   * The PREVIEW stand-in for a cache slot: a frame-transient at the stage's
+   * output extent, wrapped in a cache-entry shape so the seed/compose/copy
    * mechanics run unchanged. Never stored in the cross-frame cache and never
    * registered in `touchedSlots` — the texture dies with the frame's scratch
    * release.
@@ -1232,17 +1395,17 @@ export class MaskedFilterPass {
   private previewSlot(
     slotKey: string,
     ctx: MaskedFilterPassContext,
-    base: LayerTexture,
+    dims: { readonly width: number; readonly height: number },
     layerId: string,
   ): MaskedFilterCacheEntry {
     const transient = acquireFilterTransient(
-      ctx, layerId, `${slotKey}:preview`, { width: base.width, height: base.height },
+      ctx, layerId, `${slotKey}:preview`, { width: dims.width, height: dims.height },
     );
     return {
       key: '',
       sourceKey: '',
-      width: base.width,
-      height: base.height,
+      width: dims.width,
+      height: dims.height,
       output: transient.texture,
       view: transient.view,
       lastWriteRoi: { x: 0, y: 0, w: 0, h: 0 },
@@ -1251,25 +1414,25 @@ export class MaskedFilterPass {
   }
 
   /**
-   * Get (or create) the cache slot texture at the base's full extent. A dims
-   * mismatch destroys and re-creates the slot — its pixels are meaningless for
-   * a different extent.
+   * Get (or create) the cache slot texture at the stage's output extent. A
+   * dims mismatch destroys and re-creates the slot — its pixels are
+   * meaningless for a different extent.
    */
   private ensureSlot(
     slotKey: string,
     device: GPUDevice,
     ctx: MaskedFilterPassContext,
-    base: LayerTexture,
+    dims: { readonly width: number; readonly height: number },
     layerId: string,
     instanceId: string,
     stageIndex: number,
   ): MaskedFilterCacheEntry {
     const existing = this.cache.get(slotKey, device);
-    if (existing && existing.width === base.width && existing.height === base.height) {
+    if (existing && existing.width === dims.width && existing.height === dims.height) {
       return existing;
     }
     const output = device.createTexture({
-      size: [base.width, base.height, 1],
+      size: [dims.width, dims.height, 1],
       format: ctx.workingFormat,
       usage: MASKED_FILTER_CACHE_USAGE,
       label: `Masked Filter Cache (${layerId} ${instanceId} #${stageIndex})`,
@@ -1277,8 +1440,8 @@ export class MaskedFilterPass {
     const entry: MaskedFilterCacheEntry = {
       key: '',
       sourceKey: '',
-      width: base.width,
-      height: base.height,
+      width: dims.width,
+      height: dims.height,
       output,
       view: output.createView(),
       lastWriteRoi: { x: 0, y: 0, w: 0, h: 0 },
@@ -1370,6 +1533,16 @@ export class MaskedFilterPass {
    * `../support/filterDispatch` (identical premultiply/decode contract as the
    * whole-layer chain). Returns the read window sized result the compose
    * samples at `stage_xy − read_origin`.
+   *
+   * `beyondSource` (the gated vector blur expansion) marks the window as
+   * legitimately extending past the base's bounds: the FIRST (H) dispatch
+   * then samples the base with transparent-zero OOB semantics
+   * (`GAUSS_FLAG_SRC_ZERO_OOB`) instead of clamp-to-edge — the halo taps past
+   * the base edge must read the transparency that actually lives there, not
+   * a repeated edge texel. The V pass reads the already window-sized ping
+   * (whose outermost ring the H pass wrote), so it never carries the OOB bit
+   * and never needs a source origin — the feather pass takes the identical
+   * two-round contract.
    */
   private runWindowedGaussian(
     encoder: GPUCommandEncoder,
@@ -1381,6 +1554,7 @@ export class MaskedFilterPass {
     sigma: number,
     stageIndex: number,
     slotKey: string,
+    beyondSource = false,
   ): LayerTexture {
     const win = { x: readRoi.x, y: readRoi.y, w: readRoi.w, h: readRoi.h };
     const layerRef = { id: params.layerId };
@@ -1392,13 +1566,17 @@ export class MaskedFilterPass {
 
     // H: the source is the FULL base with the read window at win.xy; taps read
     // real texels beyond the window (full kernel support — the same windowed
-    // contract as the whole-layer chain).
+    // contract as the whole-layer chain). A beyondSource window's negative
+    // origin makes taps past the base edge OOB — transparent-zero addressing.
     dispatchGaussian(encoder, ctx, layerRef, {
       src: base,
       dst: ping,
       sigma,
       axis: GAUSS_AXIS_HORIZONTAL,
-      flags: GAUSS_FLAG_PREMULTIPLY_ON_LOAD | (baseIsLinear ? GAUSS_FLAG_SRC_LINEAR : 0),
+      flags:
+        GAUSS_FLAG_PREMULTIPLY_ON_LOAD |
+        (baseIsLinear ? GAUSS_FLAG_SRC_LINEAR : 0) |
+        (beyondSource ? GAUSS_FLAG_SRC_ZERO_OOB : 0),
       label: `Masked Gaussian H #${stageIndex}`,
       win,
       srcOrigin: { x: win.x, y: win.y },

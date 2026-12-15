@@ -1120,14 +1120,25 @@ export class SceneAssembler {
         // geometry either (stroke ring and halo stay unreachable). The
         // full-extent crop gives `resolveFeatherWindow` the basis for a
         // beyondSource window whose feather ramp lands on real texels just
-        // outside the content edges. This deliberately EXCLUDES raster layers:
-        // their routed edge-feather semantics (whole-source feather over a
-        // full-bleed texture) are accepted, real-device-verified behavior and
-        // must not be disturbed — key on the vector kind, not on the feather
-        // lane alone.
+        // outside the content edges. A VECTOR layer carrying adjustment BLUR
+        // stages needs the same completion for the masked-filter spine: the
+        // builder gates the maskless blur's beyondSource window expansion on
+        // `layer.crop` presence, and without a crop the blur's read window
+        // clamps at the transient TEXTURE edge (stroke pad, not content) —
+        // the halo is cut at the layer's bbox exactly like an un-feathered
+        // decay. Selection-confined blurs are unaffected by the completed
+        // crop: their confinement lives in the baked coverage mask, so the
+        // crop cannot make them spill. This deliberately EXCLUDES raster
+        // layers: their routed edge-feather semantics (whole-source feather
+        // over a full-bleed texture) are accepted, real-device-verified
+        // behavior and must not be disturbed, and a cropped raster fragment
+        // shares a larger source ASSET whose cut-away pixels must never leak
+        // into a blur halo — key on the vector kind, not on either lane alone.
         crop:
           effectResult.effects ||
-          (latestLayer.type === 'vector' && adjEdgeFeathers && adjEdgeFeathers.length > 0)
+          (latestLayer.type === 'vector' &&
+            ((adjEdgeFeathers && adjEdgeFeathers.length > 0) ||
+              (adjBlurStagesRebased && adjBlurStagesRebased.length > 0)))
             ? (crop ?? { x: 0, y: 0, w: layerWidth, h: layerHeight })
             : crop,
         clipMasked: !!layer.clipMasked,

@@ -147,7 +147,7 @@ const SLIDERS: readonly SliderSpec[] = [
   // via adjustments.edgeFeather). Display value likewise reads the routed
   // carrier, not adjustments (see the value override in BasicPanel).
   {
-    key: "edgeFeather", label: "Edge Feather", min: 0, max: 20, step: 0.1, unit: "px",
+    key: "edgeFeather", label: "Edge Feather", min: 0, max: 40, step: 0.1, unit: "px",
     hint: "Softens layer edges. Feathering a bitmap-mask edge requires rasterizing the mask first.",
   },
 ] as const;

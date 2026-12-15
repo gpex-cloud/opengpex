@@ -328,7 +328,17 @@ export function prepareMaskedFilterSources(
     // uses); a raster's is the asset dpr. The preview factor divides the
     // raster density directly, and a preview-reduced vector transient
     // reproduces the reduced density through its own width automatically.
-    const logicalW = Math.max(1, layer.width ?? prepared.texture.width);
+    // When an upstream stage (e.g. vector EdgeFeatherPass) already expanded
+    // `prepared.texture` into a `'content-local'` window, `base.width` spans
+    // `prepared.contentWindow.w` logical px rather than `layer.width`. Using
+    // `layer.width` here would inflate `texelsPerLogical` by `(W + 2R)/W` and
+    // squeeze the downstream blur window back toward the top-left corner.
+    const logicalW = Math.max(
+      1,
+      prepared.contentWindow?.basis === 'content-local'
+        ? prepared.contentWindow.w
+        : (layer.width ?? prepared.texture.width),
+    );
     const rasterDensity = (layer.dprScale && layer.dprScale > 0 ? layer.dprScale : 1) / previewScale;
     const texelsPerLogical = prepared.vectorTransient ? base.width / logicalW : rasterDensity;
 
@@ -493,17 +503,78 @@ export function prepareMaskedFilterSources(
       coverageMask,
       strokeDirtyRect,
       preview: previewScale > 1,
+      // The builder-side iron gate for the maskless blur's beyondSource
+      // expansion: a full-frame VECTOR source only — a cropped raster
+      // fragment shares a larger source asset whose cut-away pixels must
+      // never leak into a blur halo (transparent-zero OOB guards the base
+      // TEXTURE bounds, not the crop).
+      allowBeyondSource: layer.source.kind === 'vector' && !!layer.crop,
     };
     const result = maskedFilterPass.run(encoder, ctx, chainParams);
 
     // ── ③ Re-register the SAME sources entry ───────────────────────────
-    // The window/geometry declaration is INHERITED: the chain output is
-    // full-base-extent (texel (0,0) aligned with the input), so the upstream
-    // contentWindow / expandQuadToWindow mapping stays exact. `maskFree`
-    // stays FALSE — bmask/vmask are applied ONCE, downstream (module header).
+    // WITHOUT an expansion (`result.window` absent) the declaration is
+    // INHERITED: the chain output is full-base-extent (texel (0,0) aligned
+    // with the input), so the upstream contentWindow / expandQuadToWindow
+    // mapping stays exact. WITH the gated vector beyondSource expansion the
+    // output extends past the base's edges, so the window declaration is
+    // COMPOSED instead: the expansion converts to logical px through THIS
+    // frame's texels-per-logical (preview-aware — the LOGICAL window stays
+    // stable across a drag, while the texture dims are the reduced ones) and
+    // re-anchors the crop/feather window; `expandQuadToWindow` then makes the
+    // compositor draw the quad over the whole window so the blur halo outside
+    // the content edges is visible. `maskFree` stays FALSE in both cases —
+    // bmask/vmask are applied ONCE, downstream (module header).
     if (!baked && result.texture === base) {
       // Nothing materialized (unresolved masks everywhere): keep the upstream
       // declaration verbatim.
+      continue;
+    }
+    if (result.window) {
+      // Logical-unit conversion: `result.window` is in the chain base's
+      // texels; dividing by this frame's texels-per-logical recovers logical
+      // px. At 1:1 vector density this is a plain 1:1 shift; during a preview
+      // drag (texelsPerLogical = 1/previewScale) multiplying through keeps
+      // the LOGICAL window identical to the 1:1 frame — without this the
+      // window would visibly shrink to 1/previewScale during the drag and
+      // pop back on release, because the compositor's 'content-local' branch
+      // reads the window as logical px at density 1.
+      const logicalDx = result.window.x / texelsPerLogical;
+      const logicalDy = result.window.y / texelsPerLogical;
+      const logicalW = result.window.w / texelsPerLogical;
+      const logicalH = result.window.h / texelsPerLogical;
+      // Anchor window in logical px: the vector feather lane already stamps a
+      // 'content-local' window (use it verbatim); the common blur-only vector
+      // case has none — the assembler's crop completion guarantees
+      // `layer.crop` whenever the chain could expand, and the crop IS the
+      // full-extent content window in logical px.
+      const baseWin =
+        prepared.contentWindow && prepared.contentWindow.basis === 'content-local'
+          ? prepared.contentWindow
+          : layer.crop
+            ? { x: layer.crop.x, y: layer.crop.y, w: layer.crop.w, h: layer.crop.h }
+            : { x: 0, y: 0, w: layer.width ?? result.texture.width, h: layer.height ?? result.texture.height };
+      sources.set(layer.id, {
+        texture: result.texture,
+        suppressAdjust,
+        vectorTransient: prepared.vectorTransient,
+        sourceIsLinear: result.outputIsLinear,
+        sourceIsWorkingGamut,
+        sourceIntentApplied,
+        // The whole output texture is content (the expanded window's origin
+        // is texel (0,0)).
+        contentRectInTexture: { x: 0, y: 0, w: result.texture.width, h: result.texture.height },
+        contentWindow: {
+          x: baseWin.x + logicalDx,
+          y: baseWin.y + logicalDy,
+          w: logicalW,
+          h: logicalH,
+          basis: 'content-local' as const,
+        },
+        expandQuadToWindow: true,
+        maskFree: false,
+        ...(previewScale > 1 ? { previewScale } : {}),
+      });
       continue;
     }
     // PREVIEW frames deliver the reduced result straight downstream: the
