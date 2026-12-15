@@ -75,6 +75,13 @@
  *   area. Workers with no GeometryService instance (e.g. the magic-wand
  *   worker) consume these directly so the iterative DP and shoelace contracts
  *   stay single-implementation instead of forking per worker bundle.
+ * - `computeEdt` — the ONE CPU Euclidean distance-field operator
+ *   (Felzenszwalb exact EDT; pixel units, foreground/background seed
+ *   classes). Consumed by the ClipOptions offset worker: the morphological
+ *   expand/contract verdicts run in a worker outside any service context,
+ *   and their distance field must be the ONE CPU authoritative
+ *   implementation that the G6 cross-backend parity probe aligns against
+ *   the GPU 1+JFA dual-field backend (`shaders/edtJfa`).
  */
 
 export {
@@ -88,3 +95,4 @@ export {
 export { isPointInRect, isPointInShape } from './operators/space';
 export { isPointInPathRings } from './operators/point2d';
 export { traceAlphaRings } from './operators/alpha';
+export { computeEdt } from './operators/distanceField';

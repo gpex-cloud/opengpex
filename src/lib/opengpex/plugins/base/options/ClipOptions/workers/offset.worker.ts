@@ -23,7 +23,7 @@
  */
 
 import type { OffsetRequest, OffsetResponse } from './protocol';
-import { rasterizeRingsToMask } from '@opengpex/editor/core/geometry/public';
+import { rasterizeRingsToMask, computeEdt } from '@opengpex/editor/core/geometry/public';
 
 type Point2D = { x: number; y: number };
 
@@ -132,8 +132,8 @@ function morphOffsetRings(
   const expanding = distance < 0;
 
   const distField = expanding
-    ? computeEDT(mask, canvasW, canvasH, false)
-    : computeEDT(mask, canvasW, canvasH, true);
+    ? computeEdt(mask, canvasW, canvasH, false)
+    : computeEdt(mask, canvasW, canvasH, true);
 
   const newMask = new Uint8Array(canvasW * canvasH);
   for (let i = 0; i < newMask.length; i++) {
@@ -163,54 +163,16 @@ function morphOffsetRings(
 // `rasterizeRingsToMask` (`core/geometry/public`), whose pixel membership is
 // identical to the vmask GPU fill-pass for the same rings and grid.
 
-// ─── EDT (Felzenszwalb) ───────────────────────────────────────────────────────
-
-function computeEDT(mask: Uint8Array, w: number, h: number, inside: boolean): Float32Array {
-  const INF = 1e20;
-  const size = w * h;
-  const d = new Float32Array(size);
-  for (let i = 0; i < size; i++) {
-    d[i] = inside ? (mask[i] === 1 ? INF : 0) : (mask[i] === 0 ? INF : 0);
-  }
-
-  const maxDim = Math.max(w, h);
-  const f = new Float32Array(maxDim);
-  const z = new Float32Array(maxDim + 1);
-  const v = new Int32Array(maxDim);
-
-  for (let x = 0; x < w; x++) {
-    for (let y = 0; y < h; y++) f[y] = d[y * w + x];
-    edt1d(f, h, v, z);
-    for (let y = 0; y < h; y++) d[y * w + x] = f[y];
-  }
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) f[x] = d[y * w + x];
-    edt1d(f, w, v, z);
-    for (let x = 0; x < w; x++) d[y * w + x] = f[x];
-  }
-
-  for (let i = 0; i < size; i++) d[i] = Math.sqrt(d[i]);
-  return d;
-}
-
-function edt1d(f: Float32Array, n: number, v: Int32Array, z: Float32Array): void {
-  v[0] = 0; z[0] = -1e20; z[1] = 1e20;
-  let k = 0;
-  for (let q = 1; q < n; q++) {
-    while (true) {
-      const vk = v[k];
-      const s = ((f[q] + q * q) - (f[vk] + vk * vk)) / (2 * q - 2 * vk);
-      if (s > z[k]) { k++; v[k] = q; z[k] = s; z[k + 1] = 1e20; break; }
-      k--;
-    }
-  }
-  k = 0;
-  for (let q = 0; q < n; q++) {
-    while (z[k + 1] < q) k++;
-    const vk = v[k];
-    f[q] = (q - vk) * (q - vk) + f[vk];
-  }
-}
+// ─── EDT ──────────────────────────────────────────────────────────────────────
+//
+// The Felzenszwalb EDT that used to live here as a private pair
+// (`computeEDT`/`edt1d`) is now the shared CPU distance-field operator
+// `computeEdt` (`core/geometry/operators/distanceField.ts`, whitelisted
+// through `core/geometry/public`) — the same authoritative implementation
+// the G6 cross-backend parity probe aligns against the GPU 1+JFA
+// dual-field (`shaders/edtJfa`). Same units (pixels), same seed semantics
+// (`inside=true` seeds from background, `false` from foreground), same
+// squared-distance-then-sqrt pipeline as the retired private copy.
 
 // ─── Boundary Tracing ─────────────────────────────────────────────────────────
 
