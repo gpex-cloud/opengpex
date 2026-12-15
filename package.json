@@ -1,6 +1,6 @@
 {
   "name": "opengpex",
-  "version": "2.3.4",
+  "version": "2.3.5",
   "license": "GPL-3.0-only",
   "private": true,
   "scripts": {

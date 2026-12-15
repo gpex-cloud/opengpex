@@ -107,3 +107,36 @@ export const FACE_UNIFORM_BUFFER_SIZE = 48;
 
 /** Vertex stride of the packed stream: [x, y, dist, kind] = 16 bytes. */
 export const FACE_VERTEX_STRIDE = 16;
+
+export const FACE_UNPREMULTIPLY_WORKGROUP = 8;
+
+/**
+ * Un-premultiply compute pass for stroked faces rendered with
+ * `STRAIGHT_OVER_BLEND` over a transparent-zero target: outer stroke AA pixels
+ * (`0 < a < 1` over transparent backdrop) carry `rgb * a` instead of straight
+ * `rgb`, which causes dark contour dots when `EdgeFeatherPass` restores `rgb`
+ * at a different alpha. Restores `rgb / a` for `1e-4 < a < 0.9999`.
+ */
+export function buildFaceUnpremultiplyWgsl(format: 'rgba16float' | 'rgba32float'): string {
+  return /* wgsl */ `
+@group(0) @binding(0) var src_tex : texture_2d<f32>;
+@group(0) @binding(1) var dst_tex : texture_storage_2d<${format}, write>;
+
+@compute @workgroup_size(${FACE_UNPREMULTIPLY_WORKGROUP}, ${FACE_UNPREMULTIPLY_WORKGROUP}, 1)
+fn cs_face_unpremultiply(@builtin(global_invocation_id) gid : vec3<u32>) {
+  let dims = textureDimensions(dst_tex);
+  if (gid.x >= dims.x || gid.y >= dims.y) {
+    return;
+  }
+  let xy = vec2<i32>(gid.xy);
+  let p = textureLoad(src_tex, xy, 0);
+  var out = p;
+  if (p.a <= 1e-4) {
+    out = vec4<f32>(0.0);
+  } else if (p.a < 0.9999) {
+    out = vec4<f32>(p.rgb / p.a, p.a);
+  }
+  textureStore(dst_tex, xy, out);
+}
+`;
+}

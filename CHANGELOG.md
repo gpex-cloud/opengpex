@@ -2,6 +2,10 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.3.5
+
+- Pen: Dark specks are now also gone from the stroked outlines of feathered vector shapes — the previous fix covered fill-only edges, this one completes shapes whose stroke color differs from their fill.
+
 ## 2.3.4
 
 - Performance: Dragging the Edge Feather or Blur sliders on a large image now stays smooth — the canvas previews at a lighter resolution during the drag and returns to full detail the moment you release.

@@ -85,6 +85,8 @@ import { isOversizedTransient, isCanvasSpanningTransient } from '@opengpex/edito
 import { engineContentCache } from '@opengpex/editor/core/engine/gpu/resources/EngineContentCache';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
+import { FACE_UNPREMULTIPLY_WORKGROUP } from '@opengpex/editor/core/engine/gpu/shaders/face';
+import { acquireFilterTransient } from '../support/filterDispatch';
 import {
   strokeSourceFingerprint,
   sdfSourceFingerprint,
@@ -539,6 +541,53 @@ export function prepareVectorSources(
         confinementCoverages,
       });
       vectorPass.end();
+
+      // Stroked faces with distinct fill/edge colours use STRAIGHT_OVER_BLEND
+      // in FaceRenderer, which leaves outer AA pixels over transparent backdrop
+      // premultiplied (`rgb * a`). Un-premultiply back to straight alpha so
+      // EdgeFeatherPass never restores darkened RGB along the outer stroke edge.
+      if (source.renderer === 'face') {
+        const { fillColor, edgeColor } = source.face;
+        const isStrokedFace =
+          edgeColor !== null &&
+          fillColor[3] > 0 &&
+          (edgeColor[0] !== fillColor[0] ||
+            edgeColor[1] !== fillColor[1] ||
+            edgeColor[2] !== fillColor[2] ||
+            edgeColor[3] !== fillColor[3]);
+        if (isStrokedFace) {
+          const unprem = acquireFilterTransient(
+            ctx,
+            layer.id,
+            'face-unprem',
+            { width: reqW, height: reqH },
+          );
+          const bindGroup = device.createBindGroup({
+            layout: pipelineCache.getFaceUnpremultiplyBindGroupLayout(workingFormat),
+            label: `Face Unpremultiply BindGroup (${layer.id})`,
+            entries: [
+              { binding: 0, resource: transient.view },
+              { binding: 1, resource: unprem.view },
+            ],
+          });
+          const unpremPass = encoder.beginComputePass({
+            label: `Face Unpremultiply (${layer.id})`,
+          });
+          unpremPass.setPipeline(pipelineCache.getFaceUnpremultiplyPipeline(workingFormat));
+          unpremPass.setBindGroup(0, bindGroup);
+          unpremPass.dispatchWorkgroups(
+            Math.ceil(reqW / FACE_UNPREMULTIPLY_WORKGROUP),
+            Math.ceil(reqH / FACE_UNPREMULTIPLY_WORKGROUP),
+            1,
+          );
+          unpremPass.end();
+          encoder.copyTextureToTexture(
+            { texture: unprem.texture },
+            { texture: transient.texture },
+            [reqW, reqH, 1],
+          );
+        }
+      }
 
       // Publish the fresh raster for the next frame. Admission is
       // unconditional (see the cache module: eviction never refuses the

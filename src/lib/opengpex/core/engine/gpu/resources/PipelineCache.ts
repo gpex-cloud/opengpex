@@ -34,7 +34,11 @@ import { LAYER_WGSL, LAYER_UNIFORM_BUFFER_SIZE } from '../shaders/layer';
 import { BLEND_WGSL, BLEND_UNIFORM_BUFFER_SIZE, isHardwareBlendable } from '../shaders/blend';
 import { VIEW_WGSL, VIEW_WGSL_HDR, VIEW_UNIFORM_BUFFER_SIZE } from '../shaders/view';
 import { SDF_WGSL, SDF_UNIFORM_BUFFER_SIZE } from '../shaders/sdf';
-import { FACE_WGSL, FACE_UNIFORM_BUFFER_SIZE } from '../shaders/face';
+import {
+  FACE_WGSL,
+  FACE_UNIFORM_BUFFER_SIZE,
+  buildFaceUnpremultiplyWgsl,
+} from '../shaders/face';
 import {
   STROKE_EXTRUDE_WGSL,
   STROKE_PAINT_WGSL,
@@ -1496,6 +1500,49 @@ export class PipelineCache {
       targetFormat,
       blend: blendMode === 'max' ? MAX_BLEND : STRAIGHT_OVER_BLEND,
       buffers: FACE_VERTEX_BUFFERS,
+    });
+  }
+
+  getFaceUnpremultiplyBindGroupLayout(
+    storageFormat: 'rgba16float' | 'rgba32float' = 'rgba16float',
+  ): GPUBindGroupLayout {
+    const sampleType: 'float' | 'unfilterable-float' =
+      storageFormat === 'rgba32float' ? 'unfilterable-float' : 'float';
+    return this.getOrCreateBindGroupLayout(
+      `face-unpremultiply:${storageFormat}`,
+      `Face Unpremultiply Bind Group Layout [${storageFormat}]`,
+      [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType } },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: 'write-only', format: storageFormat },
+        },
+      ],
+    );
+  }
+
+  getFaceUnpremultiplyPipelineLayout(
+    storageFormat: 'rgba16float' | 'rgba32float' = 'rgba16float',
+  ): GPUPipelineLayout {
+    return this.getOrCreatePipelineLayout(
+      `face-unpremultiply:${storageFormat}`,
+      `Face Unpremultiply Pipeline Layout [${storageFormat}]`,
+      [this.getFaceUnpremultiplyBindGroupLayout(storageFormat)],
+    );
+  }
+
+  getFaceUnpremultiplyPipeline(
+    storageFormat: 'rgba16float' | 'rgba32float' = 'rgba16float',
+  ): GPUComputePipeline {
+    return this.getOrCreateComputePipeline({
+      cacheKey: `face-unpremultiply:${storageFormat}`,
+      label: `Face Unpremultiply (${storageFormat})`,
+      moduleKey: `face-unpremultiply:${storageFormat}`,
+      wgsl: buildFaceUnpremultiplyWgsl(storageFormat),
+      entryPoint: 'cs_face_unpremultiply',
+      bindGroupLayout: this.getFaceUnpremultiplyBindGroupLayout(storageFormat),
+      pipelineLayout: this.getFaceUnpremultiplyPipelineLayout(storageFormat),
     });
   }
 
