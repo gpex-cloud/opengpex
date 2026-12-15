@@ -564,6 +564,21 @@ export interface GeometryService {
      */
     computeRingArea: (ring: Point2D[]) => number;
     /**
+     * Contract CPU rasterizer: rings → binary (0/1) coverage mask whose pixel
+     * membership equals the vmask GPU fill-pass for the same rings and grid
+     * (shared pixel-center rule with the tie-break offsets). Strictly binary —
+     * no anti-aliasing band (AA is a display-side formula, not part of this
+     * primitive). Consumed by clip workers that run outside any service
+     * context via the whitelisted `core/geometry/public` re-export.
+     */
+    rasterizeRingsToMask: (
+      rings: Point2D[][],
+      width: number,
+      height: number,
+      gridX?: number,
+      gridY?: number,
+    ) => Uint8Array;
+    /**
      * Douglas–Peucker simplification for an open polyline. Retains first/last vertices
      * and drops intermediate points within `epsilon` perpendicular distance of the
      * simplified line.

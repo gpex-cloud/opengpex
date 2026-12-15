@@ -781,6 +781,48 @@ function centerRunBounds(xa: number, xb: number, gx: number): [number, number] |
   return kmin <= kmax ? [kmin, kmax] : null;
 }
 
+/**
+ * rasterizeRingsToMask: the contract ring → coverage rasterizer (CPU twin of
+ * the vmask GPU fill-pass output).
+ *
+ * Membership contract: pixel (col, row) of the returned `width × height` mask
+ * is 1 iff its center sample — per the SHARED CPU/GPU PIXEL-CENTER RULE
+ * documented above `polygonToSvgPathD` (center + 1/64,1/128 tie-break, float
+ * crossings, half-open vertical straddle, left-inclusive/right-exclusive
+ * interior) — satisfies even-odd against `rings` on the `(gridX, gridY)` grid.
+ * The mask therefore has EXACTLY the same pixel membership as the vmask GPU
+ * fill-pass for the same rings and grid: one boundary-pixel verdict
+ * everywhere, never a second independent rasterizer.
+ *
+ * The mask is strictly binary (0/1) with NO anti-aliasing band — AA coverage
+ * is a display-side formula (`clamp(0.5 - d, 0, 1)`) evaluated in the GPU
+ * pass and is not part of this primitive's responsibility.
+ *
+ * Implementation is a thin WRITER over {@link scanlinePixelRuns}: the row runs
+ * come straight from the shared scanline (same sampling, tie-break and
+ * open/closed rules — none are re-derived here). The canvas is passed as the
+ * `GridWindow` `0..width-1 × 0..height-1`; `GridWindow` bounds BOTH columns
+ * (k0/k1) and rows (r0/r1), so that single window already covers the full
+ * write domain and no additional column clamping is needed.
+ */
+export function rasterizeRingsToMask(
+  rings: Point2D[][],
+  width: number,
+  height: number,
+  gridX = 0,
+  gridY = 0,
+): Uint8Array {
+  if (width <= 0 || height <= 0) return new Uint8Array(0);
+  const mask = new Uint8Array(width * height);
+  const runs = scanlinePixelRuns(rings, gridX, gridY, { k0: 0, r0: 0, k1: width - 1, r1: height - 1 });
+  for (const [row, rowRuns] of runs) {
+    for (const [kStart, kEnd] of rowRuns) {
+      for (let k = kStart; k <= kEnd; k++) mask[row * width + k] = 1;
+    }
+  }
+  return mask;
+}
+
 /** Maximal sub-intervals of `runs` NOT covered by `minus` (both sorted, disjoint). */
 function subtractRuns(
   runs: Array<[number, number]>,

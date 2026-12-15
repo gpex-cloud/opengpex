@@ -23,6 +23,7 @@
  */
 
 import type { OffsetRequest, OffsetResponse } from './protocol';
+import { rasterizeRingsToMask } from '@opengpex/editor/core/geometry/public';
 
 type Point2D = { x: number; y: number };
 
@@ -119,7 +120,13 @@ function morphOffsetRings(
   if (distance === 0 || rings.length === 0) return rings;
   if (canvasW <= 0 || canvasH <= 0) return null;
 
-  const mask = rasterizeRings(rings, canvasW, canvasH);
+  // Boundary-pixel membership now comes from the shared CPU/GPU pixel-center
+  // contract (`rasterizeRingsToMask` — same sampling, tie-break and open/closed
+  // rules as the vmask GPU fill-pass). The retired private y+0.5 / ceil-floor
+  // rasterizer disagreed with that contract on 45° edges passing exactly
+  // through pixel centers and on crossings landing exactly on integer x —
+  // removing that second verdict is exactly why it was consolidated.
+  const mask = rasterizeRingsToMask(rings, canvasW, canvasH);
   const absDist = Math.abs(distance);
   // Convention: distance < 0 → expand, distance > 0 → contract
   const expanding = distance < 0;
@@ -150,31 +157,11 @@ function morphOffsetRings(
 }
 
 // ─── Rasterization ────────────────────────────────────────────────────────────
-
-function rasterizeRings(rings: Point2D[][], w: number, h: number): Uint8Array {
-  const mask = new Uint8Array(w * h);
-  for (let y = 0; y < h; y++) {
-    const intersections: number[] = [];
-    const scanY = y + 0.5;
-    for (const ring of rings) {
-      const n = ring.length;
-      for (let i = 0; i < n; i++) {
-        const a = ring[i], b = ring[(i + 1) % n];
-        if ((a.y <= scanY && b.y > scanY) || (b.y <= scanY && a.y > scanY)) {
-          const t = (scanY - a.y) / (b.y - a.y);
-          intersections.push(a.x + t * (b.x - a.x));
-        }
-      }
-    }
-    intersections.sort((a, b) => a - b);
-    for (let i = 0; i < intersections.length - 1; i += 2) {
-      const xStart = Math.max(0, Math.ceil(intersections[i]));
-      const xEnd = Math.min(w - 1, Math.floor(intersections[i + 1]));
-      for (let x = xStart; x <= xEnd; x++) mask[y * w + x] = 1;
-    }
-  }
-  return mask;
-}
+//
+// The private y+0.5 / ceil-floor ring rasterizer that used to live here was
+// retired: the morphological path rasterizes through the shared contract
+// `rasterizeRingsToMask` (`core/geometry/public`), whose pixel membership is
+// identical to the vmask GPU fill-pass for the same rings and grid.
 
 // ─── EDT (Felzenszwalb) ───────────────────────────────────────────────────────
 

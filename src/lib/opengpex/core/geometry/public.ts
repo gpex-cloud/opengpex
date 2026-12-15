@@ -64,9 +64,15 @@
  *   any service context, and the probe must keep the same on-edge-inclusive
  *   semantics the core's built-in hit branches use (`isPointInPolygon` above
  *   is a non-boundary variant and would silently shrink the hit target).
+ * - `rasterizeRingsToMask` — the contract rings → binary coverage rasterizer
+ *   (same pixel membership as the vmask GPU fill-pass, per the shared
+ *   pixel-center rule). Consumed by the ClipOptions offset worker: the
+ *   morphological path's EDT seed mask is derived in a worker outside any
+ *   service context, and its boundary-pixel verdict must be the ONE shared
+ *   contract verdict, not a private second rasterizer.
  */
 
-export { computeRingArea, isPointInPolygon, polygonToShape } from './operators/polygon';
+export { computeRingArea, isPointInPolygon, polygonToShape, rasterizeRingsToMask } from './operators/polygon';
 export { isPointInRect, isPointInShape } from './operators/space';
 export { isPointInPathRings } from './operators/point2d';
 export { traceAlphaRings } from './operators/alpha';

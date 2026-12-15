@@ -42,7 +42,7 @@ import {
   frameLocalToLayerLocal as polyFrameToLayer, layerLocalToFrameLocal as polyLayerToFrame, polygonToSvgPathD,
   isPointInPolygon, computeRingArea, simplifyOpen, simplifyRing, translatePolygon,
   scalePolygon, rotatePolygon, solveGizmoResizeScale, measureGizmoResizeAnchor, computeRotationBox, toScreenRotationBox,
-  ellipsePathToLocalPolygon, polygonToShape, deriveEdgeDisplayMode
+  ellipsePathToLocalPolygon, polygonToShape, deriveEdgeDisplayMode, rasterizeRingsToMask
 } from './operators/polygon';
 import {
   shapeToPoint2D, point2dToLocalShape, point2dToLocalPolygon,
@@ -233,6 +233,8 @@ export function createGeometryService(): GeometryService {
       deriveEdgeDisplayMode: (antiAliased?: boolean, ssdepMode?: boolean) => deriveEdgeDisplayMode(antiAliased, ssdepMode),
       isPointInPolygon: (point: Point2D, rings: Point2D[][]) => isPointInPolygon(point, rings),
       computeRingArea: (ring: Point2D[]) => computeRingArea(ring),
+      rasterizeRingsToMask: (rings: Point2D[][], width: number, height: number, gridX?: number, gridY?: number) =>
+        rasterizeRingsToMask(rings, width, height, gridX, gridY),
       simplifyOpen: (points: Point2D[], epsilon: number) => simplifyOpen(points, epsilon),
       simplifyRing: (ring: Point2D[], epsilon: number) => simplifyRing(ring, epsilon),
       translatePolygon: (poly: LocalPolygon, dx: number, dy: number) => translatePolygon(poly, dx, dy),
