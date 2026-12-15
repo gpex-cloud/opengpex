@@ -2,6 +2,10 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.3.3
+
+- Selection: Expanding or contracting a selection now lands its edge exactly where it should — some shapes previously gained or lost several pixels along the boundary because of an inaccurate distance computation.
+
 ## 2.3.2
 
 - Selection: Self-crossing selections (a figure eight, a star drawn in one stroke) now show and cut the true enclosed area — the hollow crossing center stays outside the selection, and Layer via Cut no longer punches through it.
