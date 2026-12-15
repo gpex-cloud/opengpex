@@ -47,6 +47,7 @@ import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTe
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import { AdjustPrePass } from '../composite/AdjustPrePass';
 import { EdgeFeatherPass, resolveFeatherWindow } from '../composite/EdgeFeatherPass';
+import { downsampleForFilterPreview } from '../support/filterDispatch';
 import { isSourceLinear } from '../support/sourceDomain';
 import type { AdjustCoverageBinding } from '../support/adjustBindGroup';
 import type { BuildContext, PreparedSource } from './types';
@@ -117,13 +118,38 @@ function resolveLayerSourceTexture(
   // bake/filter so neither decodes twice. A solid declaration is ALWAYS linear.
   const assetIsLinear = solidColor !== undefined || isSourceLinear(layer);
 
+  // ⓪ Interactive filter-chain preview (the injected volatile drag flag):
+  // while the Edge Feather slider drags on THIS layer, the whole lane (bake +
+  // convolution) runs at the reduced preview density so a multi-megapixel
+  // drag stays inside the frame budget. The shared helper (one implementation
+  // for the masked spine and this lane) box-filters the source down,
+  // premultiplying before the average and un-premultiplying on store, and
+  // honors SRC_LINEAR: a high-depth LINEAR master (HEIC etc.) must NOT be
+  // decoded a second time by the box filter or the preview frame renders
+  // dramatically darker. The output is a truthful straight-LINEAR texture in
+  // the source gamut every later stage consumes under its normal contract.
+  // A layer outside the budget (or outside the drag) passes through at 1:1.
+  const preview = downsampleForFilterPreview(
+    encoder,
+    ctx,
+    layer,
+    asset,
+    assetIsLinear,
+    ctx.hints?.filterPreviewLayerId,
+    'feather-preview',
+  );
+  const previewScale = preview.previewScale;
+
   // ① Bake adjustments first (skipped when the layer has none — then the bake
-  // would be a pure copy, so we hand the asset straight to the filter).
-  let filterInput = asset;
+  // would be a pure copy, so we hand the source straight to the filter).
+  let filterInput = preview.texture;
   // The bake ALWAYS outputs linear light (it decodes on sample), so once it
-  // runs the filter must not decode again. Without a bake the filter faces the raw
-  // asset and inherits its domain.
-  let filterInputIsLinear = assetIsLinear;
+  // runs the filter must not decode again. Without a bake the filter faces
+  // the (possibly preview-reduced) source and inherits ITS domain — after a
+  // preview DS the input holds straight linear light either way (decoded for
+  // sRGB sources, passed through for already-linear masters), so the flag is
+  // the POST-downsample value and no later stage decodes twice.
+  let filterInputIsLinear = preview.isLinear;
   // ONLY the AdjustPre bake performs the source→working gamut
   // alignment (it is the first sample of the raw asset). Without a bake, the feather
   // input is still in the SOURCE gamut — the composite/blend does the conversion —
@@ -138,8 +164,8 @@ function resolveLayerSourceTexture(
   let filterInputIntentApplied = false;
   if (layer.adjustStages && layer.adjustStages.length > 0) {
     const rawBake = texturePool.acquire({
-      width: asset.width,
-      height: asset.height,
+      width: filterInput.width,
+      height: filterInput.height,
       format: workingFormat,
       // A render target that the compute pass then SAMPLES.
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
@@ -148,10 +174,10 @@ function resolveLayerSourceTexture(
     scratch.push(rawBake);
     const bake = new LayerTexture({
       texture: rawBake,
-      width: asset.width,
-      height: asset.height,
-      allocatedWidth: snapToPowerOfTwo(asset.width),
-      allocatedHeight: snapToPowerOfTwo(asset.height),
+      width: filterInput.width,
+      height: filterInput.height,
+      allocatedWidth: snapToPowerOfTwo(filterInput.width),
+      allocatedHeight: snapToPowerOfTwo(filterInput.height),
       format: workingFormat,
     });
 
@@ -168,22 +194,24 @@ function resolveLayerSourceTexture(
     });
     // Viewport is the CONTENT rect: the pooled texture may be larger, and the
     // filter only ever reads [0,width)×[0,height).
-    bakePass.setViewport(0, 0, asset.width, asset.height, 0, 1);
+    bakePass.setViewport(0, 0, filterInput.width, filterInput.height, 0, 1);
     // Coverage mapping: the coverage array is baked over the layer's CONTENT
-    // rect (logical px), this pass samples the RAW asset (physical px) —
-    // scale the content rect through dprScale into asset px. A cropped
-    // fragment shares its source asset, so without this the coverage would
-    // misalign by the crop origin. Undefined crop → no override (identity
-    // mapping in the shader).
+    // rect (logical px), this pass samples the source texture (physical px —
+    // preview-density texels while a drag preview is active), so scale the
+    // content rect through the EFFECTIVE density (dprScale divided by the
+    // preview factor — the same texels-per-logical the masked spine applies).
+    // A cropped fragment shares its source asset, so without this the
+    // coverage would misalign by the crop origin. Undefined crop → no
+    // override (identity mapping in the shader).
     const coverage = adjustCoverageSources.get(layer.id);
     let adjRect: { cropX: number; cropY: number; contentW: number; contentH: number } | undefined;
     if (coverage && layer.crop) {
-      const dpr = layer.dprScale ?? 1;
+      const dpr = (layer.dprScale ?? 1) / previewScale;
       adjRect = {
         cropX: layer.crop.x * dpr,
         cropY: layer.crop.y * dpr,
-        contentW: (layer.width ?? asset.width) * dpr,
-        contentH: (layer.height ?? asset.height) * dpr,
+        contentW: (layer.width ?? filterInput.width) * dpr,
+        contentH: (layer.height ?? filterInput.height) * dpr,
       };
     }
     AdjustPrePass.draw(bakePass, {
@@ -193,7 +221,7 @@ function resolveLayerSourceTexture(
       targetFormat: workingFormat,
       resolveLutView: ctx.resolveLutView,
       resolveLut3dView: ctx.resolveLut3dView,
-    }, { layer, source: asset, sourceIsLinear: assetIsLinear, adjustCoverage: coverage, adjRect, solidColor });
+    }, { layer, source: filterInput, sourceIsLinear: filterInputIsLinear, adjustCoverage: coverage, adjRect, solidColor });
     bakePass.end();
 
     filterInput = bake;
@@ -209,15 +237,36 @@ function resolveLayerSourceTexture(
   // crop ∪ kernel reach (unclamped — the feather ring may extend past a
   // cropped fragment's baked bbox) so a fragment never pays for its shared
   // source asset's full extent.
-  const window = resolveFeatherWindow(layer, radii, asset.width, asset.height) ?? undefined;
+  //
+  // PREVIEW GRID: while a drag preview is active the window and the radii
+  // re-express on the reduced grid — the kernel reach derives from the layer's
+  // effective density (dprScale divided by the preview factor) and each σ
+  // scales down by the same factor, so the window is stated in
+  // `filterInput`'s own preview texels (the grid EdgeFeatherPass's transients
+  // live on) and the perceived softness relative to the layer's logical size
+  // matches the 1:1 frame. At previewScale 1 the derivation is byte-identical
+  // to the historical full-res call.
+  //
+  // GEOMETRY CANCELLATION: the compositor's `resolveLayerDprScale` divides
+  // `layer.dprScale` by the stamped `previewScale`, and 'asset'-basis
+  // `contentWindow` rects convert through that same effective density — so a
+  // preview-texel window and preview-grid radii land the drawn quad at the
+  // layer's true logical size: the reduced raster is simply drawn at the same
+  // document rect (softness identical modulo sub-preview-texel rounding, and
+  // the release frame re-runs 1:1).
+  const previewDpr = (layer.dprScale && layer.dprScale > 0 ? layer.dprScale : 1) / previewScale;
+  const effectiveRadii = previewScale > 1 ? radii.map((r) => r / previewScale) : radii;
+  const window = resolveFeatherWindow({ ...layer, dprScale: previewDpr }, effectiveRadii, filterInput.width, filterInput.height) ?? undefined;
   const feathered = EdgeFeatherPass.run(
     encoder,
     ctx,
     {
+      // The ORIGINAL node — the Pass only reads `layer.id`; the preview
+      // density lived in the window/radii derivation above.
       layer,
       source: filterInput,
       sourceIsLinear: filterInputIsLinear,
-      radii,
+      radii: effectiveRadii,
       ...(window ? { window } : {}),
     },
   );
@@ -239,7 +288,9 @@ function resolveLayerSourceTexture(
     // The output holds ONLY the window's content — the compositor's UV map
     // must re-express layer.crop relative to it (see resolveLayerGeometry).
     // Window coordinates are the OUTPUT texture's own texels (the window
-    // origin landed at texel (0,0)), i.e. asset basis.
+    // origin landed at texel (0,0)), i.e. asset basis — preview-texel basis
+    // on a drag frame, which the compositor converts through the effective
+    // density (dprScale / previewScale), cancelling the reduction exactly.
     contentWindow: window
       ? { x: window.x, y: window.y, w: window.w, h: window.h, basis: 'asset' as const }
       : undefined,
@@ -250,6 +301,11 @@ function resolveLayerSourceTexture(
     // content — the drawn quad must cover the whole window, not just the
     // crop, or the feathered ring lands on no screen pixels.
     expandQuadToWindow: window?.beyondSource === true,
+    // Preview frames stamp the density so the compositor derives the
+    // texels-per-logical FROM THE TEXTURE (dividing dprScale by this factor)
+    // and converts the preview-texel contentWindow back to logical px —
+    // absent ⇒ the historical 1:1 density.
+    ...(previewScale > 1 ? { previewScale } : {}),
   };
 }
 

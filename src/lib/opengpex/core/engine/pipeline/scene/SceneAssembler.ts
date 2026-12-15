@@ -1108,7 +1108,28 @@ export class SceneAssembler {
         // the content extent is unreachable. A full-extent crop is a no-op for
         // the un-effect geometry (content dims == extent), so this is purely
         // the effect prepass's entry ticket.
-        crop: effectResult.effects ? (crop ?? { x: 0, y: 0, w: layerWidth, h: layerHeight }) : crop,
+        //
+        // A VECTOR layer carrying edge feathers needs the same completion:
+        // without `layer.crop`, `resolveFeatherWindow` returns undefined and
+        // EdgeFeatherPass degrades to feathering the WHOLE transient texture.
+        // A vector transient's texture edges are PAD (stroke half-width plus
+        // anti-alias headroom), not content edges, so whole-source feathering
+        // decays the content inward from the texture boundary (the layer
+        // visually shrinks anchored at its texture's top-left), and the
+        // crop-less composite quad path cannot consume the feathered window
+        // geometry either (stroke ring and halo stay unreachable). The
+        // full-extent crop gives `resolveFeatherWindow` the basis for a
+        // beyondSource window whose feather ramp lands on real texels just
+        // outside the content edges. This deliberately EXCLUDES raster layers:
+        // their routed edge-feather semantics (whole-source feather over a
+        // full-bleed texture) are accepted, real-device-verified behavior and
+        // must not be disturbed — key on the vector kind, not on the feather
+        // lane alone.
+        crop:
+          effectResult.effects ||
+          (latestLayer.type === 'vector' && adjEdgeFeathers && adjEdgeFeathers.length > 0)
+            ? (crop ?? { x: 0, y: 0, w: layerWidth, h: layerHeight })
+            : crop,
         clipMasked: !!layer.clipMasked,
       });
 

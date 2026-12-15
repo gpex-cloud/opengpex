@@ -82,18 +82,9 @@ import type { CompiledScene } from '../SceneCompiler';
 import { snapToPowerOfTwo } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
-import {
-  GAUSS_FLAG_SRC_LINEAR,
-  GAUSS_FLAG_PREMULTIPLY_ON_LOAD,
-  GAUSS_FLAG_UNPREMULTIPLY_ON_STORE,
-} from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
 import { AdjustPrePass } from '../composite/AdjustPrePass';
 import { isSourceLinear } from '../support/sourceDomain';
-import {
-  acquireFilterTransient,
-  dispatchDownsample,
-} from '../support/filterDispatch';
-import { resolveDownscaleFactor } from '../support/downsampleFactor';
+import { downsampleForFilterPreview } from '../support/filterDispatch';
 import { murmurHash3_x86_128 } from '@opengpex/editor/core/helpers/hash';
 import { vectorSourceSig } from '../../scene/compositeSignature';
 import { isFilterMaskLiveKey } from '../../scene/translators/filters';
@@ -292,44 +283,39 @@ export function prepareMaskedFilterSources(
     // While a global-recalc slider drags (the volatile drag flag — injected
     // through the BuildContext hint — names this layer in-drag), the chain's
     // input is REDUCED by a power-of-two factor (pure area policy) and every
-    // downstream stage runs at the reduced extent. The box-filter DS decodes
-    // + premultiplies per source texel BEFORE the reduction and
-    // un-premultiplies on store, so the low-res base is a truthful
-    // straight-LINEAR source texture every later stage (bake, Gaussian H,
-    // compose) consumes under its normal contract. The reduced result is
-    // delivered straight downstream (re-registered below with the preview
-    // density) — never upsampled, never written to a 1:1 cache slot; the
-    // release frame's new stage params key misses and re-runs 1:1.
-    let base = prepared.texture;
-    let previewScale = 1;
-    if (ctx.hints?.filterPreviewLayerId === layer.id) {
-      previewScale = resolveDownscaleFactor(prepared.texture.width, prepared.texture.height);
-    }
-    // The DS honors SRC_LINEAR (skip the sRGB->linear decode). A high-depth
-    // LINEAR master (HEIC etc.) MUST set it: the DS would otherwise decode
-    // already-linear texels a second time and the whole preview frame would
-    // render dramatically darker (real-machine finding 2026-12-06).
+    // downstream stage runs at the reduced extent. The reduction rides the
+    // shared `downsampleForFilterPreview` helper (one implementation for this
+    // spine and the raster feather lane): the box-filter DS decodes +
+    // premultiplies per source texel BEFORE the reduction and un-premultiplies
+    // on store, so the low-res base is a truthful straight-LINEAR source
+    // texture every later stage (bake, Gaussian H, compose) consumes under its
+    // normal contract. The reduced result is delivered straight downstream
+    // (re-registered below with the preview density) — never upsampled, never
+    // written to a 1:1 cache slot; the release frame's new stage params key
+    // misses and re-runs 1:1.
+    //
+    // DOUBLE-REDUCTION GUARD: a layer whose raster feather lane already ran
+    // the preview upstream arrives preview-reduced (`prepared.previewScale >
+    // 1`) — its texture IS the preview density, so re-deriving a factor from
+    // its reduced dims and dispatching another DS would square the reduction
+    // (Edge Feather + Blur on the same layer would run at previewScale²). The
+    // upstream stamp passes through verbatim; the base holds straight linear
+    // light either way, so the linearity fold below is unchanged.
     const srcIsLinear = isSourceLinear(layer, prepared.sourceIsLinear);
-    if (previewScale > 1) {
-      const previewW = Math.max(1, Math.ceil(base.width / previewScale));
-      const previewH = Math.max(1, Math.ceil(base.height / previewScale));
-      const reduced = acquireFilterTransient(ctx, layer.id, 'filter-preview', {
-        width: previewW,
-        height: previewH,
-      });
-      dispatchDownsample(encoder, ctx, layer, {
-        src: base,
-        dst: reduced,
-        scale: previewScale,
-        flags:
-          (srcIsLinear ? GAUSS_FLAG_SRC_LINEAR : 0) |
-          GAUSS_FLAG_PREMULTIPLY_ON_LOAD |
-          GAUSS_FLAG_UNPREMULTIPLY_ON_STORE,
-        label: 'Filter Preview DS',
-        srcOrigin: { x: 0, y: 0 },
-      });
-      base = reduced;
-    }
+    const upstreamPreviewScale = prepared.previewScale ?? 1;
+    const preview = upstreamPreviewScale > 1
+      ? { texture: prepared.texture, previewScale: upstreamPreviewScale, isLinear: srcIsLinear }
+      : downsampleForFilterPreview(
+        encoder,
+        ctx,
+        layer,
+        prepared.texture,
+        srcIsLinear,
+        ctx.hints?.filterPreviewLayerId,
+        'filter-preview',
+      );
+    let base = preview.texture;
+    const previewScale = preview.previewScale;
     // SRC_LINEAR: after the DS the base holds straight LINEAR light EITHER
     // WAY — decoded here for sRGB sources, passed through for already-linear
     // masters — so the bake and the Gaussian H must not decode a second time.

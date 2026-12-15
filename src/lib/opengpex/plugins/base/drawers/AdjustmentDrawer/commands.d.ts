@@ -36,7 +36,7 @@ export interface AdjustmentDrawerCommandsMap {
   updateAdjustmentsCmd: CommandInstance<{ patch: AdjustmentsPatch; clipFeather?: number }>;
   fastUpdateAdjustmentsCmd: CommandInstance<{ patch: AdjustmentsPatch; exact?: boolean; clipFeather?: number }>;
   commitAdjustmentsCmd: CommandInstance;
-  fastUpdateEdgeFeatherCmd: CommandInstance<{ radius: number }>;
+  fastUpdateEdgeFeatherCmd: CommandInstance<{ radius: number; exact?: boolean; hole?: 'match' | 'clear' | 'none' }>;
   commitEdgeFeatherCmd: CommandInstance;
   setEdgeFeatherCmd: CommandInstance<{ radius: number; cascade?: boolean; hole?: 'match' | 'clear' | 'none'; holeOnly?: boolean }>;
   beginColorBalanceEditCmd: CommandInstance;

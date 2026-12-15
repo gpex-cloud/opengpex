@@ -607,10 +607,13 @@ export function prepareVectorSources(
       sourceIsLinear: true,
       sourceIsWorkingGamut: true,
       sourceIntentApplied: true,
-      // The output holds ONLY the window's content — the compositor's UV map
-      // re-expresses layer.crop relative to it (asset-basis window origin).
+      // Filtered vector transients rasterize at 1:1 logical density, and a
+      // beyondSource feather window expands `feathered` beyond `layer.width`.
+      // Stamping `'content-local'` keeps `resolveLayerGeometry` at d=1 so
+      // `resolveLayerDprScale` (`feathered.width / layer.width`) cannot
+      // squeeze the expanded quad back into the unexpanded bounds.
       contentWindow: window
-        ? { x: window.x, y: window.y, w: window.w, h: window.h, basis: 'asset' as const }
+        ? { x: window.x, y: window.y, w: window.w, h: window.h, basis: 'content-local' as const }
         : undefined,
       // The whole output texture is content (the window origin is texel (0,0)).
       contentRectInTexture: { x: 0, y: 0, w: feathered.width, h: feathered.height },

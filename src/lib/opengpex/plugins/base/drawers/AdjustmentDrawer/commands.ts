@@ -619,7 +619,11 @@ export const ADJUSTMENT_COMMANDS = {
   // Same routing as `setEdgeFeather`, but every read baselines on
   // `fast.latestLayer` (the freshest draft) — the draft replaces the touched
   // fields wholesale, so a stale Redux baseline would resurrect last frame's
-  // values (the same discipline `fastUpdateAdjustments` follows).
+  // values (the same discipline `fastUpdateAdjustments` follows). While the
+  // drag moves it also parks the FILTER_PREVIEW_TRANSIENT_KEY volatile flag,
+  // so the render graph runs the layer's feather/filter chain at reduced
+  // resolution on large rasters; the exact drag-end write + the commit clear
+  // it (the same bookending `fastUpdateAdjustments` applies to its drags).
   //
   // NON-UNDOABLE: the gesture's `beginAdjustmentsEdit` checkpoint owns undo;
   // `commitEdgeFeather` flushes both drafts as one batched write at drag end.
@@ -629,7 +633,7 @@ export const ADJUSTMENT_COMMANDS = {
     name: 'Fast-Track Edge Feather',
     execute: (
       ctx: EditorContextValue,
-      payload: { radius: number },
+      payload: { radius: number; exact?: boolean; hole?: 'match' | 'clear' | 'none' },
     ) => {
       const { activeFrame, activeLayer, actions } = ctx;
       if (!activeFrame || !activeLayer) return;
@@ -641,8 +645,26 @@ export const ADJUSTMENT_COMMANDS = {
       // whole scene. Quantize the MOTION value to whole px (visually seamless
       // at feather scale — the ramp is already ≥3px wide) so a slow drag
       // re-renders ~10× less often; `basic.tsx` lands the EXACT slider value
-      // in one final write at drag end, before the commit.
-      const radius = Math.max(0, Math.round(payload.radius));
+      // in one final write at drag end, before the commit. `exact: true` is
+      // that drag-end write: it skips quantization so the committed state
+      // matches the slider exactly.
+      const radius = payload.exact ? Math.max(0, payload.radius) : Math.max(0, Math.round(payload.radius));
+
+      // ── Interactive filter-chain preview flag (volatile station) ──
+      // A non-exact tick is a drag in flight: park this layer id on the
+      // generic `fast.setTransient` channel under the station-owned key
+      // (the straighten/vector transient discipline — no dedicated facade
+      // method) so the render graph runs this layer's feather/filter chain
+      // at reduced resolution while the drag moves. The exact write clears
+      // the flag (`null`) so the release frame re-runs 1:1. This MUST sit
+      // BEFORE the parked early-return below: an exact write whose value is
+      // already parked would otherwise return without ever clearing the flag
+      // and strand the layer in preview mode (stuck low-res until the next
+      // drag parks and clears it again).
+      actions.fast.setTransient(
+        FILTER_PREVIEW_TRANSIENT_KEY,
+        payload.exact ? null : activeLayer.id,
+      );
 
       // ── Fragment side (routed carrier, baselined on the freshest draft) ──
       const latest = actions.fast.latestLayer(frameId, activeLayer.id) ?? activeLayer;
@@ -687,8 +709,22 @@ export const ADJUSTMENT_COMMANDS = {
       }
 
       // ── Hole side (same tick, same buffer — lockstep with the fragment) ──
+      // Hole policy (the fast-track variant of `setEdgeFeather`'s contract —
+      // the checkbox is the single source of truth for whether the source
+      // hole is feathered AT ALL, the slider only supplies the value):
+      //   • `'match'` — hole feather := radius (checkbox on: the source hole
+      //                  follows the fragment in lockstep per move);
+      //   • `'clear'` — hole feather := 0 (checkbox off: the source hole
+      //                  stays sharp while only the fragment is feathered;
+      //                  the `feather !== target` guard makes the follow-up
+      //                  moves free once the hole already sits at 0);
+      //   • `'none'`  — leave the hole alone this dispatch entirely.
+      // `hole` omitted keeps the historical `'match'` behavior for callers
+      // that predate the policy.
       // A dangling assocMaskId (source layer or hole deleted, e.g. after a
       // Merge Back / bake) degrades SILENTLY — advisory metadata, never a hard dependency.
+      const holePolicy = payload.hole ?? 'match';
+      if (holePolicy === 'none') return;
       const assocMaskId = activeLayer.metadata?.assocMaskId;
       const sourceLayerId = activeLayer.metadata?.sourceLayerId;
       if (!assocMaskId || !sourceLayerId) return;
@@ -696,19 +732,25 @@ export const ADJUSTMENT_COMMANDS = {
         ?? activeFrame.layers.byId[sourceLayerId];
       const hole = latestSource?.vectorMasks?.find((m) => m.id === assocMaskId);
       if (!latestSource || !hole) return;
-      if (hole.feather === radius) return; // guard: no redundant draft churn
+      const holeTarget = holePolicy === 'match' ? radius : 0;
+      if (hole.feather === holeTarget) return; // guard: no redundant draft churn
       const masks = (latestSource.vectorMasks ?? []).map(
-        (m) => (m.id === assocMaskId ? { ...m, feather: radius } : m),
+        (m) => (m.id === assocMaskId ? { ...m, feather: holeTarget } : m),
       );
       actions.fast.overrideLayer(frameId, sourceLayerId, { vectorMasks: masks });
     },
-  } as EditorCommand<{ radius: number }, void>,
+  } as EditorCommand<{ radius: number; exact?: boolean; hole?: 'match' | 'clear' | 'none' }, void>,
 
   commitEdgeFeather: {
     id: P.CMD_COMMIT_EDGE_FEATHER,
     name: 'Commit Edge Feather',
     execute: (ctx: EditorContextValue) => {
       const { actions } = ctx;
+      // Gesture-end safety net: the exact write normally cleared the preview
+      // flag already; write `null` here too so a commit path that skipped the
+      // exact write (fallback/exception) can never strand a layer in preview
+      // mode (the reader's typeof guard treats `null` as "no drag").
+      actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, null);
       // `'layers'` flush: every buffered draft this gesture parked (fragment +
       // source hole) lands as ONE BATCH_UPDATE_LAYER group. The gesture's
       // `beginAdjustmentsEdit` checkpoint owns the undo step.

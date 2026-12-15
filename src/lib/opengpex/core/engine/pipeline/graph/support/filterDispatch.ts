@@ -72,6 +72,7 @@ import {
   RESAMPLE_UNIFORM_BUFFER_SIZE,
   RESAMPLE_WORKGROUP,
 } from '@opengpex/editor/core/engine/gpu/shaders/resample';
+import { resolveDownscaleFactor } from './downsampleFactor';
 
 /** Usage every filter-family transient needs: sampled, compute-written, and
  * copyable in BOTH directions — transients are blit SOURCES (stage outputs)
@@ -654,4 +655,85 @@ export function dispatchDownsample(
     1,
   );
   pass.end();
+}
+
+/** What a preview reduction hands its caller: the texture to consume downstream,
+ * its density relative to the 1:1 source (`1` = untouched pass-through), and the
+ * effective linearity of that texture. */
+export interface FilterPreviewDownsampleResult {
+  readonly texture: LayerTexture;
+  readonly previewScale: number;
+  readonly isLinear: boolean;
+}
+
+/**
+ * Reduce a layer's 1:1 source to the interactive filter-chain preview budget
+ * when the volatile drag flag names this layer (`previewLayerId === layer.id`);
+ * otherwise pass the source through untouched. Shared by the two preview
+ * consumers — the masked-filter spine (prepareMaskedFilterSources) and the
+ * raster feather lane (prepareRasterSources) — so the reduction policy has
+ * exactly ONE implementation.
+ *
+ * The box-filter DS is a PREMULTIPLIED-AVERAGE: decode + premultiply run per
+ * source texel BEFORE the reduction and un-premultiply on store, so the
+ * low-res result is a truthful straight texture, not a dark-haloed average.
+ * SRC_LINEAR contract: a high-depth LINEAR master (HEIC etc.) must carry
+ * `srcIsLinear` or the box filter decodes already-linear texels a second time
+ * and the whole preview frame renders dramatically darker (real-machine
+ * finding). For an sRGB source the DS performs the decode exactly once.
+ *
+ * The reduced output is delivered at the reduced density — never upsampled,
+ * never written into a 1:1 cache slot; the caller stamps `previewScale` on its
+ * downstream declaration and the release frame re-runs the chain 1:1. The
+ * output is a straight-LINEAR texture in the SOURCE gamut (this helper performs
+ * no gamut alignment and no render-intent tone-map), so every later stage —
+ * bake, Gaussian H, feather convolution, compose — consumes it under its
+ * normal contract (`isLinear: true`).
+ *
+ * `layer` is `Pick<LayerNode, 'id'>` because only the id is read (transient
+ * slot keys and dispatch labels) — the module convention declares minimal
+ * structural shapes.
+ */
+export function downsampleForFilterPreview(
+  encoder: GPUCommandEncoder,
+  ctx: {
+    readonly device: GPUDevice;
+    readonly pipelineCache: PipelineCache;
+    readonly bufferRing: BufferRing;
+    readonly texturePool: TexturePool;
+    readonly workingFormat: 'rgba16float' | 'rgba32float';
+    readonly scratch: GPUTexture[];
+    readonly acquireResidentTransient?: (
+      key: string,
+      desc: ResidentTransientDesc,
+    ) => GPUTexture;
+  },
+  layer: Pick<LayerNode, 'id'>,
+  src: LayerTexture,
+  srcIsLinear: boolean,
+  previewLayerId: string | undefined,
+  slotName: string,
+): FilterPreviewDownsampleResult {
+  if (previewLayerId !== layer.id) return { texture: src, previewScale: 1, isLinear: srcIsLinear };
+  const previewScale = resolveDownscaleFactor(src.width, src.height);
+  // Already inside the texel budget — a 1:1 preview IS the honest preview.
+  if (previewScale <= 1) return { texture: src, previewScale: 1, isLinear: srcIsLinear };
+  const previewW = Math.max(1, Math.ceil(src.width / previewScale));
+  const previewH = Math.max(1, Math.ceil(src.height / previewScale));
+  const reduced = acquireFilterTransient(ctx, layer.id, slotName, {
+    width: previewW,
+    height: previewH,
+  });
+  dispatchDownsample(encoder, ctx, layer, {
+    src,
+    dst: reduced,
+    scale: previewScale,
+    flags:
+      (srcIsLinear ? GAUSS_FLAG_SRC_LINEAR : 0) |
+      GAUSS_FLAG_PREMULTIPLY_ON_LOAD |
+      GAUSS_FLAG_UNPREMULTIPLY_ON_STORE,
+    label: `Filter Preview DS (${slotName})`,
+    srcOrigin: { x: 0, y: 0 },
+  });
+  return { texture: reduced, previewScale, isLinear: true };
 }

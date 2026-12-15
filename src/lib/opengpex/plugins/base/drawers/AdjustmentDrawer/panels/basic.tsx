@@ -466,16 +466,26 @@ export function BasicPanel() {
       // enforced on every move (the command's `feather !== 0` guard makes the
       // follow-up moves free).
       if (key === "edgeFeather") {
+        // Both drag variants ride the fast track when it exists (dual-write):
+        // fragment + hole parked on the volatile buffer in one dispatch —
+        // lockstep merge, no Redux/React storm per pointermove. The hole
+        // policy follows the checkbox: checked → 'match' (the source hole
+        // follows the fragment), unchecked → 'clear' (the hole parks at 0 on
+        // the volatile buffer, where the command's guard makes the follow-up
+        // moves free). Previously only checked drags rode the fast track; the
+        // unchecked variant paid a Redux write per move. A plain large raster
+        // has no source hole at all — the command degrades silently to
+        // fragment-only — so either way the per-move store write is gone.
+        // `fastDrag` keeps the thumb honest (getEdgeFeatherValue reads the
+        // store, which only updates at commit).
+        if (fastUpdateEdgeFeatherCmd && commitEdgeFeatherCmd) {
+          fastUpdateEdgeFeatherCmd.execute({ radius: value, hole: cascade ? "match" : "clear" });
+          setFastDrag({ key, value });
+          return;
+        }
         if (cascade) {
-          // Checked drag (dual-write): fragment + hole parked on the fast track in
-          // one dispatch — lockstep merge, no Redux/React storm. `fastDrag`
-          // keeps the thumb honest (getEdgeFeatherValue reads the store, which only
-          // updates at commit).
-          if (fastUpdateEdgeFeatherCmd && commitEdgeFeatherCmd) {
-            fastUpdateEdgeFeatherCmd.execute({ radius: value });
-            setFastDrag({ key, value });
-            return;
-          }
+          // Fallback (no fast pair): the per-move hole write stays 'none' —
+          // the throttled flush lands the value.
           setEdgeFeatherCmd?.execute({ radius: value, hole: "none" });
         } else {
           // Unchecked drag: the hole stays clear (the command's guard makes
@@ -532,10 +542,15 @@ export function BasicPanel() {
     // drafts (fragment + source hole) via the batched commit.
     if (draggedKey === "edgeFeather") {
       // Motion was quantized to whole px — land the EXACT slider value in
-      // one final fast write (no-op when it equals the parked quantized value)
-      // so the committed state matches the slider, then flush both drafts.
+      // one final fast write (`exact` skips quantization, mirroring the Blur
+      // drag end) so the committed state matches the slider AND the preview
+      // flag clears before the batched flush, then flush both drafts.
       if (fastDrag && fastUpdateEdgeFeatherCmd) {
-        fastUpdateEdgeFeatherCmd.execute({ radius: fastDrag.value });
+        fastUpdateEdgeFeatherCmd.execute({
+          radius: fastDrag.value,
+          exact: true,
+          hole: cascade ? "match" : "clear",
+        });
       }
       commitEdgeFeatherCmd?.execute();
     } else {
@@ -551,7 +566,7 @@ export function BasicPanel() {
     }
     setFastDrag(null);
     gesture.end();
-  }, [gesture, commitAdjustmentsCmd, commitEdgeFeatherCmd, fastUpdateEdgeFeatherCmd, fastUpdateAdjustmentsCmd, fastDrag]);
+  }, [gesture, commitAdjustmentsCmd, commitEdgeFeatherCmd, fastUpdateEdgeFeatherCmd, fastUpdateAdjustmentsCmd, fastDrag, cascade]);
 
   // Numeric field commit: wraps in a mini gesture (begin → patch → end) so
   // each typed value is exactly one undo step, matching mixer.tsx pattern.
