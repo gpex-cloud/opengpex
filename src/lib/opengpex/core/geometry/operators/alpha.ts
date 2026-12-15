@@ -30,6 +30,15 @@
  * boundary clamping.
  */
 
+/**
+ * Small-ring filtering and final simplification reuse the ONE shared core
+ * primitives (unsigned shoelace area, closed-ring Douglas–Peucker) from
+ * `./polygon` instead of private file copies — same operator directory, zero
+ * behavior delta: the deleted local implementations were verbatim duplicates
+ * of these.
+ */
+import { computeRingArea, simplifyRing } from './polygon';
+
 // ──────────────────────────── Phase 1: Alpha Thresholding ──────────────────────
 
 function alphaThreshold(
@@ -148,13 +157,8 @@ function traceBoundary(
 
 // ──────────────────────────── Phase 2.5: Small Ring Filtering ───────────────────
 
-function ringArea(ring: { x: number; y: number }[]): number {
-  let area = 0;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    area += (ring[j].x + ring[i].x) * (ring[j].y - ring[i].y);
-  }
-  return Math.abs(area) / 2;
-}
+// Ring area for the MIN_RING_AREA filter comes from the shared
+// `computeRingArea` (unsigned shoelace, see ./polygon).
 
 // ──────────────────────────── Phase 3: Smoothing + Simplification ──────────────
 
@@ -171,65 +175,9 @@ function chaikinSmooth(ring: { x: number; y: number }[]): { x: number; y: number
   return out;
 }
 
-function simplifyOpen(points: { x: number; y: number }[], epsilon: number): { x: number; y: number }[] {
-  const n = points.length;
-  if (n < 3 || epsilon <= 0) return points.slice();
-
-  const keep = new Uint8Array(n);
-  keep[0] = 1;
-  keep[n - 1] = 1;
-
-  const stack: number[] = [0, n - 1];
-  while (stack.length > 0) {
-    const e = stack.pop() as number;
-    const s = stack.pop() as number;
-    if (e <= s + 1) continue;
-
-    const ax = points[s].x, ay = points[s].y;
-    const bx = points[e].x, by = points[e].y;
-    const dx = bx - ax, dy = by - ay;
-    const segLen2 = dx * dx + dy * dy;
-
-    let maxD2 = -1;
-    let maxIdx = -1;
-    for (let i = s + 1; i < e; i++) {
-      const px = points[i].x, py = points[i].y;
-      let d2: number;
-      if (segLen2 === 0) {
-        const ex = px - ax, ey = py - ay;
-        d2 = ex * ex + ey * ey;
-      } else {
-        const cross = (dx * (ay - py) - (ax - px) * dy);
-        d2 = (cross * cross) / segLen2;
-      }
-      if (d2 > maxD2) { maxD2 = d2; maxIdx = i; }
-    }
-
-    if (maxIdx >= 0 && maxD2 > epsilon * epsilon) {
-      keep[maxIdx] = 1;
-      stack.push(s, maxIdx, maxIdx, e);
-    }
-  }
-
-  const out: { x: number; y: number }[] = [];
-  for (let i = 0; i < n; i++) {
-    if (keep[i]) out.push(points[i]);
-  }
-  return out;
-}
-
-function simplifyRing(ring: { x: number; y: number }[], epsilon: number): { x: number; y: number }[] {
-  if (ring.length < 4 || epsilon <= 0) return ring.slice();
-  const closed = ring.slice();
-  closed.push(ring[0]);
-  const simplified = simplifyOpen(closed, epsilon);
-  if (simplified.length > 1 &&
-      simplified[0].x === simplified[simplified.length - 1].x &&
-      simplified[0].y === simplified[simplified.length - 1].y) {
-    simplified.pop();
-  }
-  return simplified;
-}
+// Ring simplification uses the shared closed-ring Douglas–Peucker primitive
+// (`simplifyRing`, see ./polygon) — the local iterative implementation that
+// lived here was a verbatim duplicate and has been retired.
 
 // ──────────────────────────── Phase 4: Boundary Clamping ───────────────────────
 
@@ -288,7 +236,7 @@ export function traceAlphaRings(
   const traced = traceBoundary(mask, width, height);
   if (!traced.rings.length) return null;
 
-  const significantRings = traced.rings.filter(r => ringArea(r) >= MIN_RING_AREA);
+  const significantRings = traced.rings.filter(r => computeRingArea(r) >= MIN_RING_AREA);
   if (!significantRings.length) return null;
 
   const simplified = significantRings

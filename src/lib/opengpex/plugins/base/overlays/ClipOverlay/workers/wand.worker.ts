@@ -25,13 +25,20 @@
  *   Phase 2  Marching Squares contour tracing → raw integer rings    (boundary edges, then chained)
  *   Phase 3  Douglas–Peucker simplification → final layer-local rings
  *
- * The worker is intentionally dependency-free (no editor types, no React, no
- * geometry service): it speaks only `WandRequest` / `WandResponse` defined in
- * `./protocol.ts`. This keeps the bundled worker chunk small and lets the
- * algorithm be unit-tested in isolation if needed.
+ * The worker is protocol-isolated (no editor types, no React, no geometry
+ * service instance): it speaks only `WandRequest` / `WandResponse` defined in
+ * `./protocol.ts`. Pure math helpers with ONE shared core implementation
+ * (shoelace ring area, Douglas–Peucker simplification) are imported through
+ * the geometry public whitelist — the same worker-bundle import seam the
+ * alpha and offset workers already use — so those contracts stay
+ * single-implementation instead of forking a private copy per worker.
+ * The remaining local helpers (BFS flood fill, boundary tracing, ray-cast
+ * containment) are wand-specific or documented duplicated contracts and stay
+ * file-private here.
  */
 
 import type { WandRequest, WandResponse } from './protocol';
+import { computeRingArea, simplifyRing } from '@opengpex/editor/core/geometry/public';
 
 // ───────────────────────────── Phase 1: BFS flood fill ─────────────────────────
 
@@ -457,16 +464,9 @@ function traceBoundary(
 
 // ───────────────────────── Phase 2.5: Small Ring Filtering ────────────────────
 
-/**
- * Calculate the signed area of a closed ring using the Shoelace formula.
- */
-function ringArea(ring: { x: number; y: number }[]): number {
-  let area = 0;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    area += (ring[j].x + ring[i].x) * (ring[j].y - ring[i].y);
-  }
-  return Math.abs(area) / 2;
-}
+// Ring area filtering uses the shared unsigned shoelace primitive
+// (`computeRingArea` from the geometry public whitelist); the local copy that
+// lived here was a verbatim duplicate and has been retired.
 
 /**
  * Determine if a point `p` is inside a polygon using Ray-Casting algorithm.
@@ -485,80 +485,10 @@ function pointInPolygon(p: { x: number; y: number }, polygon: { x: number; y: nu
 
 // ───────────────────────── Phase 3: RDP simplification ────────────────────────
 
-/**
- * Iterative Douglas–Peucker. Returns a simplified copy of `points` keeping
- * only vertices whose perpendicular distance to the active sub-segment is
- * greater than `epsilon`.
- *
- * `points` is treated as an OPEN polyline: the returned array contains the
- * first and last point of the input. For closed rings the caller should first
- * duplicate the start vertex at the end (we do not — see `simplifyRing`).
- */
-function simplifyOpen(points: { x: number; y: number }[], epsilon: number): { x: number; y: number }[] {
-  const n = points.length;
-  if (n < 3 || epsilon <= 0) return points.slice();
-
-  const keep = new Uint8Array(n);
-  keep[0] = 1;
-  keep[n - 1] = 1;
-
-  // Stack of [start, end] index pairs.
-  const stack: number[] = [0, n - 1];
-  while (stack.length > 0) {
-    const e = stack.pop() as number;
-    const s = stack.pop() as number;
-    if (e <= s + 1) continue;
-
-    const ax = points[s].x, ay = points[s].y;
-    const bx = points[e].x, by = points[e].y;
-    const dx = bx - ax, dy = by - ay;
-    const segLen2 = dx * dx + dy * dy;
-
-    let maxD2 = -1;
-    let maxIdx = -1;
-    for (let i = s + 1; i < e; i++) {
-      const px = points[i].x, py = points[i].y;
-      let d2: number;
-      if (segLen2 === 0) {
-        const ex = px - ax, ey = py - ay;
-        d2 = ex * ex + ey * ey;
-      } else {
-        // Perpendicular distance squared from p to line (a,b).
-        const cross = (dx * (ay - py) - (ax - px) * dy);
-        d2 = (cross * cross) / segLen2;
-      }
-      if (d2 > maxD2) { maxD2 = d2; maxIdx = i; }
-    }
-
-    if (maxIdx >= 0 && maxD2 > epsilon * epsilon) {
-      keep[maxIdx] = 1;
-      stack.push(s, maxIdx, maxIdx, e);
-    }
-  }
-
-  const out: { x: number; y: number }[] = [];
-  for (let i = 0; i < n; i++) {
-    if (keep[i]) out.push(points[i]);
-  }
-  return out;
-}
-
-/**
- * Simplify a CLOSED ring. We append a copy of the first vertex, run RDP, then
- * drop the final duplicate before returning.
- */
-function simplifyRing(ring: { x: number; y: number }[], epsilon: number): { x: number; y: number }[] {
-  if (ring.length < 4 || epsilon <= 0) return ring.slice();
-  const closed = ring.slice();
-  closed.push(ring[0]);
-  const simplified = simplifyOpen(closed, epsilon);
-  if (simplified.length > 1 &&
-      simplified[0].x === simplified[simplified.length - 1].x &&
-      simplified[0].y === simplified[simplified.length - 1].y) {
-    simplified.pop();
-  }
-  return simplified;
-}
+// Simplification uses the shared closed-ring Douglas–Peucker primitive
+// (`simplifyRing` from the geometry public whitelist); the local iterative
+// `simplifyOpen`/`simplifyRing` pair that lived here was a verbatim duplicate
+// and has been retired.
 
 // ────────────────────────── Pipeline glue / main entry ─────────────────────────
 
@@ -611,7 +541,7 @@ function runWand(req: WandRequest): WandResponse {
     if (pointInPolygon(seedCenter, r)) {
       return true; // Always keep the clicked seed's ring
     }
-    return ringArea(r) >= MIN_RING_AREA;
+    return computeRingArea(r) >= MIN_RING_AREA;
   });
 
   if (!significantRings.length) {
@@ -663,5 +593,8 @@ if (typeof WorkerGlobalScope !== 'undefined' && typeof self !== 'undefined') {
   };
 }
 
-// Exposed only for unit testing the algorithm without spinning up a real Worker.
-export const __test__ = { floodFill, traceBoundary, simplifyOpen, simplifyRing, runWand };
+// Exposed only for unit testing the algorithm without spinning up a real
+// Worker. The simplification pair is no longer listed here: it now lives in
+// the shared geometry primitives (operators/polygon.ts) and is covered by the
+// core polygon unit tests.
+export const __test__ = { floodFill, traceBoundary, runWand };

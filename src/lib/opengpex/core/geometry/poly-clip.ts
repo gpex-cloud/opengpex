@@ -72,6 +72,7 @@
 
 import type { Rect } from '@opengpex/editor/core/types';
 import { parsePathDataToRings } from './operators/point2d';
+import { computeRingArea } from './operators/polygon';
 import { toClippingMultiPolygon } from './poly-bool';
 import polygonClipping from 'polygon-clipping';
 
@@ -80,16 +81,6 @@ type Ring = [number, number][];
 type Polygon = Ring[];
 type MultiPolygon = Polygon[];
 
-
-/** Shoelace area (unsigned) of an open ring (no closing duplicate required). */
-function ringAreaPts(pts: Pt[]): number {
-  let area = 0;
-  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-    area += (pts[j].x + pts[i].x) * (pts[j].y - pts[i].y);
-  }
-  return Math.abs(area) / 2;
-}
-
 /** Shoelace area (unsigned) of a closed `Ring` (polygon-clipping coord format). */
 function ringAreaFromCoords(coords: Ring): number {
   const pts = coords.map(([x, y]) => ({ x, y }));
@@ -97,7 +88,10 @@ function ringAreaFromCoords(coords: Ring): number {
     const first = pts[0], last = pts[pts.length - 1];
     if (first.x === last.x && first.y === last.y) pts.pop();
   }
-  return ringAreaPts(pts);
+  // Delegates to the shared unsigned shoelace primitive. The retired local
+  // `ringAreaPts` used the exact same accumulation expression in the same
+  // order, so results are bit-identical.
+  return computeRingArea(pts);
 }
 
 /**

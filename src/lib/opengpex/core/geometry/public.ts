@@ -70,9 +70,21 @@
  *   morphological path's EDT seed mask is derived in a worker outside any
  *   service context, and its boundary-pixel verdict must be the ONE shared
  *   contract verdict, not a private second rasterizer.
+ * - `simplifyOpen` / `simplifyRing` / `computeRingArea` — the ONE
+ *   Douglas–Peucker simplification pair and the ONE unsigned shoelace ring
+ *   area. Workers with no GeometryService instance (e.g. the magic-wand
+ *   worker) consume these directly so the iterative DP and shoelace contracts
+ *   stay single-implementation instead of forking per worker bundle.
  */
 
-export { computeRingArea, isPointInPolygon, polygonToShape, rasterizeRingsToMask } from './operators/polygon';
+export {
+  computeRingArea,
+  isPointInPolygon,
+  polygonToShape,
+  rasterizeRingsToMask,
+  simplifyOpen,
+  simplifyRing,
+} from './operators/polygon';
 export { isPointInRect, isPointInShape } from './operators/space';
 export { isPointInPathRings } from './operators/point2d';
 export { traceAlphaRings } from './operators/alpha';
