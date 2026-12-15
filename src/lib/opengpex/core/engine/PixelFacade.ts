@@ -43,7 +43,7 @@ import { ExportDispatcher } from './dispatch/ExportDispatcher';
 import type { ExportRequest } from './dispatch/ExportDispatcher';
 import { imageBitmapCache } from './sources/ImageBitmapCache';
 import { highDepthCache } from './sources/HighDepthCache';
-import { download } from './utils/pixel-utils';
+import { download, resolveCompositeBakeRoi } from './utils/pixel-utils';
 import { unpackLayerHistogramBuffer } from '@opengpex/editor/core/color/histograms';
 import type { LayerHistogramData } from '@opengpex/editor/core/color/histograms';
 import type {
@@ -305,9 +305,13 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
         roi?: Shape,
         options?: { poseOverrides?: Record<string, LayerPoseOverride> },
       ): Promise<CompositedImage> {
+        // Bake ROI: with no explicit roi, use the pad-aware resolver — GPU
+        // feather/blur lanes render a beyondSource halo past the bounding box
+        // that the raw bbox union would clip off the baked asset. An explicit
+        // roi keeps the caller's exact window verbatim.
         const effectiveRoi = roi
           ? geometry.shape.localToWorldShape(roi, frame)
-          : geometry.shape.unitedShapeOfLayers(layers);
+          : resolveCompositeBakeRoi(layers);
         if (!effectiveRoi) throw new Error('Could not calculate bounding union');
 
         return compositeDispatcher.composite({
@@ -318,7 +322,9 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
         });
       },
       async compositeResizedLayers(layers: Layer[], frame: Frame, outputSize: { w: number; h: number }): Promise<CompositedImage> {
-        const effectiveRoi = geometry.shape.unitedShapeOfLayers(layers);
+        // Same pad-aware bake ROI as compositeLayers: the resized bake must
+        // keep the beyondSource halo (feather/blur) the raw bbox union clips.
+        const effectiveRoi = resolveCompositeBakeRoi(layers);
         if (!effectiveRoi) throw new Error('Could not calculate bounding union');
 
         return compositeDispatcher.composite({ layers, roi: effectiveRoi, frame, outputSize });

@@ -30,7 +30,10 @@
  */
 
 import { tellCanvas2dGamut } from '@opengpex/editor/core/color/gamut';
-import type { LocalRect } from '@opengpex/editor/core/types';
+import { getLayerBoundingBox, getMultiRectUnion } from '@opengpex/editor/core/geometry/operators/space';
+import { getLayerWorldMatrix } from '@opengpex/editor/core/geometry/operators/transform';
+import type { Layer, LocalRect, WorldRect, WorldShape } from '@opengpex/editor/core/types';
+import { gaussianKernelRadius } from '../gpu/shaders/gaussian';
 import type { CompositedImage } from '../types';
 
 /**
@@ -334,5 +337,70 @@ export async function download(blob: Blob, name: string): Promise<void> {
   a.download = name;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+/**
+ * Resolve the bake ROI for a composite over `layers` when the caller gave no
+ * explicit roi: the per-layer bounding union, with each layer's box expanded
+ * outward by its beyondSource halo radius (feather/blur). `null` only for an
+ * empty layer list.
+ *
+ * Full-bleed physical rasters (`type === 'image' && nature !== 'logical'`)
+ * keep 0 padding because their feather/blur clamps at the texture boundary;
+ * logical fragments exclude `blur` so cut-away source pixels never leak.
+ *
+ * Performs NO integer snapping: the composite dispatcher snaps onto the
+ * canvas texel lattice (same rationale as `unitedShapeOfLayers`).
+ */
+export function resolveCompositeBakeRoi(layers: readonly Layer[]): WorldShape | null {
+  if (layers.length === 0) return null;
+
+  const boxes: WorldRect[] = layers.map((layer) => {
+    const box = getLayerBoundingBox(layer);
+    const isBeyondSourceCapable =
+      layer.type === 'vector' || (layer.type === 'image' && layer.nature === 'logical');
+    if (!isBeyondSourceCapable) return box;
+
+    let maxSigma = 0;
+    for (const mask of layer.adjustMasks ?? []) {
+      if (mask.enabled === false) continue;
+      const adjustments = mask.grade?.adjustments;
+      if (typeof adjustments?.edgeFeather === 'number' && adjustments.edgeFeather > 0) {
+        maxSigma = Math.max(maxSigma, adjustments.edgeFeather);
+      }
+      if (layer.type === 'vector' && typeof adjustments?.blur === 'number' && adjustments.blur > 0) {
+        maxSigma = Math.max(maxSigma, adjustments.blur);
+      }
+    }
+    for (const mask of layer.vectorMasks ?? []) {
+      if (mask.enabled !== false && typeof mask.feather === 'number' && mask.feather > 0) {
+        maxSigma = Math.max(maxSigma, mask.feather);
+      }
+    }
+
+    const padLogical = maxSigma > 0 ? Math.ceil(gaussianKernelRadius(maxSigma)) : 0;
+    if (padLogical <= 0) return box;
+
+    const m = getLayerWorldMatrix(layer);
+    const scaleX = Math.hypot(m.a, m.b);
+    const scaleY = Math.hypot(m.c, m.d);
+    const padWorld = padLogical * Math.max(1, scaleX, scaleY);
+
+    return {
+      x: box.x - padWorld,
+      y: box.y - padWorld,
+      w: box.w + 2 * padWorld,
+      h: box.h + 2 * padWorld,
+    } as WorldRect;
+  });
+
+  const unionBox = getMultiRectUnion(boxes);
+  if (!unionBox) return null;
+
+  return {
+    type: 'rect',
+    rect: unionBox,
+    __brand: 'world',
+  } as WorldShape;
 }
 

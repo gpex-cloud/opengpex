@@ -1481,8 +1481,11 @@ export class PipelineCache {
     });
   }
 
-  getFaceEdgePipeline(targetFormat: GPUTextureFormat = 'rgba16float'): GPURenderPipeline {
-    const key = `face-edge:${targetFormat}`;
+  getFaceEdgePipeline(
+    targetFormat: GPUTextureFormat = 'rgba16float',
+    blendMode: 'max' | 'over' = 'max',
+  ): GPURenderPipeline {
+    const key = `face-edge:${blendMode}:${targetFormat}`;
     return this.getOrCreateRenderPipeline({
       cacheKey: key,
       label: `Face Edge Pipeline (${key})`,
@@ -1491,7 +1494,7 @@ export class PipelineCache {
       vertexEntry: 'vs_face',
       fragmentEntry: 'fs_face',
       targetFormat,
-      blend: STRAIGHT_OVER_BLEND,
+      blend: blendMode === 'max' ? MAX_BLEND : STRAIGHT_OVER_BLEND,
       buffers: FACE_VERTEX_BUFFERS,
     });
   }

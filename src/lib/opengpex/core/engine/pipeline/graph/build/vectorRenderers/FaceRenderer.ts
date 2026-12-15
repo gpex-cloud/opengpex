@@ -129,10 +129,23 @@ export class FaceRenderer implements VectorRenderer {
       pass.draw(fillStart.count);
     }
 
-    // Draw 2: boundary edge quads/joins (kind 1 vertices, MAX blend).
+    // Draw 2: boundary edge quads/joins (kind 1 vertices).
+    // Single-color edges (fill-only AA rim or stroke-only) use MAX_BLEND so
+    // overlapping edge quads and transparent-outer pixels stay straight-alpha
+    // without premultiplying RGB by coverage (which causes dark contour dots
+    // when EdgeFeatherPass restores straight RGB at reduced alpha). Distinct
+    // stroke-over-fill keeps STRAIGHT_OVER_BLEND so the stroke blends over fill.
     const edgeStart = this.findKindRun(m, 1);
     if (edgeStart) {
-      pass.setPipeline(pipelineCache.getFaceEdgePipeline(targetFormat));
+      const isSingleColorEdge =
+        m.fillColor[3] === 0 ||
+        (edge[0] === m.fillColor[0] &&
+          edge[1] === m.fillColor[1] &&
+          edge[2] === m.fillColor[2] &&
+          edge[3] === m.fillColor[3]);
+      pass.setPipeline(
+        pipelineCache.getFaceEdgePipeline(targetFormat, isSingleColorEdge ? 'max' : 'over'),
+      );
       pass.setVertexBuffer(0, vertsSlot.buffer, vertsSlot.offset + edgeStart.start * 16, edgeStart.count * 16);
       pass.setBindGroup(0, bindGroup, [uniformSlot.offset]);
       pass.draw(edgeStart.count);
