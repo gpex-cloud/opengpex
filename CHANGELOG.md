@@ -2,6 +2,16 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.3.4
+
+- Performance: Dragging the Edge Feather or Blur sliders on a large image now stays smooth — the canvas previews at a lighter resolution during the drag and returns to full detail the moment you release.
+- Pen: Feathering a vector shape now fades its edges outward instead of eating into the shape — the shape keeps its size, and the stroke ring fades together with the fill.
+- Pen: Blur on a vector shape now spreads past the shape's edges instead of stopping at an invisible rectangle.
+- Layers: Rasterizing or merging layers now keeps their soft Edge Feather and Blur halo instead of cropping it at the old bounding box, so the baked pixels match what you saw on canvas.
+- Pen: The pen panel is reorganized into two tabs — "To Shape" holds Fill, Stroke and Create Shape Layer; "To Mask / Selection" holds Mask Feather, Apply as Mask and Convert to Selection.
+- Pen: Feathered vector shapes no longer show dark specks along their outline.
+- Workspace: The Edge Feather slider now goes up to 40 px.
+
 ## 2.3.3
 
 - Selection: Expanding or contracting a selection now lands its edge exactly where it should — some shapes previously gained or lost several pixels along the boundary because of an inaccurate distance computation.

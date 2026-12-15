@@ -19,11 +19,12 @@
 
 'use client';
 
-import React, { useCallback, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useEditorState, useEditorServices } from '@opengpex/editor/core/context';
 import { useFrameDraft } from '@opengpex/editor/core/state/drafts';
 import { toHex, type ColorValue } from '@opengpex/editor/core/color';
 import { FancyButton } from '@opengpex/editor/widgets/FancyButton';
+import FunctionTabs from '@opengpex/editor/widgets/FunctionTabs';
 import FancySvgSlider from '@opengpex/editor/widgets/FancySvgSlider';
 import ColorSwatchRow from '@opengpex/editor/widgets/ColorSwatchRow';
 import ComboInput from '@opengpex/editor/widgets/ComboInput';
@@ -41,6 +42,15 @@ const ANCHOR_BUDGET_DETENTS = [100, 200, 300, 400] as const;
 const PEN_DEFAULT_STROKE_HEX = '#0f172a';
 const ROW_LABEL =
   'text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight w-16 shrink-0';
+
+type PenPanelTab = 'shape' | 'mask';
+
+const PEN_PANEL_TABS: { label: string; value: PenPanelTab }[] = [
+  { label: 'To Shape', value: 'shape' },
+  { label: 'To Mask / Selection', value: 'mask' },
+];
+
+const SECTION_DIVIDER = 'border-t border-[var(--border-subtle)] dark:border-white/10 pt-3 mt-1';
 
 // ─── PenPanel ──────────────────────────────────────────────────────────────────
 
@@ -64,6 +74,7 @@ export const PenPanel = React.memo(function PenPanel() {
   const { state, activeFrame, activeLayer } = useEditorState();
   const { actions } = useEditorServices();
   const { penConfig, setPenConfig } = usePenPanel();
+  const [activeTab, setActiveTab] = useState<PenPanelTab>('shape');
 
   const feather = penConfig.penFeather ?? 0;
   // Cross-plugin/public signal: read straight from interaction state.
@@ -89,7 +100,7 @@ export const PenPanel = React.memo(function PenPanel() {
   const activeTargetScope = state.interaction.signals[
     PenOverlayAPI.signals.activeTargetScope
   ] as 'draft' | 'layer' | null | undefined;
-  const hasSelectedPath = activeTargetScope === 'draft' || activeTargetScope === 'layer';
+  const canCommitDraft = canCommit && activeTargetScope === 'draft';
 
   const updateFeather = useCallback(
     (value: number) => {
@@ -222,197 +233,190 @@ export const PenPanel = React.memo(function PenPanel() {
         </div>
       </div>
 
-      {/* Feather (applies to "Apply as Mask" only) */}
-      <div className="flex items-center gap-2 px-1">
-        <span className={ROW_LABEL}>Feather</span>
-        <div className="flex items-center gap-1 flex-1 min-w-0">
-          <FancySvgSlider
-            className="flex-1 min-w-0"
-            value={feather}
-            min={0}
-            max={100}
-            step={1}
-            slim
-            withInput
-            inputWidthClassName="w-10"
-            accentColor="#6366f1"
-            ariaLabel="Feather"
-            onChange={updateFeather}
-            onFieldCommit={updateFeather}
-          />
-          <span className="text-[8px] font-bold text-[var(--text-muted)] shrink-0">px</span>
-        </div>
+      {/* Draft clear */}
+      <div className="px-1 pt-0.5">
+        <FancyButton
+          variant="red"
+          subtle
+          size="sm"
+          shape="pill"
+          className="w-full"
+          onClick={() => {
+            if (activeTargetScope !== 'draft') return;
+            actions.executeCommand(PenOverlayAPI.commands.deleteDraftPath.uid);
+          }}
+          disabled={phase !== 'drawing' || activeTargetScope !== 'draft'}
+          dropdownOptions={[
+            {
+              label: 'Clear All Drafts',
+              value: 'clear-all',
+            },
+          ]}
+          onDropdownSelect={(value) => {
+            if (value === 'clear-all') actions.executeCommand(PenOverlayAPI.commands.cancelDraft.uid);
+          }}
+        >
+          Clear Selected Path
+        </FancyButton>
       </div>
 
-      {/* Shape layer style (consumed by Create Shape Layer / live committed shape) */}
-      <div className="flex flex-col gap-1.5 px-1 pt-1">
-        <ColorSwatchRow
-          label="Fill"
-          labelClassName={ROW_LABEL}
-          color={fillHex}
-          onChange={(c) => updateStyle({ penFillHex: c })}
+      <div className={`flex flex-col gap-2 ${SECTION_DIVIDER}`}>
+        <FunctionTabs
+          size="sm"
+          options={PEN_PANEL_TABS}
+          value={activeTab}
+          onChange={setActiveTab}
         />
-        <div className="flex items-center gap-2">
-          <ColorSwatchRow
-            label="Stroke"
-            labelClassName={ROW_LABEL}
-            color={strokeHex}
-            onChange={(c) => updateStyle({ penStrokeHex: c })}
-          />
-          <ComboInput
-            value={strokeWidth}
-            type="number"
-            suffix="px"
-            className="w-16"
-            inputTestId="pen-stroke-width"
-            onChange={() => {}}
-            onCommit={(val) => updateStyle({ penStrokeWidth: Math.max(0, Number(val) || 0) })}
-          />
-        </div>
-      </div>
 
-      {/* Commit targets (FancyButton built-in dropdowns, the same pattern as
-          the ImageInfoDrawer Save button): the primary click commits ONLY the
-          curve holding the effective focus (scope: 'selected') — the same
-          target the overlay highlights — while the attached chevron menu
-          commits every committable curve (scope omitted = 'all', the whole
-          session). The whole-key `disabled` stays on canCommit (any
-          committable geometry + drawing phase + craft mode), which is the
-          union both scopes need; the per-curve primary click re-guards on the
-          published effective-focus signal, and the command self-guards the
-          focused curve's committability (keyboard and future callers bypass
-          the panel check). All targets run undoable commands, so no
-          hold-to-confirm gate: a mistake is one Cmd+Z away. */}
-      <div className="flex flex-col gap-1.5 p-1">
-        <FancyButton
-          variant="indigo"
-          subtle
-          size="sm"
-          shape="pill"
-          className="w-full"
-          onClick={() => {
-            // 'selected' scope commits the DRAFT curve holding the pointer:
-            // a layer-scope pointer must not re-commit an already-committed
-            // curve, so the primary click guards on the draft scope (the
-            // All dropdown below stays available).
-            if (activeTargetScope !== 'draft') return;
-            actions.executeCommand(PenOverlayAPI.commands.applyMask.uid, { feather, scope: 'selected' });
-          }}
-          disabled={!canCommit}
-          dropdownOptions={[
-            {
-              label: 'Apply All as Mask',
-              value: 'all',
-            },
-          ]}
-          onDropdownSelect={(value) => {
-            if (value === 'all') actions.executeCommand(PenOverlayAPI.commands.applyMask.uid, { feather });
-          }}
-        >
-          Apply Selected as Mask
-        </FancyButton>
-        <FancyButton
-          variant="cyan"
-          subtle
-          size="sm"
-          shape="pill"
-          className="w-full"
-          onClick={() => {
-            // Same draft-scope guard as the mask target above.
-            if (activeTargetScope !== 'draft') return;
-            actions.executeCommand(PenOverlayAPI.commands.toSelection.uid, { scope: 'selected' });
-          }}
-          disabled={!canCommit}
-          dropdownOptions={[
-            {
-              label: 'Convert All to Selection',
-              value: 'all',
-            },
-          ]}
-          onDropdownSelect={(value) => {
-            if (value === 'all') actions.executeCommand(PenOverlayAPI.commands.toSelection.uid);
-          }}
-        >
-          Convert Selected to Selection
-        </FancyButton>
-        <FancyButton
-          variant="green"
-          subtle
-          size="sm"
-          shape="pill"
-          className="w-full"
-          onClick={() => {
-            // Same draft-scope guard as the mask target above.
-            if (activeTargetScope !== 'draft') return;
-            actions.executeCommand(PenOverlayAPI.commands.createShape.uid, {
-              fill: srgbHexToColorValue(fillHex),
-              stroke:
-                strokeWidth > 0
-                  ? { color: srgbHexToColorValue(strokeHex), width: strokeWidth }
-                  : null,
-              scope: 'selected',
-            });
-          }}
-          disabled={!canCommit}
-          dropdownOptions={[
-            {
-              label: 'Create Shape From All',
-              value: 'all',
-            },
-          ]}
-          onDropdownSelect={(value) => {
-            if (value !== 'all') return;
-            actions.executeCommand(PenOverlayAPI.commands.createShape.uid, {
-              fill: srgbHexToColorValue(fillHex),
-              stroke:
-                strokeWidth > 0
-                  ? { color: srgbHexToColorValue(strokeHex), width: strokeWidth }
-                  : null,
-            });
-          }}
-        >
-          Create Shape From Selected
-        </FancyButton>
-        {/* Curve-level clear (FancyButton built-in dropdown, the same pattern
-            as the ImageInfoDrawer Save button): the primary click deletes the
-            curve holding the effective focus — the same target the overlay
-            highlights and keyboard Delete removes — while the attached chevron
-            menu clears the whole session. FancyButton has a single whole-key
-            `disabled`, so the key gates on the drawing phase only (keeping
-            "Clear All Drafts" reachable mid-drawing) and the per-curve click
-            re-guards on the published effective-focus signal; the frozen-focus
-            edge (effective focus null) is also covered by the command's own
-            early return. Both run undoable commands, so no hold-to-confirm
-            gate: a mistake is one Cmd+Z away. The pill spans the column like
-            the FancyButton rows above it. */}
-        <div className="pt-0.5">
-          <FancyButton
-            variant="red"
-            subtle
-            size="sm"
-            shape="pill"
-            className="w-full"
-            onClick={() => {
-              // The pointer may sit on EITHER family: the command resolves a
-              // draft-scope pointer to the draft curve and a layer-scope
-              // pointer to the active layer's committed curve.
-              if (!hasSelectedPath) return;
-              actions.executeCommand(PenOverlayAPI.commands.deleteDraftPath.uid);
-            }}
-            disabled={phase !== 'drawing'}
-            dropdownOptions={[
-              {
-                label: 'Clear All Drafts',
-                value: 'clear-all',
-              },
-            ]}
-            onDropdownSelect={(value) => {
-              if (value === 'clear-all') actions.executeCommand(PenOverlayAPI.commands.cancelDraft.uid);
-            }}
-          >
-            Clear Selected Path
-          </FancyButton>
-        </div>
+        {activeTab === 'shape' ? (
+          <div className="flex flex-col gap-1.5">
+            {styleTargetLayer && (
+              <div className="px-1 text-[8px] font-semibold text-indigo-500 dark:text-indigo-400">
+                Editing active shape layer
+              </div>
+            )}
+            <div className="flex flex-col gap-1.5 px-1">
+              <ColorSwatchRow
+                label="Fill"
+                labelClassName={ROW_LABEL}
+                color={fillHex}
+                onChange={(c) => updateStyle({ penFillHex: c })}
+              />
+              <div className="flex items-center gap-2">
+                <ColorSwatchRow
+                  label="Stroke"
+                  labelClassName={ROW_LABEL}
+                  color={strokeHex}
+                  onChange={(c) => updateStyle({ penStrokeHex: c })}
+                />
+                <ComboInput
+                  value={strokeWidth}
+                  type="number"
+                  suffix="px"
+                  className="w-16"
+                  inputTestId="pen-stroke-width"
+                  onChange={() => {}}
+                  onCommit={(val) => updateStyle({ penStrokeWidth: Math.max(0, Number(val) || 0) })}
+                />
+              </div>
+            </div>
+            <div className="px-1 pt-0.5">
+              <FancyButton
+                variant="green"
+                subtle
+                size="sm"
+                shape="pill"
+                className="w-full"
+                onClick={() => {
+                  // 'selected' scope commits the DRAFT curve holding the pointer:
+                  // a layer-scope pointer must not re-commit an already-committed
+                  // curve, so the primary click guards on the draft scope (the
+                  // All dropdown below stays available).
+                  if (activeTargetScope !== 'draft') return;
+                  actions.executeCommand(PenOverlayAPI.commands.createShape.uid, {
+                    fill: srgbHexToColorValue(fillHex),
+                    stroke:
+                      strokeWidth > 0
+                        ? { color: srgbHexToColorValue(strokeHex), width: strokeWidth }
+                        : null,
+                    scope: 'selected',
+                  });
+                }}
+                disabled={!canCommitDraft}
+                dropdownOptions={[
+                  {
+                    label: 'Create Shape From All',
+                    value: 'all',
+                  },
+                ]}
+                onDropdownSelect={(value) => {
+                  if (value !== 'all') return;
+                  actions.executeCommand(PenOverlayAPI.commands.createShape.uid, {
+                    fill: srgbHexToColorValue(fillHex),
+                    stroke:
+                      strokeWidth > 0
+                        ? { color: srgbHexToColorValue(strokeHex), width: strokeWidth }
+                        : null,
+                  });
+                }}
+              >
+                Create Shape From Selected
+              </FancyButton>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-1.5">
+            {/* Mask Feather (applies to "Apply as Mask" only) */}
+            <div className="flex items-center gap-2 px-1">
+              <span className={ROW_LABEL}>Mask Feather</span>
+              <div className="flex items-center gap-1 flex-1 min-w-0">
+                <FancySvgSlider
+                  className="flex-1 min-w-0"
+                  value={feather}
+                  min={0}
+                  max={100}
+                  step={1}
+                  slim
+                  withInput
+                  inputWidthClassName="w-10"
+                  accentColor="#6366f1"
+                  ariaLabel="Mask feather"
+                  onChange={updateFeather}
+                  onFieldCommit={updateFeather}
+                />
+                <span className="text-[8px] font-bold text-[var(--text-muted)] shrink-0">px</span>
+              </div>
+            </div>
+            <div className="flex flex-col gap-1.5 px-1">
+              <FancyButton
+                variant="indigo"
+                subtle
+                size="sm"
+                shape="pill"
+                className="w-full"
+                onClick={() => {
+                  if (activeTargetScope !== 'draft') return;
+                  actions.executeCommand(PenOverlayAPI.commands.applyMask.uid, { feather, scope: 'selected' });
+                }}
+                disabled={!canCommitDraft}
+                dropdownOptions={[
+                  {
+                    label: 'Apply All as Mask',
+                    value: 'all',
+                  },
+                ]}
+                onDropdownSelect={(value) => {
+                  if (value === 'all') actions.executeCommand(PenOverlayAPI.commands.applyMask.uid, { feather });
+                }}
+              >
+                Apply Selected as Mask
+              </FancyButton>
+              <FancyButton
+                variant="cyan"
+                subtle
+                size="sm"
+                shape="pill"
+                className="w-full"
+                onClick={() => {
+                  if (activeTargetScope !== 'draft') return;
+                  actions.executeCommand(PenOverlayAPI.commands.toSelection.uid, { scope: 'selected' });
+                }}
+                disabled={!canCommitDraft}
+                dropdownOptions={[
+                  {
+                    label: 'Convert All to Selection',
+                    value: 'all',
+                  },
+                ]}
+                onDropdownSelect={(value) => {
+                  if (value === 'all') actions.executeCommand(PenOverlayAPI.commands.toSelection.uid);
+                }}
+              >
+                Convert Selected to Selection
+              </FancyButton>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Session hint (mirrors the on-canvas grammar) */}

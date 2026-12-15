@@ -349,8 +349,8 @@ export function FancyButton({
       <div
         className={mergeClasses(
           "relative inline-flex items-stretch gap-0 transition-all duration-300",
-          "border font-bold uppercase cursor-pointer focus:outline-none",
-          "disabled:opacity-20 disabled:cursor-not-allowed",
+          "border font-bold uppercase focus:outline-none",
+          disabled || loading ? "opacity-20 cursor-not-allowed" : "cursor-pointer",
           roundedClass,
           SPLIT_SIZES[size],
           getVariantStyles(),
@@ -411,7 +411,7 @@ export function FancyButton({
               type="button"
               disabled={disabled || loading}
               aria-label="More options"
-              className={`w-6 px-0 flex items-center justify-center cursor-pointer ${SPLIT_SIZES[size]}`}
+              className={`w-6 px-0 flex items-center justify-center cursor-pointer disabled:cursor-not-allowed ${SPLIT_SIZES[size]}`}
             >
               <ChevronDown size={10} strokeWidth={2.5} />
             </button>
