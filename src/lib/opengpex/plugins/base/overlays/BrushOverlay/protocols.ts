@@ -273,6 +273,22 @@ export interface BrushOverlayConfig {
    * brush posture's dab path, like `brushFlow`.
    */
   brushNoise?: number;
+  /**
+   * Dab pressure-transfer strength for the per-stamp FLOW lane (0..100,
+   * omitted/0 = off): each stamp's ink is additionally scaled by
+   * mix(1, p, transferFlow/100) with `p` the RAW pen pressure interpolated
+   * per stamp — independent of the `brushPressureOpacity` toggle. Omitted
+   * defaults to off — the exact byte-identity baseline. Only consumed by the
+   * brush posture's dab path, like `brushFlow`.
+   */
+  brushTransferFlow?: number;
+  /**
+   * Dab pressure-transfer strength for the per-stamp OPACITY lane (0..100,
+   * omitted/0 = off): the second independent dial beside
+   * `brushTransferFlow`, same mix model. Omitted defaults to off. Only
+   * consumed by the brush posture's dab path, like `brushFlow`.
+   */
+  brushTransferOpacity?: number;
 }
 
 // ─── Cross-Plugin Typed Facade ──────────────────────────────────────────────────

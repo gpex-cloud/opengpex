@@ -56,7 +56,7 @@ export const LEGACY_CRAFT_DRAWER_CONFIG_KEY = 'opengpex.drawers.craft_tools';
 /** Legacy brush/eraser preference fields copied verbatim by the one-time migration. */
 export type LegacyBrushFields = BrushOverlayConfig;
 
-/** Exhaustive list of the 22 brush/eraser config keys owned by BrushOverlay. */
+/** Exhaustive list of the 24 brush/eraser config keys owned by BrushOverlay. */
 export const BRUSH_CONFIG_KEYS: readonly (keyof BrushOverlayConfig)[] = [
   'brushSize',
   'brushOpacity',
@@ -80,6 +80,8 @@ export const BRUSH_CONFIG_KEYS: readonly (keyof BrushOverlayConfig)[] = [
   'brushTextureDepth',
   'brushTextureScale',
   'brushNoise',
+  'brushTransferFlow',
+  'brushTransferOpacity',
 ] as const;
 
 /**
@@ -341,6 +343,14 @@ export function useBrushPanel() {
     // Finite-checked like the texture dials above.
     brushNoise: typeof effectiveConfig.brushNoise === 'number' && Number.isFinite(effectiveConfig.brushNoise)
       ? effectiveConfig.brushNoise
+      : 0,
+    // Dab pressure-transfer dials (0..100 percent, absent/NaN = 0 = off).
+    // Finite-checked like the noise dial above.
+    brushTransferFlow: typeof effectiveConfig.brushTransferFlow === 'number' && Number.isFinite(effectiveConfig.brushTransferFlow)
+      ? effectiveConfig.brushTransferFlow
+      : 0,
+    brushTransferOpacity: typeof effectiveConfig.brushTransferOpacity === 'number' && Number.isFinite(effectiveConfig.brushTransferOpacity)
+      ? effectiveConfig.brushTransferOpacity
       : 0,
     activeCraft,
     updateBrushFlag,

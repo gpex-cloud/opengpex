@@ -140,6 +140,17 @@ export interface DabPaintParams {
    * asset, no prewarm.
    */
   noise: number;
+  /**
+   * Pressure-transfer dial fractions 0..1 ("Transfer Flow" / "Transfer
+   * Opacity" sliders are 0..100 percent): the sampler additionally scales
+   * every stamp's ink by mix(1, p, transferFlow) and mix(1, p,
+   * transferOpacity) with `p` the RAW pen pressure interpolated per stamp —
+   * independent of the pressureOpacity toggle that composes the point alpha
+   * lane. Frozen at pointerdown; 0 = off (the byte-identity baseline — the
+   * gesture payload omits the fields at 0, absent-means-off convention).
+   */
+  transferFlow: number;
+  transferOpacity: number;
   roundness: number;
   angleDeg: number;
   followDirection: boolean;
@@ -264,6 +275,21 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
   const noise = Number.isFinite(rawNoise)
     ? Math.min(Math.max(rawNoise, 0), 100) / 100
     : 0;
+  // Pressure transfer: the dialed 0..100 percent sliders rule when present;
+  // an absent key falls back to the definition's own dynamics fraction (× 100
+  // slider scale), itself defaulting to 0 = off. Finite-checked + clamped like
+  // every numeric read — a NaN that slipped into the persisted config must
+  // never enter the sampler's alpha lane.
+  const rawTransferFlow = craft.brushTransferFlow
+    ?? Math.round((def.defaults.dynamics.transferFlow ?? 0) * 100);
+  const transferFlow = Number.isFinite(rawTransferFlow)
+    ? Math.min(Math.max(rawTransferFlow, 0), 100) / 100
+    : 0;
+  const rawTransferOpacity = craft.brushTransferOpacity
+    ?? Math.round((def.defaults.dynamics.transferOpacity ?? 0) * 100);
+  const transferOpacity = Number.isFinite(rawTransferOpacity)
+    ? Math.min(Math.max(rawTransferOpacity, 0), 100) / 100
+    : 0;
   // Sliders are the authority once dialed; the definition's own opacity is the fallback seed.
   const rawOpacity = craft.brushOpacity
     ?? Math.round((def.defaults.opacity ?? 1) * 100);
@@ -285,6 +311,8 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
       textureDepth,
       textureScale,
       noise,
+      transferFlow,
+      transferOpacity,
       // Finite-checked dialed reads: a NaN that slipped into the persisted
       // config must not enter the sampler or the GPU stamp stream — any NaN
       // poisons the whole fragment expression downstream. Falls back to the
@@ -345,6 +373,8 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
     textureDepth,
     textureScale,
     noise,
+    transferFlow,
+    transferOpacity,
     roundness: Number.isFinite(craft.brushTipRoundness as number)
       ? Math.min(Math.max((craft.brushTipRoundness as number) / 100, 0.05), 1)
       : analyticTip.roundness,

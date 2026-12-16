@@ -78,6 +78,8 @@ export const BrushPanel = React.memo(function BrushPanel() {
     brushTextureDepth,
     brushTextureScale,
     brushNoise,
+    brushTransferFlow,
+    brushTransferOpacity,
   } = useBrushPanel();
 
   // Header SplitButton "Reset to defaults" listener: resets the active
@@ -364,6 +366,28 @@ export const BrushPanel = React.memo(function BrushPanel() {
                   activeColor="bg-indigo-500"
                   onChange={(v: boolean) => updateBrushFlag("brushWetEdges", v)}
                 />
+              )}
+              {/* Transfer Flow / Transfer Opacity — pen-pressure control over
+                  per-stamp deposition (the Photoshop "Transfer" pair with
+                  Control pinned to Pen Pressure). They read the RAW pressure
+                  lane, so they keep responding even with Pressure Opacity
+                  off. Same gate as Flow / Wet Edges: the vector extrude has
+                  no stamp stream to modulate and the eraser's CPU stamp path
+                  never reads the dials, so the rows would be dead controls
+                  there. 0 = off (the sampler's byte-identity baseline). */}
+              {!isEraser && activeBrushEngineMode === "dab" && (
+                <>
+                  <ParamSliderRow
+                    spec={numSpec.brushTransferFlow}
+                    value={brushTransferFlow}
+                    onChange={(v) => updateBrushParam("brushTransferFlow", v)}
+                  />
+                  <ParamSliderRow
+                    spec={numSpec.brushTransferOpacity}
+                    value={brushTransferOpacity}
+                    onChange={(v) => updateBrushParam("brushTransferOpacity", v)}
+                  />
+                </>
               )}
             </div>
           )}

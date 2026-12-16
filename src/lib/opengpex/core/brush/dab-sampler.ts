@@ -107,6 +107,23 @@ export interface DabSamplerOptions {
    * legacy per-stamp alpha exactly (multiplication by 1 is exact).
    */
   readonly flow?: number;
+  /**
+   * Pressure-transfer strength for the per-stamp FLOW lane, 0..1 (0 = off).
+   * When armed, every stamp's ink fraction is additionally scaled by
+   * `mix(1, p, transferFlow)` where `p` is the RAW pen pressure interpolated
+   * at the stamp's position — a separate lane from the point `alpha` (which
+   * the pressureOpacity toggle composes): Transfer keeps responding to
+   * pressure even with pressureOpacity off.
+   */
+  readonly transferFlow?: number;
+  /**
+   * Pressure-transfer strength for the per-stamp OPACITY lane, 0..1
+   * (0 = off). Same model as `transferFlow` but a second independent dial:
+   * the final stamp alpha is the trajectory alpha × flow × flow factor ×
+   * opacity factor, so both dials at 0 reproduce the legacy stream exactly
+   * (multiplication by 1 is exact).
+   */
+  readonly transferOpacity?: number;
 }
 
 /**
@@ -198,7 +215,8 @@ function smoothedTangentAt(points: readonly DabSamplePoint[], i: number): { x: n
  * AIRBRUSH DWELL: a zero-length segment whose later point is a `dwell` tick
  * with timestamps on BOTH ends derives `floor(dt / AIRBRUSH_DWELL_INTERVAL_MS)`
  * stamps stacked on the anchor position (the pointer is spraying while held
- * still), each at the point alpha × flow. The arc-length carry is untouched by
+ * still), each at the point alpha × flow × the transfer factors read from the
+ * dwell point's own raw pressure. The arc-length carry is untouched by
  * a dwell, so motion after a hold resumes the spacing exactly where it paused.
  * Points without timestamps or without the dwell marker derive zero dwell
  * stamps — legacy streams are byte-identical to the pre-airbrush sampler.
@@ -218,6 +236,14 @@ export function sampleDabStamps(
   const angleJitter = Math.max(opts.angleJitterDeg ?? 0, 0);
   const scatter = Math.max(opts.scatter ?? 0, 0);
   const flow = Math.min(Math.max(opts.flow ?? 1, 0), 1);
+  // Pressure-transfer strengths (0 = off). `mix(1, p, amount)` at amount 0 is
+  // exactly 1 for any finite pressure, so the disabled factors are no-ops and
+  // the legacy stream is reproduced byte-for-byte (multiplication by 1).
+  const transferFlow = Math.min(Math.max(opts.transferFlow ?? 0, 0), 1);
+  const transferOpacity = Math.min(Math.max(opts.transferOpacity ?? 0, 0), 1);
+  // The transfer deposition factor for one stamp: raw pressure `p` pulled
+  // toward 1 by the dial strength (`1 + (p - 1) * amount`, amount 0 = 1).
+  const transferFactor = (p: number, amount: number): number => 1 + (p - 1) * amount;
 
   // Stamp 0: on the first point, tangent of the first window.
   const emit = (index: number, x: number, y: number, tangentIdx: number, alpha: number): void => {
@@ -240,7 +266,18 @@ export function sampleDabStamps(
     out.push({ x: sx, y: sy, angle, scale, alpha, seed: hash2(opts.seed, index * 7 + 5) });
   };
 
-  emit(0, points[0].x, points[0].y, 0, (points[0].alpha ?? 1) * flow);
+  // Stamp 0 sits on the first point: its pressure is that point's own (a
+  // pressure-less legacy point reads as full pressure = no transfer effect).
+  const p0Pressure = points[0].pressure ?? 1;
+  emit(
+    0,
+    points[0].x,
+    points[0].y,
+    0,
+    (points[0].alpha ?? 1) * flow
+      * transferFactor(p0Pressure, transferFlow)
+      * transferFactor(p0Pressure, transferOpacity),
+  );
   if (points.length === 1) return out;
 
   let stampIdx = 1;
@@ -260,7 +297,13 @@ export function sampleDabStamps(
       const t1 = points[i].t;
       if (points[i].dwell === true && t0 !== undefined && t1 !== undefined) {
         const dwellCount = Math.max(0, Math.floor((t1 - t0) / AIRBRUSH_DWELL_INTERVAL_MS));
-        const dwellAlpha = (points[i].alpha ?? 1) * flow;
+        // The dwell stamp's transfer factors come from the DWELL POINT's own
+        // recorded raw pressure (the pointer held still — there is nothing to
+        // interpolate along).
+        const dwellPressure = points[i].pressure ?? 1;
+        const dwellAlpha = (points[i].alpha ?? 1) * flow
+          * transferFactor(dwellPressure, transferFlow)
+          * transferFactor(dwellPressure, transferOpacity);
         for (let k = 0; k < dwellCount; k++) {
           emit(stampIdx, bx, by, i, dwellAlpha);
           stampIdx++;
@@ -275,10 +318,24 @@ export function sampleDabStamps(
       const px = ax + (bx - ax) * t;
       const py = ay + (by - ay) * t;
       // Alpha interpolates along the segment like the vector width lane does,
-      // then scales by flow (the per-stamp ink fraction).
+      // then scales by flow (the per-stamp ink fraction) and by the two
+      // pressure-transfer factors. The transfer pressure interpolates through
+      // the SAME lerp the alpha lane uses, but over the RAW pressure lane —
+      // fully independent of the pressureOpacity toggle that composes `alpha`.
       const a0 = points[i - 1].alpha ?? 1;
       const a1 = points[i].alpha ?? 1;
-      emit(stampIdx, px, py, i, (a0 + (a1 - a0) * t) * flow);
+      const pr0 = points[i - 1].pressure ?? 1;
+      const pr1 = points[i].pressure ?? 1;
+      const p = pr0 + (pr1 - pr0) * t;
+      emit(
+        stampIdx,
+        px,
+        py,
+        i,
+        (a0 + (a1 - a0) * t) * flow
+          * transferFactor(p, transferFlow)
+          * transferFactor(p, transferOpacity),
+      );
       stampIdx++;
       carry = step;
     }

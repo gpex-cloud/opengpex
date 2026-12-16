@@ -764,6 +764,23 @@ export interface DabStrokeData {
    */
   readonly flow?: number;
   /**
+   * Pressure-transfer strength for the per-stamp FLOW lane, 0..1 (absent = 0 =
+   * off). Frozen at pointerdown like every other sampler input: each stamp's
+   * ink is additionally scaled by `mix(1, p, transferFlow)` with `p` the RAW
+   * pen pressure interpolated at the stamp position — a lane fully independent
+   * of the pressureOpacity-composed point `alpha`. The gesture omits the
+   * field when off (absent-means-off payload convention), so legacy payloads
+   * without it sample byte-identically (zero migration).
+   */
+  readonly transferFlow?: number;
+  /**
+   * Pressure-transfer strength for the per-stamp OPACITY lane, 0..1
+   * (absent = 0 = off). Second independent dial beside `transferFlow`; the
+   * final stamp alpha is the trajectory alpha × flow × flow factor × opacity
+   * factor. Same absent-means-off payload convention as `transferFlow`.
+   */
+  readonly transferOpacity?: number;
+  /**
    * Dab-engine wet edges (absent = off): the shader remodulates each stamp's
    * coverage by its own screen-space rate of change — the tip shape's edge
    * band deposits enhanced, the flat interior attenuated — so overlapping

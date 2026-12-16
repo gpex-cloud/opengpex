@@ -293,6 +293,11 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             // Noise dissolve rides the same convention: amount 0 omits the
             // whole field (purely programmatic — no asset, no prewarm).
             ...(params.noise > 0 ? { noise: { amount: params.noise } } : {}),
+            // Pressure transfer rides the same convention: both dials at 0
+            // omit their fields (the sampler's byte-identity baseline — the
+            // transfer factors multiply by exactly 1 when unarmed).
+            ...(params.transferFlow > 0 ? { transferFlow: params.transferFlow } : {}),
+            ...(params.transferOpacity > 0 ? { transferOpacity: params.transferOpacity } : {}),
             roundness: params.roundness,
             angleDeg: params.angleDeg,
             followDirection: params.followDirection,
@@ -545,6 +550,11 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             angleJitterDeg: p.angleJitterDeg,
             scatter: p.scatter,
             flow: p.flow,
+            // Paired with the scene translator's sampling options (same key
+            // set, both fed from the same frozen params): the bake must land
+            // the identical transfer-modulated stamps the preview painted.
+            transferFlow: p.transferFlow,
+            transferOpacity: p.transferOpacity,
           });
           const instances = packDabInstances(stamps, p.size);
           // The bake returns BOTH tracks: the 8-bit display bitmap (historical)

@@ -459,6 +459,8 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
     angleJitterDeg: data.angleJitterDeg,
     scatter: data.scatter,
     flow: data.flow,
+    transferFlow: data.transferFlow,
+    transferOpacity: data.transferOpacity,
   });
   // Re-base into layer-local px (box origin shift) while packing.
   const instances = packDabInstances(stamps, data.size);

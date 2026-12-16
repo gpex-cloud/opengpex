@@ -89,7 +89,7 @@ export interface BrushSwitchParamSpec {
 /**
  * The double-posture spec table, rows in the panel's display order.
  *
- * Brush posture carries the full set (14 numeric + 5 switches, including the
+ * Brush posture carries the full set (16 numeric + 5 switches, including the
  * stroke/taper/dynamics/texture groups); eraser posture is the rendered subset
  * (8 numeric + 2 switches — no stroke-shape group, no dynamics group, and
  * the edge-AA key is the eraser's own). Shared keys keep IDENTICAL specs
@@ -125,6 +125,16 @@ export const BRUSH_PARAM_SPECS: Readonly<
       // this row — the display curve is skipped entirely when either bound
       // is missing and the dial degrades to a cramped linear 0..400.
       { key: 'brushScatter', label: 'Scatter', ariaLabel: 'Scatter', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 0, valueMax: 400, unit: '%', numericField: false, curvePower: 2 },
+      // Pressure-transfer dials (the dab engine's pen-pressure control over
+      // per-stamp deposition — the Photoshop "Transfer" pair with Control
+      // pinned to Pen Pressure). Linear 0..100 percent readouts — slider
+      // travel maps 1:1 onto the 0..100 percent value domain, so neither a
+      // value domain nor a display curve applies (the same shape as the
+      // Noise row: 0 = off, the sampler's byte-identity baseline). They sit
+      // beside the dynamics semantically (the panel dispatches them into the
+      // Dynamics group) and directly after the jitter cluster in this table.
+      { key: 'brushTransferFlow', label: 'Transfer Flow', ariaLabel: 'Transfer Flow', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
+      { key: 'brushTransferOpacity', label: 'Transfer Opacity', ariaLabel: 'Transfer Opacity', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
       // Texture-combine dials (the dab engine's pattern modulation), the
       // panel's "Texture" group beside Texture Jitter. Depth is a linear
       // 0..100 percent readout (0 = off — the shader's multiply-identity

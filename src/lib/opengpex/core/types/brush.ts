@@ -106,6 +106,21 @@ export interface BrushDynamics {
    * vector extrude has no stamp stream to feed); absent = off.
    */
   readonly airbrush?: boolean;
+  /**
+   * Pressure-TRANSFER dials (dab engine only; absent/0 = off): how strongly
+   * the RAW pen pressure pulls the per-stamp deposition toward zero.
+   * `transferFlow` scales the per-stamp ink fraction by mix(1, p, amount),
+   * `transferOpacity` an independent second lane in the same form — the
+   * Photoshop "Transfer" pair with Control pinned to Pen Pressure. These are
+   * INPUT-RESPONSE dynamics (they read the pressure lane like
+   * `pressureOpacity` does), so they live on `BrushDynamics` — unlike `flow` /
+   * `wetEdges`, which are unconditional deposition semantics on `defaults`.
+   * They compose multiplicatively with both: the point alpha lane keeps its
+   * pressureOpacity toggle semantics and Transfer keeps responding even with
+   * that toggle off.
+   */
+  readonly transferFlow?: number;
+  readonly transferOpacity?: number;
 }
 
 /** Rendering route: lossless vector capsules vs textured dab stamping. */
@@ -212,5 +227,12 @@ export interface BrushTunedParams {
    * (0 = off — the shader's byte-identity baseline), linear direct read.
    */
   readonly noise?: number;
+  /**
+   * Pressure-transfer dial snapshots (see `BrushDynamics.transferFlow` /
+   * `transferOpacity`). Slider-scale values like the jitter dials: 0..100
+   * percent (0 = off — the byte-identity baseline), linear direct read.
+   */
+  readonly transferFlow?: number;
+  readonly transferOpacity?: number;
 }
 

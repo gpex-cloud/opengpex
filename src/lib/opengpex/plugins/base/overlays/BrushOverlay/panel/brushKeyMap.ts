@@ -132,6 +132,12 @@ export function craftKeysFromDefinition(def: BrushDefinition): Partial<BrushOver
     brushSizeJitter: toSlider(dynamics.sizeJitter ?? 0),
     brushAngleJitter: Math.round(dynamics.angleJitterDeg ?? 0),
     brushScatter: toSlider(dynamics.scatter ?? 0),
+    // Pressure-transfer dials seed from the definition's dab dynamics the
+    // same way (slider scale: fractions x100). Vector brushes carry no
+    // transfer fields — the keys default to 0 (off) and the panel gates the
+    // rows on the dab engine mode anyway.
+    brushTransferFlow: toSlider(dynamics.transferFlow ?? 0),
+    brushTransferOpacity: toSlider(dynamics.transferOpacity ?? 0),
     // Texture-combine dials seed OFF/one-tile: BrushDefinition carries no
     // texture fields (the combine is a fixed builtin tile dialed per stroke),
     // so every pick lands on the byte-identity baseline until the user dials.
@@ -220,6 +226,8 @@ export function isDefinitionModified(config: Partial<BrushOverlayConfig>, def: B
     brushSizeJitter: config.brushSizeJitter ?? 0,
     brushAngleJitter: config.brushAngleJitter ?? 0,
     brushScatter: config.brushScatter ?? 0,
+    brushTransferFlow: config.brushTransferFlow ?? 0,
+    brushTransferOpacity: config.brushTransferOpacity ?? 0,
     brushTextureDepth: config.brushTextureDepth ?? 0,
     brushTextureScale: config.brushTextureScale ?? 100,
     brushNoise: config.brushNoise ?? 0,
@@ -262,6 +270,10 @@ export function tunedFromCraftKeys(config: Partial<BrushOverlayConfig>): BrushTu
     // Noise-dissolve dial snapshot (percent scale, linear 0..100, 0 = off;
     // finite-checked like the texture dials).
     noise: finiteOr(config.brushNoise, 0),
+    // Pressure-transfer dial snapshots (percent scale like the jitter dials,
+    // linear 0..100, 0 = off; finite-checked like every numeric read).
+    transferFlow: finiteOr(config.brushTransferFlow, 0),
+    transferOpacity: finiteOr(config.brushTransferOpacity, 0),
   };
 }
 
@@ -316,6 +328,10 @@ export function craftKeysFromTuned(tuned: BrushTunedParams): Partial<BrushOverla
     // Noise-dissolve snapshot backfill (percent → percent: pre-noise tuned
     // entries predate the field and normalize to off).
     brushNoise: Math.round(typeof tuned.noise === 'number' && Number.isFinite(tuned.noise) ? tuned.noise : 0),
+    // Pressure-transfer snapshot backfill (percent → percent: pre-transfer
+    // tuned entries predate these fields and normalize to off).
+    brushTransferFlow: Math.round(typeof tuned.transferFlow === 'number' && Number.isFinite(tuned.transferFlow) ? tuned.transferFlow : 0),
+    brushTransferOpacity: Math.round(typeof tuned.transferOpacity === 'number' && Number.isFinite(tuned.transferOpacity) ? tuned.transferOpacity : 0),
     ...tipKeys(roundness, angleDeg, tuned.followDirection === true),
   };
 }
