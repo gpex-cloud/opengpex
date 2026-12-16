@@ -68,7 +68,7 @@ export function builtinTipAssetId(name: string): string {
 }
 
 /** Builtin tip names (order = gallery order once Batch 3b lists them). */
-export const BUILTIN_TIP_NAMES = ['charcoal', 'spatter'] as const;
+export const BUILTIN_TIP_NAMES = ['charcoal', 'spatter', 'chalk', 'sketch_pencil', 'grunge', 'sponge'] as const;
 export type BuiltinTipName = (typeof BUILTIN_TIP_NAMES)[number];
 
 /** Builtin tips are square; 64 px is plenty for a grain texture and decodes instantly. */
@@ -128,6 +128,22 @@ export function generateCharcoalTipPixels(): TipPixels {
 }
 
 /**
+ * Force a fully transparent border ring on a generated tip: procedural
+ * density math (domes, blotches, streaks) is not trusted to stay inside the
+ * tile on its own — a texel clipped by the tile edge reads as a straight
+ * D-shaped cut once per-stamp colour differences expose the boundary. One
+ * pixel of guaranteed clear border on every generated builtin tip.
+ */
+function applyTransparentBorder(rgba: Uint8ClampedArray, size: number): void {
+  for (let i = 0; i < size; i++) {
+    rgba[(0 * size + i) * 4 + 3] = 0;
+    rgba[((size - 1) * size + i) * 4 + 3] = 0;
+    rgba[(i * size + 0) * 4 + 3] = 0;
+    rgba[(i * size + (size - 1)) * 4 + 3] = 0;
+  }
+}
+
+/**
  * Bilinear value noise on a coarse lattice: lattice nodes carry hash-random
  * values, samples interpolate — the cheap clumpy grain charcoal needs without
  * shipping a texture file.
@@ -148,6 +164,179 @@ function bilinearNoise(x: number, y: number, cell: number, seed: number): number
   return n00 + (n10 - n00) * sx + (n01 + (n11 - n01) * sx - n00 - (n10 - n00) * sx) * sy;
 }
 
+/**
+ * Generate the builtin CHALK tip: a high-coverage chalk stick. Opposite
+ * policy from charcoal (which keeps paper valleys sparse): the floor stays
+ * high so strokes read as solid laid chalk, the grain is coarse chalk
+ * clumps, and the rim is eaten by angular noise for the rough, chalky,
+ * never-smooth edge.
+ */
+export function generateChalkTipPixels(): TipPixels {
+  const size = TIP_TEXTURE_SIZE;
+  const rgba = new Uint8ClampedArray(size * size * 4);
+  const center = (size - 1) / 2;
+  const radius = size / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (x - center) / radius;
+      const dy = (y - center) / radius;
+      const r = Math.hypot(dx, dy);
+      // Rough rim: the local edge radius wobbles with coarse angular noise,
+      // so the stamp boundary is chalky-irregular instead of a clean circle.
+      const angle = Math.atan2(dy, dx);
+      const rimWobble = bilinearNoise(Math.cos(angle) * 24 + 64, Math.sin(angle) * 24 + 64, 4, 91);
+      const rEdge = 1 - 0.14 * rimWobble;
+      const falloff = r >= rEdge ? 0 : Math.pow(1 - (r / rEdge) * (r / rEdge), 0.5);
+      // Chalk clumps: coarse lattice noise, mild contrast — high coverage is
+      // the point, so the floor stays well above charcoal's sparse valleys.
+      const clump = bilinearNoise(x, y, 5, 77);
+      const fine = tipUnit(x, y * 7919 + 29);
+      const grain = clump * 0.75 + fine * 0.25;
+      const density = Math.max(0, Math.min(1, falloff * (0.45 + 0.55 * grain)));
+      const base = (y * size + x) * 4;
+      rgba[base + 0] = 255;
+      rgba[base + 1] = 255;
+      rgba[base + 2] = 255;
+      rgba[base + 3] = Math.round(density * 255);
+    }
+  }
+  applyTransparentBorder(rgba, size);
+  return { width: size, height: size, rgba };
+}
+
+/**
+ * Generate the builtin SKETCHING PENCIL tip: a narrow graphite streak with
+ * dense fine grain and sparse stray flecks. Stamped at tight spacing the
+ * streaks chain into a continuous hatching line; the flecks are the graphite
+ * dust that lands outside the stroke core.
+ */
+export function generateSketchingPencilTipPixels(): TipPixels {
+  const size = TIP_TEXTURE_SIZE;
+  const rgba = new Uint8ClampedArray(size * size * 4);
+  const center = (size - 1) / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      // Narrow horizontal streak band (stamps rotate by angle jitter, so the
+      // band's absolute orientation is a generator detail, not a contract).
+      const ny = (y - center) / size;
+      const band = Math.exp(-(ny * ny) / (2 * 0.09 * 0.09));
+      // Graphite grain: horizontally stretched fine noise (dragged streaks).
+      const gx = Math.floor(x / 1);
+      const grain = bilinearNoise(gx * 2, y, 2, 137) * 0.6 + tipUnit(x * 3, y * 7919 + 5) * 0.4;
+      let density = band * Math.pow(grain, 1.1);
+      // Sparse stray flecks: graphite dust outside the streak core.
+      const fleck = tipUnit(x, y * 911 + 41);
+      if (fleck < 0.03) density = Math.max(density, 0.35 * (0.5 + 0.5 * tipUnit(x * 7, y * 13)));
+      const base = (y * size + x) * 4;
+      rgba[base + 0] = 255;
+      rgba[base + 1] = 255;
+      rgba[base + 2] = 255;
+      rgba[base + 3] = Math.round(Math.max(0, Math.min(1, density)) * 255);
+    }
+  }
+  applyTransparentBorder(rgba, size);
+  return { width: size, height: size, rgba };
+}
+
+/**
+ * Generate the builtin GRUNGE tip: irregular weathered blotches with eroded
+ * cracks, stamped as a whole worn patch. Two octaves of value noise
+ * threshold into connected blotches; a ridge-shaped second field eats crack
+ * lines through them; the rim softens over one texel.
+ */
+export function generateGrungeTipPixels(): TipPixels {
+  const size = TIP_TEXTURE_SIZE;
+  const rgba = new Uint8ClampedArray(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const coarse = bilinearNoise(x, y, 12, 311);
+      const mid = bilinearNoise(x, y, 5, 409);
+      // Contrast AMPLIFICATION first: bilinear interpolation pulls raw
+      // lattice noise toward its mean, and an unamplified mix would sit in a
+      // band too narrow for the blotch threshold to ever fire.
+      const coarseAmp = Math.min(1, Math.max(0, (coarse - 0.5) * 2.5 + 0.5));
+      const midAmp = Math.min(1, Math.max(0, (mid - 0.5) * 2.5 + 0.5));
+      const field = coarseAmp * 0.6 + midAmp * 0.4;
+      // Blotch threshold with a soft ramp: connected irregular patches.
+      let density = Math.min(1, Math.max(0, (field - 0.42) / 0.16));
+      // Cracks: the ridge of a second noise field eats thin winding lines
+      // through the blotches (the grunge signature).
+      const crackField = bilinearNoise(x, y, 8, 617);
+      const crack = 1 - Math.abs(2 * crackField - 1);
+      if (crack > 0.86) density *= Math.max(0, (1 - crack) / 0.14) * 0.7;
+      // Radial rim erosion with coarse angular wobble: fades smoothly to zero
+      // along an irregular circular contour so stamped patches never show a
+      // rectangular tile boundary.
+      const center = (size - 1) / 2;
+      const radius = size / 2;
+      const dx = (x - center) / radius;
+      const dy = (y - center) / radius;
+      const r = Math.hypot(dx, dy);
+      const angle = Math.atan2(dy, dx);
+      const rimWobble = bilinearNoise(Math.cos(angle) * 20 + 48, Math.sin(angle) * 20 + 48, 4, 521);
+      const rEdge = 1 - 0.16 * rimWobble;
+      const rim = r >= rEdge ? 0 : Math.max(0, Math.min(1, (rEdge - r) * 3.5));
+      density *= rim;
+      const base = (y * size + x) * 4;
+      rgba[base + 0] = 255;
+      rgba[base + 1] = 255;
+      rgba[base + 2] = 255;
+      rgba[base + 3] = Math.round(density * 255);
+    }
+  }
+  applyTransparentBorder(rgba, size);
+  return { width: size, height: size, rgba };
+}
+
+/**
+ * Generate the builtin SPONGE tip: a soft dome body punched through with
+ * seeded pores of varying size — the mottled sponge pickup look. The dome
+ * keeps the centre dense for coverage; the pores are full-depth holes with
+ * one-texel soft rims.
+ */
+export function generateSpongeTipPixels(): TipPixels {
+  const size = TIP_TEXTURE_SIZE;
+  const rgba = new Uint8ClampedArray(size * size * 4);
+  const center = (size - 1) / 2;
+  const radius = size / 2;
+  // Seeded pores: 12 holes, radius 2..5 px, centers kept inside the inner
+  // dome (0.7 of the radius) so pores never reach the stamp edge.
+  const PORE_COUNT = 12;
+  const pores: { x: number; y: number; r: number }[] = [];
+  for (let i = 0; i < PORE_COUNT; i++) {
+    const a = tipUnit(i, 811) * Math.PI * 2;
+    const d = tipUnit(i, 821) * radius * 0.7;
+    pores.push({ x: center + Math.cos(a) * d, y: center + Math.sin(a) * d, r: 2 + tipUnit(i, 831) * 3 });
+  }
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (x - center) / radius;
+      const dy = (y - center) / radius;
+      const r = Math.hypot(dx, dy);
+      const falloff = r >= 1 ? 0 : Math.pow(1 - r * r, 0.55);
+      const coarse = bilinearNoise(x, y, 7, 71);
+      const grain = coarse * 0.7 + tipUnit(x, y * 7919 + 17) * 0.3;
+      let density = falloff * (0.3 + 0.7 * grain);
+      // Pores: full-depth holes with a one-texel soft rim, punched through
+      // the dome after the body is composed.
+      for (const pore of pores) {
+        const pr = Math.hypot(x - pore.x, y - pore.y);
+        if (pr < pore.r) {
+          const hole = pr >= pore.r - 1 ? (pr - (pore.r - 1)) : 0;
+          density *= hole;
+        }
+      }
+      const base = (y * size + x) * 4;
+      rgba[base + 0] = 255;
+      rgba[base + 1] = 255;
+      rgba[base + 2] = 255;
+      rgba[base + 3] = Math.round(Math.max(0, Math.min(1, density)) * 255);
+    }
+  }
+  applyTransparentBorder(rgba, size);
+  return { width: size, height: size, rgba };
+}
+
 /** Generate any builtin tip by name (exhaustive over BUILTIN_TIP_NAMES). */
 export function generateBuiltinTipPixels(name: BuiltinTipName): TipPixels {
   switch (name) {
@@ -155,6 +344,14 @@ export function generateBuiltinTipPixels(name: BuiltinTipName): TipPixels {
       return generateCharcoalTipPixels();
     case 'spatter':
       return generateSpatterTipPixels();
+    case 'chalk':
+      return generateChalkTipPixels();
+    case 'sketch_pencil':
+      return generateSketchingPencilTipPixels();
+    case 'grunge':
+      return generateGrungeTipPixels();
+    case 'sponge':
+      return generateSpongeTipPixels();
   }
 }
 

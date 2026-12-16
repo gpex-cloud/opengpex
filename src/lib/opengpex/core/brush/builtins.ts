@@ -224,6 +224,103 @@ export const BUILTIN_BRUSHES: readonly BrushDefinition[] = [
       },
     },
   },
+  {
+    id: 'brush.builtin.chalk',
+    name: 'Chalk',
+    category: 'sketch',
+    builtin: true,
+    engineMode: 'dab',
+    // Chalk shares the high-coverage policy with charcoal but inverts the
+    // grain floor: dense laid chalk with coarse clumps and an angular-noise
+    // eaten rim (rough never-smooth edges).
+    tip: { kind: 'bitmap', tipAssetId: 'brush.tip.chalk', roundness: 1, angleDeg: 0, followDirection: false, spacing: 0.25 },
+    defaults: {
+      size: 48,
+      opacity: 0.85,
+      dynamics: {
+        stabilizer: 0,
+        taperStart: 0,
+        taperEnd: 0,
+        pressureOpacity: true,
+        velocity: false,
+        sizeJitter: 0.15,
+        angleJitterDeg: 18,
+        scatter: 0.04,
+      },
+    },
+  },
+  {
+    id: 'brush.builtin.sketching_pencil',
+    name: 'Sketching Pencil',
+    category: 'sketch',
+    builtin: true,
+    engineMode: 'dab',
+    // Sketching pencil: narrow graphite streaks at tight spacing chain into
+    // hatching lines; slight jitter keeps the graphite from looking machined.
+    tip: { kind: 'bitmap', tipAssetId: 'brush.tip.sketch_pencil', roundness: 1, angleDeg: 0, followDirection: false, spacing: 0.1 },
+    defaults: {
+      size: 24,
+      opacity: 0.6,
+      dynamics: {
+        stabilizer: 0,
+        taperStart: 0,
+        taperEnd: 0,
+        pressureOpacity: true,
+        velocity: false,
+        sizeJitter: 0.1,
+        angleJitterDeg: 30,
+        scatter: 0.03,
+      },
+    },
+  },
+  {
+    id: 'brush.builtin.grunge_stamp',
+    name: 'Grunge Stamp',
+    category: 'texture',
+    builtin: true,
+    engineMode: 'dab',
+    // Grunge stamp: radial worn blotches with eroded cracks; moderate spacing
+    // and full angle jitter break up repetition so patches blend organically.
+    tip: { kind: 'bitmap', tipAssetId: 'brush.tip.grunge', roundness: 1, angleDeg: 0, followDirection: false, spacing: 0.4 },
+    defaults: {
+      size: 80,
+      opacity: 0.95,
+      dynamics: {
+        stabilizer: 0,
+        taperStart: 0,
+        taperEnd: 0,
+        pressureOpacity: false,
+        velocity: false,
+        sizeJitter: 0.15,
+        angleJitterDeg: 90,
+        scatter: 0.15,
+      },
+    },
+  },
+  {
+    id: 'brush.builtin.sponge',
+    name: 'Sponge',
+    category: 'texture',
+    builtin: true,
+    engineMode: 'dab',
+    // Sponge: the porous dome tile stamps with moderate spacing so the pores
+    // stay visible instead of filling in across tight overlaps.
+    tip: { kind: 'bitmap', tipAssetId: 'brush.tip.sponge', roundness: 1, angleDeg: 0, followDirection: false, spacing: 0.45 },
+    defaults: {
+      size: 64,
+      opacity: 0.9,
+      dynamics: {
+        stabilizer: 0,
+        taperStart: 0,
+        taperEnd: 0,
+        pressureOpacity: false,
+        velocity: false,
+        sizeJitter: 0.2,
+        angleJitterDeg: 45,
+        scatter: 0.05,
+      },
+    },
+  },
 ];
 
 /** Default brush id when a tool has no memory yet. */
