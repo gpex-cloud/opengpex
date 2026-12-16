@@ -763,6 +763,17 @@ export interface DabStrokeData {
    * it and overlapping stamps rebuild ink through source-over accumulation.
    */
   readonly flow?: number;
+  /**
+   * Dab-engine wet edges (absent = off): the shader remodulates each stamp's
+   * coverage by its own screen-space rate of change — the tip shape's edge
+   * band deposits enhanced, the flat interior attenuated — so overlapping
+   * stamps saturate the stroke rim first (watercolor-style darker edges).
+   * Unlike `flow` this never touches the per-stamp alpha lane: it is a
+   * per-PIXEL shader modulation, so the gesture omits the field when off
+   * (absent-means-off payload convention) and existing payloads without the
+   * field render byte-identically (zero migration).
+   */
+  readonly wetEdges?: boolean;
   /** Tip minor-to-major axis ratio (1 = circle). */
   readonly roundness: number;
   /** Fixed base tip rotation in degrees (0..180). */

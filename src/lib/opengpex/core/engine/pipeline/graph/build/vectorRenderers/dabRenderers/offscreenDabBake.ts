@@ -207,6 +207,9 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
     uniformData[7] = dab.tipAssetId ? 0 : 1;
     uniformData[8] = dab.tipHardness ?? 0;
     uniformData[9] = dab.tipAntiAliased === false ? 0 : 1;
+    // Wet-edges flag (the former pad_d slot) — identical fill to the live
+    // preview's drawInstances so the modulation cannot drift between paths.
+    uniformData[10] = dab.wetEdges === true ? 1 : 0;
 
     const instanceSlot = res.instanceRing.writeSlot(dab.instances);
     const uniformSlot = res.uniformRing.writeSlot(uniformData);

@@ -49,14 +49,21 @@
  * analytic mode still binds a 1x1 white dummy tip (the pipeline layout
  * requires the group; the fragment never reads it).
  *
+ * WET EDGES: when the uniform `wet_edges` flag is set, the final coverage is
+ * remodulated per pixel by its own screen-space derivative — the tip shape's
+ * edge band deposits enhanced while the flat interior attenuates, so the
+ * stroke rim saturates first under source-over accumulation (a watercolor
+ * look). Flag off leaves the output byte-identical to the plain pipeline.
+ *
  * @module core/gpu/shaders/dab
  */
 
 /**
  * Paint uniform block size in bytes (48 = struct 44 rounded to 16):
  * color vec4 (16) + target_size vec2 (8) + tip_roundness f32 (4) + the three
- * analytic tip lanes (analytic flag, hardness, AA flag — 12 bytes) + 8 bytes
- * struct rounding to the 16-byte uniform alignment.
+ * analytic tip lanes (analytic flag, hardness, AA flag — 12 bytes) + the
+ * wet-edges flag (4 bytes) + 4 bytes struct rounding to the 16-byte uniform
+ * alignment.
  */
 export const DAB_UNIFORM_BUFFER_SIZE = 48;
 
@@ -95,9 +102,16 @@ struct DabUniforms {
   // band on the coverage edge (fwidth-derived), 0 = binary step (pixel-pencil
   // convention).
   anti_aliased : f32,
-  // offsets 40..47 — explicit tail padding keeps the struct at 48 bytes,
+  // offset 40 (4 bytes) — WET EDGES flag: 1 = modulate the stamp coverage by
+  // its own screen-space rate of change (the tip shape's edge band deposits
+  // enhanced, the flat interior attenuated — a watercolor-style darker rim
+  // that saturates first as overlapping stamps accumulate source-over);
+  // 0 = pass the coverage through untouched (byte-identical to the pre-wet
+  // edges output). A former padding slot; the 48-byte struct size is
+  // unchanged.
+  wet_edges    : f32,
+  // offset 44 (4 bytes) — explicit tail padding keeps the struct at 48 bytes,
   // matching DAB_UNIFORM_BUFFER_SIZE and the layout's minBindingSize.
-  pad_d : f32,
   pad_e : f32,
 };
 
@@ -149,6 +163,24 @@ fn quadCorner(vi : u32) -> vec2<f32> {
   if (vi == 5u) { c = vec2<f32>(-1.0, 1.0); }
   return c;
 }
+
+// WET EDGES modulation constants (first-pass feel values, hand-tuning gates
+// on real hardware; promote to uniform lanes only if per-brush control is
+// ever needed).
+//
+// WET_GAIN_STRENGTH scales the screen-space coverage derivative into a 0..1
+// edge-band gain: pixels where the coverage changes fast between neighbouring
+// fragments (the tip shape's edge band) approach gain 1, flat interiors fall
+// toward 0.
+const WET_GAIN_STRENGTH = 10.0;
+// Interior attenuation applied at gain 0 — the flat stamp body deposits at
+// this fraction so accumulated overlap keeps the stroke body lighter than its
+// rim.
+const WET_INTERIOR_SCALE = 0.45;
+// Edge boost applied at gain 1 — steep-edge pixels deposit above full so the
+// rim saturates first while overlapping stamps accumulate source-over (the
+// straight-alpha blend and the terminal 8-bit encode clamp anything above 1).
+const WET_EDGE_BOOST = 1.7;
 
 @vertex
 fn vs_dab(in : VSInput) -> VSOut {
@@ -203,6 +235,21 @@ fn fs_dab(in : VSOut) -> @location(0) vec4<f32> {
     }
   } else {
     tip = textureSampleLevel(tip_tex, tip_smp, tipUV, 0.0).a;
+  }
+  // WET EDGES — per-pixel edge-band remodulation of the stamp coverage. The
+  // gain source is the coverage's own screen-space rate of change:
+  // fast-changing pixels ARE the tip shape's edge band, so this lifts the rim
+  // and attenuates the flat interior with zero extra texture samples, and one
+  // identical expression serves BOTH tip modes (analytic and bitmap) because
+  // it reads only the final coverage. Preview and bake evaluate it in the
+  // same logical-px target space, so parity holds by construction.
+  // Derivative discipline: the derivative builtin is evaluated UNCONDITIONALLY
+  // here (outside every branch, same rule as the analytic AA band above) —
+  // only the multiplication below is gated on the flag, and flag OFF leaves
+  // the coverage byte-identical to the pre-wet-edges output.
+  let wetGain = clamp(fwidth(tip) * WET_GAIN_STRENGTH, 0.0, 1.0);
+  if (u.wet_edges > 0.5) {
+    tip = tip * mix(WET_INTERIOR_SCALE, WET_EDGE_BOOST, wetGain);
   }
   // Selection confinement: the fragment's normalized target-space position
   // samples the frozen selection coverage (same contract as the stroke paint

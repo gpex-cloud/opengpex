@@ -90,9 +90,11 @@ export interface BrushDynamics {
    * Dab-engine jitter amplitudes (texture-stamp brushes only; absent/0 = off).
    * `sizeJitter` scales the stamp diameter (0..1 fraction, bipolar around 1);
    * `angleJitterDeg` adds a bipolar rotation in degrees; `scatter` offsets the
-   * stamp position by up to this fraction of the diameter. All three derive
-   * from the stroke seed in the deterministic sampler, so preview and bake
-   * land the identical stamps.
+   * stamp position by up to this fraction of the diameter — unlike the other
+   * two it may exceed 1 (the slider tops out at 400% = 4.0 diameters; built-in
+   * texture brushes stay in the 0..0.1 band). All three derive from the stroke
+   * seed in the deterministic sampler, so preview and bake land the identical
+   * stamps.
    */
   readonly sizeJitter?: number;
   readonly angleJitterDeg?: number;
@@ -132,6 +134,17 @@ export interface BrushDefinition {
      * pre-flow behavior).
      */
     readonly flow?: number;
+    /**
+     * Dab-engine wet edges: remodulate every stamp's coverage by its own
+     * screen-space rate of change so the tip shape's edge band deposits
+     * enhanced while the flat interior attenuates (watercolor-style darker
+     * rim). Like `flow` this is a deposition semantic, not an input dynamic —
+     * it lives on `defaults` directly, NOT inside `BrushDynamics`. Absent =
+     * off (the pre-wet-edges behavior). It never enters the per-stamp alpha
+     * lane: the modulation is per PIXEL in the shader, unlike flow which
+     * multiplies the whole stamp.
+     */
+    readonly wetEdges?: boolean;
     readonly dynamics: BrushDynamics;
   };
 }
@@ -153,6 +166,12 @@ export interface BrushTunedParams {
    * releases predating flow normalize to 1 (= the old behavior).
    */
   readonly flow?: number;
+  /**
+   * Dab-engine wet edges snapshot (see `BrushDefinition.defaults.wetEdges`).
+   * Optional for backward compatibility: entries persisted by releases
+   * predating wet edges normalize to false (= the old behavior).
+   */
+  readonly wetEdges?: boolean;
   readonly hardness: number;
   readonly antiAliased: boolean;
   /** Tip minor-to-major axis ratio 0.05..1 (1 = round). */
@@ -169,8 +188,9 @@ export interface BrushTunedParams {
   /**
    * Dab-engine texture jitter dial snapshot (texture-stamp brushes only;
    * absent = the definition's own dynamics rule). Slider-scale values:
-   * sizeJitter/scatter are 0..100 percent, angleJitterDeg is 0..90 degrees —
-   * the panel converts to the dynamics fractions on write.
+   * sizeJitter is 0..100 percent, scatter is 0..400 percent (the widened
+   * spatter ceiling), angleJitterDeg is 0..90 degrees — the panel converts
+   * to the dynamics fractions on write.
    */
   readonly sizeJitter?: number;
   readonly angleJitterDeg?: number;

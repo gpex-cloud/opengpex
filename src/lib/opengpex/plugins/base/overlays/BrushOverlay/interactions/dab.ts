@@ -256,6 +256,10 @@ export const createDabStrokeHandler = (): InteractionHandler => {
                   tipAntiAliased: params.tipAntiAliased,
                 }),
             flow: params.flow,
+            // Wet edges rides the absent-means-off payload convention (same
+            // shape as the jitter fields): off strokes omit the field so
+            // payloads stay minimal and legacy readers see no change.
+            ...(params.wetEdges ? { wetEdges: true } : {}),
             roundness: params.roundness,
             angleDeg: params.angleDeg,
             followDirection: params.followDirection,
@@ -520,6 +524,9 @@ export const createDabStrokeHandler = (): InteractionHandler => {
               ? { tipAssetId: p.tipAssetId }
               : { tipHardness: p.tipHardness, tipAntiAliased: p.tipAntiAliased }),
             flow: p.flow,
+            // Same absent-means-off convention as the preview payload, so the
+            // bake and the preview carry the identical shader inputs.
+            ...(p.wetEdges ? { wetEdges: true } : {}),
             tipRoundness: p.roundness,
             width: Math.max(1, Math.ceil(box.w)),
             height: Math.max(1, Math.ceil(box.h)),

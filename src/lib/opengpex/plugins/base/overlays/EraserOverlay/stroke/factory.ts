@@ -288,7 +288,11 @@ function readBrushConfig(e: InteractionEvent, frame: Frame): StrokeConfig {
         ? Math.min(Math.max(dialedAngleJitter, 0), 90)
         : dyn.angleJitterDeg,
       scatter: typeof dialedScatter === 'number' && Number.isFinite(dialedScatter)
-        ? Math.min(Math.max(dialedScatter / 100, 0), 1)
+        // Same 400%-slider ceiling as the brush overlay's scatter read: the
+        // eraser must disperse on the identical dial scale (a 4-diameter
+        // amplitude ceiling — uniform-radius sampling puts the mean
+        // perpendicular offset at only ~0.32 of the amplitude).
+        ? Math.min(Math.max(dialedScatter / 100, 0), 4)
         : dyn.scatter,
       seed: ++eraserDabSeedSeq,
     };

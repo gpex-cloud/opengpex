@@ -89,7 +89,7 @@ export interface BrushSwitchParamSpec {
 /**
  * The double-posture spec table, rows in the panel's display order.
  *
- * Brush posture carries the full set (12 numeric + 4 switches, including the
+ * Brush posture carries the full set (12 numeric + 5 switches, including the
  * stroke/taper/dynamics groups); eraser posture is the rendered subset
  * (8 numeric + 2 switches — no stroke-shape group, no dynamics group, and
  * the edge-AA key is the eraser's own). Shared keys keep IDENTICAL specs
@@ -114,12 +114,27 @@ export const BRUSH_PARAM_SPECS: Readonly<
       { key: 'brushTipAngleDeg', label: 'Angle', ariaLabel: 'Angle', sliderMin: 0, sliderMax: 180, sliderStep: 1, valueMin: 0, valueMax: 180, unit: '°', numericField: true },
       { key: 'brushSizeJitter', label: 'Size Jitter', ariaLabel: 'Size Jitter', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
       { key: 'brushAngleJitter', label: 'Angle Jitter', ariaLabel: 'Angle Jitter', sliderMin: 0, sliderMax: 90, sliderStep: 1, unit: '°', numericField: false },
-      { key: 'brushScatter', label: 'Scatter', ariaLabel: 'Scatter', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
+      // Scatter amplitude in percent of the diameter, following the Size-row
+      // convention: the slider is always 0..100 TRAVEL and the value domain
+      // carries the real range (0..400% = a 4-diameter displacement ceiling)
+      // under a quadratic display curve. The sub-20% segment where texture
+      // brushes live keeps fine travel resolution while the upper segment
+      // reaches the spatter-grade dispersal a linear 0..100 could never
+      // express (uniform-radius sampling puts the mean perpendicular offset
+      // at only ~0.32 of the amplitude). valueMin/valueMax are REQUIRED on
+      // this row — the display curve is skipped entirely when either bound
+      // is missing and the dial degrades to a cramped linear 0..400.
+      { key: 'brushScatter', label: 'Scatter', ariaLabel: 'Scatter', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 0, valueMax: 400, unit: '%', numericField: false, curvePower: 2 },
     ],
     switches: [
       { key: 'brushAntiAliased', label: 'Anti Alias', ariaLabel: 'Anti Alias' },
       { key: 'brushPressureOpacity', label: 'Pressure Opacity', ariaLabel: 'Pressure Opacity' },
       { key: 'brushVelocity', label: 'Velocity', ariaLabel: 'Velocity' },
+      // Dab wet edges — a deposition semantic shown in the dynamics group
+      // beside its sibling per-stamp dials; the panel gates the row on the
+      // dab engine mode (the vector extrude has no per-pixel coverage to
+      // remodulate).
+      { key: 'brushWetEdges', label: 'Wet Edges', ariaLabel: 'Wet Edges' },
       { key: 'brushTipFollow', label: 'Follow', ariaLabel: 'Follow' },
     ],
   },
@@ -132,7 +147,17 @@ export const BRUSH_PARAM_SPECS: Readonly<
       { key: 'brushTipAngleDeg', label: 'Angle', ariaLabel: 'Angle', sliderMin: 0, sliderMax: 180, sliderStep: 1, valueMin: 0, valueMax: 180, unit: '°', numericField: true },
       { key: 'brushSizeJitter', label: 'Size Jitter', ariaLabel: 'Size Jitter', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
       { key: 'brushAngleJitter', label: 'Angle Jitter', ariaLabel: 'Angle Jitter', sliderMin: 0, sliderMax: 90, sliderStep: 1, unit: '°', numericField: false },
-      { key: 'brushScatter', label: 'Scatter', ariaLabel: 'Scatter', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
+      // Scatter amplitude in percent of the diameter, following the Size-row
+      // convention: the slider is always 0..100 TRAVEL and the value domain
+      // carries the real range (0..400% = a 4-diameter displacement ceiling)
+      // under a quadratic display curve. The sub-20% segment where texture
+      // brushes live keeps fine travel resolution while the upper segment
+      // reaches the spatter-grade dispersal a linear 0..100 could never
+      // express (uniform-radius sampling puts the mean perpendicular offset
+      // at only ~0.32 of the amplitude). valueMin/valueMax are REQUIRED on
+      // this row — the display curve is skipped entirely when either bound
+      // is missing and the dial degrades to a cramped linear 0..400.
+      { key: 'brushScatter', label: 'Scatter', ariaLabel: 'Scatter', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 0, valueMax: 400, unit: '%', numericField: false, curvePower: 2 },
     ],
     switches: [
       { key: 'eraserAntiAliased', label: 'Anti Alias', ariaLabel: 'Anti Alias' },

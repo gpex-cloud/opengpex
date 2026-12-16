@@ -108,6 +108,14 @@ export interface DabPaintParams {
    * applied per stamp.
    */
   flow: number;
+  /**
+   * Dab wet edges: the shader remodulates each stamp's coverage by its own
+   * screen-space rate of change (edge band enhanced, interior attenuated).
+   * Frozen at pointerdown like every other parameter; the gesture payload
+   * omits the field when false (absent-means-off convention). Unlike flow it
+   * never enters the per-stamp alpha lane — it is a per-pixel shader input.
+   */
+  wetEdges: boolean;
   roundness: number;
   angleDeg: number;
   followDirection: boolean;
@@ -180,7 +188,11 @@ export function readPaintParams(e: InteractionEvent): PaintParams {
  *   is no authored texture spacing to inherit.
  *
  * `flow` reads the same way for both modes: the dialed slider first, then the
- * definition's default fraction, then full ink.
+ * definition's default fraction, then full ink. `wetEdges` follows the same
+ * pattern for booleans: the dialed switch rules when present (`=== true` is
+ * on, an explicit false is off), and only an absent key falls back to the
+ * definition's own default — the config key's absence and an explicit false
+ * must both resolve to off.
  */
 export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): DabPaintParams {
   const craft = resolveBrushConfig(
@@ -197,6 +209,15 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
   const flow = Number.isFinite(rawFlow)
     ? Math.min(Math.max(rawFlow, 0), 100) / 100
     : 1;
+  // Wet edges: the dialed switch rules when the key exists (=== true is on,
+  // any other defined value is off); only an absent key falls back to the
+  // definition's own wetEdges default, itself normalized through === true so
+  // a malformed truthy payload can never arm the shader lane.
+  const wetEdges = craft.brushWetEdges === true
+    ? true
+    : craft.brushWetEdges === undefined || craft.brushWetEdges === null
+      ? def.defaults.wetEdges === true
+      : false;
   // Sliders are the authority once dialed; the definition's own opacity is the fallback seed.
   const rawOpacity = craft.brushOpacity
     ?? Math.round((def.defaults.opacity ?? 1) * 100);
@@ -214,6 +235,7 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
       spacing: bitmapTip.spacing,
       tipAssetId: bitmapTip.tipAssetId,
       flow,
+      wetEdges,
       // Finite-checked dialed reads: a NaN that slipped into the persisted
       // config must not enter the sampler or the GPU stamp stream — any NaN
       // poisons the whole fragment expression downstream. Falls back to the
@@ -226,7 +248,11 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
         : bitmapTip.angleDeg,
       followDirection: craft.brushTipFollow ?? bitmapTip.followDirection,
       // Texture-jitter dials: the dialed keys rule once present; the definition's
-      // own dynamics is the fallback seed. Finite-checked like every numeric read.
+      // own dynamics is the fallback seed. Finite-checked like every numeric
+      // read. sizeJitter stays a 0..1 fraction; scatter widens to the slider's
+      // 400% ceiling (4.0 diameters) — uniform-radius sampling puts the mean
+      // perpendicular offset at only ~0.32 of the amplitude, so the expressive
+      // spatter range needs the headroom the old 1.0 cap could never reach.
       sizeJitter: Number.isFinite(craft.brushSizeJitter as number)
         ? Math.min(Math.max((craft.brushSizeJitter as number) / 100, 0), 1)
         : (def.defaults.dynamics.sizeJitter ?? 0),
@@ -234,7 +260,7 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
         ? Math.min(Math.max(craft.brushAngleJitter as number, 0), 90)
         : (def.defaults.dynamics.angleJitterDeg ?? 0),
       scatter: Number.isFinite(craft.brushScatter as number)
-        ? Math.min(Math.max(craft.brushScatter as number, 0), 1)
+        ? Math.min(Math.max((craft.brushScatter as number) / 100, 0), 4)
         : (def.defaults.dynamics.scatter ?? 0),
       seed: ++dabStrokeSeq,
     };
@@ -266,6 +292,7 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
       : analyticTip.hardness,
     tipAntiAliased: (craft.brushAntiAliased ?? analyticTip.antiAliased) !== false,
     flow,
+    wetEdges,
     roundness: Number.isFinite(craft.brushTipRoundness as number)
       ? Math.min(Math.max((craft.brushTipRoundness as number) / 100, 0.05), 1)
       : analyticTip.roundness,
@@ -280,7 +307,7 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
       ? Math.min(Math.max(craft.brushAngleJitter as number, 0), 90)
       : (def.defaults.dynamics.angleJitterDeg ?? 0),
     scatter: Number.isFinite(craft.brushScatter as number)
-      ? Math.min(Math.max(craft.brushScatter as number, 0), 1)
+      ? Math.min(Math.max((craft.brushScatter as number) / 100, 0), 4)
       : (def.defaults.dynamics.scatter ?? 0),
     seed: ++dabStrokeSeq,
   };

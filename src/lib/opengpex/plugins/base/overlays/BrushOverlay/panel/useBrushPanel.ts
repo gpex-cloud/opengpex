@@ -56,11 +56,12 @@ export const LEGACY_CRAFT_DRAWER_CONFIG_KEY = 'opengpex.drawers.craft_tools';
 /** Legacy brush/eraser preference fields copied verbatim by the one-time migration. */
 export type LegacyBrushFields = BrushOverlayConfig;
 
-/** Exhaustive list of the 18 brush/eraser config keys owned by BrushOverlay. */
+/** Exhaustive list of the 19 brush/eraser config keys owned by BrushOverlay. */
 export const BRUSH_CONFIG_KEYS: readonly (keyof BrushOverlayConfig)[] = [
   'brushSize',
   'brushOpacity',
   'brushFlow',
+  'brushWetEdges',
   'brushHardness',
   'brushAntiAliased',
   'eraserAntiAliased',
@@ -276,7 +277,7 @@ export function useBrushPanel() {
   );
 
   const updateBrushFlag = useCallback(
-    (key: 'brushPressureOpacity' | 'brushVelocity' | 'brushTipFollow', value: boolean) => {
+    (key: 'brushPressureOpacity' | 'brushVelocity' | 'brushTipFollow' | 'brushWetEdges', value: boolean) => {
       writeBrushKeys({ [key]: value });
     },
     [writeBrushKeys],
@@ -301,6 +302,9 @@ export function useBrushPanel() {
     brushTaperStart: effectiveConfig.brushTaperStart ?? effectiveConfig.brushTaper ?? 0,
     brushTaperEnd: effectiveConfig.brushTaperEnd ?? effectiveConfig.brushTaper ?? 0,
     brushVelocity: effectiveConfig.brushVelocity === true,
+    // Dab wet edges (absent/false both normalize to off — the boolean === true
+    // convention, same as the other flag reads).
+    brushWetEdges: effectiveConfig.brushWetEdges === true,
     activeBrushIsBitmapTip,
     activeBrushEngineMode,
     // Finite-checked (not just nullish): a NaN that slipped into the persisted

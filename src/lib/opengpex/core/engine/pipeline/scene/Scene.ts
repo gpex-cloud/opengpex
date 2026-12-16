@@ -283,6 +283,14 @@ export interface DabParams {
    * source for signatures and parity checks.
    */
   readonly flow?: number;
+  /**
+   * Dab-engine wet edges (absent = off): the fragment stage remodulates each
+   * stamp's coverage by its own screen-space rate of change (edge band
+   * enhanced, interior attenuated). A pure shader input — it changes pixel
+   * output but never the packed instance stream — so both the live-cache
+   * signature and the composite fingerprint carry it explicitly.
+   */
+  readonly wetEdges?: boolean;
   /** Tip minor-to-major axis ratio (1 = circle). */
   readonly tipRoundness: number;
   /**

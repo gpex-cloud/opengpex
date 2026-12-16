@@ -278,8 +278,10 @@ export class DabBrushRenderer implements VectorRenderer {
     const c = dab.color;
     // An absent tipAssetId is the analytic marker; hardness / AA are the
     // analytic tip's only live channels (the bitmap path carries them as
-    // inert constants).
-    return `${dab.tipAssetId ?? 'analytic'}|r${dab.tipRoundness}|h${dab.tipHardness ?? -1}|${dab.tipAntiAliased === false ? 'noaa' : 'aa'}|${c[0]},${c[1]},${c[2]},${c[3]}|${dab.width}x${dab.height}|n${dab.instanceCount}`;
+    // inert constants). wetEdges is a shader input lane — it changes pixel
+    // output without touching the packed instance stream, so it must flip
+    // the signature or a toggled stroke would reuse the stale live texture.
+    return `${dab.tipAssetId ?? 'analytic'}|r${dab.tipRoundness}|h${dab.tipHardness ?? -1}|${dab.tipAntiAliased === false ? 'noaa' : 'aa'}|${dab.wetEdges === true ? 'wet1' : 'wet0'}|${c[0]},${c[1]},${c[2]},${c[3]}|${dab.width}x${dab.height}|n${dab.instanceCount}`;
   }
 
   encodePrepass(encoder: GPUCommandEncoder, ctx: VectorRenderContext, args: VectorRenderArgs): void {
@@ -453,6 +455,10 @@ export class DabBrushRenderer implements VectorRenderer {
     uniformData[7] = dab.tipAssetId ? 0 : 1;
     uniformData[8] = dab.tipHardness ?? 0;
     uniformData[9] = dab.tipAntiAliased === false ? 0 : 1;
+    // Wet-edges flag (the former pad_d slot): a per-pixel shader modulation,
+    // NOT part of the per-stamp alpha lane (that is flow's job) — see the
+    // DabUniforms comment in the shader module.
+    uniformData[10] = dab.wetEdges === true ? 1 : 0;
 
     const slot = bufferRing.writeSlot(uniformData);
     const bindGroup = device.createBindGroup({

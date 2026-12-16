@@ -206,6 +206,13 @@ export interface BrushOverlayConfig {
    * eraser's stamp engine has no flow lane.
    */
   brushFlow?: number;
+  /**
+   * Dab wet edges toggle: the shader remodulates each stamp's coverage by its
+   * own screen-space rate of change, so the stroke rim deposits enhanced and
+   * the interior attenuated (watercolor-style darker edges). Omitted defaults
+   * to off. Only consumed by the brush posture's dab path, like `brushFlow`.
+   */
+  brushWetEdges?: boolean;
   brushHardness?: number;
   /**
    * Brush edge anti-aliasing toggle, two-way bound to `brushHardness`.

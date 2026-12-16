@@ -64,6 +64,7 @@ export const BrushPanel = React.memo(function BrushPanel() {
     brushTaperStart,
     brushTaperEnd,
     brushVelocity,
+    brushWetEdges,
     activeCraft,
     brushTipRoundness,
     brushTipAngleDeg,
@@ -344,6 +345,20 @@ export const BrushPanel = React.memo(function BrushPanel() {
                 activeColor="bg-indigo-500"
                 onChange={(v: boolean) => updateBrushFlag("brushVelocity", v)}
               />
+              {/* Wet Edges — the dab engine's watercolor rim: per-pixel
+                  coverage remodulation in the shader. Same gate as the Flow
+                  row: the vector extrude has no per-pixel coverage to
+                  remodulate, and the eraser posture never reads the toggle,
+                  so the row would be a dead control there. */}
+              {!isEraser && activeBrushEngineMode === "dab" && (
+                <ParamSwitchRow
+                  spec={swSpec.brushWetEdges}
+                  checked={brushWetEdges}
+                  size="default"
+                  activeColor="bg-indigo-500"
+                  onChange={(v: boolean) => updateBrushFlag("brushWetEdges", v)}
+                />
+              )}
             </div>
           )}
         </>

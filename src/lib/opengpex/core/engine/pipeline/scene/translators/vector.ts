@@ -480,6 +480,7 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
       tipHardness: data.tipAssetId ? undefined : data.tipHardness,
       tipAntiAliased: data.tipAssetId ? undefined : data.tipAntiAliased,
       flow: data.flow,
+      wetEdges: data.wetEdges,
       tipRoundness: data.roundness,
       width: Math.max(1, layer.bounding?.w ?? 0),
       height: Math.max(1, layer.bounding?.h ?? 0),
@@ -511,7 +512,10 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
  * trajectory). An absent `tipAssetId` fingerprints as the literal
  * `'analytic'` marker, with the analytic hardness / AA lanes appended — they
  * are the only tip properties NOT baked into the instance stream, so a
- * mid-gesture hardness or AA change must flip the key.
+ * mid-gesture hardness or AA change must flip the key. The wet-edges flag
+ * rides a lane for the same reason: it is a shader input that changes pixel
+ * output without touching the packed instance stream, so an off→on flip must
+ * invalidate the composite cache.
  */
 export function dabSourceFingerprint(dab: {
   readonly instances: Float32Array;
@@ -521,6 +525,7 @@ export function dabSourceFingerprint(dab: {
   readonly tipRoundness: number;
   readonly tipHardness?: number;
   readonly tipAntiAliased?: boolean;
+  readonly wetEdges?: boolean;
   readonly width: number;
   readonly height: number;
 }): string {
@@ -536,6 +541,8 @@ export function dabSourceFingerprint(dab: {
     String(dab.tipRoundness),
     String(dab.tipHardness ?? -1),
     dab.tipAntiAliased === false ? 'aa0' : 'aa1',
+    // Absent / false both fingerprint as the stable 'wet0' literal.
+    dab.wetEdges === true ? 'wet1' : 'wet0',
     dab.color.join(','),
     `${dab.width}x${dab.height}`,
   );

@@ -113,6 +113,9 @@ export function craftKeysFromDefinition(def: BrushDefinition): Partial<BrushOver
     brushOpacity: toSlider(opacity),
     // Flow seeds exactly like opacity: library fraction × 100, absent = full ink.
     brushFlow: toSlider(effectiveFlow(def)),
+    // Wet edges seeds like a boolean flag: the definition's default normalized
+    // through === true, absent = off (every builtin ships without the field).
+    brushWetEdges: def.defaults.wetEdges === true,
     brushHardness: toSlider(tip.hardness),
     brushAntiAliased: tip.antiAliased,
     eraserAntiAliased: tip.antiAliased,
@@ -195,6 +198,7 @@ export function isDefinitionModified(config: Partial<BrushOverlayConfig>, def: B
     brushSize: config.brushSize ?? 12,
     brushOpacity: config.brushOpacity ?? 100,
     brushFlow: config.brushFlow ?? 100,
+    brushWetEdges: config.brushWetEdges === true,
     brushHardness: config.brushHardness ?? 80,
     brushAntiAliased: (config.brushAntiAliased ?? true) !== false,
     brushStabilizer: config.brushStabilizer ?? 0,
@@ -221,6 +225,9 @@ export function tunedFromCraftKeys(config: Partial<BrushOverlayConfig>): BrushTu
     size: config.brushSize ?? 12,
     opacity: Math.min(Math.max((config.brushOpacity ?? 100) / 100, 0), 1),
     flow: Math.min(Math.max((config.brushFlow ?? 100) / 100, 0), 1),
+    // Wet edges snapshot: boolean === true normalization, an absent key lands
+    // off (the pre-wet-edges behavior).
+    wetEdges: config.brushWetEdges === true,
     hardness: Math.min(Math.max((config.brushHardness ?? 80) / 100, 0), 1),
     antiAliased: (config.brushAntiAliased ?? config.eraserAntiAliased ?? true) !== false,
     roundness: Math.min(Math.max(finiteOr(config.brushTipRoundness, 100) / 100, 0.05), 1),
@@ -260,6 +267,8 @@ export function craftKeysFromTuned(tuned: BrushTunedParams): Partial<BrushOverla
   // Pre-flow tuned entries predate the field and normalize to full ink — the
   // same "absent = legacy behavior" rule the engine applies to defaults.flow.
   const flow = typeof tuned.flow === 'number' && Number.isFinite(tuned.flow) ? tuned.flow : 1;
+  // Pre-wet-edges tuned entries predate the field and normalize to off.
+  const wetEdges = tuned.wetEdges === true;
   const stabilizer = Number.isFinite(tuned.stabilizer) ? tuned.stabilizer : 0;
   const taperStart = Number.isFinite(tuned.taperStart) ? tuned.taperStart : 0;
   const taperEnd = Number.isFinite(tuned.taperEnd) ? tuned.taperEnd : 0;
@@ -267,6 +276,7 @@ export function craftKeysFromTuned(tuned: BrushTunedParams): Partial<BrushOverla
     brushSize: Math.round(size),
     brushOpacity: toSlider(opacity),
     brushFlow: toSlider(flow),
+    brushWetEdges: wetEdges,
     brushHardness: toSlider(hardness),
     brushAntiAliased: tuned.antiAliased,
     eraserAntiAliased: tuned.antiAliased,
