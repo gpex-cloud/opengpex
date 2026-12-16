@@ -43,6 +43,7 @@ const BUILTIN_SECTIONS: readonly { category: BrushCategory; label: string }[] = 
   { category: 'ink', label: 'Ink' },
   { category: 'calligraphy', label: 'Calligraphy' },
   { category: 'sketch', label: 'Sketch' },
+  { category: 'paint', label: 'Paint' },
   { category: 'texture', label: 'Texture' },
 ];
 

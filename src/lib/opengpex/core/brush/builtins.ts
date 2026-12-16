@@ -145,6 +145,85 @@ export const BUILTIN_BRUSHES: readonly BrushDefinition[] = [
       dynamics: { stabilizer: 0, taperStart: 0, taperEnd: 0, pressureOpacity: false, velocity: false, airbrush: true },
     },
   },
+  {
+    id: 'brush.builtin.willow_charcoal',
+    name: 'Willow Charcoal',
+    category: 'sketch',
+    builtin: true,
+    engineMode: 'dab',
+    // Willow Charcoal shares the charcoal grain bitmap and reads as its
+    // lighter, looser sibling: low opacity for the pale willow deposit,
+    // heavier size jitter to break the ribbon into fragments, wider scatter
+    // for the loose grain. Same tip spacing (the bitmap is shared).
+    tip: { kind: 'bitmap', tipAssetId: 'brush.tip.charcoal', roundness: 1, angleDeg: 0, followDirection: false, spacing: 0.18 },
+    defaults: {
+      size: 56,
+      opacity: 0.5,
+      dynamics: {
+        stabilizer: 0,
+        taperStart: 0,
+        taperEnd: 0,
+        pressureOpacity: true,
+        velocity: false,
+        sizeJitter: 0.35,
+        angleJitterDeg: 25,
+        scatter: 0.08,
+      },
+    },
+  },
+  {
+    id: 'brush.builtin.spatter',
+    name: 'Spatter',
+    category: 'texture',
+    builtin: true,
+    engineMode: 'dab',
+    // Spatter stamps the dedicated ink-dot cluster tile; the wide spacing
+    // (the tip carries 0.5) keeps the splats isolated, and the heavy
+    // size/scatter jitter scatters whole clusters for the splash look.
+    tip: { kind: 'bitmap', tipAssetId: 'brush.tip.spatter', roundness: 1, angleDeg: 0, followDirection: false, spacing: 0.5 },
+    defaults: {
+      size: 72,
+      opacity: 0.9,
+      dynamics: {
+        stabilizer: 0,
+        taperStart: 0,
+        taperEnd: 0,
+        pressureOpacity: false,
+        velocity: false,
+        sizeJitter: 0.6,
+        angleJitterDeg: 15,
+        scatter: 0.5,
+      },
+    },
+  },
+  {
+    id: 'brush.builtin.confetti',
+    name: 'Confetti',
+    category: 'texture',
+    builtin: true,
+    engineMode: 'dab',
+    // Confetti reuses the spatter cluster tile with tighter spacing (a denser
+    // sprinkle) and lets Color Dynamics tint every stamp: full-range hue
+    // jitter turns each splat a different colour, with brightness/saturation
+    // sparkle on top. No new asset — the look is dynamics, not shape.
+    tip: { kind: 'bitmap', tipAssetId: 'brush.tip.spatter', roundness: 1, angleDeg: 0, followDirection: false, spacing: 0.35 },
+    defaults: {
+      size: 56,
+      opacity: 1,
+      dynamics: {
+        stabilizer: 0,
+        taperStart: 0,
+        taperEnd: 0,
+        pressureOpacity: false,
+        velocity: false,
+        sizeJitter: 0.4,
+        scatter: 0.35,
+        colorJitterHue: 1,
+        colorJitterSat: 0.25,
+        colorJitterBri: 0.35,
+      },
+    },
+  },
 ];
 
 /** Default brush id when a tool has no memory yet. */

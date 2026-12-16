@@ -1837,8 +1837,8 @@ export class PipelineCache {
    * stamps accumulate ink — see the dab shader header for why this is NOT the
    * stroke's MAX-union), instanced stamp buffer, no vertex buffer.
    */
-  getDabPipeline(targetFormat: GPUTextureFormat = 'rgba16float'): GPURenderPipeline {
-    const key = `dab:${targetFormat}`;
+  getDabPipeline(targetFormat: GPUTextureFormat = 'rgba16float', premultiplied = false): GPURenderPipeline {
+    const key = `dab:${targetFormat}${premultiplied ? ':premult' : ''}`;
     return this.getOrCreateRenderPipeline({
       cacheKey: key,
       label: `Dab Pipeline (${key})`,
@@ -1847,19 +1847,29 @@ export class PipelineCache {
       vertexEntry: 'vs_dab',
       fragmentEntry: 'fs_dab',
       targetFormat,
-      // NOT STRAIGHT_OVER_BLEND: that blend multiplies RGB by src-alpha while
-      // the transient contract stores STRAIGHT alpha (downstream drawLayer
-      // premultiplies), so accumulated stamps would darken as rgb*a^2. All
-      // stamps of one dab stroke share a single colour, so RGB is written
-      // VERBATIM and only alpha accumulates source-over — the stored result
-      // is the correct straight-alpha form and matches the CPU bake exactly.
-      // CONSTRAINT: per-stamp colour variation would break the RGB passthrough
-      // (blend cannot accumulate straight RGB with order) — a multi-colour dab
-      // stroke must switch to a premultiplied accumulator contract first.
-      blend: {
-        color: { operation: 'add', srcFactor: 'one', dstFactor: 'zero' },
-        alpha: { operation: 'add', srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
-      },
+      // TWO accumulator contracts (the strategy picks per stroke):
+      //
+      // STRAIGHT (default): RGB written verbatim (color one/zero), alpha
+      // source-over. Correct because every stamp of the stroke shares ONE
+      // colour — there is nothing for the blend to mix, and the stored
+      // straight-alpha result matches the CPU bake exactly at zero cost.
+      //
+      // PREMULTIPLIED (colour-dynamics strokes): stamps carry per-stamp
+      // tints, so RGB must mix by coverage — the fragment premultiplies and
+      // the blend accumulates color one / one-minus-src-alpha (canonical
+      // premultiplied source-over). The stroke-level post pass then
+      // un-premultiplies the transient back to the straight-alpha contract.
+      // Order-independent multi-colour accumulation; no tile-boundary
+      // colour blocks.
+      blend: premultiplied
+        ? {
+            color: { operation: 'add', srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+            alpha: { operation: 'add', srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+          }
+        : {
+            color: { operation: 'add', srcFactor: 'one', dstFactor: 'zero' },
+            alpha: { operation: 'add', srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+          },
       buffers: DAB_VERTEX_BUFFERS,
     });
   }

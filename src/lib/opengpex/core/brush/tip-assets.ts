@@ -68,7 +68,7 @@ export function builtinTipAssetId(name: string): string {
 }
 
 /** Builtin tip names (order = gallery order once Batch 3b lists them). */
-export const BUILTIN_TIP_NAMES = ['charcoal'] as const;
+export const BUILTIN_TIP_NAMES = ['charcoal', 'spatter'] as const;
 export type BuiltinTipName = (typeof BUILTIN_TIP_NAMES)[number];
 
 /** Builtin tips are square; 64 px is plenty for a grain texture and decodes instantly. */
@@ -153,7 +153,59 @@ export function generateBuiltinTipPixels(name: BuiltinTipName): TipPixels {
   switch (name) {
     case 'charcoal':
       return generateCharcoalTipPixels();
+    case 'spatter':
+      return generateSpatterTipPixels();
   }
+}
+
+/**
+ * Generate the builtin SPATTER tip: a loose cluster of seeded ink dots of
+ * varying radius scattered across the tile. Spatter is picked for the
+ * isolated-splat look, so unlike the charcoal dome there is no body under
+ * the dots — the tile is transparent except for the dots themselves, each
+ * crisp with a one-texel AA edge. Fully deterministic: same call, same
+ * bytes, forever.
+ */
+export function generateSpatterTipPixels(): TipPixels {
+  const size = TIP_TEXTURE_SIZE;
+  const rgba = new Uint8ClampedArray(size * size * 4);
+  // Seeded dot layout: 16 dots, radii 2..9 px, centers rejected into a 4 px
+  // margin so the AA edges survive the tile border. The hash stream is the
+  // same family as every other builtin tip (identical bytes on every load).
+  const DOT_COUNT = 16;
+  const centers: { x: number; y: number; r: number }[] = [];
+  for (let i = 0; i < DOT_COUNT; i++) {
+    // Radius FIRST, then the per-dot margin: the center is constrained so
+    // the dot's AA edge keeps a clear texel to the tile border. A fixed
+    // margin smaller than the dot radius would let edge dots flat-clip
+    // against the tile boundary — invisible on a single-colour spatter but
+    // obvious as straight D-shaped cuts once Color Dynamics tints each
+    // stamp differently.
+    const r = 2 + tipUnit(i, 307) * 7;
+    const pad = Math.ceil(r) + 1;
+    const x = pad + tipUnit(i, 101) * (size - 2 * pad);
+    const y = pad + tipUnit(i, 211) * (size - 2 * pad);
+    centers.push({ x, y, r });
+  }
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      // Max-composite the AA edge of every dot: overlapping dots stay fully
+      // opaque (spatter is ink coverage, not accumulation).
+      let density = 0;
+      for (const c of centers) {
+        const r = Math.hypot(x - c.x, y - c.y);
+        // One-texel smooth edge: fully opaque inside r-1, eased to 0 at r.
+        const a = r <= c.r - 1 ? 1 : r >= c.r ? 0 : c.r - r;
+        if (a > density) density = a;
+      }
+      const base = (y * size + x) * 4;
+      rgba[base + 0] = 255;
+      rgba[base + 1] = 255;
+      rgba[base + 2] = 255;
+      rgba[base + 3] = Math.round(density * 255);
+    }
+  }
+  return { width: size, height: size, rgba };
 }
 
 /**

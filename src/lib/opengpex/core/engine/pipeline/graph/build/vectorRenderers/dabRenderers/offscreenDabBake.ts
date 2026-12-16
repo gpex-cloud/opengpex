@@ -51,6 +51,7 @@ import { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRin
 import { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 import { DAB_UNIFORM_BUFFER_SIZE } from '@opengpex/editor/core/engine/gpu/shaders/dab';
 import { DAB_WET_MAX_RADIUS, encodeDabWetPasses } from '@opengpex/editor/core/engine/gpu/shaders/dabWet';
+import { FACE_UNPREMULTIPLY_WORKGROUP } from '@opengpex/editor/core/engine/gpu/shaders/face';
 import { getSharedGpuDevice } from '@opengpex/editor/core/engine/gpu/device/GpuDevice';
 import { readbackToPixels } from '@opengpex/editor/core/engine/gpu/readback';
 import { getConversionMatrix, linearToSrgb } from '@opengpex/editor/core/color';
@@ -178,14 +179,27 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
   // Wet-edges scratch trio (blur H / blur V / modulate output) — box-sized,
   // baked per stroke and destroyed in the finally below (no pool here: the
   // bake runs off the render frame with its own private PipelineCache).
-  const wetScratches: GPUTexture[] = [];
+  const scratches: GPUTexture[] = [];
   const wet = dab.wet;
+  // Premultiplied accumulator restore scratch (colour-dynamics strokes only):
+  // the un-premultiply compute writes the straight-alpha form here before the
+  // copy back to the target.
+  const unpremScratch = dab.colorDynamics
+    ? device.createTexture({
+        size: [width, height, 1],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+        label: 'Dab Bake Unpremultiply',
+      })
+    : undefined;
+  if (unpremScratch) scratches.push(unpremScratch);
+  const wetBase = scratches.length;
   if (wet) {
     const scratchUsage =
       GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING |
       GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST;
     for (const slot of ['dab-wet-h', 'dab-wet-v', 'dab-wet-out']) {
-      wetScratches.push(device.createTexture({
+      scratches.push(device.createTexture({
         size: [width, height, 1],
         format: 'rgba16float',
         usage: scratchUsage,
@@ -278,7 +292,7 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
         },
       ],
     });
-    pass.setPipeline(res.pipelineCache.getDabPipeline('rgba16float'));
+    pass.setPipeline(res.pipelineCache.getDabPipeline('rgba16float', dab.colorDynamics !== undefined));
     pass.setViewport(0, 0, width, height, 0, 1);
     pass.setVertexBuffer(0, instanceSlot.buffer, instanceSlot.offset, instanceSlot.size);
     pass.setBindGroup(0, uniformBindGroup, [uniformSlot.offset]);
@@ -298,6 +312,38 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
     pass.draw(6, dab.instanceCount);
     pass.end();
 
+    // PREMULTIPLIED ACCUMULATOR RESTORE (colour-dynamics strokes): the stamp
+    // pass accumulated premultiplied, so the bake target is un-premultiplied
+    // back to the straight-alpha contract before the wet chain and the
+    // readback — the identical restore the live spine's encodePostPass runs.
+    // Single-colour strokes accumulate on the straight pipeline and skip this
+    // entirely. The face un-premultiply compute reads the target and writes
+    // the same-size scratch; the copy brings the straight form back.
+    if (unpremScratch) {
+      const bindGroup = device.createBindGroup({
+        layout: res.pipelineCache.getFaceUnpremultiplyBindGroupLayout('rgba16float'),
+        label: 'Dab Bake Unpremultiply BindGroup',
+        entries: [
+          { binding: 0, resource: target.createView() },
+          { binding: 1, resource: unpremScratch.createView() },
+        ],
+      });
+      const unpremPass = encoder.beginComputePass({ label: 'Dab Bake Unpremultiply' });
+      unpremPass.setPipeline(res.pipelineCache.getFaceUnpremultiplyPipeline('rgba16float'));
+      unpremPass.setBindGroup(0, bindGroup);
+      unpremPass.dispatchWorkgroups(
+        Math.ceil(width / FACE_UNPREMULTIPLY_WORKGROUP),
+        Math.ceil(height / FACE_UNPREMULTIPLY_WORKGROUP),
+        1,
+      );
+      unpremPass.end();
+      encoder.copyTextureToTexture(
+        { texture: unpremScratch },
+        { texture: target },
+        [width, height, 1],
+      );
+    }
+
     // STROKE-LEVEL WET EDGES — the identical modulation the live spine's
     // `encodePostPass` encodes (the shared `encodeDabWetPasses`: blur H ->
     // blur V -> modulate -> copy back over the bake target), encoded after
@@ -312,10 +358,10 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
       encodeDabWetPasses(encoder, device, res.pipelineCache, res.uniformRing, {
         format: 'rgba16float',
         sourceView: target.createView(),
-        blurHView: wetScratches[0].createView(),
-        blurVView: wetScratches[1].createView(),
-        outView: wetScratches[2].createView(),
-        outTexture: wetScratches[2],
+        blurHView: scratches[wetBase].createView(),
+        blurVView: scratches[wetBase + 1].createView(),
+        outView: scratches[wetBase + 2].createView(),
+        outTexture: scratches[wetBase + 2],
         targetTexture: target,
         roi: { x: 0, y: 0, width, height },
         bandPx: Math.min(DAB_WET_MAX_RADIUS, Math.max(1, wet.bandPx)),
@@ -336,7 +382,7 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
     // work is done — its cache entry is single-use dead weight now.
     sweepFrozenConfinementCache();
   } finally {
-    for (const texture of wetScratches) texture.destroy();
+    for (const texture of scratches) texture.destroy();
     target.destroy();
   }
 

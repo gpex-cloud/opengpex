@@ -30,7 +30,7 @@
 export type BrushConsumerTool = 'brush' | 'eraser' | 'retouch';
 
 /** Library browsing categories, in display order. */
-export type BrushCategory = 'basic' | 'ink' | 'calligraphy' | 'sketch' | 'texture' | 'custom';
+export type BrushCategory = 'basic' | 'ink' | 'calligraphy' | 'sketch' | 'paint' | 'texture' | 'custom';
 
 /**
  * The brush tip shape.

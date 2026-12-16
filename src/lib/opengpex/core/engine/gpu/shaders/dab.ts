@@ -519,10 +519,20 @@ fn fs_dab(in : VSOut) -> @location(0) vec4<f32> {
   // BEFORE the source-over accumulation, so confined stamps fade per the
   // selection edge and everything outside it contributes exactly nothing.
   let conf = textureSampleLevel(conf_tex, conf_smp, in.world / max(u.target_size, vec2<f32>(1.0, 1.0)), 0.0).a;
-  // STRAIGHT alpha — downstream drawLayer premultiplies and applies
-  // layer.opacity; the render pass accumulates overlapping stamps through the
-  // straight source-over blend state (this is also how a low per-stamp flow
-  // rebuilds full ink across overlaps).
-  return vec4<f32>(ink_rgb, u.color.a * tip * in.alpha * conf);
+  // Two accumulation contracts, selected by the color-dynamics gate:
+  //
+  // - STRAIGHT (color dynamics OFF): ink_rgb passes through VERBATIM and only
+  //   alpha accumulates source-over — exact and cheapest, because every stamp
+  //   of the stroke shares one color so there is nothing for the blend to
+  //   mix. This is also how a low per-stamp flow rebuilds full ink.
+  // - PREMULTIPLIED (color dynamics ON): stamps carry per-stamp tints, so the
+  //   blend must mix RGB by coverage — ink_rgb is premultiplied by the final
+  //   alpha and the pipeline blends color one / one-minus-src-alpha. The
+  //   transient then holds premultiplied RGB, and the stroke-level post pass
+  //   un-premultiplies it back to the straight-alpha contract (see
+  //   DabBrushRenderer.encodePostPass / offscreenDabBake).
+  let out_alpha = u.color.a * tip * in.alpha * conf;
+  let out_rgb = select(ink_rgb, ink_rgb * out_alpha, u.color_dynamics.x > 0.5);
+  return vec4<f32>(out_rgb, out_alpha);
 }
 `;

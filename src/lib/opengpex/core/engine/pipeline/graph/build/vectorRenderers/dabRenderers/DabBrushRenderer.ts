@@ -85,6 +85,12 @@ import {
   encodeDabWetPasses,
   type DabWetRoi,
 } from '@opengpex/editor/core/engine/gpu/shaders/dabWet';
+import { FACE_UNPREMULTIPLY_WORKGROUP } from '@opengpex/editor/core/engine/gpu/shaders/face';
+
+/** Un-premultiply ROI margin in transient px: the ink bbox grown by this
+ *  margin covers every texel that can carry alpha (the restore only matters
+ *  there); 2 px is enough — the face pass needs no blur support. */
+const DAB_UNPREM_MARGIN = 2;
 import { expandTexelRectClamped } from '@opengpex/editor/core/engine/pipeline/graph/build/support/maskedFilterRoi';
 import { tipBitmapPeek } from '@opengpex/editor/core/brush/tip-assets';
 import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
@@ -446,7 +452,7 @@ export class DabBrushRenderer implements VectorRenderer {
           { view: entry.texture.createView(), clearValue: LIVE_CLEAR_COLOR, loadOp: 'clear', storeOp: 'store' },
         ],
       });
-      fullPass.setPipeline(ctx.pipelineCache.getDabPipeline(entry.format));
+      fullPass.setPipeline(ctx.pipelineCache.getDabPipeline(entry.format, dab.colorDynamics !== undefined));
       fullPass.setViewport(0, 0, entry.width, entry.height, 0, 1);
       this.drawInstances(
         fullPass, ctx, dab, pending.instances, pending.instanceCount, tip,
@@ -483,7 +489,7 @@ export class DabBrushRenderer implements VectorRenderer {
           },
         ],
       });
-      livePass.setPipeline(ctx.pipelineCache.getDabPipeline(entry.format));
+      livePass.setPipeline(ctx.pipelineCache.getDabPipeline(entry.format, dab.colorDynamics !== undefined));
       livePass.setViewport(0, 0, entry.width, entry.height, 0, 1);
       this.drawInstances(
         livePass, ctx, dab, pending.instances, commitCount, tip,
@@ -529,7 +535,7 @@ export class DabBrushRenderer implements VectorRenderer {
     const firstInstance = tailStart > 0 ? Math.min(tailStart, pending.instanceCount) : 0;
     const tailCount = pending.instanceCount - firstInstance;
     if (tailCount <= 0) return;
-    pass.setPipeline(ctx.pipelineCache.getDabPipeline(ctx.targetFormat));
+    pass.setPipeline(ctx.pipelineCache.getDabPipeline(ctx.targetFormat, dab.colorDynamics !== undefined));
     this.drawInstances(
       pass, ctx, dab, pending.instances, tailCount, tip,
       args.confinementCoverages?.[0], firstInstance,
@@ -562,9 +568,64 @@ export class DabBrushRenderer implements VectorRenderer {
       throw new Error(`DabBrushRenderer received non-dab params: ${args.params.renderer}`);
     }
     const dab = args.params.dab;
-    const wet = dab.wet;
-    if (!wet || !args.layerId || !ctx.acquireFilterTransient) return;
+    if (!args.layerId || !ctx.acquireFilterTransient) return;
     const [reqW, reqH] = args.targetExtent;
+    const acquire = ctx.acquireFilterTransient;
+
+    // PREMULTIPLIED ACCUMULATOR RESTORE: colour-dynamics strokes accumulate
+    // premultiplied (per-stamp tints need coverage-weighted RGB mixing), so
+    // the finished transient is un-premultiplied back to the straight-alpha
+    // contract BEFORE anything reads it (the wet chain below, and the
+    // downstream drawLayer). Runs on the stroke ROI (ink bbox + a small
+    // margin — un-premultiply only matters where alpha can be non-zero), as
+    // two ROI-sized ping-pong scratches: the target's ROI sub-rect is copied
+    // into the first, the face un-premultiply compute runs ROI-local (its
+    // src/dst share the ROI-local coordinate frame, so shaders/face.ts is
+    // untouched), and the result copies back over the same sub-rect. Outside
+    // the ROI every texel is alpha 0, whose premultiplied form already IS
+    // its straight form — nothing there can drift. Single-colour strokes
+    // never enter this branch (straight pipeline, byte-identical, zero post
+    // cost).
+    if (dab.colorDynamics) {
+      const roi = computeDabWetStrokeRoi(dab.instances, dab.instanceCount, args.density ?? 1, DAB_UNPREM_MARGIN, reqW, reqH);
+      if (roi) {
+        const copyIn = acquire(args.layerId, 'dab-unprem-in', { width: roi.width, height: roi.height });
+        const copyOut = acquire(args.layerId, 'dab-unprem-out', { width: roi.width, height: roi.height });
+        // ROI copy-in: the transient's premultiplied sub-rect lands at the
+        // scratch origin, giving the compute pass an ROI-local coordinate
+        // frame identical on both sides.
+        encoder.copyTextureToTexture(
+          { texture: args.targetTexture, origin: [roi.x, roi.y, 0] },
+          { texture: copyIn.texture },
+          [roi.width, roi.height, 1],
+        );
+        const bindGroup = ctx.device.createBindGroup({
+          layout: ctx.pipelineCache.getFaceUnpremultiplyBindGroupLayout(args.workingFormat),
+          label: `Dab Unpremultiply BindGroup (${args.layerId})`,
+          entries: [
+            { binding: 0, resource: copyIn.view },
+            { binding: 1, resource: copyOut.view },
+          ],
+        });
+        const unpremPass = encoder.beginComputePass({ label: `Dab Unpremultiply (${args.layerId})` });
+        unpremPass.setPipeline(ctx.pipelineCache.getFaceUnpremultiplyPipeline(args.workingFormat));
+        unpremPass.setBindGroup(0, bindGroup);
+        unpremPass.dispatchWorkgroups(
+          Math.ceil(roi.width / FACE_UNPREMULTIPLY_WORKGROUP),
+          Math.ceil(roi.height / FACE_UNPREMULTIPLY_WORKGROUP),
+          1,
+        );
+        unpremPass.end();
+        encoder.copyTextureToTexture(
+          { texture: copyOut.texture },
+          { texture: args.targetTexture, origin: [roi.x, roi.y, 0] },
+          [roi.width, roi.height, 1],
+        );
+      }
+    }
+
+    const wet = dab.wet;
+    if (!wet) return;
     // The band is clamped ONCE and rides both the ROI expansion and the
     // encoder input, so the ROI always covers the blur support it will run.
     const bandPx = Math.min(DAB_WET_MAX_RADIUS, Math.max(1, wet.bandPx));
@@ -573,7 +634,6 @@ export class DabBrushRenderer implements VectorRenderer {
     // Same scratch semantics as the spine's inline face un-premultiply: three
     // ROI-sized, tag-pooled filter transients released after submit (the pool
     // may hand back a POT-larger texture; the passes clamp against the ROI).
-    const acquire = ctx.acquireFilterTransient;
     const blurH = acquire(args.layerId, 'dab-wet-h', { width: roi.width, height: roi.height });
     const blurV = acquire(args.layerId, 'dab-wet-v', { width: roi.width, height: roi.height });
     const out = acquire(args.layerId, 'dab-wet-out', { width: roi.width, height: roi.height });

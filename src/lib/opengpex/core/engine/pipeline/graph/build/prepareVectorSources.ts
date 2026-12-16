@@ -387,7 +387,7 @@ export function prepareVectorSources(
         }
       }
     } else {
-      const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
+      const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST;
       const oversized =
         isOversizedTransient(reqW, reqH) ||
         (layer.useIncreComp &&
