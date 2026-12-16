@@ -35,18 +35,96 @@ import { CraftContainerAPI } from "../../../drawers/CraftContainer/protocols";
 // The wrappers consume the panel-level context so every existing call site
 // stays untouched; the slider thumb/track and the toggle's active color are
 // the amber carriers (text lanes keep their typography).
-const RowModifiedContext = React.createContext<ReadoutSet>(new Set<string>());
+// Tuned-key registry per collapsible group (module scope — static data): a
+// group with any key sitting away from the definition seed is a "tuned"
+// group, and tuned groups auto-expand on hydration.
+const GROUP_TUNED_KEYS: Record<string, readonly string[]> = {
+  tipShape: ["brushTipRoundness", "brushTipAngleDeg", "brushTipFollow"],
+  strokeTaper: ["brushStabilizer", "brushTaperStart", "brushTaperEnd"],
+  dynamics: ["brushPressureOpacity", "brushVelocity", "brushWetEdges"],
+  transfer: ["brushTransferFlow", "brushTransferOpacity"],
+  colorDynamics: ["brushColorJitterHue", "brushColorJitterSat", "brushColorJitterBri"],
+  textureJitter: ["brushSizeJitter", "brushAngleJitter", "brushScatter"],
+  texture: ["brushTextureDepth", "brushTextureScale", "brushNoise"],
+};
+
+/**
+ * Pure open-state derivation for one collapsible group — exported so the
+ * contract test can pin the refresh semantics. Precedence: the user's
+ * explicit toggle beats everything; then ENGAGED this session (a group the
+ * user dialed in stays open even after every dial is restored — restoring
+ * must not snap the group shut mid-session); then TUNED right now (groups
+ * with dials away from the definition seed auto-open after a refresh).
+ *
+ * NOTE the boolean lanes: `engagedGroups.has()` returns a plain boolean, so
+ * the engaged/tuned terms join with `||` — `??` would short-circuit on
+ * `false` (false is not nullish) and the tuned term would never fire.
+ */
+export function deriveGroupOpen(
+  group: string,
+  openOverrides: Readonly<Record<string, boolean | undefined>>,
+  engagedGroups: ReadonlySet<string>,
+  modifiedKeys: ReadonlySet<string>,
+): boolean {
+  const override = openOverrides[group];
+  if (override !== undefined) return override;
+  return (
+    engagedGroups.has(group) ||
+    GROUP_TUNED_KEYS[group].some((key) => modifiedKeys.has(key))
+  );
+}
+
 type ReadoutSet = ReadonlySet<string>;
-const MODIFIED_ACCENT = "#f59e0b";
+type RowMeta = {
+  /** Keys whose dialed value sits away from the definition seed (amber rows). */
+  modifiedKeys: ReadonlySet<string>;
+  /** Records that the user interacted with a row of `group` this session —
+   *  an engaged group stays open even after its dials are restored (the
+   *  collapse-vs-open decision re-derives from scratch on the next refresh). */
+  engage: (group: string) => void;
+};
+const RowModifiedContext = React.createContext<RowMeta>({
+  modifiedKeys: new Set<string>(),
+  engage: () => {},
+});
+const MODIFIED_ACCENT = "#facc15";
+
+// Key -> group reverse index (module scope — built once from the static table).
+const KEY_TO_GROUP: Record<string, string> = Object.fromEntries(
+  Object.entries(GROUP_TUNED_KEYS).flatMap(([group, keys]) => keys.map((key) => [key, group])),
+);
 
 function ParamSliderRow(props: React.ComponentProps<typeof BaseParamSliderRow>) {
-  const modified = React.useContext(RowModifiedContext).has(props.spec.key);
-  return <BaseParamSliderRow {...props} accentColor={modified ? MODIFIED_ACCENT : props.accentColor} />;
+  const meta = React.useContext(RowModifiedContext);
+  const modified = meta.modifiedKeys.has(props.spec.key);
+  return (
+    <BaseParamSliderRow
+      {...props}
+      accentColor={modified ? MODIFIED_ACCENT : props.accentColor}
+      onChange={(v, isLive) => {
+        meta.engage(KEY_TO_GROUP[props.spec.key] ?? "");
+        props.onChange(v, isLive);
+      }}
+    />
+  );
 }
 
 function ParamSwitchRow(props: React.ComponentProps<typeof BaseParamSwitchRow>) {
-  const modified = React.useContext(RowModifiedContext).has(props.spec.key);
-  return <BaseParamSwitchRow {...props} activeColor={modified ? MODIFIED_ACCENT : props.activeColor} />;
+  const meta = React.useContext(RowModifiedContext);
+  const modified = meta.modifiedKeys.has(props.spec.key);
+  // The toggle's ON track stays INDIGO like every other switch. A NON-DEFAULT
+  // state marks the row on the KNOB instead: the white thumb turns amber.
+  // (activeColor and knobColor are both Tailwind bg-* class slots.)
+  return (
+    <BaseParamSwitchRow
+      {...props}
+      knobColor={modified ? 'bg-yellow-400' : props.knobColor}
+      onChange={(v) => {
+        meta.engage(KEY_TO_GROUP[props.spec.key] ?? "");
+        props.onChange(v);
+      }}
+    />
+  );
 }
 import { useBrushPanel, useBrush } from "./useBrushPanel";
 import { BrushPicker } from "./BrushPicker";
@@ -145,20 +223,75 @@ export const BrushPanel = React.memo(function BrushPanel() {
     tipShapeDisabled || brushTipRoundness >= 100 ? " opacity-40" : "";
   const followRowTone = followEnabled ? "" : " opacity-40";
 
-  // Collapse states for the two pro-oriented groups — pure view state
-  // (session-scoped, no persistence): every group starts expanded so nothing
-  // hides from a first-time user.
-  const [openStrokeTaper, setOpenStrokeTaper] = React.useState(true);
-  const [openDynamics, setOpenDynamics] = React.useState(true);
-  // Texture Jitter starts COLLAPSED: it is a texture-stamp refinement — most
-  // brushes (and all vector ones) don't expose it at all.
-  const [openTextureJitter, setOpenTextureJitter] = React.useState(false);
-  // Texture (the pattern-combine dials) starts COLLAPSED for the same reason:
-  // it only arms on dab-engine brushes and defaults to off anyway.
-  const [openTexture, setOpenTexture] = React.useState(false);
-  // Color Jitter (the per-stamp colour variation dials) starts COLLAPSED like
-  // the other refinement groups: dab-engine only and off by default.
-  const [openColorJitter, setOpenColorJitter] = React.useState(false);
+  // Collapsible-group model: every group except Basic starts COLLAPSED —
+  // Basic carries the always-relevant dials, everything else is refinement a
+  // regular user rarely touches. Two refinements keep refinement discoverable
+  // without default clutter:
+  // 1. TUNED GROUPS AUTO-EXPAND: a group with at least one dial sitting away
+  //    from the active brush's seed (modifiedKeys) opens by default, so after
+  //    a refresh the groups the user actually works in stay visible; resetting
+  //    those dials collapses them again.
+  // 2. EXPLICIT WINS: toggling a header writes an override that beats the
+  //    tuned rule for the session.
+  const [openOverrides, setOpenOverrides] = React.useState<Record<string, boolean>>({});
+  // Groups the user interacted with this session (drives the anti-jank rule
+  // above). Updated from row event handlers only — never from effects.
+  const [engagedGroups, setEngagedGroups] = React.useState<ReadoutSet>(new Set<string>());
+  const engageGroup = (group: string): void => {
+    if (!group || engagedGroups.has(group)) return;
+    setEngagedGroups((prev) => {
+      const next = new Set(prev);
+      next.add(group);
+      return next;
+    });
+  };
+
+
+  // Open-state derivation (pure — no effects, no render-phase writes):
+  // explicit toggle > engaged this session > tuned right now. The middle
+  // term is the anti-jank rule: a group the user dialed in stays open even
+  // when every dial is later restored to the seed (restoring clears the
+  // per-row amber flags but must not snap the group shut mid-session); the
+  // next refresh re-derives from scratch.
+  const isGroupOpen = (group: string): boolean =>
+    deriveGroupOpen(group, openOverrides, engagedGroups, modifiedKeys);
+  /** The group-level twin of the per-row amber highlight: true while any of
+   *  the group's dials sits away from the active brush's seed. Drives the
+   *  header dot so a manually-collapsed group still advertises "dialed". */
+  const groupModified = (group: string): boolean =>
+    GROUP_TUNED_KEYS[group].some((key) => modifiedKeys.has(key));
+  /** Shared collapsible-header renderer: divider, toggle button with the
+   *  amber modified-dot, and the chevron. One definition for all groups so
+   *  the header affordances cannot drift. */
+  const renderGroupHeader = (group: string, title: string) => (
+    <>
+      <div className="mx-1 border-t border-[var(--border-subtle)] dark:border-white/10" />
+      <button
+        type="button"
+        onClick={() => toggleGroup(group)}
+        className="flex items-center justify-between px-2 py-0.5 outline-none"
+      >
+        <span className="flex items-center gap-1.5 min-w-0">
+          {groupModified(group) && (
+            <span
+              className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+              aria-label="Modified"
+            />
+          )}
+          <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight whitespace-nowrap">
+            {title}
+          </span>
+        </span>
+        {isGroupOpen(group) ? (
+          <ChevronDown size={12} className="text-[var(--text-muted)]" />
+        ) : (
+          <ChevronRight size={12} className="text-[var(--text-muted)]" />
+        )}
+      </button>
+    </>
+  );
+  const toggleGroup = (group: string): void =>
+    setOpenOverrides((prev) => ({ ...prev, [group]: !isGroupOpen(group) }));
 
   // AA <=> hardness two-way binding, IDENTICAL for brush and eraser: a soft tip
   // (hardness < 100) always needs AA, so dragging hardness below 100 forces the
@@ -186,7 +319,7 @@ export const BrushPanel = React.memo(function BrushPanel() {
   };
 
   return (
-    <RowModifiedContext.Provider value={modifiedKeys}>
+    <RowModifiedContext.Provider value={{ modifiedKeys, engage: engageGroup }}>
     <div className="flex flex-col gap-2">
       {/* Shared brush library card — the single entry to the brush library
           (pick / search / custom management). Both brush and eraser postures
@@ -251,18 +384,15 @@ export const BrushPanel = React.memo(function BrushPanel() {
         />
       </div>
 
-      {/* Group 2 · Tip Shape — the dialed tip geometry (roundness %, fixed
-          angle, tangent-follow). Both postures share the sliders; at 100%
-          roundness the angle control is greyed IN PLACE (stable layout, and
-          the capability stays discoverable). Follow is the texture-stamp-only
+      {/* Group 2 · Tip Shape (collapsible, starts collapsed; tuned groups
+          auto-expand) — the dialed tip geometry (roundness %, fixed angle,
+          tangent-follow). Both postures share the sliders; at 100% roundness
+          the angle control is greyed IN PLACE (stable layout, and the
+          capability stays discoverable). Follow is the texture-stamp-only
           capability: interactive for bitmap tips, greyed for analytic ones. */}
-      <div className="mx-1 border-t border-[var(--border-subtle)] dark:border-white/10" />
+      {renderGroupHeader("tipShape", "Tip Shape")}
+      {isGroupOpen("tipShape") && (
       <div className="flex flex-col gap-2 p-1">
-        <div className="flex items-center justify-between px-1">
-          <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight">
-            Tip Shape
-          </span>
-        </div>
         <ParamSliderRow
           spec={numSpec.brushTipRoundness}
           value={brushTipRoundness}
@@ -288,27 +418,14 @@ export const BrushPanel = React.memo(function BrushPanel() {
           />
         )}
       </div>
+      )}
 
       {/* Group 3 · Stroke & Taper (brush only, collapsible) — the calligraphic
           gesture controls: rope-model smoothing + per-end taper. */}
       {!isEraser && (
         <>
-          <div className="mx-1 border-t border-[var(--border-subtle)] dark:border-white/10" />
-          <button
-            type="button"
-            onClick={() => setOpenStrokeTaper((v) => !v)}
-            className="flex items-center justify-between px-2 py-0.5 outline-none"
-          >
-            <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight">
-              Stroke &amp; Taper
-            </span>
-            {openStrokeTaper ? (
-              <ChevronDown size={12} className="text-[var(--text-muted)]" />
-            ) : (
-              <ChevronRight size={12} className="text-[var(--text-muted)]" />
-            )}
-          </button>
-          {openStrokeTaper && (
+          {renderGroupHeader("strokeTaper", "Stroke & Taper")}
+          {isGroupOpen("strokeTaper") && (
             <div className="flex flex-col gap-2 p-1">
               {/* Smoothing — rope-model stabilizer slack */}
               <ParamSliderRow
@@ -344,22 +461,8 @@ export const BrushPanel = React.memo(function BrushPanel() {
 
           {/* Group 4 · Dynamics (brush only, collapsible) — input-dynamics
               toggles: pressure -> opacity, velocity -> width. */}
-          <div className="mx-1 border-t border-[var(--border-subtle)] dark:border-white/10" />
-          <button
-            type="button"
-            onClick={() => setOpenDynamics((v) => !v)}
-            className="flex items-center justify-between px-2 py-0.5 outline-none"
-          >
-            <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight">
-              Dynamics
-            </span>
-            {openDynamics ? (
-              <ChevronDown size={12} className="text-[var(--text-muted)]" />
-            ) : (
-              <ChevronRight size={12} className="text-[var(--text-muted)]" />
-            )}
-          </button>
-          {openDynamics && (
+          {renderGroupHeader("dynamics", "Dynamics")}
+          {isGroupOpen("dynamics") && (
             <div className="flex flex-col gap-2 p-1">
               {/* No fixed w-16: "PRESSURE OPACITY" exceeds the 64px label
                   grid and would wrap — this row's right side is a switch,
@@ -395,34 +498,70 @@ export const BrushPanel = React.memo(function BrushPanel() {
                   onChange={(v: boolean) => updateBrushFlag("brushWetEdges", v)}
                 />
               )}
-              {/* Transfer Flow / Transfer Opacity — pen-pressure control over
-                  per-stamp deposition (the Photoshop "Transfer" pair with
-                  Control pinned to Pen Pressure). They read the RAW pressure
-                  lane, so they keep responding even with Pressure Opacity
-                  off. Same gate as Flow / Wet Edges: the vector extrude has
-                  no stamp stream to modulate and the eraser's CPU stamp path
-                  never reads the dials, so the rows would be dead controls
-                  there. 0 = off (the sampler's byte-identity baseline). */}
-              {!isEraser && activeBrushEngineMode === "dab" && (
-                <>
-                  <ParamSliderRow
-                    spec={numSpec.brushTransferFlow}
-                    value={brushTransferFlow}
-                    onChange={(v) => updateBrushParam("brushTransferFlow", v)}
-                  />
-                  <ParamSliderRow
-                    spec={numSpec.brushTransferOpacity}
-                    value={brushTransferOpacity}
-                    onChange={(v) => updateBrushParam("brushTransferOpacity", v)}
-                  />
-                </>
-              )}
             </div>
           )}
         </>
       )}
 
-      {/* Group 5 · Texture Jitter (texture-stamp brushes only, collapsible,
+      {/* Group 5 · Transfer (dab engine only, collapsible; tuned groups
+          auto-expand) — pen-pressure control over per-stamp deposition: both
+          dials read the RAW pressure lane, so they keep responding even with
+          Pressure Opacity off. Same gate as Flow / Wet Edges: the vector
+          extrude has no stamp stream to modulate and the eraser's CPU stamp
+          path never reads the dials, so the rows would be dead controls
+          there. 0 = off (the sampler's byte-identity baseline). */}
+      {!isEraser && activeBrushEngineMode === "dab" && (
+        <>
+          {renderGroupHeader("transfer", "Transfer")}
+          {isGroupOpen("transfer") && (
+            <div className="flex flex-col gap-2 p-1">
+              <ParamSliderRow
+                spec={numSpec.brushTransferFlow}
+                value={brushTransferFlow}
+                onChange={(v) => updateBrushParam("brushTransferFlow", v)}
+              />
+              <ParamSliderRow
+                spec={numSpec.brushTransferOpacity}
+                value={brushTransferOpacity}
+                onChange={(v) => updateBrushParam("brushTransferOpacity", v)}
+              />
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Group 6 · Color Dynamics (dab engine only, collapsible; tuned
+          groups auto-expand) — per-stamp colour variation: every stamp
+          re-tints the brush colour by a hashed random triplet (hue
+          circularly, saturation additively, brightness multiplicatively)
+          inside the shader. Same gate as Flow / Wet Edges / Transfer. All
+          three at 0 = off (the byte-identity baseline). */}
+      {!isEraser && activeBrushEngineMode === "dab" && (
+        <>
+          {renderGroupHeader("colorDynamics", "Color Dynamics")}
+          {isGroupOpen("colorDynamics") && (
+            <div className="flex flex-col gap-2 p-1">
+              <ParamSliderRow
+                spec={numSpec.brushColorJitterHue}
+                value={brushColorJitterHue}
+                onChange={(v) => updateBrushParam("brushColorJitterHue", v)}
+              />
+              <ParamSliderRow
+                spec={numSpec.brushColorJitterSat}
+                value={brushColorJitterSat}
+                onChange={(v) => updateBrushParam("brushColorJitterSat", v)}
+              />
+              <ParamSliderRow
+                spec={numSpec.brushColorJitterBri}
+                value={brushColorJitterBri}
+                onChange={(v) => updateBrushParam("brushColorJitterBri", v)}
+              />
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Group 7 · Texture Jitter (texture-stamp brushes only, collapsible,
           starts collapsed) — the dab sampler's per-stamp randomness amplitudes
           (size / angle / scatter). Pure display metadata comes from the spec
           table; the values freeze into the stroke at pointerdown like every
@@ -430,22 +569,8 @@ export const BrushPanel = React.memo(function BrushPanel() {
           path consumes no jitter, so the rows would be dead controls. */}
       {activeBrushIsBitmapTip && (
         <>
-          <div className="mx-1 border-t border-[var(--border-subtle)] dark:border-white/10" />
-          <button
-            type="button"
-            onClick={() => setOpenTextureJitter((v) => !v)}
-            className="flex items-center justify-between px-2 py-0.5 outline-none"
-          >
-            <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight">
-              Texture Jitter
-            </span>
-            {openTextureJitter ? (
-              <ChevronDown size={12} className="text-[var(--text-muted)]" />
-            ) : (
-              <ChevronRight size={12} className="text-[var(--text-muted)]" />
-            )}
-          </button>
-          {openTextureJitter && (
+          {renderGroupHeader("textureJitter", "Texture Jitter")}
+          {isGroupOpen("textureJitter") && (
             <div className="flex flex-col gap-2 p-1">
               <ParamSliderRow
                 spec={numSpec.brushSizeJitter}
@@ -467,7 +592,7 @@ export const BrushPanel = React.memo(function BrushPanel() {
         </>
       )}
 
-      {/* Group 6 · Texture (dab engine only, collapsible, starts collapsed) —
+      {/* Group 8 · Texture (dab engine only, collapsible, starts collapsed) —
           the per-stamp pattern modulation: carve Depth + repeat Scale against
           the fixed builtin weave tile, plus the programmatic Noise dissolve
           (per-pixel salt-and-pepper grain hashed from the stamp stream + the
@@ -477,22 +602,8 @@ export const BrushPanel = React.memo(function BrushPanel() {
           there. Depth 0 / Noise 0 = off (the engine's byte-identity baseline). */}
       {!isEraser && activeBrushEngineMode === "dab" && (
         <>
-          <div className="mx-1 border-t border-[var(--border-subtle)] dark:border-white/10" />
-          <button
-            type="button"
-            onClick={() => setOpenTexture((v) => !v)}
-            className="flex items-center justify-between px-2 py-0.5 outline-none"
-          >
-            <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight">
-              Texture
-            </span>
-            {openTexture ? (
-              <ChevronDown size={12} className="text-[var(--text-muted)]" />
-            ) : (
-              <ChevronRight size={12} className="text-[var(--text-muted)]" />
-            )}
-          </button>
-          {openTexture && (
+          {renderGroupHeader("texture", "Texture")}
+          {isGroupOpen("texture") && (
             <div className="flex flex-col gap-2 p-1">
               <ParamSliderRow
                 spec={numSpec.brushTextureDepth}
@@ -514,53 +625,6 @@ export const BrushPanel = React.memo(function BrushPanel() {
         </>
       )}
 
-      {/* Group 7 · Color Jitter (dab engine only, collapsible, starts
-          collapsed) — the per-stamp colour variation dials: every stamp
-          re-tints the brush colour by a hashed random triplet (hue
-          circularly, saturation additively, brightness multiplicatively)
-          inside the shader, so no two stamps carry the exact same tint. Same
-          gate as Flow / Wet Edges / Transfer: the vector extrude has no
-          per-stamp colour to modulate and the eraser's stamp path never
-          reads the dials, so the rows would be dead controls there. All
-          three at 0 = off (the byte-identity baseline). */}
-      {!isEraser && activeBrushEngineMode === "dab" && (
-        <>
-          <div className="mx-1 border-t border-[var(--border-subtle)] dark:border-white/10" />
-          <button
-            type="button"
-            onClick={() => setOpenColorJitter((v) => !v)}
-            className="flex items-center justify-between px-2 py-0.5 outline-none"
-          >
-            <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight">
-              Color Jitter
-            </span>
-            {openColorJitter ? (
-              <ChevronDown size={12} className="text-[var(--text-muted)]" />
-            ) : (
-              <ChevronRight size={12} className="text-[var(--text-muted)]" />
-            )}
-          </button>
-          {openColorJitter && (
-            <div className="flex flex-col gap-2 p-1">
-              <ParamSliderRow
-                spec={numSpec.brushColorJitterHue}
-                value={brushColorJitterHue}
-                onChange={(v) => updateBrushParam("brushColorJitterHue", v)}
-              />
-              <ParamSliderRow
-                spec={numSpec.brushColorJitterSat}
-                value={brushColorJitterSat}
-                onChange={(v) => updateBrushParam("brushColorJitterSat", v)}
-              />
-              <ParamSliderRow
-                spec={numSpec.brushColorJitterBri}
-                value={brushColorJitterBri}
-                onChange={(v) => updateBrushParam("brushColorJitterBri", v)}
-              />
-            </div>
-          )}
-        </>
-      )}
     </div>
     </RowModifiedContext.Provider>
   );

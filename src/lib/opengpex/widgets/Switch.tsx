@@ -25,6 +25,9 @@ interface SwitchProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
   activeColor?: string;
+  /** Knob (thumb) fill override — a Tailwind bg-* class. Default: white on
+   *  the default size, panel-tinted on compact. */
+  knobColor?: string;
   disabled?: boolean;
   className?: string;
   /** Size variant: 'default' (w-8) or 'compact' (w-7, matching advanced panel toggles) */
@@ -39,6 +42,7 @@ const Switch: React.FC<SwitchProps> = ({
   checked,
   onChange,
   activeColor = 'bg-indigo-500',
+  knobColor,
   disabled = false,
   className = '',
   size = 'default',
@@ -63,7 +67,7 @@ const Switch: React.FC<SwitchProps> = ({
       <div
         className={`
           absolute top-0.5 w-3 h-3 rounded-full shadow-sm transition-all duration-300 ease-in-out
-          ${isCompact ? 'bg-[var(--bg-panel)]' : 'bg-white'}
+          ${knobColor ?? (isCompact ? 'bg-[var(--bg-panel)]' : 'bg-white')}
           ${isCompact
             ? (checked ? 'left-[14px]' : 'left-[2px]')
             : (checked ? 'left-[18.2px]' : 'left-[2px]')

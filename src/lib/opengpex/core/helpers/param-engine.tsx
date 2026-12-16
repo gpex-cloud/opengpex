@@ -502,6 +502,8 @@ export interface ParamSwitchRowProps {
   layout?: ParamRowLayout;
   size?: 'default' | 'compact';
   activeColor?: string;
+  /** Knob (thumb) fill override forwarded to the Switch — Tailwind bg-* class. */
+  knobColor?: string;
   rowClassName?: string;
   labelClassName?: string;
 }
@@ -515,6 +517,7 @@ export function ParamSwitchRow({
   layout = 'inline',
   size = 'compact',
   activeColor,
+  knobColor,
   rowClassName,
   labelClassName,
 }: ParamSwitchRowProps) {
@@ -533,6 +536,7 @@ export function ParamSwitchRow({
             disabled={isDisabled}
             size={size}
             activeColor={activeColor}
+            knobColor={knobColor}
             onChange={onChange}
           />
         </div>
@@ -549,6 +553,7 @@ export function ParamSwitchRow({
         disabled={isDisabled}
         size={size}
         activeColor={activeColor}
+        knobColor={knobColor}
         onChange={onChange}
       />
     </div>
