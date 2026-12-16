@@ -310,6 +310,7 @@ export const BUILTIN_BRUSHES: readonly BrushDefinition[] = [
       size: 64,
       opacity: 0.9,
       flow: 0.35,
+      texture: { depth: 0.6, scale: 100, pattern: 'sponge_pores' },
       dynamics: {
         stabilizer: 0,
         taperStart: 0,

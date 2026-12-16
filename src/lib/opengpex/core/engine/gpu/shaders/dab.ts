@@ -59,15 +59,16 @@
  * returned to tail padding and the fragment emits plain coverage — wet off
  * and on both take this exact fragment path.
  *
- * TEXTURE COMBINE: when the uniform `texture_enabled` flag is set, the
- * coverage is multiplied by `mix(1 - depth, 1, pattern)` — a fixed builtin
- * grayscale pattern tile (brightness in alpha) sampled with repeat addressing
- * at `100 / scale` tiles across the stamp, phase-shifted per stamp by a hash
- * of the instance index. The carve is the LAST per-stamp op (a material
- * property punched into the shaped stamp), before the confinement multiply;
- * the stroke-level wet-edges modulation runs AFTER this whole fragment path
- * (see `shaders/dabWet.ts`). Flag off leaves the output byte-identical to the
- * plain pipeline.
+ * TEXTURE COMBINE (retired here): the former per-stamp pattern carve inside
+ * `fs_dab` (coverage multiplied by the weave tile at a per-stamp hashed
+ * phase) was retired — under dense overlap the decorrelated per-stamp phases
+ * averaged the carve away, and the alpha saturation ceiling erased it
+ * entirely in filled bodies. The Canvas-Texture look now lives in a
+ * STROKE-LEVEL compute post pass over the accumulated transient, with the
+ * pattern anchored to CANVAS pixels so overlapping stamps reinforce one
+ * shared weave: see `shaders/dabTexture.ts` and the dab renderer's
+ * `encodePostPass`. The fragment emits plain coverage — texture off and on
+ * both take this exact fragment path.
  *
  * NOISE DISSOLVE: when the uniform `noise_enabled` flag is set, every pixel
  * draws two deterministic white-noise lanes hashed from the STROKE salt (the
@@ -99,27 +100,34 @@
  * `u.color.rgb` to HSV, jitters hue circularly (fract of hue + jitter),
  * saturation additively (clamped to 0..1) and brightness multiplicatively
  * (values above 1 ride the float pipeline and clamp only at the downstream
- * encode). The HSV model is defined over the WORKING-GAMUT LINEAR RGB basis
- * — basis-relative by construction, no sRGB roundtrip, wide-gamut safe.
- * The gate wraps ONLY the colour conversion + jitter block: off strokes
- * pass `u.color` through byte-identical to the plain pipeline (no identity
- * roundtrip), and the block sits AFTER the noise dissolve and BEFORE the
- * confinement multiply — the last op of the per-stamp modulation chain.
+ * encode). The hue jitter spans HALF a turn at amount 1 (the amount lane is
+ * scaled by 0.5): the reference product's Color Dynamics dial covers
+ * plus-or-minus 180 degrees, and an unscaled lane would reach a full turn
+ * both ways — double the standard spread. The HSV model is defined over the
+ * WORKING-GAMUT LINEAR RGB basis — basis-relative by construction, no sRGB
+ * roundtrip, wide-gamut safe. The gate wraps ONLY the colour conversion +
+ * jitter block: off strokes pass `u.color` through byte-identical to the
+ * plain pipeline (no identity roundtrip), and the block sits AFTER the noise
+ * dissolve and BEFORE the confinement multiply — the last op of the
+ * per-stamp modulation chain.
  *
  * @module core/gpu/shaders/dab
  */
 
 /**
- * Paint uniform block size in bytes (96 = struct size rounded to 16):
+ * Paint uniform block size in bytes (80 = struct size rounded to 16):
  * color vec4 (16) + target_size vec2 (8) + tip_roundness f32 (4) + the three
  * analytic tip lanes (analytic flag, hardness, AA flag — 12 bytes) + the
  * noise-dissolve lanes riding the two former wet-era pads (enabled flag,
- * amount — 8 bytes) + the texture-combine lanes (enabled flag, depth, scale —
- * 12 bytes) + the noise seed (4) + the noise canvas origin vec2 (8) + the
- * tail pad pair (8) + the color-dynamics vec4 (enable flag + the hue/sat/bri
- * jitter amounts — 16 bytes) to the 16-byte uniform alignment.
+ * amount — 8 bytes) + the noise seed (4) + an alignment pad (4) + the noise
+ * canvas origin vec2 (8) + the color-dynamics vec4 (enable flag + the
+ * hue/sat/bri jitter amounts — 16 bytes). The former texture-combine lanes
+ * (enabled flag, depth, scale — 12 bytes at offsets 48..59) retired with the
+ * per-stamp fragment carve (the Canvas-Texture look moved to the stroke-level
+ * compute pass in shaders/dabTexture.ts), and every later member shifted
+ * forward: noise seed 60→48, noise origin 64→56, color-dynamics 80→64.
  */
-export const DAB_UNIFORM_BUFFER_SIZE = 96;
+export const DAB_UNIFORM_BUFFER_SIZE = 80;
 
 /** Float32 lanes per packed instance: x, y, cos, sin, halfSize, alpha. */
 export const DAB_INSTANCE_FLOATS = 6;
@@ -171,44 +179,31 @@ struct DabUniforms {
   // identity (n ≥ 0 always, so the threshold comparison never fires) even
   // when the flag is on.
   noise_amount : f32,
-  // offset 48 (4 bytes) — TEXTURE COMBINE flag: 1 = multiply the stamp
-  // coverage by mix(1 - texture_depth, 1, pattern) sampled from group 3;
-  // 0 = pass through untouched (byte-identical to the pre-texture output).
-  texture_enabled : f32,
-  // offset 52 (4 bytes) — pattern depth 0..1: how far the pattern's darkest
-  // texel carves the coverage (tex 0 multiplies by 1 - depth; tex 1 never
-  // reduces). depth 0 is the multiply identity.
-  texture_depth : f32,
-  // offset 56 (4 bytes) — pattern repeat scale in percent (10..400): the
-  // stamp's corner uv is multiplied by 100/scale before sampling, so 100 =
-  // one full tile across the stamp, 200 = a 2x2 tiling, 50 = one tile across
-  // two stamps. Clamped in the shader against a 10 floor.
-  texture_scale : f32,
-  // offset 60 (4 bytes) — NOISE salt: the stroke's trajectory seed (a small
+  // offset 48 (4 bytes) — NOISE salt: the stroke's trajectory seed (a small
   // integer, exactly representable in f32). One value per STROKE — see the
   // module-level NOISE DISSOLVE note for why the salt must not vary per
-  // stamp under dense overlap.
+  // stamp under dense overlap. Formerly at offset 60; shifted forward into
+  // the retired texture-combine lanes.
   noise_seed : f32,
-  // offset 64 (8 bytes) — NOISE origin: the transient's box origin in canvas
+  // offset 52 (4 bytes) — alignment pad: vec2 alignment (8 bytes) keeps the
+  // noise origin on an 8-byte boundary.
+  pad0 : f32,
+  // offset 56 (8 bytes) — NOISE origin: the transient's box origin in canvas
   // coordinates. The dissolve hashes the quantized CANVAS pixel
   // (floor of world plus origin) so the grain is canvas-anchored and the
   // preview (canvas-sized transient, origin 0,0) and the bake (stroke-box
   // transient, origin = the box offset) hash the SAME canvas pixels —
   // without the origin the committed stroke would roll a different grain
-  // than its preview. Grows the struct to 80 bytes.
+  // than its preview. Formerly at offset 64; shifted forward.
   noise_origin : vec2<f32>,
-  // offsets 72..79 — tail padding between the noise origin and the
-  // color-dynamics vec4 (which needs a 16-byte aligned offset).
-  pad_g : f32,
-  pad_h : f32,
-  // offset 80 (16 bytes) — COLOR DYNAMICS lanes (per-stamp colour jitter, the
+  // offset 64 (16 bytes) — COLOR DYNAMICS lanes (per-stamp colour jitter, the
   // reference product's Color Dynamics): x = enable flag (1 = every stamp
   // re-tints u.color by its hashed random triplet; 0 = the fragment skips the
   // whole block and the colour passes through byte-identical), y/z/w = the
   // hue / saturation / brightness jitter amounts 0..1. Amount 0 on a lane
-  // keeps that lane at the exact identity even with the flag on. The vec4
-  // rides after the pad pair because WGSL aligns it to 16 bytes — the block
-  // grows to 96 B for it, matching DAB_UNIFORM_BUFFER_SIZE.
+  // keeps that lane at the exact identity even with the flag on. Formerly at
+  // offset 80; shifted forward into the retired tail — the block ends at
+  // 80 B, matching DAB_UNIFORM_BUFFER_SIZE.
   color_dynamics : vec4<f32>,
 };
 
@@ -228,24 +223,13 @@ struct DabUniforms {
 @group(2) @binding(0) var conf_tex : texture_2d<f32>;
 @group(2) @binding(1) var conf_smp : sampler;
 
-// Group 3 — the fixed builtin pattern tile (rgb white, brightness in alpha,
-// seamlessly repeatable). ALWAYS bound: texture-off strokes and strokes whose
-// pattern bitmap has not decoded yet bind a 1x1 all-white dummy — with the
-// flag gate off the sample never executes, and a degraded sample of white is
-// the multiply identity (coverage passes through untouched). The sampler is
-// the pattern cache's REPEAT-addressed linear sampler (owned renderer-side,
-// distinct from the clamp-addressed tip sampler).
-@group(3) @binding(0) var pattern_tex : texture_2d<f32>;
-@group(3) @binding(1) var pattern_smp : sampler;
-
-// Deterministic per-stamp pattern phase: a PCG-style u32 mix (multiply-xorshift
-// family, integer arithmetic only, so the result is bit-identical on every
-// device and driver). Seeded by the stamp's instance index — the stamp stream
-// is append-only and instance_index is stable for a given stamp across the
-// live preview, the pointerup bake and full re-stamps (every replay starts
-// from stream index 0), so one stamp always samples the pattern at the SAME
-// phase while overlapping stamps decorrelate: their weave phases differ, the
-// overlaps average instead of compounding into a coherent moiré.
+// Deterministic hash core shared by the noise dissolve and the color
+// dynamics: a PCG-style u32 mix (multiply-xorshift family, integer arithmetic
+// only, so the result is bit-identical on every device and driver). The
+// stamp stream is append-only and instance_index is stable for a given stamp
+// across the live preview, the pointerup bake and full re-stamps (every
+// replay starts from stream index 0), so per-stamp hash consumers keep their
+// values for the lifetime of a stroke.
 fn hashU32(seed : u32) -> u32 {
   var x = seed * 747796405u + 2891336453u;
   x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
@@ -255,12 +239,14 @@ fn hashU32(seed : u32) -> u32 {
 // SALT LANE TABLE — every u32 xor constant this module mixes into hashU32
 // seeds, one lane per independent randomization so two features never share
 // correlated hash streams:
-//   0x68bc21eb — per-stamp texture phase, lane 2 (in.ii)
 //   0x9e3779b9 — noise residual-depth lane (the pixel seed)
 //   0x85ebca6b — noise salt derivation lane (referenced by the fs_dab note)
 //   0xc2b2ae35 — color dynamics hue jitter lane (in.ii)
 //   0x27d4eb2f — color dynamics saturation jitter lane (in.ii)
 //   0x165667b1 — color dynamics brightness jitter lane (in.ii)
+// The former per-stamp texture phase lane retired with the fragment-stage
+// texture carve (shaders/dabTexture.ts) and its xor constant is FREE for
+// reuse by a future hashed lane.
 // Any future hashed lane must pick a constant NOT in this table (and extend
 // it), or two randomizations correlate and both reads drift.
 
@@ -329,20 +315,21 @@ struct VSInput {
 // world/target_size uv is what the confinement coverage samples 1:1, NOT the
 // per-instance quad corner: each stamp is a rotated sub-quad of the target,
 // so the quad-local corner cannot address the target-space coverage texture),
-// the per-stamp pattern phase (the hashed [0,1)^2 offset the fragment adds to
-// its pattern uv), the per-stamp noise salt (an integer hash lane the
-// fragment mixes with the pixel coordinates — flat-interpolated so every
-// fragment of the stamp reads the identical u32 without f32 rounding), and
-// the per-stamp color-dynamics jitter triplet ([-1,1)^3 — flat-interpolated
-// so the WHOLE stamp re-tints by one random offset, the per-dab semantics).
+// the per-stamp noise salt (an integer hash lane the fragment mixes with the
+// pixel coordinates — flat-interpolated so every fragment of the stamp reads
+// the identical u32 without f32 rounding), and the per-stamp color-dynamics
+// jitter triplet ([-1,1)^3 — flat-interpolated so the WHOLE stamp re-tints by
+// one random offset, the per-dab semantics). The former per-stamp pattern
+// phase varying retired with the fragment-stage texture carve
+// (shaders/dabTexture.ts) — the Canvas-Texture pattern is stroke- and
+// canvas-anchored, per-stamp phase no longer exists.
 struct VSOut {
   @builtin(position) clip_pos : vec4<f32>,
   @location(0) corner : vec2<f32>,
   @location(1) alpha  : f32,
   @location(2) world  : vec2<f32>,
-  @location(3) tex_phase : vec2<f32>,
-  @location(4) @interpolate(flat) noise_salt : u32,
-  @location(5) @interpolate(flat) cd_jitter : vec3<f32>,
+  @location(3) @interpolate(flat) noise_salt : u32,
+  @location(4) @interpolate(flat) cd_jitter : vec3<f32>,
 }
 
 // Six corners, two triangles, winding irrelevant (cullMode none).
@@ -375,14 +362,6 @@ fn vs_dab(in : VSInput) -> VSOut {
   out.corner = corner;
   out.alpha = in.params.y;
   out.world = world;
-  // Per-stamp pattern phase: two independent hash lanes give the [0,1)^2
-  // offset (u32 / 2^32 is exactly representable and < 1).
-  let h0 = hashU32(in.ii);
-  let h1 = hashU32(in.ii ^ 0x68bc21ebu);
-  out.tex_phase = vec2<f32>(
-    f32(h0) * (1.0 / 4294967296.0),
-    f32(h1) * (1.0 / 4294967296.0),
-  );
   // Stroke-level noise salt: the SAME PCG mixer seeded from the uniform
   // trajectory seed — ONE value for the whole stroke, so every stamp agrees
   // on the canvas-anchored dissolve decision and the speckle reinforces
@@ -440,33 +419,11 @@ fn fs_dab(in : VSOut) -> @location(0) vec4<f32> {
   } else {
     tip = textureSampleLevel(tip_tex, tip_smp, tipUV, 0.0).a;
   }
-  // TEXTURE COMBINE — the pattern carves the stamp coverage (after the tip
-  // shape, before confinement): coverage is a stroke-shape property (the tip
-  // rim), while the pattern is a material property punched into the shaped
-  // stamp. The wet-edges modulation that used to sit between the two moved to
-  // the stroke-level compute post pass (shaders/dabWet.ts), which runs on the
-  // accumulated transient AFTER this whole fragment path — the noise dissolve
-  // below is the one per-stamp op after the carve, and the wet rim lands on
-  // the finished stroke. The multiply factor mixes the depth floor (1 - depth, applied
-  // where the pattern is darkest) up to the identity at the pattern's
-  // brightest texels, so depth 0 is the exact byte-identity baseline. The
-  // repeat-scaled uv derives from the SAME corner→uv map the tip samples
-  // (tipUV), re-used across the stamp; the per-stamp hashed phase shifts the
-  // whole stamp's tile lattice so overlapping stamps decorrelate.
-  // textureSampleLevel at level 0 (no implicit derivatives — legal inside a
-  // uniform branch, same rule as the tip sample above); the branch wraps ONLY
-  // the multiply.
-  if (u.texture_enabled > 0.5) {
-    let tex = textureSampleLevel(pattern_tex, pattern_smp, tipUV * (100.0 / max(u.texture_scale, 10.0)) + in.tex_phase, 0.0).a;
-    tip = tip * mix(1.0 - clamp(u.texture_depth, 0.0, 1.0), 1.0, tex);
-  }
-  // NOISE DISSOLVE — the last op of the per-stamp modulation chain (after the
-  // texture carve, before the confinement multiply): a pixel-level
-  // salt-and-pepper dissolve of the stamp coverage. Two deterministic white
-  // noise lanes derive from the per-stamp flat salt (the instance_index hash
-  // through the 0x85ebca6b xor lane — deliberately a DIFFERENT lane than the
-  // texture phase's 0x68bc21eb, so the two per-stamp randomizations never
-  // correlate) mixed with the pixel's quantized target-space coordinates.
+  // NOISE DISSOLVE — the last modulation of the per-stamp chain (before the
+  // confinement multiply): a pixel-level salt-and-pepper dissolve of the
+  // stamp coverage. Two deterministic white noise lanes derive from the
+  // per-stamp flat salt (the instance_index hash through the 0x85ebca6b xor
+  // lane) mixed with the pixel's quantized target-space coordinates.
   //
   // PIXEL-LEVEL FREQUENCY AND QUANTIZATION STABILITY: pixel centers sit at
   // half-integer coordinates, half a texel away from the integer lattice, and
@@ -498,17 +455,21 @@ fn fs_dab(in : VSOut) -> @location(0) vec4<f32> {
   // COLOR DYNAMICS — the true last op of the per-stamp modulation chain
   // (after the noise dissolve, before the confinement multiply): the whole
   // stamp re-tints by its vertex-derived random triplet. Hue rotates on the
-  // circle (fract wraps; amount 1 reaches a full turn), saturation shifts
-  // additively inside 0..1, brightness scales multiplicatively and may push
-  // past 1 — the float pipeline carries the over-bright value and the
-  // downstream encode clamps it. The conversion pairs work on the
-  // working-gamut linear triple (see the helper notes above the functions);
-  // the gate wraps ONLY this colour block, so off strokes pass u.color
-  // through byte-identical to the plain pipeline — no identity roundtrip.
+  // circle (fract wraps) over HALF a turn at amount 1 — the amount lane
+  // scales by 0.5 so amount 1 maps to plus-or-minus 180 degrees, the
+  // reference product's Color Dynamics hue spread (an unscaled lane would
+  // cover the full circle in both directions, double the standard range).
+  // Saturation shifts additively inside 0..1, brightness scales
+  // multiplicatively and may push past 1 — the float pipeline carries the
+  // over-bright value and the downstream encode clamps it. The conversion
+  // pairs work on the working-gamut linear triple (see the helper notes
+  // above the functions); the gate wraps ONLY this colour block, so off
+  // strokes pass u.color through byte-identical to the plain pipeline — no
+  // identity roundtrip.
   var ink_rgb = u.color.rgb;
   if (u.color_dynamics.x > 0.5) {
     let hsv = linearRgbToHsv(u.color.rgb);
-    let hue = fract(hsv.x + in.cd_jitter.x * clamp(u.color_dynamics.y, 0.0, 1.0));
+    let hue = fract(hsv.x + in.cd_jitter.x * clamp(u.color_dynamics.y, 0.0, 1.0) * 0.5);
     let sat = clamp(hsv.y + in.cd_jitter.y * clamp(u.color_dynamics.z, 0.0, 1.0), 0.0, 1.0);
     let bri = max(hsv.z * (1.0 + in.cd_jitter.z * clamp(u.color_dynamics.w, 0.0, 1.0)), 0.0);
     ink_rgb = hsvToLinearRgb(vec3<f32>(hue, sat, bri));

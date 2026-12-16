@@ -165,6 +165,26 @@ function bilinearNoise(x: number, y: number, cell: number, seed: number): number
 }
 
 /**
+ * Fractal Brownian Motion: sum N octaves of bilinear value noise at
+ * doubling frequencies and halving amplitudes (Perlin 1985). Large octaves
+ * carry the large-scale structure, small octaves add detail — the
+ * multi-scale self-similarity that natural porous materials exhibit.
+ */
+function fbm(x: number, y: number, baseCell: number, octaves: number, seed: number): number {
+  let value = 0;
+  let amplitude = 1;
+  let total = 0;
+  let cell = baseCell;
+  for (let o = 0; o < octaves; o++) {
+    value += bilinearNoise(x, y, cell, seed + o * 131) * amplitude;
+    total += amplitude;
+    amplitude *= 0.5;
+    cell *= 2;
+  }
+  return value / total;
+}
+
+/**
  * Generate the builtin CHALK tip: a high-coverage chalk stick. Opposite
  * policy from charcoal (which keeps paper valleys sparse): the floor stays
  * high so strokes read as solid laid chalk, the grain is coarse chalk
@@ -289,53 +309,51 @@ export function generateGrungeTipPixels(): TipPixels {
 }
 
 /**
- * Generate the builtin SPONGE tip: a soft dome body punched through with
- * seeded pores of varying size — the mottled sponge pickup look. The dome
- * keeps the centre dense for coverage; the pores are full-depth holes with
- * one-texel soft rims.
+ * Generate the builtin SPONGE tip: a disc riddled with holes of different
+ * sizes, built on the canonical procedural-texturing paradigm — multi-octave
+ * fBm noise thresholded to carve pores. The three fBm octaves provide the
+ * multi-scale self-similarity that natural porous materials exhibit (large
+ * connected canals from the base octave, medium chambers from the second,
+ * fine pitting from the third); the steep ramp after thresholding gives
+ * pores crisp walls rather than soft fades. The disc edge wobbles with
+ * angular noise so the stamp boundary reads ragged like a real sea sponge.
+ * Fully deterministic.
  */
 export function generateSpongeTipPixels(): TipPixels {
   const size = TIP_TEXTURE_SIZE;
   const rgba = new Uint8ClampedArray(size * size * 4);
   const center = (size - 1) / 2;
   const radius = size / 2;
-  // Seeded pores: 12 holes, radius 2..5 px, centers kept inside the inner
-  // dome (0.7 of the radius) so pores never reach the stamp edge.
-  const PORE_COUNT = 12;
-  const pores: { x: number; y: number; r: number }[] = [];
-  for (let i = 0; i < PORE_COUNT; i++) {
-    const a = tipUnit(i, 811) * Math.PI * 2;
-    const d = tipUnit(i, 821) * radius * 0.7;
-    pores.push({ x: center + Math.cos(a) * d, y: center + Math.sin(a) * d, r: 2 + tipUnit(i, 831) * 3 });
-  }
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      const dx = (x - center) / radius;
-      const dy = (y - center) / radius;
+      const dx = (x + 0.5 - center) / radius;
+      const dy = (y + 0.5 - center) / radius;
       const r = Math.hypot(dx, dy);
-      // Irregular noise-eaten edge so overlapping sponge dabs never read as a
-      // smooth round caterpillar contour when brushed along a stroke.
-      const angle = Math.atan2(dy, dx);
-      const rimWobble = bilinearNoise(Math.cos(angle) * 20 + 32, Math.sin(angle) * 20 + 32, 4, 733);
-      const rEdge = 1 - 0.22 * rimWobble;
-      const falloff = r >= rEdge ? 0 : Math.pow(1 - (r / rEdge) * (r / rEdge), 0.55);
-      const coarse = bilinearNoise(x, y, 6, 71);
-      const grain = coarse * 0.7 + tipUnit(x, y * 7919 + 17) * 0.3;
-      let density = falloff * (0.25 + 0.75 * grain);
-      // Pores: full-depth holes with a one-texel soft rim, punched through
-      // the dome after the body is composed.
-      for (const pore of pores) {
-        const pr = Math.hypot(x - pore.x, y - pore.y);
-        if (pr < pore.r) {
-          const hole = pr >= pore.r - 1 ? (pr - (pore.r - 1)) : 0;
-          density *= hole;
-        }
-      }
+      const angle = Math.atan2(dy, dx) + Math.PI;
+      // Wobbly disc edge: the local edge radius varies with coarse angular
+      // noise (0.78..0.98 of the nominal radius), so the stamp boundary is
+      // irregular like a real sea sponge.
+      const edge = 0.78 + 0.2 * bilinearNoise(
+        Math.cos(angle) * 2.5 + 31, Math.sin(angle) * 2.5 + 31,
+        16, 941,
+      );
+      // Sharp disc body: full density inside the wobbly edge, steep AA ramp
+      // (×6 = fast transition) — NO gradual dome falloff, the pore field
+      // provides ALL the structure (a dome would compress the pores toward
+      // the centre and leave the rim featureless).
+      const disc = Math.max(0, Math.min(1, (edge - r) * 6.0));
+      // fBm pore field: three octaves at 6/12/24 cells. The steep threshold
+      // ramp (×6 past 0.42) carves connected multi-scale pores — large
+      // canals from the base octave, medium chambers from the second, fine
+      // pitting from the third.
+      const pores = fbm(x, y, 6, 3, 55);
+      const poreWall = Math.max(0, Math.min(1, (pores - 0.42) * 6.0));
+      const density = disc * poreWall;
       const base = (y * size + x) * 4;
       rgba[base + 0] = 255;
       rgba[base + 1] = 255;
       rgba[base + 2] = 255;
-      rgba[base + 3] = Math.round(Math.max(0, Math.min(1, density)) * 255);
+      rgba[base + 3] = Math.round(density * 255);
     }
   }
   applyTransparentBorder(rgba, size);

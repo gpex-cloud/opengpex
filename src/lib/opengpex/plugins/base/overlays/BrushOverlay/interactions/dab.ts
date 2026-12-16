@@ -95,7 +95,6 @@ const DRAWING_STROKE_KEY = P.BrushOverlayAPI.signals.drawingStroke;
  * Engine-fixed for now (no picker yet — the payload carries the asset id so
  * the custom-brush generation can extend it without a payload migration).
  */
-const PATTERN_ASSET_ID = builtinTextureAssetId('canvas_weave');
 
 /**
  * Built-in tip lifecycle: registration + decode lives in core
@@ -288,7 +287,7 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             // depth 0 omits the whole field (the off baseline output is
             // byte-identical); depth > 0 carries the three lanes together.
             ...(params.textureDepth > 0
-              ? { texture: { assetId: PATTERN_ASSET_ID, depth: params.textureDepth, scale: params.textureScale } }
+              ? { texture: { assetId: builtinTextureAssetId(params.texturePattern), depth: params.textureDepth, scale: params.textureScale } }
               : {}),
             // Noise dissolve rides the same convention: amount 0 omits the
             // whole field (purely programmatic — no asset, no prewarm).
@@ -586,8 +585,13 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             // frozen brush size the scene translator derives it from — the
             // bake and the preview carry the identical post-pass inputs.
             ...(p.wetEdges ? { wet: { bandPx: dabWetBandPx(p.size) } } : {}),
+            // Texture carve: identical absent-means-off convention as the
+            // preview payload, off the same frozen params — plus the
+            // bake-box origin so the box-local bake coordinates carve the
+            // SAME canvas pixels the canvas-sized preview carved (the
+            // committed weave lands exactly where the preview showed it).
             ...(p.textureDepth > 0
-              ? { texture: { assetId: PATTERN_ASSET_ID, depth: p.textureDepth, scale: p.textureScale } }
+              ? { texture: { assetId: builtinTextureAssetId(p.texturePattern), depth: p.textureDepth, scale: p.textureScale, origin: [box.x, box.y] as const } }
               : {}),
             // Noise dissolve: identical absent-means-off convention as the
             // preview payload, off the same frozen params — plus the

@@ -30,14 +30,19 @@
  *
  * FLOW: allocate a box-sized `rgba16float` texture (`RENDER_ATTACHMENT |
  * TEXTURE_BINDING | COPY_SRC`) → one instanced render pass with the shared
- * `getDabPipeline` → (wet strokes only) the same three-pass stroke-level
+ * `getDabPipeline` → (colour-dynamics strokes only) the premultiplied
+ * accumulator restore → (wet strokes only) the same three-pass stroke-level
  * wet-edges modulation the live spine's `encodePostPass` encodes, through
- * `shaders/dabWet.ts`'s shared `encodeDabWetPasses` → `readbackToPixels`
- * (linear working-gamut floats) → linear ProPhoto → sRGB encode into an
- * 8-bit straight-alpha ImageBitmap → destroy the textures in `finally`. The
+ * `shaders/dabWet.ts`'s shared `encodeDabWetPasses` → (Canvas-Texture strokes
+ * only) the same stroke-level texture carve the spine encodes, through
+ * `shaders/dabTexture.ts`'s shared `encodeDabTextureCarve` — the bake box IS
+ * the ROI (box-tight target, origin = the box offset), so the carve lands the
+ * same canvas pixels the preview carved → `readbackToPixels` (linear
+ * working-gamut floats) → linear ProPhoto → sRGB encode into an 8-bit
+ * straight-alpha ImageBitmap → destroy the textures in `finally`. The
  * readback is straight alpha by the pipeline's RGB-passthrough blend
- * contract (and the wet modulation only rescales alpha), so no unpremultiply
- * is needed before the encode.
+ * contract (and the wet/carve modulations only rescale alpha), so no
+ * unpremultiply is needed before the encode.
  *
  * The bake owns a private `PipelineCache` + buffer rings per device — it runs
  * off the render frame (pointerup), so it must never write into the live
@@ -51,6 +56,7 @@ import { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRin
 import { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 import { DAB_UNIFORM_BUFFER_SIZE } from '@opengpex/editor/core/engine/gpu/shaders/dab';
 import { DAB_WET_MAX_RADIUS, encodeDabWetPasses } from '@opengpex/editor/core/engine/gpu/shaders/dabWet';
+import { encodeDabTextureCarve } from '@opengpex/editor/core/engine/gpu/shaders/dabTexture';
 import { FACE_UNPREMULTIPLY_WORKGROUP } from '@opengpex/editor/core/engine/gpu/shaders/face';
 import { getSharedGpuDevice } from '@opengpex/editor/core/engine/gpu/device/GpuDevice';
 import { readbackToPixels } from '@opengpex/editor/core/engine/gpu/readback';
@@ -207,6 +213,18 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
       }));
     }
   }
+  // Texture-carve output scratch (Canvas-Texture strokes only): the carve
+  // compute writes the rescaled alpha here before the copy back to the
+  // target. Storage-write + copy-out only — the pass never samples it.
+  const carveScratch = dab.texture
+    ? device.createTexture({
+        size: [width, height, 1],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+        label: 'Dab Bake Texture Carve',
+      })
+    : undefined;
+  if (carveScratch) scratches.push(carveScratch);
 
   let pixels: Float32Array;
   // ONE encoder for the whole bake: the confinement compute (if any) encodes
@@ -247,26 +265,25 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
     uniformData[8] = dab.tipHardness ?? 0;
     uniformData[9] = dab.tipAntiAliased === false ? 0 : 1;
     // Noise-dissolve lanes (offsets 40/44 — the former wet-era pads) plus the
-    // stroke salt (offset 60) and the canvas origin (offset 64) — identical
+    // stroke salt (offset 48) and the canvas origin (offset 56 — vec2;
+    // offset 52 is the struct's alignment pad and stays zero) — identical
     // fill to the live preview's drawInstances so the dissolve cannot drift
     // between paths.
     uniformData[10] = dab.noise ? 1 : 0;
     uniformData[11] = dab.noise?.amount ?? 0;
-    uniformData[15] = dab.noise?.salt ?? 0;
-    uniformData[16] = dab.noise?.origin[0] ?? 0;
-    uniformData[17] = dab.noise?.origin[1] ?? 0;
-    // Texture-combine lanes — identical fill to the live preview's
-    // drawInstances so the pattern modulation cannot drift between paths.
-    uniformData[12] = dab.texture ? 1 : 0;
-    uniformData[13] = dab.texture?.depth ?? 0;
-    uniformData[14] = dab.texture?.scale ?? 100;
-    // Color-dynamics lanes (uniform offset 80 — vec4) — identical fill to
+    uniformData[12] = dab.noise?.salt ?? 0;
+    uniformData[14] = dab.noise?.origin[0] ?? 0;
+    uniformData[15] = dab.noise?.origin[1] ?? 0;
+    // Texture-carve lanes retired from this uniform block with the fragment
+    // carve — the Canvas-Texture dials ride the stroke-level carve pass's own
+    // uniform below (shaders/dabTexture.ts).
+    // Color-dynamics lanes (uniform offset 64 — vec4) — identical fill to
     // the live preview's drawInstances so the per-stamp re-tint cannot
     // drift between paths.
-    uniformData[20] = dab.colorDynamics ? 1 : 0;
-    uniformData[21] = dab.colorDynamics?.hue ?? 0;
-    uniformData[22] = dab.colorDynamics?.sat ?? 0;
-    uniformData[23] = dab.colorDynamics?.bri ?? 0;
+    uniformData[16] = dab.colorDynamics ? 1 : 0;
+    uniformData[17] = dab.colorDynamics?.hue ?? 0;
+    uniformData[18] = dab.colorDynamics?.sat ?? 0;
+    uniformData[19] = dab.colorDynamics?.bri ?? 0;
 
     const instanceSlot = res.instanceRing.writeSlot(dab.instances);
     const uniformSlot = res.uniformRing.writeSlot(uniformData);
@@ -298,17 +315,10 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
     pass.setBindGroup(0, uniformBindGroup, [uniformSlot.offset]);
     pass.setBindGroup(1, tipBindGroup);
     // Group 2 — the selection multiply from the live preview, so the committed
-    // bitmap is clipped by the SAME shader the user watched paint.
+    // bitmap is clipped by the SAME shader the user watched paint. The former
+    // group 3 (the fragment-stage pattern tile) retired with the fragment
+    // carve — the weave binds inside the stroke-level carve pass below.
     pass.setBindGroup(2, res.pipelineCache.getStrokeConfinementBindGroup(confinementView));
-    // Group 3 — the pattern tile the live preview modulated with. A pattern
-    // bitmap that failed to decode degrades to the 1x1 white dummy (the
-    // multiply identity) instead of throwing: unlike the tip, a missing
-    // pattern is a graceful one-modulation loss, and the gesture prewarms the
-    // decode before the bake so the miss is a terminal failure, not a race.
-    const patternBindGroup = dab.texture
-      ? res.pipelineCache.getDabTextureBindGroup(dab.texture.assetId)
-      : null;
-    pass.setBindGroup(3, patternBindGroup ?? res.pipelineCache.getDabTextureDummyBindGroup());
     pass.draw(6, dab.instanceCount);
     pass.end();
 
@@ -365,6 +375,36 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
         targetTexture: target,
         roi: { x: 0, y: 0, width, height },
         bandPx: Math.min(DAB_WET_MAX_RADIUS, Math.max(1, wet.bandPx)),
+      });
+    }
+
+    // STROKE-LEVEL TEXTURE CARVE — the identical modulation the live spine's
+    // `encodePostPass` encodes last (shaders/dabTexture.ts): the accumulated,
+    // wet-modulated alpha rescales once by the CANVAS-anchored weave, so
+    // overlapping stamps reinforce the same pattern and the saturated fill
+    // keeps its texture. The bake target is EXACTLY the stroke box (instance
+    // positions are box-local), so the ROI is the full box at a zero origin
+    // and the payload origin (the box offset) puts the weave on the same
+    // canvas pixels the preview carved. A pattern bitmap that failed to
+    // decode degrades to the 1x1 white dummy (the multiply identity) instead
+    // of throwing: unlike the tip, a missing pattern is a graceful
+    // one-modulation loss, and the gesture prewarms the decode before the
+    // bake so the miss is a terminal failure, not a race.
+    if (carveScratch && dab.texture) {
+      const patternView =
+        res.pipelineCache.getDabPatternView(dab.texture.assetId) ??
+        res.pipelineCache.getDabPatternDummyView();
+      encodeDabTextureCarve(encoder, device, res.pipelineCache, res.uniformRing, {
+        format: 'rgba16float',
+        sourceView: target.createView(),
+        patternView,
+        outView: carveScratch.createView(),
+        outTexture: carveScratch,
+        targetTexture: target,
+        roi: { x: 0, y: 0, width, height },
+        depth: dab.texture.depth,
+        scale: dab.texture.scale,
+        origin: dab.texture.origin,
       });
     }
     device.queue.submit([encoder.finish()]);

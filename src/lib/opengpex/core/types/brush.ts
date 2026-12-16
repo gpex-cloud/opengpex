@@ -178,6 +178,9 @@ export interface BrushDefinition {
     readonly texture?: {
       readonly depth?: number;
       readonly scale?: number;
+      /** The builtin texture-pattern name (BUILTIN_TEXTURE_NAMES) to carve
+       *  with; absent = the default canvas weave. */
+      readonly pattern?: string;
     };
     readonly dynamics: BrushDynamics;
   };

@@ -53,6 +53,10 @@ import {
   DAB_WET_BLUR_UNIFORM_SIZE,
   DAB_WET_MODULATE_UNIFORM_SIZE,
 } from '../shaders/dabWet';
+import {
+  buildDabTextureCarveWgsl,
+  DAB_TEXTURE_CARVE_UNIFORM_SIZE,
+} from '../shaders/dabTexture';
 import { ADJUST_UNIFORM_BUFFER_SIZE } from '../shaders/adjust';
 import { ADJUST_PRE_WGSL, ADJUST_PRE_UNIFORM_BUFFER_SIZE } from '../shaders/adjustPre';
 import {
@@ -1665,26 +1669,18 @@ export class PipelineCache {
     ]);
   }
 
-  getDabTextureBindGroupLayout(): GPUBindGroupLayout {
-    return this.getOrCreateBindGroupLayout('dab-texture', 'Dab Texture Bind Group Layout', [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-      { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-    ]);
-  }
-
   getDabRenderPipelineLayout(): GPUPipelineLayout {
     return this.getOrCreatePipelineLayout('dab-render', 'Dab Render Pipeline Layout', [
       this.getDabRenderBindGroupLayout(),
       this.getDabTipBindGroupLayout(),
       // Group 2 — frozen selection-confinement coverage, the SAME layout (and
       // the SAME bind group + all-white dummy fallback) the stroke pipeline
-      // uses. The dab shader's fs_dab multiplies stamp coverage by it.
+      // uses. The dab shader's fs_dab multiplies stamp coverage by it. The
+      // former group 3 (the fragment-stage pattern tile behind the texture
+      // combine) retired with that carve — the Canvas-Texture look now runs
+      // as the stroke-level compute pass in shaders/dabTexture.ts, which
+      // binds its own pattern texture under the carve layout below.
       this.getStrokeConfinementBindGroupLayout(),
-      // Group 3 — the fixed builtin pattern tile behind the dab engine's
-      // texture combine. Same texture+sampler shape as the tip group; the
-      // dummy is a 1x1 all-white texture so an off/degraded binding is the
-      // multiply identity.
-      this.getDabTextureBindGroupLayout(),
     ]);
   }
 
@@ -1738,7 +1734,7 @@ export class PipelineCache {
     });
   }
 
-  // ── Dab pattern (texture combine) resources ──────────────────────────────
+  // ── Dab pattern (stroke-level texture carve) resources ───────────────────
 
   /** Dab REPEAT-addressed linear sampler — distinct from the clamp tip sampler. */
   private dabPatternSampler: GPUSampler | null = null;
@@ -1747,7 +1743,7 @@ export class PipelineCache {
   private dabPatternDummy: GPUTexture | null = null;
 
   /** Shared bilinear REPEAT sampler for pattern tiles (patterns tile, tips clamp). */
-  private getDabPatternSampler(): GPUSampler {
+  getDabPatternSampler(): GPUSampler {
     if (this.dabPatternSampler) return this.dabPatternSampler;
     this.dabPatternSampler = this.device.createSampler({
       addressModeU: 'repeat',
@@ -1759,7 +1755,7 @@ export class PipelineCache {
     return this.dabPatternSampler;
   }
 
-  private getDabPatternDummyView(): GPUTextureView {
+  getDabPatternDummyView(): GPUTextureView {
     if (!this.dabPatternDummy) {
       const texture = this.device.createTexture({
         size: [1, 1, 1],
@@ -1779,15 +1775,15 @@ export class PipelineCache {
   }
 
   /**
-   * Group-3 pattern binding for a dab texture combine, keyed by the decoded
-   * CPU bitmap's asset id (the bitmap resolves through the brush domain's
-   * `textureBitmapPeek` cache — the same engine→brush direction the tip path
-   * already uses). Returns NULL while the pattern bitmap is not decoded yet:
-   * the callers degrade to {@link getDabTextureDummyBindGroup} (the 1x1 white
-   * multiply identity) for that frame instead of dropping stamps — unlike the
-   * tip lookup, a missing pattern only loses one modulation, never the stroke.
+   * The pattern tile's GPU view for the stroke-level texture carve, keyed by
+   * the decoded CPU bitmap's asset id (the bitmap resolves through the brush
+   * domain's `textureBitmapPeek` cache — the same engine→brush direction the
+   * tip path already uses). Returns NULL while the pattern bitmap is not
+   * decoded yet: the callers degrade to {@link getDabPatternDummyView} (the
+   * 1x1 white multiply identity) for that frame instead of dropping the
+   * stroke — a missing pattern only loses one modulation, never the ink.
    */
-  getDabTextureBindGroup(assetId: string): GPUBindGroup | null {
+  getDabPatternView(assetId: string): GPUTextureView | null {
     const bitmap = textureBitmapPeek(assetId);
     if (!bitmap) return null;
     let texture = this.dabPatternTextures.get(assetId);
@@ -1804,31 +1800,49 @@ export class PipelineCache {
       this.device.queue.copyExternalImageToTexture({ source: bitmap }, { texture }, [bitmap.width, bitmap.height]);
       this.dabPatternTextures.set(assetId, texture);
     }
-    return this.device.createBindGroup({
-      layout: this.getDabTextureBindGroupLayout(),
-      label: 'Dab Texture BindGroup',
-      entries: [
-        { binding: 0, resource: texture.createView() },
-        { binding: 1, resource: this.getDabPatternSampler() },
-      ],
-    });
+    return texture.createView();
   }
 
   /**
-   * Group-3 binding when the pattern is off (or not decoded yet): a 1x1
-   * all-white dummy under the same repeat sampler. With the shader's flag
-   * gate off the sample never executes; a degraded sample of white is the
-   * multiply identity — a pure binding formality, same placeholder
-   * convention as the analytic tip dummy.
+   * Layout of the stroke-level texture carve (shaders/dabTexture.ts): the
+   * accumulated transient, the pattern tile, the repeat sampler, the storage
+   * output, and the dynamic-offset ring uniform (depth / scale / origin /
+   * ROI read origin). The pattern texture is always rgba8unorm (filterable
+   * float) regardless of the working format; the transient read uses the
+   * working-format sample rule shared with the wet passes.
    */
-  getDabTextureDummyBindGroup(): GPUBindGroup {
-    return this.device.createBindGroup({
-      layout: this.getDabTextureBindGroupLayout(),
-      label: 'Dab Texture Dummy BindGroup',
-      entries: [
-        { binding: 0, resource: this.getDabPatternDummyView() },
-        { binding: 1, resource: this.getDabPatternSampler() },
+  getDabCarveBindGroupLayout(
+    storageFormat: 'rgba16float' | 'rgba32float' = 'rgba16float',
+  ): GPUBindGroupLayout {
+    return this.getOrCreateBindGroupLayout(
+      `dab-carve:${storageFormat}`,
+      `Dab Texture Carve Bind Group Layout [${storageFormat}]`,
+      [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: this.dabWetSampleType(storageFormat) } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: 'write-only', format: storageFormat },
+        },
+        {
+          binding: 4,
+          visibility: GPUShaderStage.COMPUTE,
+          buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: DAB_TEXTURE_CARVE_UNIFORM_SIZE },
+        },
       ],
+    );
+  }
+
+  getDabCarvePipeline(storageFormat: 'rgba16float' | 'rgba32float' = 'rgba16float'): GPUComputePipeline {
+    return this.getOrCreateComputePipeline({
+      cacheKey: `dab-carve:${storageFormat}`,
+      label: `Dab Texture Carve (${storageFormat})`,
+      moduleKey: `dab-carve:${storageFormat}`,
+      wgsl: buildDabTextureCarveWgsl(storageFormat),
+      entryPoint: 'cs_dab_texture_carve',
+      bindGroupLayout: this.getDabCarveBindGroupLayout(storageFormat),
     });
   }
 

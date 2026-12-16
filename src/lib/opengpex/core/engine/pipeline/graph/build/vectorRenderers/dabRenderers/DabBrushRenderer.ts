@@ -50,13 +50,15 @@
  * white dummy tip as a layout formality — no decode wait, the analytic stroke
  * paints on its very first frame.
  *
- * PATTERN TEXTURE (texture combine): sources carrying `texture` bind the
- * fixed builtin pattern tile (group 3) resolved through the pipeline cache's
- * per-asset GPU texture cache; group 3 is ALWAYS bound. A pattern bitmap
- * that is not decoded yet degrades to the cache's 1x1 white dummy — the
- * multiply identity — so the stamps still land that frame (graceful
- * degradation, deliberately unlike the tip path's skip-frame: a missing
- * pattern loses one modulation, never the stroke).
+ * PATTERN TEXTURE (Canvas Texture): sources carrying `texture` carve the
+ * ACCUMULATED stroke once in `encodePostPass` — a STROKE-LEVEL compute pass
+ * (`shaders/dabTexture.ts`) rescales the ROI alpha by the canvas-anchored
+ * weave tile, so overlapping stamps reinforce one shared pattern instead of
+ * averaging their per-stamp phases away and the saturated fill keeps its
+ * texture. A pattern bitmap that is not decoded yet degrades to the cache's
+ * 1x1 white dummy — the multiply identity — so the stroke still lands that
+ * frame (graceful degradation, deliberately unlike the tip path's
+ * skip-frame: a missing pattern loses one modulation, never the stroke).
  *
  * NOISE DISSOLVE: sources carrying `noise` flip the shader's uniform noise
  * lanes (pure programmatic modulation — no asset, no bind group) so fs_dab
@@ -85,6 +87,7 @@ import {
   encodeDabWetPasses,
   type DabWetRoi,
 } from '@opengpex/editor/core/engine/gpu/shaders/dabWet';
+import { encodeDabTextureCarve } from '@opengpex/editor/core/engine/gpu/shaders/dabTexture';
 import { FACE_UNPREMULTIPLY_WORKGROUP } from '@opengpex/editor/core/engine/gpu/shaders/face';
 
 /** Un-premultiply ROI margin in transient px: the ink bbox grown by this
@@ -379,18 +382,21 @@ export class DabBrushRenderer implements VectorRenderer {
     const c = dab.color;
     // An absent tipAssetId is the analytic marker; hardness / AA are the
     // analytic tip's only live channels (the bitmap path carries them as
-    // inert constants). The wet band, the texture-combine lanes, the
+    // inert constants). The wet band, the texture-carve lanes, the
     // noise-dissolve lanes and the color-dynamics lanes are post-pass /
     // shader input channels — they change pixel output without touching the
     // packed instance stream, so each must flip the signature or a toggled
     // stroke would reuse the stale live texture. Absent wet rides the stable
     // 'wet0' literal (the off baseline); present carries the band radius (a
     // different band modulates different pixels, so it must invalidate).
-    // Absent texture rides the stable 'tex0' literal; absent noise rides the
-    // stable 'noise0' literal (the amount fraction changes which pixels
-    // dissolve, so it must invalidate too); absent color dynamics rides the
-    // stable 'cd0' literal (the amounts change which tint each stamp lands,
-    // so they must invalidate too).
+    // Absent texture rides the stable 'tex0' literal (the carve dials change
+    // which pixels carve, so a present lane rides assetId/depth/scale);
+    // absent noise rides the stable 'noise0' literal (the amount fraction
+    // changes which pixels dissolve, so it must invalidate too); absent
+    // color dynamics rides the stable 'cd0' literal (the amounts change
+    // which tint each stamp lands, so they must invalidate too). The noise
+    // salt and both origins are per-stroke constants — every stroke payload
+    // is its own layer — so they need no signature lanes of their own.
     const wetLane = dab.wet ? `wet${dab.wet.bandPx}` : 'wet0';
     const noiseLane = dab.noise ? `noise:${dab.noise.amount}` : 'noise0';
     const cdLane = dab.colorDynamics ? `cd:${dab.colorDynamics.hue}:${dab.colorDynamics.sat}:${dab.colorDynamics.bri}` : 'cd0';
@@ -543,25 +549,24 @@ export class DabBrushRenderer implements VectorRenderer {
   }
 
   /**
-   * STROKE-LEVEL WET EDGES (shaders/dabWet.ts), on the STROKE ROI: after the
-   * whole stamp stream has accumulated into the transient (every scheduler —
-   * export full re-stamp, live incremental prefix+tail, full-restamp probe —
-   * completes its accumulation BEFORE the spine calls this), a box-blur band
-   * estimate of the accumulated alpha drives the rim modulation: the flat
-   * interior attenuates toward the interior scale while the outer rim band
-   * keeps its deposited alpha. Overlap-independent (contrast comes from
-   * interior darkening, nothing above 1 to clamp away), hardness-independent
-   * (the rim IS the accumulated-alpha contour), grain-safe.
+   * STROKE-LEVEL POST CHAIN, in one fixed order after the whole stamp stream
+   * has accumulated into the transient (every scheduler — export full
+   * re-stamp, live incremental prefix+tail, full-restamp probe — completes
+   * its accumulation BEFORE the spine calls this):
    *
-   * Wet OFF (no `wet` lane): return before touching anything — the transient
-   * stays byte-identical to the plain pipeline and no compute work is
-   * encoded. Wet ON: the passes run on the stroke bbox grown by the band
-   * (`computeDabWetStrokeRoi`) instead of the whole canvas-sized transient —
-   * the drag-frame cost drops from O(canvas) to O(stroke) — through pooled
-   * ROI-sized filter scratches, then the shared encoder copies the modulated
-   * ROI sub-rect back over the transient. The live texture is NEVER touched —
-   * the modulation is recomputed from the unmodulated accumulation every
-   * frame, so it cannot compound across frames.
+   *   1. PREMULTIPLIED RESTORE (colour-dynamics strokes only),
+   *   2. WET EDGES (shaders/dabWet.ts) — the rim weight is estimated on the
+   *      uncarved alpha, a stroke-SHAPE property,
+   *   3. TEXTURE CARVE (shaders/dabTexture.ts) — the weave rescales the
+   *      finished stroke's alpha, a MATERIAL property applied last, the
+   *      natural ink-into-paper order (pigment settles into the paper grain).
+   *
+   * Each stage is optional and skips to a byte-identical transient when its
+   * lane is absent; a stroke with none encodes nothing. Every stage runs on
+   * a stroke ROI through pooled filter scratches, then copies its sub-rect
+   * back over the transient. The live texture is NEVER touched — the
+   * modulation is recomputed from the unmodulated accumulation every frame,
+   * so it cannot compound across frames.
    */
   encodePostPass(encoder: GPUCommandEncoder, ctx: VectorRenderContext, args: VectorPostPassArgs): void {
     if (args.params.renderer !== 'dab') {
@@ -575,17 +580,17 @@ export class DabBrushRenderer implements VectorRenderer {
     // PREMULTIPLIED ACCUMULATOR RESTORE: colour-dynamics strokes accumulate
     // premultiplied (per-stamp tints need coverage-weighted RGB mixing), so
     // the finished transient is un-premultiplied back to the straight-alpha
-    // contract BEFORE anything reads it (the wet chain below, and the
-    // downstream drawLayer). Runs on the stroke ROI (ink bbox + a small
-    // margin — un-premultiply only matters where alpha can be non-zero), as
-    // two ROI-sized ping-pong scratches: the target's ROI sub-rect is copied
-    // into the first, the face un-premultiply compute runs ROI-local (its
-    // src/dst share the ROI-local coordinate frame, so shaders/face.ts is
-    // untouched), and the result copies back over the same sub-rect. Outside
-    // the ROI every texel is alpha 0, whose premultiplied form already IS
-    // its straight form — nothing there can drift. Single-colour strokes
-    // never enter this branch (straight pipeline, byte-identical, zero post
-    // cost).
+    // contract BEFORE anything reads it (the wet chain and the carve below,
+    // and the downstream drawLayer). Runs on the stroke ROI (ink bbox + a
+    // small margin — un-premultiply only matters where alpha can be
+    // non-zero), as two ROI-sized ping-pong scratches: the target's ROI
+    // sub-rect is copied into the first, the face un-premultiply compute
+    // runs ROI-local (its src/dst share the ROI-local coordinate frame, so
+    // shaders/face.ts is untouched), and the result copies back over the
+    // same sub-rect. Outside the ROI every texel is alpha 0, whose
+    // premultiplied form already IS its straight form — nothing there can
+    // drift. Single-colour strokes never enter this branch (straight
+    // pipeline, byte-identical, zero post cost).
     if (dab.colorDynamics) {
       const roi = computeDabWetStrokeRoi(dab.instances, dab.instanceCount, args.density ?? 1, DAB_UNPREM_MARGIN, reqW, reqH);
       if (roi) {
@@ -625,28 +630,59 @@ export class DabBrushRenderer implements VectorRenderer {
     }
 
     const wet = dab.wet;
-    if (!wet) return;
-    // The band is clamped ONCE and rides both the ROI expansion and the
-    // encoder input, so the ROI always covers the blur support it will run.
-    const bandPx = Math.min(DAB_WET_MAX_RADIUS, Math.max(1, wet.bandPx));
-    const roi = computeDabWetStrokeRoi(dab.instances, dab.instanceCount, args.density ?? 1, bandPx, reqW, reqH);
-    if (!roi) return;
-    // Same scratch semantics as the spine's inline face un-premultiply: three
-    // ROI-sized, tag-pooled filter transients released after submit (the pool
-    // may hand back a POT-larger texture; the passes clamp against the ROI).
-    const blurH = acquire(args.layerId, 'dab-wet-h', { width: roi.width, height: roi.height });
-    const blurV = acquire(args.layerId, 'dab-wet-v', { width: roi.width, height: roi.height });
-    const out = acquire(args.layerId, 'dab-wet-out', { width: roi.width, height: roi.height });
-    encodeDabWetPasses(encoder, ctx.device, ctx.pipelineCache, ctx.bufferRing, {
+    if (wet) {
+      // The band is clamped ONCE and rides both the ROI expansion and the
+      // encoder input, so the ROI always covers the blur support it will run.
+      const bandPx = Math.min(DAB_WET_MAX_RADIUS, Math.max(1, wet.bandPx));
+      const roi = computeDabWetStrokeRoi(dab.instances, dab.instanceCount, args.density ?? 1, bandPx, reqW, reqH);
+      if (roi) {
+        // Same scratch semantics as the spine's inline face un-premultiply:
+        // three ROI-sized, tag-pooled filter transients released after
+        // submit (the pool may hand back a POT-larger texture; the passes
+        // clamp against the ROI).
+        const blurH = acquire(args.layerId, 'dab-wet-h', { width: roi.width, height: roi.height });
+        const blurV = acquire(args.layerId, 'dab-wet-v', { width: roi.width, height: roi.height });
+        const out = acquire(args.layerId, 'dab-wet-out', { width: roi.width, height: roi.height });
+        encodeDabWetPasses(encoder, ctx.device, ctx.pipelineCache, ctx.bufferRing, {
+          format: args.workingFormat,
+          sourceView: args.targetView,
+          blurHView: blurH.view,
+          blurVView: blurV.view,
+          outView: out.view,
+          outTexture: out.texture,
+          targetTexture: args.targetTexture,
+          roi,
+          bandPx,
+        });
+      }
+    }
+
+    // STROKE-LEVEL TEXTURE CARVE (shaders/dabTexture.ts), the LAST stage: the
+    // accumulated (and wet-modulated) alpha rescales by the CANVAS-anchored
+    // weave once per stroke — overlapping stamps reinforce the same pattern
+    // (no per-stamp phases to average away) and the saturated fill keeps its
+    // texture. The ROI is the ink tight box (band 0): the carve has no blur
+    // support, so it needs no margin band — every texel it could change
+    // carries alpha strictly inside the stamp bboxes the ROI covers.
+    const texture = dab.texture;
+    if (!texture || texture.depth <= 0) return;
+    const carveRoi = computeDabWetStrokeRoi(dab.instances, dab.instanceCount, args.density ?? 1, 0, reqW, reqH);
+    if (!carveRoi) return;
+    const carveOut = acquire(args.layerId, 'dab-carve-out', { width: carveRoi.width, height: carveRoi.height });
+    const patternView = ctx.pipelineCache.getDabPatternView(texture.assetId) ?? ctx.pipelineCache.getDabPatternDummyView();
+    encodeDabTextureCarve(encoder, ctx.device, ctx.pipelineCache, ctx.bufferRing, {
       format: args.workingFormat,
       sourceView: args.targetView,
-      blurHView: blurH.view,
-      blurVView: blurV.view,
-      outView: out.view,
-      outTexture: out.texture,
+      patternView,
+      outView: carveOut.view,
+      outTexture: carveOut.texture,
       targetTexture: args.targetTexture,
-      roi,
-      bandPx,
+      roi: carveRoi,
+      depth: texture.depth,
+      scale: texture.scale,
+      // The transient is canvas-sized with box origin (0,0) on the live
+      // path, so the payload origin rides through verbatim.
+      origin: texture.origin,
     });
   }
 
@@ -677,29 +713,27 @@ export class DabBrushRenderer implements VectorRenderer {
     uniformData[8] = dab.tipHardness ?? 0;
     uniformData[9] = dab.tipAntiAliased === false ? 0 : 1;
     // Noise-dissolve lanes (offsets 40/44 — the former wet-era pads): enabled
-    // flag + amount fraction, the stroke-level salt (offset 60 — the former
-    // tail pad) and the canvas origin (offset 64 — vec2) the fragment hashes
-    // the canvas pixel against. The shader gate wraps only the dissolve
-    // multiply, so off strokes stay byte-identical to the plain pipeline.
+    // flag + amount fraction, the stroke-level salt (offset 48) and the canvas
+    // origin (offset 56 — vec2) the fragment hashes the canvas pixel against.
+    // Offset 52 is the struct's alignment pad and stays zero. The shader gate
+    // wraps only the dissolve multiply, so off strokes stay byte-identical to
+    // the plain pipeline.
     uniformData[10] = dab.noise ? 1 : 0;
     uniformData[11] = dab.noise?.amount ?? 0;
-    uniformData[15] = dab.noise?.salt ?? 0;
-    uniformData[16] = dab.noise?.origin[0] ?? 0;
-    uniformData[17] = dab.noise?.origin[1] ?? 0;
-    // Texture-combine lanes: enabled flag, depth fraction, scale percent —
-    // identical fill to the offscreen bake's uniform block so the modulation
-    // cannot drift between paths.
-    uniformData[12] = dab.texture ? 1 : 0;
-    uniformData[13] = dab.texture?.depth ?? 0;
-    uniformData[14] = dab.texture?.scale ?? 100;
-    // Color-dynamics lanes (uniform offset 80 — vec4): enabled flag + the
+    uniformData[12] = dab.noise?.salt ?? 0;
+    uniformData[14] = dab.noise?.origin[0] ?? 0;
+    uniformData[15] = dab.noise?.origin[1] ?? 0;
+    // Texture-carve lanes retired from this uniform block with the fragment
+    // carve — the Canvas-Texture dials ride the stroke-level carve pass's own
+    // uniform in encodePostPass (shaders/dabTexture.ts).
+    // Color-dynamics lanes (uniform offset 64 — vec4): enabled flag + the
     // hue / saturation / brightness jitter amounts. Identical fill to the
     // offscreen bake's uniform block so the per-stamp re-tint cannot drift
     // between paths.
-    uniformData[20] = dab.colorDynamics ? 1 : 0;
-    uniformData[21] = dab.colorDynamics?.hue ?? 0;
-    uniformData[22] = dab.colorDynamics?.sat ?? 0;
-    uniformData[23] = dab.colorDynamics?.bri ?? 0;
+    uniformData[16] = dab.colorDynamics ? 1 : 0;
+    uniformData[17] = dab.colorDynamics?.hue ?? 0;
+    uniformData[18] = dab.colorDynamics?.sat ?? 0;
+    uniformData[19] = dab.colorDynamics?.bri ?? 0;
 
     const slot = bufferRing.writeSlot(uniformData);
     const bindGroup = device.createBindGroup({
@@ -719,15 +753,9 @@ export class DabBrushRenderer implements VectorRenderer {
     // Group 2 — frozen selection coverage. Absent/undefined coverage binds the
     // stroke pipeline's shared 1x1 all-white dummy: the fs_dab multiply is a
     // no-op for unconstrained strokes (same dummy, never a second mechanism).
+    // The former group 3 (the fragment-stage pattern tile) retired with the
+    // fragment carve — the weave binds inside the stroke-level carve pass.
     pass.setBindGroup(2, pipelineCache.getStrokeConfinementBindGroup(confinementCoverage));
-    // Group 3 — the fixed builtin pattern tile. Graceful degradation BY
-    // DESIGN, unlike the tip lookup above: a tip whose bitmap is not yet
-    // decoded skips the whole frame (stamping a wrong tip would burn the
-    // wrong grain into the live texture), while a missing pattern only
-    // degrades ONE modulation to the 1x1 white multiply identity — the stamps
-    // still land and the next frame with a decoded bitmap picks the pattern up.
-    const patternBindGroup = dab.texture ? pipelineCache.getDabTextureBindGroup(dab.texture.assetId) : null;
-    pass.setBindGroup(3, patternBindGroup ?? pipelineCache.getDabTextureDummyBindGroup());
     pass.draw(6, instanceCount, 0, firstInstance);
   }
 }

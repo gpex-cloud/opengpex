@@ -486,10 +486,21 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
       // Wet edges derives the blur band from the brush diameter (a stroke
       // shape property frozen at translation); absent = off (no post pass).
       wet: data.wetEdges ? { bandPx: dabWetBandPx(data.size) } : undefined,
-      // Texture-combine lanes pass through verbatim: the pattern uv math is
-      // per-stamp (corner uv × repeat + hashed phase), so nothing here is
-      // box-relative and no re-basing is needed.
-      texture: data.texture,
+      // Texture-carve lanes: the payload carries the asset id + the two
+      // dials; the CANVAS ORIGIN is derived here from the box offset — this
+      // preview transient is canvas-sized with its box origin at (0,0), so
+      // the origin resolves to (0,0) and the bake request (box-tight,
+      // origin = its box offset, derived gesture-side) carves the identical
+      // canvas pixels. The weave is stroke-level and canvas-anchored
+      // (shaders/dabTexture.ts) — no per-stamp coordinate rides the payload.
+      texture: data.texture
+        ? {
+            assetId: data.texture.assetId,
+            depth: data.texture.depth,
+            scale: data.texture.scale,
+            origin: [data.box.x, data.box.y] as const,
+          }
+        : undefined,
       // Noise-dissolve lanes: the payload carries the amount; the SALT is
       // derived here from the stroke's trajectory seed — one value per
       // STROKE, so every stamp hashes the same canvas-anchored dissolve
@@ -545,17 +556,18 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
  * are the only tip properties NOT baked into the instance stream, so a
  * mid-gesture hardness or AA change must flip the key. The wet band (the
  * blur radius modulates different pixels for different bands), the
- * texture-combine lanes and the color-dynamics amounts ride lanes for the
+ * texture-carve dials and the color-dynamics amounts ride lanes for the
  * same reason: post-pass / shader inputs that change pixel output without
  * touching the packed instance stream, so any change must invalidate the
  * composite cache. Absent wet fingerprints as the stable `'wet0'` literal
  * (the off baseline). Absent texture fingerprints as the stable `'tex0'`
- * literal (the off baseline). Absent noise fingerprints as the stable
- * `'noise0'` literal (the off baseline; the amount fraction changes which
- * pixels dissolve, so a present noise lane rides it verbatim). Absent color
- * dynamics fingerprints as the stable `'cd0'` literal (the off baseline;
- * the amounts change which tint each stamp lands, so present lanes ride
- * them verbatim).
+ * literal (the off baseline; the carve origin is a per-stroke constant and
+ * every stroke payload is its own layer, so it needs no lane of its own).
+ * Absent noise fingerprints as the stable `'noise0'` literal (the off
+ * baseline; the amount fraction changes which pixels dissolve, so a present
+ * noise lane rides it verbatim). Absent color dynamics fingerprints as the
+ * stable `'cd0'` literal (the off baseline; the amounts change which tint
+ * each stamp lands, so present lanes ride them verbatim).
  */
 export function dabSourceFingerprint(dab: {
   readonly instances: Float32Array;

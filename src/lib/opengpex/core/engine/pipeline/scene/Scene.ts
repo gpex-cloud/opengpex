@@ -299,23 +299,34 @@ export interface DabParams {
     readonly bandPx: number;
   };
   /**
-   * Texture-combine lanes (absent = off): the fragment multiplies the stamp
-   * coverage by `mix(1 - depth, 1, pattern)` — the fixed builtin pattern
-   * tile (`assetId`, brightness in alpha) sampled with repeat addressing at
-   * `100 / scale` tiles across the stamp and a per-stamp phase offset hashed
-   * from the instance index. A pure shader input (the per-stamp phase rides
-   * the vertex stage's instance_index), so both the live-cache signature and
-   * the composite fingerprint carry the lanes explicitly. Absent = the
-   * byte-identity baseline (depth 0 would be one too — the payload omits the
-   * field whenever depth is 0).
+   * Texture-carve lanes (absent = off): a STROKE-LEVEL post pass rescales
+   * the accumulated stroke alpha once by `mix(1 - depth, 1, pattern)` — the
+   * fixed builtin weave tile (`assetId`, brightness in alpha) sampled with
+   * repeat addressing at the CANVAS-anchored coordinate `world * 100/scale`
+   * (see `shaders/dabTexture.ts`). The pattern is anchored to canvas pixels
+   * through `origin` — the transient's box offset in canvas px, (0, 0) on
+   * the canvas-sized drag preview and the bake-box offset on the box-tight
+   * commit — so both coordinate frames carve the SAME canvas pixels and the
+   * committed weave lands exactly where the preview showed it (the noise
+   * origin's parity mechanism). Carving the ACCUMULATED stroke once (not
+   * per stamp at per-stamp phases) means overlapping stamps reinforce the
+   * same weave and the saturated fill keeps its texture. A pure post-pass
+   * input — it changes pixel output but never the packed instance stream —
+   * so both the live-cache signature and the composite fingerprint carry the
+   * dials explicitly; `origin` is a per-stroke constant (every stroke
+   * payload is its own layer) and needs no lane of its own. Absent = the
+   * byte-identity baseline (depth 0 would be one too — the payload omits
+   * the field whenever depth is 0).
    */
   readonly texture?: {
     /** Registered pattern asset id (`brush.texture.<name>` convention). */
     readonly assetId: string;
     /** Carve depth 0..1 (0 = the multiply identity). */
     readonly depth: number;
-    /** Pattern repeat scale in percent (10..400; 100 = one tile per stamp). */
+    /** Pattern repeat scale in percent (10..400; 100 = one tile per 64 canvas px). */
     readonly scale: number;
+    /** The transient's box origin in canvas px (preview `[0, 0]`, bake the box offset). */
+    readonly origin: readonly [number, number];
   };
   /**
    * Noise-dissolve lanes (absent = off): the fragment dissolves each stamp's
@@ -362,7 +373,8 @@ export interface DabParams {
    * the whole conversion block, so `color` passes through untouched).
    */
   readonly colorDynamics?: {
-    /** Hue jitter amount 0..1 (amount 1 = a full-turn hue offset). */
+    /** Hue jitter amount 0..1 (amount 1 = a half-turn offset, the standard
+     * plus-or-minus-180-degree Color Dynamics spread). */
     readonly hue: number;
     /** Saturation jitter amount 0..1 (additive around the stamp's value). */
     readonly sat: number;

@@ -75,7 +75,7 @@ export function builtinTextureAssetId(name: string): string {
  * Builtin pattern names (S2-2b ships exactly one — the combine is a fixed
  * pattern until the S2-4 custom-brush generation adds a picker).
  */
-export const BUILTIN_TEXTURE_NAMES = ['canvas_weave'] as const;
+export const BUILTIN_TEXTURE_NAMES = ['canvas_weave', 'sponge_pores'] as const;
 export type BuiltinTextureName = (typeof BUILTIN_TEXTURE_NAMES)[number];
 
 /**
@@ -165,11 +165,73 @@ export function generateCanvasWeaveTexturePixels(): TexturePixels {
   return { width: size, height: size, rgba };
 }
 
+/**
+ * Periodic bilinear value noise on a lattice of `cells × cells` nodes over
+ * the tile (nodes hashed, samples smoothly interpolated). The lattice wraps
+ * at `cells` so the noise tiles seamlessly under the pattern sampler's
+ * repeat addressing — no visible seam at tile boundaries.
+ */
+function texturePoreNoise(x: number, y: number, cells: number, seed: number): number {
+  const gx = x / TEXTURE_TILE_SIZE * cells;
+  const gy = y / TEXTURE_TILE_SIZE * cells;
+  const x0 = Math.floor(gx);
+  const y0 = Math.floor(gy);
+  const fx = gx - x0;
+  const fy = gy - y0;
+  const n00 = textureUnit(x0 % cells, y0 % cells * 613 + seed);
+  const n10 = textureUnit((x0 + 1) % cells, y0 % cells * 613 + seed);
+  const n01 = textureUnit(x0 % cells, (y0 + 1) % cells * 613 + seed);
+  const n11 = textureUnit((x0 + 1) % cells, (y0 + 1) % cells * 613 + seed);
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  return n00 + (n10 - n00) * sx + (n01 + (n11 - n01) * sx - n00 - (n10 - n00) * sx) * sy;
+}
+
+/**
+ * Generate the builtin SPONGE PORES pattern tile: a fBm hole field over the
+ * full tile — bright walls (pattern = 1) and dark connected pores (pattern
+ * approaching 0), the same multi-scale fBm threshold paradigm as the sponge
+ * tip's pore structure but covering the ENTIRE tile without a disc mask, so
+ * the stroke-level texture carve can apply it uniformly over any accumulated
+ * stroke. Seamless (fBm noise wraps via the periodic bilinear lattice).
+ */
+export function generateSpongePoreTexturePixels(): TexturePixels {
+  const size = TEXTURE_TILE_SIZE;
+  const rgba = new Uint8ClampedArray(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      // fBm: three octaves at 6/12/24 cells (multi-scale pores).
+      let pores = 0;
+      let amp = 1;
+      let total = 0;
+      let cell = 6;
+      for (let o = 0; o < 3; o++) {
+        pores += texturePoreNoise(x, y, cell, 55 + o * 131) * amp;
+        total += amp;
+        amp *= 0.5;
+        cell *= 2;
+      }
+      pores /= total;
+      // Threshold at 0.42, steep ramp ×6 — bright walls (tex ≈ 1) carry
+      // paint, dark pores (tex ≈ 0) carve.
+      const wall = Math.max(0, Math.min(1, (pores - 0.42) * 6.0));
+      const base = (y * size + x) * 4;
+      rgba[base + 0] = 255;
+      rgba[base + 1] = 255;
+      rgba[base + 2] = 255;
+      rgba[base + 3] = Math.round(wall * 255);
+    }
+  }
+  return { width: size, height: size, rgba };
+}
+
 /** Generate any builtin pattern tile by name (exhaustive over BUILTIN_TEXTURE_NAMES). */
 export function generateBuiltinTexturePixels(name: BuiltinTextureName): TexturePixels {
   switch (name) {
     case 'canvas_weave':
       return generateCanvasWeaveTexturePixels();
+    case 'sponge_pores':
+      return generateSpongePoreTexturePixels();
   }
 }
 

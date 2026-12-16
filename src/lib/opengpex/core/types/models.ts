@@ -792,25 +792,28 @@ export interface DabStrokeData {
    */
   readonly wetEdges?: boolean;
   /**
-   * Texture-combine lanes (absent = off): the shader multiplies each stamp's
-   * post-wet-edges coverage by `mix(1 - depth, 1, pattern)` — the fixed
-   * builtin pattern tile (`assetId`, `brush.texture.<name>` convention,
-   * brightness in alpha) tiled across the stamp at `100 / scale` repeats with
-   * a per-stamp phase offset hashed from the stamp's stream index, so
-   * overlapping stamps average instead of compounding a coherent moiré.
-   * Unlike `flow` this never touches the per-stamp alpha lane: it is a
-   * per-PIXEL shader input, so the gesture omits the field when depth is 0
-   * (absent-means-off payload convention) and existing payloads without the
-   * field render byte-identically (zero migration). The pattern is engine-
-   * fixed for now (no picker yet); the payload carries the asset id so the
-   * custom-brush generation can extend it without a payload migration.
+   * Texture-carve dials (absent = off): a STROKE-LEVEL post pass rescales
+   * the accumulated stroke alpha once by `mix(1 - depth, 1, pattern)` — the
+   * fixed builtin weave tile (`assetId`, `brush.texture.<name>` convention,
+   * brightness in alpha) repeating in CANVAS space at `100 / scale` tiles,
+   * anchored to canvas pixels so overlapping stamps reinforce one shared
+   * weave (see `shaders/dabTexture.ts`). No box-relative coordinate enters
+   * the payload — the transient's box origin rides `DabParams.texture.origin`,
+   * derived per coordinate frame exactly like the noise origin (preview
+   * (0,0) from the box, bake the bake-box offset) — so no re-basing happens
+   * here. Like `flow` this never touches the per-stamp alpha lane: it is a
+   * stroke-level post-pass input, so the gesture omits the field when depth
+   * is 0 (absent-means-off payload convention) and existing payloads without
+   * the field render byte-identically (zero migration). The pattern is
+   * engine-fixed for now (no picker yet); the payload carries the asset id
+   * so the custom-brush generation can extend it without a payload migration.
    */
   readonly texture?: {
     /** Registered pattern asset id (`brush.texture.<name>` convention). */
     readonly assetId: string;
     /** Carve depth 0..1 (0 = the multiply identity). */
     readonly depth: number;
-    /** Pattern repeat scale in percent (10..400; 100 = one tile per stamp). */
+    /** Pattern repeat scale in percent (10..400; 100 = one tile per 64 canvas px). */
     readonly scale: number;
   };
   /**

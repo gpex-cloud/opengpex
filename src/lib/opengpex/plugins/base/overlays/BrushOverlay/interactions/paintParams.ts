@@ -130,6 +130,8 @@ export interface DabPaintParams {
    * a 2x2 tiling). Frozen at pointerdown; only consumed when depth > 0.
    */
   textureScale: number;
+  /** The builtin texture-pattern name to carve with. */
+  texturePattern: string;
   /**
    * Noise-dissolve fraction 0..1 ("Noise" slider is 0..100 percent): the
    * shader dissolves each stamp's coverage per pixel — pixels below a
@@ -283,6 +285,7 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
   const textureScale = Number.isFinite(rawTextureScale)
     ? Math.min(Math.max(rawTextureScale, 10), 400)
     : 100;
+  const texturePattern = def.defaults.texture?.pattern ?? 'canvas_weave';
   // Noise dissolve: the dialed 0..100 percent slider (linear 0..100 → 0..1,
   // no value domain or display curve), absent = 0 = off (the byte-identity
   // baseline). Finite-checked like every numeric read — a NaN that slipped
@@ -347,6 +350,7 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
       wetEdges,
       textureDepth,
       textureScale,
+      texturePattern,
       noise,
       transferFlow,
       transferOpacity,
@@ -412,6 +416,7 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
     wetEdges,
     textureDepth,
     textureScale,
+    texturePattern,
     noise,
     transferFlow,
     transferOpacity,
