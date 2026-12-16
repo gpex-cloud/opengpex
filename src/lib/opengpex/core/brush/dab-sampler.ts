@@ -47,6 +47,21 @@ export interface DabSamplePoint {
   readonly pressure?: number;
   /** Pre-composed per-point paint opacity multiplier (defaults to 1). */
   readonly alpha?: number;
+  /**
+   * Milliseconds since the stroke started. Optional: legacy trajectories
+   * (and every non-airbrush consumer) carry no timestamps, and a time-less
+   * stream derives ZERO dwell stamps — the pre-airbrush stream is
+   * byte-identical to before.
+   */
+  readonly t?: number;
+  /**
+   * Marks this point as an airbrush DWELL tick: the pointer held still and
+   * the gesture appended a station timestamp at the anchor position. Only a
+   * zero-length segment whose LATER point carries this marker (with `t` on
+   * both ends) derives dwell stamps; a bare duplicate point without the
+   * marker derives none.
+   */
+  readonly dwell?: true;
 }
 
 /** One emitted stamp instance. Angle in radians. */
@@ -84,6 +99,14 @@ export interface DabSamplerOptions {
    * [0, scatter × size].
    */
   readonly scatter?: number;
+  /**
+   * Per-stamp ink fraction 0..1 ("flow"): every stamp's straight alpha is the
+   * trajectory point's alpha multiplied by this. Overlapping stamps rebuild
+   * full ink through the renderer's straight source-over accumulation, so a
+   * low flow paints slowly and buildable while a flow of 1 reproduces the
+   * legacy per-stamp alpha exactly (multiplication by 1 is exact).
+   */
+  readonly flow?: number;
 }
 
 /**
@@ -97,6 +120,17 @@ export const DAB_TANGENT_SMOOTH_ARC_PX = 16;
 /** Spacing bounds (fraction of the diameter) — pathological values clamp. */
 export const DAB_SPACING_MIN = 0.02;
 export const DAB_SPACING_MAX = 2.0;
+
+/**
+ * Dwell-stamp cadence for airbrush (`dynamics.airbrush`) brushes, in
+ * milliseconds: while the pointer holds still, the gesture appends one
+ * timestamped dwell tick roughly every interval and the sampler derives
+ * `floor(dt / AIRBRUSH_DWELL_INTERVAL_MS)` stamps per tick, so the paint rate
+ * stays interval-driven even when frames are late. This is a REAL-HAND-FEEL
+ * tuning constant — recalibrate on device by spraying and judging buildup
+ * speed, nothing else in the pipeline depends on its exact value.
+ */
+export const AIRBRUSH_DWELL_INTERVAL_MS = 50;
 
 /**
  * A 32-bit integer hash (mulberry-style avalanche). Deterministic across
@@ -160,6 +194,14 @@ function smoothedTangentAt(points: readonly DabSamplePoint[], i: number): { x: n
  * zero-length drag). Each later stamp advances exactly `step` px of arc length
  * from the previous stamp (carry kept across segment boundaries), so stamps are
  * equidistant along the path regardless of the input sampling density.
+ *
+ * AIRBRUSH DWELL: a zero-length segment whose later point is a `dwell` tick
+ * with timestamps on BOTH ends derives `floor(dt / AIRBRUSH_DWELL_INTERVAL_MS)`
+ * stamps stacked on the anchor position (the pointer is spraying while held
+ * still), each at the point alpha × flow. The arc-length carry is untouched by
+ * a dwell, so motion after a hold resumes the spacing exactly where it paused.
+ * Points without timestamps or without the dwell marker derive zero dwell
+ * stamps — legacy streams are byte-identical to the pre-airbrush sampler.
  */
 export function sampleDabStamps(
   points: readonly DabSamplePoint[],
@@ -175,6 +217,7 @@ export function sampleDabStamps(
   const sizeJitter = Math.min(Math.max(opts.sizeJitter ?? 0, 0), 1);
   const angleJitter = Math.max(opts.angleJitterDeg ?? 0, 0);
   const scatter = Math.max(opts.scatter ?? 0, 0);
+  const flow = Math.min(Math.max(opts.flow ?? 1, 0), 1);
 
   // Stamp 0: on the first point, tangent of the first window.
   const emit = (index: number, x: number, y: number, tangentIdx: number, alpha: number): void => {
@@ -197,7 +240,7 @@ export function sampleDabStamps(
     out.push({ x: sx, y: sy, angle, scale, alpha, seed: hash2(opts.seed, index * 7 + 5) });
   };
 
-  emit(0, points[0].x, points[0].y, 0, points[0].alpha ?? 1);
+  emit(0, points[0].x, points[0].y, 0, (points[0].alpha ?? 1) * flow);
   if (points.length === 1) return out;
 
   let stampIdx = 1;
@@ -209,17 +252,33 @@ export function sampleDabStamps(
     const bx = points[i].x;
     const by = points[i].y;
     const segLen = Math.hypot(bx - ax, by - ay);
-    if (segLen < 1e-9) continue;
+    if (segLen < 1e-9) {
+      // Airbrush dwell derivation (see the function doc). Both ends need
+      // timestamps and the later point the dwell marker; anything else keeps
+      // the legacy skip (a duplicate point paints nothing).
+      const t0 = points[i - 1].t;
+      const t1 = points[i].t;
+      if (points[i].dwell === true && t0 !== undefined && t1 !== undefined) {
+        const dwellCount = Math.max(0, Math.floor((t1 - t0) / AIRBRUSH_DWELL_INTERVAL_MS));
+        const dwellAlpha = (points[i].alpha ?? 1) * flow;
+        for (let k = 0; k < dwellCount; k++) {
+          emit(stampIdx, bx, by, i, dwellAlpha);
+          stampIdx++;
+        }
+      }
+      continue;
+    }
     let traveled = 0;
     while (carry <= segLen - traveled + 1e-9) {
       traveled += carry;
       const t = traveled / segLen;
       const px = ax + (bx - ax) * t;
       const py = ay + (by - ay) * t;
-      // Alpha interpolates along the segment like the vector width lane does.
+      // Alpha interpolates along the segment like the vector width lane does,
+      // then scales by flow (the per-stamp ink fraction).
       const a0 = points[i - 1].alpha ?? 1;
       const a1 = points[i].alpha ?? 1;
-      emit(stampIdx, px, py, i, a0 + (a1 - a0) * t);
+      emit(stampIdx, px, py, i, (a0 + (a1 - a0) * t) * flow);
       stampIdx++;
       carry = step;
     }

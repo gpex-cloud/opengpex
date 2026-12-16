@@ -66,6 +66,15 @@ function toSlider(fraction: number): number {
 }
 
 /**
+ * The definition's flow seed as a 0..1 library fraction (absent = 1, the same
+ * "absent means full ink" rule the engine and sampler apply). Kept beside the
+ * opacity seed so both per-stroke ink dials share one fallback story.
+ */
+function effectiveFlow(def: BrushDefinition): number {
+  return Math.min(Math.max(def.defaults.flow ?? 1, 0), 1);
+}
+
+/**
  * Finite-checked config read: falls back unless the value is an actual finite
  * number. `?? fallback` cannot catch NaN, and a NaN that slipped into the
  * persisted config (e.g. entries written by releases predating the tip-shape
@@ -102,6 +111,8 @@ export function craftKeysFromDefinition(def: BrushDefinition): Partial<BrushOver
   return {
     brushSize: Math.round(size),
     brushOpacity: toSlider(opacity),
+    // Flow seeds exactly like opacity: library fraction × 100, absent = full ink.
+    brushFlow: toSlider(effectiveFlow(def)),
     brushHardness: toSlider(tip.hardness),
     brushAntiAliased: tip.antiAliased,
     eraserAntiAliased: tip.antiAliased,
@@ -183,6 +194,7 @@ export function isDefinitionModified(config: Partial<BrushOverlayConfig>, def: B
   const actual: Record<string, unknown> = {
     brushSize: config.brushSize ?? 12,
     brushOpacity: config.brushOpacity ?? 100,
+    brushFlow: config.brushFlow ?? 100,
     brushHardness: config.brushHardness ?? 80,
     brushAntiAliased: (config.brushAntiAliased ?? true) !== false,
     brushStabilizer: config.brushStabilizer ?? 0,
@@ -208,6 +220,7 @@ export function tunedFromCraftKeys(config: Partial<BrushOverlayConfig>): BrushTu
   return {
     size: config.brushSize ?? 12,
     opacity: Math.min(Math.max((config.brushOpacity ?? 100) / 100, 0), 1),
+    flow: Math.min(Math.max((config.brushFlow ?? 100) / 100, 0), 1),
     hardness: Math.min(Math.max((config.brushHardness ?? 80) / 100, 0), 1),
     antiAliased: (config.brushAntiAliased ?? config.eraserAntiAliased ?? true) !== false,
     roundness: Math.min(Math.max(finiteOr(config.brushTipRoundness, 100) / 100, 0.05), 1),
@@ -244,12 +257,16 @@ export function craftKeysFromTuned(tuned: BrushTunedParams): Partial<BrushOverla
   const size = Number.isFinite(tuned.size) ? tuned.size : 12;
   const hardness = Number.isFinite(tuned.hardness) ? tuned.hardness : 0.8;
   const opacity = Number.isFinite(tuned.opacity) ? tuned.opacity : 1;
+  // Pre-flow tuned entries predate the field and normalize to full ink — the
+  // same "absent = legacy behavior" rule the engine applies to defaults.flow.
+  const flow = typeof tuned.flow === 'number' && Number.isFinite(tuned.flow) ? tuned.flow : 1;
   const stabilizer = Number.isFinite(tuned.stabilizer) ? tuned.stabilizer : 0;
   const taperStart = Number.isFinite(tuned.taperStart) ? tuned.taperStart : 0;
   const taperEnd = Number.isFinite(tuned.taperEnd) ? tuned.taperEnd : 0;
   return {
     brushSize: Math.round(size),
     brushOpacity: toSlider(opacity),
+    brushFlow: toSlider(flow),
     brushHardness: toSlider(hardness),
     brushAntiAliased: tuned.antiAliased,
     eraserAntiAliased: tuned.antiAliased,

@@ -198,6 +198,14 @@ export function brushStabilizerGuideOf(
 export interface BrushOverlayConfig {
   brushSize?: number;
   brushOpacity?: number;
+  /**
+   * Per-stamp ink fraction slider (1..100, same scale as Opacity): dab-engine
+   * brushes multiply every stamp's alpha by flow/100 and overlapping stamps
+   * rebuild ink through source-over accumulation. Omitted defaults to 100
+   * (full per-stamp ink). Only consumed by the brush posture's dab path; the
+   * eraser's stamp engine has no flow lane.
+   */
+  brushFlow?: number;
   brushHardness?: number;
   /**
    * Brush edge anti-aliasing toggle, two-way bound to `brushHardness`.

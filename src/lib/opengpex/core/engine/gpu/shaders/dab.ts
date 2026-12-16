@@ -41,13 +41,22 @@
  * downstream transient still holds STRAIGHT alpha (the caller clears it first),
  * so drawLayer treats a dab transient exactly like any raster source.
  *
+ * TWO TIP MODES: `analytic` in the uniform block picks per fragment. The
+ * bitmap path samples the bound grayscale tip texture; the analytic path
+ * evaluates a hardness-feathered AA (or binary) circle from the unsquashed
+ * quad corner — the same edge model as the vector capsule's fs_paint, so a
+ * soft round dab tip and a soft round vector stroke share one look. The
+ * analytic mode still binds a 1x1 white dummy tip (the pipeline layout
+ * requires the group; the fragment never reads it).
+ *
  * @module core/gpu/shaders/dab
  */
 
 /**
- * Paint uniform block size in bytes (48 = struct 40 rounded to 16):
- * color vec4 (16) + target_size vec2 (8) + tip_roundness f32 (4) + 4 bytes
- * tail pad + 16 bytes struct rounding to the 16-byte uniform alignment.
+ * Paint uniform block size in bytes (48 = struct 44 rounded to 16):
+ * color vec4 (16) + target_size vec2 (8) + tip_roundness f32 (4) + the three
+ * analytic tip lanes (analytic flag, hardness, AA flag — 12 bytes) + 8 bytes
+ * struct rounding to the 16-byte uniform alignment.
  */
 export const DAB_UNIFORM_BUFFER_SIZE = 48;
 
@@ -69,13 +78,25 @@ struct DabUniforms {
   // the same flat-tip semantics as the vector stroke's fs_paint and the eraser
   // CPU stamp), and the fragment samples the FULL tip uv across the squashed
   // quad — so the tip bitmap maps onto the ellipse without any per-instance
-  // squash lane.
+  // squash lane. The analytic branch reads the same squash through the
+  // unsquashed corner: length(corner) is a unit circle in quad space, and the
+  // vertex-stage y squash turns the stamped footprint into the same ellipse.
   tip_roundness : f32,
-  // offsets 28..43 — explicit tail padding keeps the struct at 48 bytes,
+  // offset 28 (4 bytes) — ANALYTIC tip flag: 0 = bitmap tip texture path
+  // (sample tip_tex), 1 = analytic soft-round tip (circular coverage from the
+  // quad corner; the bound 1x1 dummy tip is never read).
+  analytic     : f32,
+  // offset 32 (4 bytes) — analytic soft-edge fraction 0..1 (1 = hard edge):
+  // the fraction of the radius held fully opaque before the falloff begins.
+  // Mirrors the vector stroke's fs_paint hardness lane so both engines' soft
+  // circles share one edge model.
+  tip_hardness : f32,
+  // offset 36 (4 bytes) — analytic edge anti-aliasing flag: 1 = smoothstep AA
+  // band on the coverage edge (fwidth-derived), 0 = binary step (pixel-pencil
+  // convention).
+  anti_aliased : f32,
+  // offsets 40..47 — explicit tail padding keeps the struct at 48 bytes,
   // matching DAB_UNIFORM_BUFFER_SIZE and the layout's minBindingSize.
-  pad_a : f32,
-  pad_b : f32,
-  pad_c : f32,
   pad_d : f32,
   pad_e : f32,
 };
@@ -153,11 +174,36 @@ fn vs_dab(in : VSInput) -> VSOut {
 
 @fragment
 fn fs_dab(in : VSOut) -> @location(0) vec4<f32> {
-  // Full tip uv across the squashed quad: the vertex already squeezed local y
-  // by the roundness, so the unit corner maps linearly onto the [0,1]^2 tip.
+  // Tip coverage, two modes:
+  //
+  // BITMAP (analytic == 0): full tip uv across the squashed quad — the vertex
+  // already squeezed local y by the roundness, so the unit corner maps
+  // linearly onto the [0,1]^2 tip; coverage IS the tip density (rgb white,
+  // unused).
+  //
+  // ANALYTIC (analytic == 1): a soft-round circle evaluated from the
+  // UNSQUASHED quad corner — r = length(corner) is 0 at the stamp centre and
+  // 1 on the circumscribed edge, and the vertex-stage minor-axis squash
+  // projects that circle onto the roundness ellipse exactly like the texture
+  // path's uv mapping. The edge model MIRRORS the vector capsule's fs_paint:
+  // hardness is the radius fraction held fully opaque, coverage falls off
+  // with 1 - smoothstep(inner, 1, r), and AA derives the band width from
+  // fwidth so the edge stays smooth at any zoom / export scale. AA off gives
+  // a binary step on the geometry edge (pixel-pencil convention).
+  let r = length(in.corner);
+  let aa = max(fwidth(r), 1e-5);
   let tipUV = in.corner * 0.5 + vec2<f32>(0.5, 0.5);
-  // Coverage IS the tip density (rgb is pinned white and unused).
-  let tip = textureSampleLevel(tip_tex, tip_smp, tipUV, 0.0).a;
+  var tip : f32;
+  if (u.analytic > 0.5) {
+    if (u.anti_aliased > 0.5) {
+      let inner = clamp(u.tip_hardness, 0.0, 1.0 - aa);
+      tip = 1.0 - smoothstep(inner, 1.0, r);
+    } else {
+      tip = select(0.0, 1.0, r <= 1.0);
+    }
+  } else {
+    tip = textureSampleLevel(tip_tex, tip_smp, tipUV, 0.0).a;
+  }
   // Selection confinement: the fragment's normalized target-space position
   // samples the frozen selection coverage (same contract as the stroke paint
   // shader's in.p / target_size sample). Multiplied into the stamp coverage
@@ -166,7 +212,8 @@ fn fs_dab(in : VSOut) -> @location(0) vec4<f32> {
   let conf = textureSampleLevel(conf_tex, conf_smp, in.world / max(u.target_size, vec2<f32>(1.0, 1.0)), 0.0).a;
   // STRAIGHT alpha — downstream drawLayer premultiplies and applies
   // layer.opacity; the render pass accumulates overlapping stamps through the
-  // straight source-over blend state.
+  // straight source-over blend state (this is also how a low per-stamp flow
+  // rebuilds full ink across overlaps).
   return vec4<f32>(u.color.rgb, u.color.a * tip * in.alpha * conf);
 }
 `;

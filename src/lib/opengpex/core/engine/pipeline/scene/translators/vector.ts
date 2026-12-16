@@ -457,6 +457,7 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
     sizeJitter: data.sizeJitter,
     angleJitterDeg: data.angleJitterDeg,
     scatter: data.scatter,
+    flow: data.flow,
   });
   // Re-base into layer-local px (box origin shift) while packing.
   const instances = packDabInstances(stamps, data.size);
@@ -472,7 +473,13 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
       instances,
       instanceCount: stamps.length,
       color: [color[0], color[1], color[2], color[3]] as [number, number, number, number],
+      // Payload convention: an absent tipAssetId means the analytic soft-round
+      // tip mode (the fragment branches on it), with the hardness / AA lanes
+      // riding along; bitmap strokes omit them.
       tipAssetId: data.tipAssetId,
+      tipHardness: data.tipAssetId ? undefined : data.tipHardness,
+      tipAntiAliased: data.tipAssetId ? undefined : data.tipAntiAliased,
+      flow: data.flow,
       tipRoundness: data.roundness,
       width: Math.max(1, layer.bounding?.w ?? 0),
       height: Math.max(1, layer.bounding?.h ?? 0),
@@ -501,14 +508,19 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
  * colour and bounding extent ride along. Same head/tail shortcut shape as the
  * stroke fingerprint (a mid-stream instance cannot move without its count or
  * an endpoint moving, because the stream is a pure function of the ordered
- * trajectory).
+ * trajectory). An absent `tipAssetId` fingerprints as the literal
+ * `'analytic'` marker, with the analytic hardness / AA lanes appended — they
+ * are the only tip properties NOT baked into the instance stream, so a
+ * mid-gesture hardness or AA change must flip the key.
  */
 export function dabSourceFingerprint(dab: {
   readonly instances: Float32Array;
   readonly instanceCount: number;
   readonly color: readonly [number, number, number, number];
-  readonly tipAssetId: string;
+  readonly tipAssetId?: string;
   readonly tipRoundness: number;
+  readonly tipHardness?: number;
+  readonly tipAntiAliased?: boolean;
   readonly width: number;
   readonly height: number;
 }): string {
@@ -520,8 +532,10 @@ export function dabSourceFingerprint(dab: {
     lanes.push(`${Array.from(first).join(',')}`, `${Array.from(last).join(',')}`);
   }
   lanes.push(
-    dab.tipAssetId,
+    dab.tipAssetId ?? 'analytic',
     String(dab.tipRoundness),
+    String(dab.tipHardness ?? -1),
+    dab.tipAntiAliased === false ? 'aa0' : 'aa1',
     dab.color.join(','),
     `${dab.width}x${dab.height}`,
   );

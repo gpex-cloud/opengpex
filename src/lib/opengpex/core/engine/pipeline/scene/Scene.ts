@@ -259,8 +259,30 @@ export interface DabParams {
   readonly instanceCount: number;
   /** Brush colour: working-gamut LINEAR straight-alpha RGBA (0..1). */
   readonly color: readonly [number, number, number, number];
-  /** Tip asset id (`brush.tip.<name>` convention) — keys the GPU texture cache. */
-  readonly tipAssetId: string;
+  /**
+   * Tip asset id (`brush.tip.<name>` convention) — keys the GPU texture
+   * cache. `undefined` = ANALYTIC soft-round tip mode: the fragment computes
+   * a hardness-feathered circular coverage from the stamp quad's corner and
+   * the renderer binds a 1x1 all-white dummy tip instead of a bitmap.
+   */
+  readonly tipAssetId?: string;
+  /**
+   * Analytic-mode soft-edge fraction 0..1 (1 = hard edge), passed to the
+   * shader's hardness lane. Meaningful only when `tipAssetId` is absent.
+   */
+  readonly tipHardness?: number;
+  /**
+   * Analytic-mode edge anti-aliasing toggle (absent = on). `false` = binary
+   * hard edge (step, no smoothstep).
+   */
+  readonly tipAntiAliased?: boolean;
+  /**
+   * Per-stamp ink fraction 0..1 (absent = 1) — informational passthrough of
+   * the frozen stroke value; the per-stamp alpha lane in `instances` already
+   * carries its product, this keeps the full frozen parameter set on the
+   * source for signatures and parity checks.
+   */
+  readonly flow?: number;
   /** Tip minor-to-major axis ratio (1 = circle). */
   readonly tipRoundness: number;
   /**

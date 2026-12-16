@@ -255,7 +255,14 @@ function readBrushConfig(e: InteractionEvent, frame: Frame): StrokeConfig {
 
   // Engine routing (Batch 3b): a dab-engine ACTIVE brush swaps the stamp
   // source to the registered tip bitmap (spacing + jitter from its tip /
-  // dynamics). Vector-engine brushes keep the analytic dab path untouched.
+  // dynamics). The gate is bitmap-tipped dab definitions ONLY: an analytic
+  // dab definition (e.g. True Airbrush picked while erasing) has no texture
+  // for the incremental StampEngine to stamp, so it deliberately falls back
+  // to the vector eraser path below — a hardness-0 soft-round eraser, which
+  // is the correct erase semantics for a fully soft tip. Vector-engine
+  // brushes keep the analytic dab path untouched, and `flow` is not read
+  // here at all (the eraser's mask stamps are always full-strength; flow
+  // defaults to 1 = the pre-flow behavior).
   // The bitmap decode is prewarmed here (idempotent, best-effort); until it
   // lands the stamp engine falls back to the analytic dab for that stroke —
   // never wrong, only plain.

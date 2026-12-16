@@ -1680,6 +1680,45 @@ export class PipelineCache {
     });
   }
 
+  private dabTipDummy: { texture: GPUTexture; view: GPUTextureView; sampler: GPUSampler } | null = null;
+
+  /**
+   * Group-1 tip binding for ANALYTIC dab strokes: a 1x1 all-white dummy tip.
+   * The pipeline layout always requires the tip group, but the analytic
+   * fragment branch never samples it (coverage comes from the quad corner),
+   * so the dummy is a pure binding formality — the same placeholder
+   * convention as the stroke confinement dummy. Lazily created per cache.
+   */
+  getDabAnalyticTipBindGroup(): GPUBindGroup {
+    if (!this.dabTipDummy) {
+      const texture = this.device.createTexture({
+        size: [1, 1, 1],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        label: 'Dab Analytic Tip Dummy',
+      });
+      this.device.queue.writeTexture(
+        { texture },
+        new Uint8Array([255, 255, 255, 255]),
+        { bytesPerRow: 4, rowsPerImage: 1 },
+        [1, 1, 1],
+      );
+      this.dabTipDummy = {
+        texture,
+        view: texture.createView(),
+        sampler: this.device.createSampler({ magFilter: 'linear', minFilter: 'linear' }),
+      };
+    }
+    return this.device.createBindGroup({
+      layout: this.getDabTipBindGroupLayout(),
+      label: 'Dab Analytic Tip BindGroup',
+      entries: [
+        { binding: 0, resource: this.dabTipDummy.view },
+        { binding: 1, resource: this.dabTipDummy.sampler },
+      ],
+    });
+  }
+
   /**
    * The dab stamp pipeline: straight source-over blend (overlapping grayscale
    * stamps accumulate ink — see the dab shader header for why this is NOT the
@@ -1815,6 +1854,7 @@ export class PipelineCache {
     this.defaultCoverageArrayTexture?.destroy();
     this.gainDummyTexture?.destroy();
     this.strokeConfinementDummy?.texture.destroy();
+    this.dabTipDummy?.texture.destroy();
 
     this.quadVertexBuffer = null;
     this.linearSampler = null;
@@ -1834,5 +1874,6 @@ export class PipelineCache {
     this.gainDummyTexture = null;
     this.gainDummyView = null;
     this.strokeConfinementDummy = null;
+    this.dabTipDummy = null;
   }
 }

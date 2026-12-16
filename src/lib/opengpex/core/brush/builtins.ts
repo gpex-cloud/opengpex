@@ -26,7 +26,9 @@ import type { BrushDefinition } from '@opengpex/editor/core/types/brush';
  *
  * The first five are pure vector presets (the pre-library default behavior is
  * made explicit as `brush.builtin.hard_round`). Textured `dab` presets join this
- * registry together with the dab engine (Stage 3).
+ * registry together with the dab engine (Stage 3); `true_airbrush` is the dab
+ * engine's ANALYTIC tip preset (soft-round coverage computed in-shader, no
+ * tip asset) and the only built-in with dwell spraying enabled.
  */
 export const BUILTIN_BRUSHES: readonly BrushDefinition[] = [
   {
@@ -121,6 +123,26 @@ export const BUILTIN_BRUSHES: readonly BrushDefinition[] = [
         angleJitterDeg: 20,
         scatter: 0.05,
       },
+    },
+  },
+  {
+    id: 'brush.builtin.true_airbrush',
+    name: 'True Airbrush',
+    category: 'basic',
+    builtin: true,
+    engineMode: 'dab',
+    // Zero new assets: the analytic soft-round tip renders directly in the dab
+    // fragment (hardness 0 = fully feathered circle). Low flow (0.15) + dwell
+    // spraying (airbrush dynamics) = ink accumulates under a stationary or
+    // slow pen and builds through overlaps, like a real airbrush. Size /
+    // opacity / flow are FIRST-PASS hand-feel values — recalibrate on device
+    // before treating them as final.
+    tip: { kind: 'analytic', roundness: 1, angleDeg: 0, followDirection: false, hardness: 0, antiAliased: true },
+    defaults: {
+      size: 65,
+      opacity: 0.6,
+      flow: 0.15,
+      dynamics: { stabilizer: 0, taperStart: 0, taperEnd: 0, pressureOpacity: false, velocity: false, airbrush: true },
     },
   },
 ];

@@ -89,9 +89,9 @@ export interface BrushSwitchParamSpec {
 /**
  * The double-posture spec table, rows in the panel's display order.
  *
- * Brush posture carries the full set (8 numeric + 4 switches, including the
+ * Brush posture carries the full set (12 numeric + 4 switches, including the
  * stroke/taper/dynamics groups); eraser posture is the rendered subset
- * (5 numeric + 2 switches — no stroke-shape group, no dynamics group, and
+ * (8 numeric + 2 switches — no stroke-shape group, no dynamics group, and
  * the edge-AA key is the eraser's own). Shared keys keep IDENTICAL specs
  * across postures (guard-tested).
  */
@@ -105,6 +105,7 @@ export const BRUSH_PARAM_SPECS: Readonly<
     numeric: [
       { key: 'brushSize', label: 'Size', ariaLabel: 'Size', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 1, valueMax: 500, unit: 'px', curvePower: 3, numericField: true },
       { key: 'brushOpacity', label: 'Opacity', ariaLabel: 'Opacity', sliderMin: 1, sliderMax: 100, sliderStep: 1, valueMin: 1, valueMax: 100, unit: '%', numericField: true },
+      { key: 'brushFlow', label: 'Flow', ariaLabel: 'Flow', sliderMin: 1, sliderMax: 100, sliderStep: 1, valueMin: 1, valueMax: 100, unit: '%', numericField: true },
       { key: 'brushHardness', label: 'Hardness', ariaLabel: 'Hardness', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 0, valueMax: 100, unit: '%', numericField: true },
       { key: 'brushStabilizer', label: 'Smoothing', ariaLabel: 'Smoothing', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 0, valueMax: 100, unit: '%', numericField: true },
       { key: 'brushTaperStart', label: 'Taper Start', ariaLabel: 'Taper Start', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 0, valueMax: 100, unit: '%', numericField: true },

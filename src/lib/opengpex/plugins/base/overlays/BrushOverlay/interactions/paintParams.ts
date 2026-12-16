@@ -38,6 +38,15 @@ import type { InteractionEvent } from '@opengpex/editor/core/types';
 /** Only used when BrushOverlay has no persisted size yet. */
 export const FALLBACK_BRUSH_SIZE = 12;
 
+/**
+ * Stamp spacing (fraction of the diameter) for ANALYTIC dab tips. Bitmap tips
+ * carry their own authored `spacing`; analytic tips have no texture whose
+ * grain could suggest one, so the engine fixes a tight default — dense enough
+ * that a low flow rebuilds a smooth soft edge through stamp overlaps (the
+ * airbrush look depends on this density).
+ */
+export const DEFAULT_ANALYTIC_DAB_SPACING = 0.25;
+
 /** Per-stroke jitter seed — deterministic within a session, frozen at pointerdown. */
 let dabStrokeSeq = 0;
 
@@ -82,7 +91,23 @@ export interface DabPaintParams {
   stabilizer: number;
   /** Stroke-scoped sampler inputs (frozen from the active brush definition). */
   spacing: number;
-  tipAssetId: string;
+  /**
+   * Registered bitmap tip asset. `undefined` = ANALYTIC soft-round tip mode:
+   * the stroke payload omits the field (the absent-means-analytic convention)
+   * and carries `tipHardness` / `tipAntiAliased` instead.
+   */
+  tipAssetId: string | undefined;
+  /** Analytic soft-edge fraction 0..1 (1 = hard edge); bitmap strokes leave it undefined. */
+  tipHardness?: number;
+  /** Analytic edge AA toggle (absent = on); bitmap strokes leave it undefined. */
+  tipAntiAliased?: boolean;
+  /**
+   * Per-stamp ink fraction 0..1 ("flow"): the sampler multiplies every
+   * stamp's alpha by it and overlapping stamps rebuild ink through the
+   * renderer's source-over accumulation. Same 0..1 domain as `opacity`, but
+   * applied per stamp.
+   */
+  flow: number;
   roundness: number;
   angleDeg: number;
   followDirection: boolean;
@@ -142,21 +167,86 @@ export function readPaintParams(e: InteractionEvent): PaintParams {
   };
 }
 
-/** Read the texture-stamp paint parameters out of BrushOverlay / ColorOptions config. */
+/**
+ * Read the texture-stamp paint parameters out of BrushOverlay / ColorOptions
+ * config, for BOTH tip modes:
+ *
+ * - BITMAP tips keep the legacy read verbatim (the registered texture rules
+ *   spacing/shape; the dialed shape sliders only apply where the tip leaves
+   * room) and now also carry `flow`.
+ * - ANALYTIC tips (the soft-round dab tip) read the hardness / AA / shape
+ *   sliders against the definition's own analytic tip as the fallback seed,
+ *   and fix the stamp spacing to {@link DEFAULT_ANALYTIC_DAB_SPACING} — there
+ *   is no authored texture spacing to inherit.
+ *
+ * `flow` reads the same way for both modes: the dialed slider first, then the
+ * definition's default fraction, then full ink.
+ */
 export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): DabPaintParams {
   const craft = resolveBrushConfig(
     e.state.pluginConfig[BrushOverlayAPI.configKey] as BrushOverlayConfig | undefined,
     e.state.pluginConfig[LEGACY_CRAFT_DRAWER_CONFIG_KEY] as BrushOverlayConfig | undefined,
   );
   const colorCfg = e.state.pluginConfig[ColorOptionsAPI.configKey] || {};
-  const tip = def.tip.kind === 'bitmap' ? def.tip : null;
-  if (!tip) {
-    // The router guarantees a bitmap tip; this is a defensive fallback.
-    throw new Error('Dab stroke started without a bitmap-tip brush definition');
-  }
+  const bitmapTip = def.tip.kind === 'bitmap' ? def.tip : null;
+  const analyticTip = def.tip.kind === 'analytic' ? def.tip : null;
+  // Flow: the dialed 0..100 slider rules, the definition's defaults.flow
+  // fraction seeds the fallback, then full ink. Finite-checked + clamped like
+  // every numeric read — a NaN must never enter the sampler's alpha lane.
+  const rawFlow = craft.brushFlow ?? Math.round((def.defaults.flow ?? 1) * 100);
+  const flow = Number.isFinite(rawFlow)
+    ? Math.min(Math.max(rawFlow, 0), 100) / 100
+    : 1;
   // Sliders are the authority once dialed; the definition's own opacity is the fallback seed.
   const rawOpacity = craft.brushOpacity
     ?? Math.round((def.defaults.opacity ?? 1) * 100);
+  if (bitmapTip) {
+    return {
+      color: {
+        ...((colorCfg.pendingColor as ColorValue | undefined) ?? fromHex('#FFFFFF')),
+        alpha: 1,
+      },
+      size: craft.brushSize ?? def.defaults.size ?? FALLBACK_BRUSH_SIZE,
+      opacity: rawOpacity / 100,
+      pressureOpacity: craft.brushPressureOpacity
+        ?? (def.defaults.dynamics.pressureOpacity === true),
+      stabilizer: craft.brushStabilizer ?? def.defaults.dynamics.stabilizer ?? 0,
+      spacing: bitmapTip.spacing,
+      tipAssetId: bitmapTip.tipAssetId,
+      flow,
+      // Finite-checked dialed reads: a NaN that slipped into the persisted
+      // config must not enter the sampler or the GPU stamp stream — any NaN
+      // poisons the whole fragment expression downstream. Falls back to the
+      // definition's own tip when the dialed key is absent or non-finite.
+      roundness: Number.isFinite(craft.brushTipRoundness as number)
+        ? Math.min(Math.max((craft.brushTipRoundness as number) / 100, 0.05), 1)
+        : bitmapTip.roundness,
+      angleDeg: Number.isFinite(craft.brushTipAngleDeg as number)
+        ? Math.min(Math.max(craft.brushTipAngleDeg as number, 0), 180)
+        : bitmapTip.angleDeg,
+      followDirection: craft.brushTipFollow ?? bitmapTip.followDirection,
+      // Texture-jitter dials: the dialed keys rule once present; the definition's
+      // own dynamics is the fallback seed. Finite-checked like every numeric read.
+      sizeJitter: Number.isFinite(craft.brushSizeJitter as number)
+        ? Math.min(Math.max((craft.brushSizeJitter as number) / 100, 0), 1)
+        : (def.defaults.dynamics.sizeJitter ?? 0),
+      angleJitterDeg: Number.isFinite(craft.brushAngleJitter as number)
+        ? Math.min(Math.max(craft.brushAngleJitter as number, 0), 90)
+        : (def.defaults.dynamics.angleJitterDeg ?? 0),
+      scatter: Number.isFinite(craft.brushScatter as number)
+        ? Math.min(Math.max(craft.brushScatter as number, 0), 1)
+        : (def.defaults.dynamics.scatter ?? 0),
+      seed: ++dabStrokeSeq,
+    };
+  }
+  if (!analyticTip) {
+    // Unreachable over BrushTip's two-member union; a defensive guard keeps
+    // the narrowing honest without a runtime throw on legacy payloads.
+    throw new Error('Dab stroke started with an unknown tip kind');
+  }
+  // Analytic soft-round path: hardness / AA / shape read the shared sliders,
+  // falling back to the definition's own analytic tip fields.
+  const rawHardness = craft.brushHardness ?? Math.round(analyticTip.hardness * 100);
   return {
     color: {
       ...((colorCfg.pendingColor as ColorValue | undefined) ?? fromHex('#FFFFFF')),
@@ -167,21 +257,22 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
     pressureOpacity: craft.brushPressureOpacity
       ?? (def.defaults.dynamics.pressureOpacity === true),
     stabilizer: craft.brushStabilizer ?? def.defaults.dynamics.stabilizer ?? 0,
-    spacing: tip.spacing,
-    tipAssetId: tip.tipAssetId,
-    // Finite-checked dialed reads: a NaN that slipped into the persisted
-    // config must not enter the sampler or the GPU stamp stream — any NaN
-    // poisons the whole fragment expression downstream. Falls back to the
-    // definition's own tip when the dialed key is absent or non-finite.
+    // No authored texture spacing to inherit — the engine's tight analytic default.
+    spacing: DEFAULT_ANALYTIC_DAB_SPACING,
+    // Payload convention: absent tipAssetId = analytic mode.
+    tipAssetId: undefined,
+    tipHardness: Number.isFinite(rawHardness)
+      ? Math.min(Math.max(rawHardness, 0), 100) / 100
+      : analyticTip.hardness,
+    tipAntiAliased: (craft.brushAntiAliased ?? analyticTip.antiAliased) !== false,
+    flow,
     roundness: Number.isFinite(craft.brushTipRoundness as number)
       ? Math.min(Math.max((craft.brushTipRoundness as number) / 100, 0.05), 1)
-      : tip.roundness,
+      : analyticTip.roundness,
     angleDeg: Number.isFinite(craft.brushTipAngleDeg as number)
       ? Math.min(Math.max(craft.brushTipAngleDeg as number, 0), 180)
-      : tip.angleDeg,
-    followDirection: craft.brushTipFollow ?? tip.followDirection,
-    // Texture-jitter dials: the dialed keys rule once present; the definition's
-    // own dynamics is the fallback seed. Finite-checked like every numeric read.
+      : analyticTip.angleDeg,
+    followDirection: craft.brushTipFollow ?? analyticTip.followDirection,
     sizeJitter: Number.isFinite(craft.brushSizeJitter as number)
       ? Math.min(Math.max((craft.brushSizeJitter as number) / 100, 0), 1)
       : (def.defaults.dynamics.sizeJitter ?? 0),
@@ -189,7 +280,7 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
       ? Math.min(Math.max(craft.brushAngleJitter as number, 0), 90)
       : (def.defaults.dynamics.angleJitterDeg ?? 0),
     scatter: Number.isFinite(craft.brushScatter as number)
-      ? Math.min(Math.max((craft.brushScatter as number) / 100, 0), 1)
+      ? Math.min(Math.max(craft.brushScatter as number, 0), 1)
       : (def.defaults.dynamics.scatter ?? 0),
     seed: ++dabStrokeSeq,
   };

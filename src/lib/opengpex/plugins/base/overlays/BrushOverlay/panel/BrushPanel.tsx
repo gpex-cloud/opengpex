@@ -49,6 +49,7 @@ export const BrushPanel = React.memo(function BrushPanel() {
   const {
     brushSize,
     brushOpacity,
+    brushFlow,
     brushHardness,
     brushColor,
     isEraser,
@@ -68,6 +69,7 @@ export const BrushPanel = React.memo(function BrushPanel() {
     brushTipAngleDeg,
     brushTipFollow,
     activeBrushIsBitmapTip,
+    activeBrushEngineMode,
     updateBrushFlag,
     brushSizeJitter,
     brushAngleJitter,
@@ -179,6 +181,20 @@ export const BrushPanel = React.memo(function BrushPanel() {
           value={brushOpacity}
           onChange={(v) => updateBrushParam("brushOpacity", v)}
         />
+
+        {/* Flow — the dab engine's per-stamp ink fraction, sitting beside its
+            sibling Opacity. Gated on the ACTIVE brush's ENGINE MODE (not the
+            tip kind): the vector extrude has no per-stamp ink lane, while a
+            dab brush with an analytic soft-round tip still consumes flow. The
+            eraser posture hides it too — its stamp engine never reads the
+            dial, so the row would be a dead control there. */}
+        {!isEraser && activeBrushEngineMode === "dab" && (
+          <ParamSliderRow
+            spec={numSpec.brushFlow}
+            value={brushFlow}
+            onChange={(v) => updateBrushParam("brushFlow", v)}
+          />
+        )}
 
         {/* Hardness — routed through the AA binding above */}
         <ParamSliderRow

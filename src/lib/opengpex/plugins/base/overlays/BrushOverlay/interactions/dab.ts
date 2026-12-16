@@ -42,6 +42,15 @@
  * pointerdown — its single undoable step is the pointerup paint commit (isNew
  * layer placement), so one undo removes the whole stroke layer.
  *
+ * AIRBRUSH DWELL (`dynamics.airbrush` brushes): a requestAnimationFrame loop
+ * watches for a stationary pointer while the button is held — when no rope
+ * sample has landed for {@link AIRBRUSH_DWELL_INTERVAL_MS}, it appends a
+ * timestamped `dwell` point at the last landed position. The deterministic
+ * sampler derives the stacked dwell stamps from those timestamps, so the
+ * preview and the bake spray identically (same frozen point stream, same
+ * property). The loop is torn down in `reset` (owned by onEnd/onCancel), and
+ * every appended point rides the same `MAX_STROKE_POINTS` cap as moves.
+ *
  * @module plugins/base/overlays/BrushOverlay/interactions/dab
  */
 
@@ -57,7 +66,7 @@ import {
   ensureBuiltinTipsReady,
   tipBitmapPeek,
 } from '@opengpex/editor/core/brush/tip-assets';
-import { packDabInstances, sampleDabStamps } from '@opengpex/editor/core/brush/dab-sampler';
+import { AIRBRUSH_DWELL_INTERVAL_MS, packDabInstances, sampleDabStamps } from '@opengpex/editor/core/brush/dab-sampler';
 import { bakeDabToBitmap } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/dabRenderers/offscreenDabBake';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { resolveAutoGroupPlacement } from '../../../drawers/CraftContainer/protocols';
@@ -106,6 +115,23 @@ export const createDabStrokeHandler = (): InteractionHandler => {
   let points: StrokePoint[] = [];
   let drawing = false;
   let samplePressure = makeSamplePressure();
+  // Stroke clock origin (performance.now() at pointerdown): every point's `t`
+  // is ms since this instant. Timestamps ride the frozen point stream into the
+  // sampler, so preview and bake derive identical dwell stamps.
+  let strokeStartMs = 0;
+  // Airbrush dwell state. `airbrushDwell` freezes the ACTIVE definition's
+  // dynamics flag at pointerdown (mid-stroke definition swaps must not split a
+  // stroke); `dwellRaf` is the pending frame callback handle (null = stopped);
+  // `lastInk` mirrors the newest landed point (position + pressure + alpha)
+  // for the stationary anchor; `lastInkAtMs` timestamps the newest landed or
+  // dwell point so the loop can judge "held still long enough".
+  let airbrushDwell = false;
+  let dwellRaf: number | null = null;
+  let lastInk: { x: number; y: number; pressure: number; alpha: number } | null = null;
+  let lastInkAtMs = 0;
+  // Latest event snapshot — the rAF tick runs between pointer events and needs
+  // an event handle to re-stream the preview layer.
+  let lastEvent: InteractionEvent | null = null;
   // Rope-model stabilizer state (canvas px) + sampling anchor, shared with the
   // vector engine (same skeleton, no velocity dynamics on this side).
   const rope = createRopeSampler();
@@ -119,7 +145,16 @@ export const createDabStrokeHandler = (): InteractionHandler => {
   // `undefined` = unconstrained stroke.
   let confinement: DabStrokeData['confinement'] = undefined;
 
+  /** Stop the airbrush dwell loop (idempotent; every teardown path calls it). */
+  const stopDwellLoop = (): void => {
+    if (dwellRaf !== null) {
+      cancelAnimationFrame(dwellRaf);
+      dwellRaf = null;
+    }
+  };
+
   const reset = (e: InteractionEvent) => {
+    stopDwellLoop();
     tx = null;
     previewLayerId = null;
     lastPreviewLayer = null;
@@ -128,6 +163,10 @@ export const createDabStrokeHandler = (): InteractionHandler => {
     points = [];
     drawing = false;
     confinement = undefined;
+    airbrushDwell = false;
+    lastInk = null;
+    lastInkAtMs = 0;
+    lastEvent = null;
     samplePressure = makeSamplePressure();
     e.actions.setStateSignal(DRAWING_STROKE_KEY, false);
   };
@@ -136,7 +175,53 @@ export const createDabStrokeHandler = (): InteractionHandler => {
   const sampleAt = (e: InteractionEvent, x: number, y: number, isStart: boolean): StrokePoint => {
     if (!params) return { x, y, pressure: 1 };
     const pressure = samplePressure(e.pointer.pressure, e.pointer.pointerType, isStart);
-    return { x, y, pressure, alpha: params.pressureOpacity ? pressure : 1 };
+    // Every point carries its stroke-relative timestamp; only airbrush dwell
+    // ticks add the `dwell` marker, so non-airbrush streams stay behaviorally
+    // identical (timestamps without the marker derive zero dwell stamps).
+    return {
+      x,
+      y,
+      pressure,
+      alpha: params.pressureOpacity ? pressure : 1,
+      t: performance.now() - strokeStartMs,
+    };
+  };
+
+  /**
+   * One airbrush dwell tick: the pointer held still for the dwell interval,
+   * so re-anchor the last landed position with a timestamped `dwell` point.
+   * The sampler derives the stacked stamps from the timestamp delta; here one
+   * tick appends exactly one point (late frames catch up sampler-side via
+   * floor(dt / interval)). The stream freezes once the point cap is hit.
+   */
+  const dwellTick = (): void => {
+    dwellRaf = null;
+    if (!drawing || !params) return;
+    const e = lastEvent;
+    if (!e || !lastInk || points.length >= P.MAX_STROKE_POINTS) {
+      dwellRaf = requestAnimationFrame(dwellTick);
+      return;
+    }
+    const now = performance.now();
+    if (now - lastInkAtMs >= AIRBRUSH_DWELL_INTERVAL_MS) {
+      points.push({
+        x: lastInk.x,
+        y: lastInk.y,
+        pressure: lastInk.pressure,
+        alpha: lastInk.alpha,
+        t: now - strokeStartMs,
+        dwell: true,
+      });
+      lastInkAtMs = now;
+      streamPreview(e);
+    }
+    dwellRaf = requestAnimationFrame(dwellTick);
+  };
+
+  /** Start the airbrush dwell loop (airbrush brushes only; one loop per gesture). */
+  const startDwellLoop = (): void => {
+    if (!airbrushDwell || dwellRaf !== null) return;
+    dwellRaf = requestAnimationFrame(dwellTick);
   };
 
   /** Stream the ephemeral preview layer (a vector layer carrying `dabData`). */
@@ -160,7 +245,17 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             color: params.color,
             size: params.size,
             spacing: params.spacing,
-            tipAssetId: params.tipAssetId,
+            // Tip-mode payload convention: an absent `tipAssetId` IS the
+            // analytic soft-round mode (carrying `tipHardness`/`tipAntiAliased`
+            // instead); bitmap strokes carry the asset id and omit the
+            // analytic lanes. Both modes carry `flow`.
+            ...(params.tipAssetId
+              ? { tipAssetId: params.tipAssetId }
+              : {
+                  tipHardness: params.tipHardness,
+                  tipAntiAliased: params.tipAntiAliased,
+                }),
+            flow: params.flow,
             roundness: params.roundness,
             angleDeg: params.angleDeg,
             followDirection: params.followDirection,
@@ -249,9 +344,18 @@ export const createDabStrokeHandler = (): InteractionHandler => {
       insertAfterLayerId = e.activeFrame.activeLayerId ?? undefined;
       samplePressure = makeSamplePressure();
       points = [];
+      // Freeze the gesture clock + the airbrush capability: the dwell loop is
+      // a property of the definition at pointerdown, not a live re-read.
+      strokeStartMs = performance.now();
+      airbrushDwell = def.defaults.dynamics.airbrush === true;
+      lastInk = null;
+      lastInkAtMs = strokeStartMs;
+      lastEvent = e;
 
       const p = e.point.canvas;
-      points.push(sampleAt(e, p.x, p.y, true));
+      const first = sampleAt(e, p.x, p.y, true);
+      points.push(first);
+      lastInk = { x: first.x, y: first.y, pressure: first.pressure, alpha: first.alpha ?? 1 };
       rope.reset(p.x, p.y);
       drawing = true;
 
@@ -264,11 +368,13 @@ export const createDabStrokeHandler = (): InteractionHandler => {
       tx = new InteractionTransaction(e);
       tx.begin(true);
       streamPreview(e);
+      startDwellLoop();
       e.actions.setStateSignal(DRAWING_STROKE_KEY, true);
     },
 
     onMove: (e) => {
       if (!drawing || !params) return;
+      lastEvent = e;
       const stepSample = (canvasX: number, canvasY: number, pressureOverride?: number) => {
         if (!params) return;
         if (points.length >= P.MAX_STROKE_POINTS) return;
@@ -276,7 +382,13 @@ export const createDabStrokeHandler = (): InteractionHandler => {
         const s = rope.advance({ x: canvasX, y: canvasY }, slack, P.MIN_SAMPLE_DISTANCE_PX);
         if (!s.landed) return;
         const pressure = samplePressure(pressureOverride ?? e.pointer.pressure, e.pointer.pointerType, false);
-        points.push({ x: s.x, y: s.y, pressure, alpha: params.pressureOpacity ? pressure : 1 });
+        const alpha = params.pressureOpacity ? pressure : 1;
+        const landedAt = performance.now();
+        points.push({ x: s.x, y: s.y, pressure, alpha, t: landedAt - strokeStartMs });
+        // A newly landed point IS the airbrush's stationary anchor candidate:
+        // the dwell loop sprays from the newest landed geometry.
+        lastInk = { x: s.x, y: s.y, pressure, alpha };
+        lastInkAtMs = landedAt;
       };
 
       // High-frequency input: a 240Hz+ digitizer batches several historical
@@ -301,7 +413,13 @@ export const createDabStrokeHandler = (): InteractionHandler => {
       const rp = rope.rope;
       if (last && Math.hypot(rp.x - last.x, rp.y - last.y) > 0.5) {
         const pressure = samplePressure(e.pointer.pressure, e.pointer.pointerType, false);
-        points.push({ x: rp.x, y: rp.y, pressure, alpha: params.pressureOpacity ? pressure : 1 });
+        points.push({
+          x: rp.x,
+          y: rp.y,
+          pressure,
+          alpha: params.pressureOpacity ? pressure : 1,
+          t: performance.now() - strokeStartMs,
+        });
       }
 
       const frame = e.activeFrame;
@@ -357,15 +475,21 @@ export const createDabStrokeHandler = (): InteractionHandler => {
 
       const finalize = async () => {
         try {
-          // The tip decode kicked off at pointerdown; await it (a no-op when warm).
-          await ensureTipBitmapReady(e.assets);
-          if (!tipBitmapPeek(p.tipAssetId) || strokePoints.length === 0) return;
+          // Bitmap tips: the decode kicked off at pointerdown; await it (a
+          // no-op when warm) and bail if it never landed. Analytic tips have
+          // no texture dependency — they bake immediately.
+          if (p.tipAssetId) {
+            await ensureTipBitmapReady(e.assets);
+            if (!tipBitmapPeek(p.tipAssetId)) return;
+          }
+          if (strokePoints.length === 0) return;
           // Re-base the trajectory into the bake box's local space, then sample —
-          // the SAME sampler call the GPU preview consumed, so the bake lands the
-          // identical stamps (translation-covariant: same seed, same stream). The
-          // stamp RASTERIZATION is the GPU offscreen bake (bakeDabToBitmap): the
-          // committed stroke comes out of the same fs_dab pipeline the drag
-          // preview used, so preview and bake cannot drift.
+          // the SAME sampler call the GPU preview consumed (same seed, same flow,
+          // same frozen points including any airbrush dwell ticks), so the bake
+          // lands the identical stamps (translation-covariant: same seed, same
+          // stream). The stamp RASTERIZATION is the GPU offscreen bake
+          // (bakeDabToBitmap): the committed stroke comes out of the same fs_dab
+          // pipeline the drag preview used, so preview and bake cannot drift.
           const localPoints = strokePoints.map((pt) => ({ ...pt, x: pt.x - box.x, y: pt.y - box.y }));
           const stamps = sampleDabStamps(localPoints, {
             spacing: p.spacing,
@@ -376,6 +500,7 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             sizeJitter: p.sizeJitter,
             angleJitterDeg: p.angleJitterDeg,
             scatter: p.scatter,
+            flow: p.flow,
           });
           const instances = packDabInstances(stamps, p.size);
           // The bake returns BOTH tracks: the 8-bit display bitmap (historical)
@@ -389,7 +514,12 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             // The dab pipeline consumes working-gamut LINEAR straight-alpha; the
             // frozen ColorValue converts exactly like the scene translator does.
             color: toWorkingLinearRgba(p.color, WORKING_GAMUT) as [number, number, number, number],
-            tipAssetId: p.tipAssetId,
+            // Same tip-mode payload convention as the preview payload: absent
+            // tipAssetId = analytic mode (hardness / AA lanes ride along).
+            ...(p.tipAssetId
+              ? { tipAssetId: p.tipAssetId }
+              : { tipHardness: p.tipHardness, tipAntiAliased: p.tipAntiAliased }),
+            flow: p.flow,
             tipRoundness: p.roundness,
             width: Math.max(1, Math.ceil(box.w)),
             height: Math.max(1, Math.ceil(box.h)),

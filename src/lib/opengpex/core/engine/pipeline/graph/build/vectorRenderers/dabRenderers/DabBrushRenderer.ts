@@ -41,10 +41,14 @@
  * texture extent and the instance re-basing are stable while drawing; any
  * extent/device change rebuilds the live texture and resets the commit cursor.
  *
- * TIP TEXTURES: resolved per `tipAssetId` through an injected bitmap source
- * (the overlay prewarms the decoded CPU bitmap from the asset registry before
- * the first stamp). A tip whose bitmap is not yet decoded draws nothing for
- * that frame — the next frame picks it up.
+ * TIP TEXTURES: bitmap tips resolve per `tipAssetId` through an injected
+ * bitmap source (the overlay prewarms the decoded CPU bitmap from the asset
+ * registry before the first stamp). A tip whose bitmap is not yet decoded
+ * draws nothing for that frame — the next frame picks it up. ANALYTIC tips
+ * (no `tipAssetId` on the source) skip the texture entirely: the fragment
+ * computes the soft-round coverage, and the pipeline binds the shared 1x1
+ * white dummy tip as a layout formality — no decode wait, the analytic stroke
+ * paints on its very first frame.
  *
  * OUTPUT CONTRACT: straight-alpha, working-gamut linear pixels — identical to
  * the other strategies; `drawLayer` applies opacity/blend downstream.
@@ -246,16 +250,36 @@ export class DabBrushRenderer implements VectorRenderer {
    * path's entry to the tip texture cache. It shares this renderer's
    * per-device tip textures and injected bitmap source so the bake consumes
    * byte-identical stamps as the live preview. Returns null when the tip
-   * bitmap is not yet decoded.
+   * bitmap is not yet decoded. (Analytic strokes bypass this method: they
+   * bind the pipeline cache's 1x1 white dummy tip directly — the fragment
+   * never samples it.)
    */
   resolveTipBindGroup(device: GPUDevice, pipelineCache: PipelineCache, tipAssetId: string): GPUBindGroup | null {
     return this.resolveTipTexture(device, pipelineCache, tipAssetId)?.bindGroup ?? null;
   }
 
+  /**
+   * Tip bind group for a dab source: bitmap sources resolve the registered
+   * tip texture (null while a decode is still in flight); analytic sources
+   * (no `tipAssetId`) bind the shared 1x1 all-white dummy — a pure binding
+   * formality, the fragment's analytic branch never samples the texture.
+   */
+  private resolveTipBindGroupForDab(
+    device: GPUDevice,
+    pipelineCache: PipelineCache,
+    dab: DabParams,
+  ): GPUBindGroup | null {
+    if (!dab.tipAssetId) return pipelineCache.getDabAnalyticTipBindGroup();
+    return this.resolveTipTexture(device, pipelineCache, dab.tipAssetId)?.bindGroup ?? null;
+  }
+
   /** Instance live-cache signature: everything the stamp result depends on. */
   private dabParamSig(dab: DabParams): string {
     const c = dab.color;
-    return `${dab.tipAssetId}|r${dab.tipRoundness}|${c[0]},${c[1]},${c[2]},${c[3]}|${dab.width}x${dab.height}|n${dab.instanceCount}`;
+    // An absent tipAssetId is the analytic marker; hardness / AA are the
+    // analytic tip's only live channels (the bitmap path carries them as
+    // inert constants).
+    return `${dab.tipAssetId ?? 'analytic'}|r${dab.tipRoundness}|h${dab.tipHardness ?? -1}|${dab.tipAntiAliased === false ? 'noaa' : 'aa'}|${c[0]},${c[1]},${c[2]},${c[3]}|${dab.width}x${dab.height}|n${dab.instanceCount}`;
   }
 
   encodePrepass(encoder: GPUCommandEncoder, ctx: VectorRenderContext, args: VectorRenderArgs): void {
@@ -300,7 +324,7 @@ export class DabBrushRenderer implements VectorRenderer {
     const entry = this.acquireLiveEntry(args.layerId, ctx.device, reqW, reqH, ctx.targetFormat, sig);
     this.seenLiveIds.add(args.layerId);
 
-    const tip = this.resolveTipTexture(ctx.device, ctx.pipelineCache, dab.tipAssetId);
+    const tip = this.resolveTipBindGroupForDab(ctx.device, ctx.pipelineCache, dab);
     if (!tip) return false;
 
     // Probe escape hatch: emulate the pre-incremental path — clear + full
@@ -316,7 +340,7 @@ export class DabBrushRenderer implements VectorRenderer {
       fullPass.setPipeline(ctx.pipelineCache.getDabPipeline(entry.format));
       fullPass.setViewport(0, 0, entry.width, entry.height, 0, 1);
       this.drawInstances(
-        fullPass, ctx, dab, pending.instances, pending.instanceCount, tip.bindGroup,
+        fullPass, ctx, dab, pending.instances, pending.instanceCount, tip,
         args.confinementCoverages?.[0],
       );
       fullPass.end();
@@ -353,7 +377,7 @@ export class DabBrushRenderer implements VectorRenderer {
       livePass.setPipeline(ctx.pipelineCache.getDabPipeline(entry.format));
       livePass.setViewport(0, 0, entry.width, entry.height, 0, 1);
       this.drawInstances(
-        livePass, ctx, dab, pending.instances, commitCount, tip.bindGroup,
+        livePass, ctx, dab, pending.instances, commitCount, tip,
         args.confinementCoverages?.[0], firstInstance,
       );
       livePass.end();
@@ -386,7 +410,7 @@ export class DabBrushRenderer implements VectorRenderer {
       throw new Error(`DabBrushRenderer received non-dab params: ${args.params.renderer}`);
     }
     const dab = pending.dab;
-    const tip = this.resolveTipTexture(ctx.device, ctx.pipelineCache, dab.tipAssetId);
+    const tip = this.resolveTipBindGroupForDab(ctx.device, ctx.pipelineCache, dab);
     if (!tip) return;
     // Live frame: the committed prefix is already in the target via the live
     // copy — draw only the guarded tail. Export / first frames: full stream.
@@ -398,7 +422,7 @@ export class DabBrushRenderer implements VectorRenderer {
     if (tailCount <= 0) return;
     pass.setPipeline(ctx.pipelineCache.getDabPipeline(ctx.targetFormat));
     this.drawInstances(
-      pass, ctx, dab, pending.instances, tailCount, tip.bindGroup,
+      pass, ctx, dab, pending.instances, tailCount, tip,
       args.confinementCoverages?.[0], firstInstance,
     );
   }
@@ -422,6 +446,13 @@ export class DabBrushRenderer implements VectorRenderer {
     uniformData[4] = dab.width;
     uniformData[5] = dab.height;
     uniformData[6] = dab.tipRoundness;
+    // Analytic tip lanes (see DabUniforms in the shader module): an absent
+    // tipAssetId is the analytic marker; hardness defaults to fully soft and
+    // AA defaults to on when the source omits them. Bitmap strokes write the
+    // inert constants (flag 0) — the fragment ignores the other two lanes.
+    uniformData[7] = dab.tipAssetId ? 0 : 1;
+    uniformData[8] = dab.tipHardness ?? 0;
+    uniformData[9] = dab.tipAntiAliased === false ? 0 : 1;
 
     const slot = bufferRing.writeSlot(uniformData);
     const bindGroup = device.createBindGroup({

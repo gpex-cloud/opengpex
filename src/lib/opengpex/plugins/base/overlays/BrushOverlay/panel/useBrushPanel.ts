@@ -56,10 +56,11 @@ export const LEGACY_CRAFT_DRAWER_CONFIG_KEY = 'opengpex.drawers.craft_tools';
 /** Legacy brush/eraser preference fields copied verbatim by the one-time migration. */
 export type LegacyBrushFields = BrushOverlayConfig;
 
-/** Exhaustive list of the 17 brush/eraser config keys owned by BrushOverlay. */
+/** Exhaustive list of the 18 brush/eraser config keys owned by BrushOverlay. */
 export const BRUSH_CONFIG_KEYS: readonly (keyof BrushOverlayConfig)[] = [
   'brushSize',
   'brushOpacity',
+  'brushFlow',
   'brushHardness',
   'brushAntiAliased',
   'eraserAntiAliased',
@@ -191,6 +192,8 @@ export function useBrushPanel() {
 
   const brushSize = effectiveConfig.brushSize ?? 12;
   const brushOpacity = effectiveConfig.brushOpacity ?? 100;
+  // Flow rides the opacity precedent exactly (slider 0..100, omitted = 100).
+  const brushFlow = effectiveConfig.brushFlow ?? 100;
   const brushHardness = effectiveConfig.brushHardness ?? 80;
   // Eraser edge AA (panel keeps it two-way bound to hardness: AA off snaps to 100).
   const eraserAntiAliased = effectiveConfig.eraserAntiAliased ?? true;
@@ -214,7 +217,13 @@ export function useBrushPanel() {
     subscribeBrushes,
     () => brushes.getActiveBrushId(activeTool),
   );
-  const activeBrushIsBitmapTip = brushes.resolveActiveBrush(activeBrushId)?.tip.kind === 'bitmap';
+  const activeResolvedBrush = brushes.resolveActiveBrush(activeBrushId);
+  const activeBrushIsBitmapTip = activeResolvedBrush?.tip.kind === 'bitmap';
+  // Rendering route of the ACTIVE brush ('vector' | 'dab'). The panel gates
+  // engine-specific rows on this — e.g. the Flow slider is a dab-engine-only
+  // dial (the vector extrude has no per-stamp ink), INDEPENDENT of the tip
+  // kind (a dab brush with an analytic soft-round tip still consumes flow).
+  const activeBrushEngineMode = activeResolvedBrush?.engineMode ?? 'vector';
 
   // Every slider/flag write flows through this single channel: it applies the
   // patch to BrushOverlay's scoped slice and upserts the tuned entry for the
@@ -276,6 +285,7 @@ export function useBrushPanel() {
   return useMemo(() => ({
     brushSize,
     brushOpacity,
+    brushFlow,
     brushHardness,
     brushColor,
     isEraser,
@@ -292,6 +302,7 @@ export function useBrushPanel() {
     brushTaperEnd: effectiveConfig.brushTaperEnd ?? effectiveConfig.brushTaper ?? 0,
     brushVelocity: effectiveConfig.brushVelocity === true,
     activeBrushIsBitmapTip,
+    activeBrushEngineMode,
     // Finite-checked (not just nullish): a NaN that slipped into the persisted
     // config must never reach the range inputs — React crashes on `value={NaN}`.
     brushTipRoundness: typeof effectiveConfig.brushTipRoundness === 'number' && Number.isFinite(effectiveConfig.brushTipRoundness)
@@ -314,8 +325,10 @@ export function useBrushPanel() {
     updateBrushFlag,
   }), [
     activeBrushIsBitmapTip,
+    activeBrushEngineMode,
     brushSize,
     brushOpacity,
+    brushFlow,
     brushHardness,
     brushColor,
     isEraser,

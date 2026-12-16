@@ -128,9 +128,12 @@ export function workingLinearToSrgbBytes(pixels: Float32Array): Uint8ClampedArra
  *     the drag preview showed — the 8-bit canvas encode stops being the
  *     commit's precision floor (invariant A).
  *
- * Throws when the GPU device is unavailable or the tip bitmap is not decoded
- * (the overlay awaits `ensureBuiltinTipsReady` first; a miss here is a real
- * error, not a transient preview gap).
+ * Throws when the GPU device is unavailable or (bitmap tips only) the tip
+ * bitmap is not decoded (the overlay awaits `ensureBuiltinTipsReady` first; a
+ * miss here is a real error, not a transient preview gap). Analytic sources
+ * (no `tipAssetId`) bind the shared 1x1 white dummy tip instead — the same
+ * pipeline, zero decode dependency, so preview and bake parity holds for both
+ * tip modes automatically.
  */
 export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBitmap; highDepthSource: HighDepthSource }> {
   const device = getSharedGpuDevice().getDevice();
@@ -150,7 +153,13 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
     res.instanceCapacity = capacity;
   }
 
-  const tipBindGroup = dabBrushRenderer.resolveTipBindGroup(device, res.pipelineCache, dab.tipAssetId);
+  // Bitmap tips resolve the registered texture (null while a decode is in
+  // flight); analytic tips bind the shared 1x1 white dummy — the fragment's
+  // analytic branch never samples the tip, so the bake rides the IDENTICAL
+  // fs_dab pipeline the drag preview used, both tip modes.
+  const tipBindGroup = dab.tipAssetId
+    ? dabBrushRenderer.resolveTipBindGroup(device, res.pipelineCache, dab.tipAssetId)
+    : res.pipelineCache.getDabAnalyticTipBindGroup();
   if (!tipBindGroup) throw new Error(`Dab bake: tip bitmap not decoded for ${dab.tipAssetId}`);
 
   const target = device.createTexture({
@@ -193,6 +202,11 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
     uniformData[4] = width;
     uniformData[5] = height;
     uniformData[6] = dab.tipRoundness;
+    // Analytic tip lanes — identical fill to the live preview's drawInstances
+    // so both tip modes rasterize byte-identically on either path.
+    uniformData[7] = dab.tipAssetId ? 0 : 1;
+    uniformData[8] = dab.tipHardness ?? 0;
+    uniformData[9] = dab.tipAntiAliased === false ? 0 : 1;
 
     const instanceSlot = res.instanceRing.writeSlot(dab.instances);
     const uniformSlot = res.uniformRing.writeSlot(uniformData);

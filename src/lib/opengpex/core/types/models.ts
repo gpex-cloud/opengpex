@@ -631,6 +631,20 @@ export interface StrokePoint {
    * envelopes; rides the point stream's fourth packed lane into the renderer.
    */
   readonly alpha?: number;
+  /**
+   * Milliseconds since the stroke started (airbrush dwell timing). Only the
+   * dab trajectory consumes it; absent on every legacy stream, which is what
+   * keeps old strokes sampling byte-identically (no timestamps → no dwell
+   * stamps can ever derive).
+   */
+  readonly t?: number;
+  /**
+   * Airbrush dwell tick marker: this point re-anchors the previous position
+   * while the pointer held still, and the dab sampler derives
+   * `floor(dt / dwell interval)` stacked stamps from the pair. Absent = a
+   * plain trajectory sample.
+   */
+  readonly dwell?: true;
 }
 
 /**
@@ -722,8 +736,33 @@ export interface DabStrokeData {
   readonly size: number;
   /** Stamp spacing as a fraction of the tip diameter (0.02..2.0). */
   readonly spacing: number;
-  /** Registered grayscale tip asset (`brush.tip.<name>`). */
-  readonly tipAssetId: string;
+  /**
+   * Registered grayscale tip asset (`brush.tip.<name>`). `undefined` =
+   * ANALYTIC soft-round tip mode: the dab fragment computes a
+   * hardness-feathered circular coverage from the stamp quad's corner (no
+   * texture sample), with `tipHardness` / `tipAntiAliased` governing the
+   * edge. Persisted strokes always carry the field (bitmap was the only tip
+   * mode before analytic tips joined the dab engine), so existing payloads
+   * render identically; the gesture omits it in analytic mode as the
+   * absent-means-analytic payload convention.
+   */
+  readonly tipAssetId?: string;
+  /**
+   * Analytic-mode soft-edge fraction 0..1 (1 = hard edge). Meaningful only
+   * when `tipAssetId` is absent; absent itself = fully soft (0).
+   */
+  readonly tipHardness?: number;
+  /**
+   * Analytic-mode edge anti-aliasing toggle (absent = on). `false` gives a
+   * binary hard circle (the pixel-pencil convention).
+   */
+  readonly tipAntiAliased?: boolean;
+  /**
+   * Per-stamp ink fraction 0..1 (absent = 1). Frozen at pointerdown like
+   * every other sampler input; the sampler multiplies each stamp's alpha by
+   * it and overlapping stamps rebuild ink through source-over accumulation.
+   */
+  readonly flow?: number;
   /** Tip minor-to-major axis ratio (1 = circle). */
   readonly roundness: number;
   /** Fixed base tip rotation in degrees (0..180). */

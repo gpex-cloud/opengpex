@@ -97,6 +97,13 @@ export interface BrushDynamics {
   readonly sizeJitter?: number;
   readonly angleJitterDeg?: number;
   readonly scatter?: number;
+  /**
+   * Airbrush dwell spraying: while the pointer holds still, the gesture keeps
+   * appending timestamped dwell ticks and the dab sampler derives stamps from
+   * them, so ink builds up under a stationary pen. Dab-engine-only (the
+   * vector extrude has no stamp stream to feed); absent = off.
+   */
+  readonly airbrush?: boolean;
 }
 
 /** Rendering route: lossless vector capsules vs textured dab stamping. */
@@ -117,6 +124,14 @@ export interface BrushDefinition {
   readonly defaults: {
     readonly size?: number;
     readonly opacity?: number;
+    /**
+     * Per-stamp ink fraction 0..1 (dab engine; same 0..1 domain as opacity,
+     * but applied per stamp instead of per layer). Each stamp lands at the
+     * trajectory alpha × flow and overlapping stamps rebuild ink through
+     * source-over accumulation. Absent = 1 (full per-stamp ink — the
+     * pre-flow behavior).
+     */
+    readonly flow?: number;
     readonly dynamics: BrushDynamics;
   };
 }
@@ -132,6 +147,12 @@ export interface BrushTunedParams {
   /** Tip diameter, logical px (already in px units, not a fraction). */
   size: number;
   readonly opacity: number;
+  /**
+   * Per-stamp ink fraction snapshot, 0..1 (dab engine; same domain as
+   * `opacity`). Optional for backward compatibility: entries persisted by
+   * releases predating flow normalize to 1 (= the old behavior).
+   */
+  readonly flow?: number;
   readonly hardness: number;
   readonly antiAliased: boolean;
   /** Tip minor-to-major axis ratio 0.05..1 (1 = round). */
