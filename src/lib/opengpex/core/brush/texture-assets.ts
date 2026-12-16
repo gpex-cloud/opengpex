@@ -166,22 +166,30 @@ export function generateCanvasWeaveTexturePixels(): TexturePixels {
 }
 
 /**
- * Periodic bilinear value noise on a lattice of `cells × cells` nodes over
- * the tile (nodes hashed, samples smoothly interpolated). The lattice wraps
- * at `cells` so the noise tiles seamlessly under the pattern sampler's
- * repeat addressing — no visible seam at tile boundaries.
+ * Tile extent for the non-repeating organic sponge pore pattern. A 64 px tile
+ * repeats visibly across a single stroke (every 64 canvas px at scale 100%);
+ * 512 px keeps the exact same pore cell size in canvas pixels while pushing
+ * the repeat period beyond a typical stroke width.
  */
-function texturePoreNoise(x: number, y: number, cells: number, seed: number): number {
-  const gx = x / TEXTURE_TILE_SIZE * cells;
-  const gy = y / TEXTURE_TILE_SIZE * cells;
+export const SPONGE_TEXTURE_SIZE = 512;
+
+/**
+ * Periodic bilinear value noise on a lattice of `cells × cells` nodes over
+ * a `tileSize × tileSize` tile (nodes hashed, samples smoothly interpolated).
+ * The lattice wraps at `cells` so the noise tiles seamlessly under the pattern
+ * sampler's repeat addressing — no visible seam at tile boundaries.
+ */
+function texturePoreNoise(x: number, y: number, tileSize: number, cells: number, seed: number): number {
+  const gx = (x / tileSize) * cells;
+  const gy = (y / tileSize) * cells;
   const x0 = Math.floor(gx);
   const y0 = Math.floor(gy);
   const fx = gx - x0;
   const fy = gy - y0;
-  const n00 = textureUnit(x0 % cells, y0 % cells * 613 + seed);
-  const n10 = textureUnit((x0 + 1) % cells, y0 % cells * 613 + seed);
-  const n01 = textureUnit(x0 % cells, (y0 + 1) % cells * 613 + seed);
-  const n11 = textureUnit((x0 + 1) % cells, (y0 + 1) % cells * 613 + seed);
+  const n00 = textureUnit(x0 % cells, (y0 % cells) * 613 + seed);
+  const n10 = textureUnit((x0 + 1) % cells, (y0 % cells) * 613 + seed);
+  const n01 = textureUnit(x0 % cells, ((y0 + 1) % cells) * 613 + seed);
+  const n11 = textureUnit((x0 + 1) % cells, ((y0 + 1) % cells) * 613 + seed);
   const sx = fx * fx * (3 - 2 * fx);
   const sy = fy * fy * (3 - 2 * fy);
   return n00 + (n10 - n00) * sx + (n01 + (n11 - n01) * sx - n00 - (n10 - n00) * sx) * sy;
@@ -189,24 +197,26 @@ function texturePoreNoise(x: number, y: number, cells: number, seed: number): nu
 
 /**
  * Generate the builtin SPONGE PORES pattern tile: a fBm hole field over the
- * full tile — bright walls (pattern = 1) and dark connected pores (pattern
- * approaching 0), the same multi-scale fBm threshold paradigm as the sponge
- * tip's pore structure but covering the ENTIRE tile without a disc mask, so
- * the stroke-level texture carve can apply it uniformly over any accumulated
- * stroke. Seamless (fBm noise wraps via the periodic bilinear lattice).
+ * full 512x512 tile — bright walls (pattern = 1) and dark connected pores
+ * (pattern approaching 0), the same multi-scale fBm threshold paradigm as the
+ * sponge tip's pore structure but covering the ENTIRE tile without a disc mask,
+ * so the stroke-level texture carve can apply it uniformly over any
+ * accumulated stroke. Seamless (fBm noise wraps via the periodic bilinear
+ * lattice).
  */
 export function generateSpongePoreTexturePixels(): TexturePixels {
-  const size = TEXTURE_TILE_SIZE;
+  const size = SPONGE_TEXTURE_SIZE;
   const rgba = new Uint8ClampedArray(size * size * 4);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      // fBm: three octaves at 6/12/24 cells (multi-scale pores).
+      // fBm: three octaves at 48/96/192 cells over 512 px (~10.7/5.3/2.7 px
+      // per cell, matching the tip's pore scale without short-period tiling).
       let pores = 0;
       let amp = 1;
       let total = 0;
-      let cell = 6;
+      let cell = 48;
       for (let o = 0; o < 3; o++) {
-        pores += texturePoreNoise(x, y, cell, 55 + o * 131) * amp;
+        pores += texturePoreNoise(x, y, size, cell, 55 + o * 131) * amp;
         total += amp;
         amp *= 0.5;
         cell *= 2;
