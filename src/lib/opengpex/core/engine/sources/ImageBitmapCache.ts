@@ -344,4 +344,25 @@ export class ImageBitmapCache {
 // The BYTE SOURCE is wired later by the composition root via wireAssets —
 // cold misses before wiring fail loudly in startLoad instead of silently
 // degrading.
-export const imageBitmapCache = new ImageBitmapCache();
+//
+// Dev-mode HMR resilience: module re-evaluations (Fast Refresh after editing
+// a neighbouring module) must not drop already-decoded bitmaps, so the
+// instance is parked on globalThis and reused across re-evaluations. During
+// a deferred-encode window those bitmaps are the ONLY pixel copy in
+// existence — losing them turns every later save of the affected frames into
+// a hard pack failure. Production evaluates the module once per page load
+// and always constructs fresh. Byte-source rewiring is unaffected: the
+// composition root calls `wireAssets` on whatever instance is live here, so
+// an HMR-rebuilt AssetService re-binds automatically.
+// NOTE: editing THIS class's method bodies still needs a manual page refresh
+// — the cached instance keeps the previous prototype.
+function resolveImageBitmapCacheSingleton(): ImageBitmapCache {
+  if (process.env.NODE_ENV !== 'production') {
+    const host = globalThis as typeof globalThis & { __gpexImageBitmapCache?: ImageBitmapCache };
+    if (!host.__gpexImageBitmapCache) host.__gpexImageBitmapCache = new ImageBitmapCache();
+    return host.__gpexImageBitmapCache;
+  }
+  return new ImageBitmapCache();
+}
+
+export const imageBitmapCache = resolveImageBitmapCacheSingleton();

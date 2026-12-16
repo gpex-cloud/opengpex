@@ -139,6 +139,14 @@ export function EditorProvider({ children }: { children: ReactNode }) {
   );
   const clipboard = useMemo(() => createClipboardService(), []);
 
+  // Latest-instance holder for the auto-save effect: an HMR rebuild of the
+  // service chain (it roots at `assets`) swaps the `storage` reference, and
+  // re-arming the save effect on that reference churn alone would fire a
+  // pointless save. The ref always holds the CURRENT instance; the effect
+  // below re-arms only on real state changes.
+  const storageRef = useRef(storage);
+  storageRef.current = storage;
+
   const fonts = useMemo(() => createFontService(), []);
   const brushes = brushService;
 
@@ -343,9 +351,9 @@ export function EditorProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!state.isLoaded || !isHydrated.current) return;
     if (state.getStateSignal("core.restoreTimedOut", false)) return;
-    const timer = setTimeout(() => storage.save(state), 200);
+    const timer = setTimeout(() => storageRef.current.save(state), 200);
     return () => clearTimeout(timer);
-  }, [state, isHydrated, storage]);
+  }, [state, isHydrated]);
 
   // 4.3 Browser global behavior correction (Environmental Fixes)
   useEffect(() => {

@@ -64,6 +64,17 @@ export interface DehydratedAsset {
   rawFileHash?: string;
   /** Category ③: DECODED high-depth naked pixels (`dec:${id}`). */
   decBuffer?: Uint16Array | Float32Array;
+  /**
+   * Internal save-path marker: set ONLY when this entry was produced by the
+   * in-memory bitmap salvage re-encode instead of read from live pool/store
+   * bytes. `StateStorage.save` scans for it and flushes those bytes into the
+   * asset store (`persistSalvaged`) BEFORE writing any shard that references
+   * the id — the salvage product exists nowhere on disk, and a shard write
+   * without the flush would strand a document whose frames fail every later
+   * save. Portable export (`StateStorage.export`) packs the pool directly and
+   * ignores the marker.
+   */
+  salvaged?: boolean;
 }
 
 export type DehydratedAssetPool = Record<string, DehydratedAsset>;
@@ -168,26 +179,17 @@ export const Hydrating = {
 
       // Extract physical assets into the pool
       if (!assetsPool[assetId]) {
-        // Deferred-encode gate. For a non-deferred asset there is no in-flight
-        // persist, so `ensureStored` hands back an already-resolved promise and
-        // this await costs nothing. While a deferred bake's WebP encode is in
-        // flight, though, this await suspends packing until the window settles
-        // (commit / fail / revoke). Skipping the gate would let autosave persist
-        // a state whose asset has no bytes anywhere yet — a reload would then
-        // render those layers blank. The catch deliberately swallows both
-        // failure shapes: a rejected gate (the background encode failed) and a
-        // revoke-cancelled resolve (the asset was torn down) must not kill the
-        // whole pack, because the in-memory salvage branch below can still
-        // recover the pixels.
-        try {
-          await assets.ensureStored(assetId);
-        } catch {
-          // Fall through to the in-memory salvage below.
-        }
-
-        // Re-read AFTER the gate: a commit that settled during the await
-        // backfills the display bytes onto this same pool entry.
-        const entry = assets.getPooled(assetId);
+        // Resolve the entry through the store-aware accessor: it waits out an
+        // in-flight deferred encode (for a healthy asset that await settles
+        // instantly and the pool holds the bytes, so the hot path costs the
+        // same as the former gate+getPooled pair), then falls back to the
+        // PERSISTED STORE when the pool holds nothing usable. That fallback
+        // is what keeps dev-mode reloads from false-failing: an HMR rebuild
+        // or a page refresh empties the in-memory pool, but the record in
+        // IndexedDB is intact — reading only the pool misjudges that as "no
+        // stored bytes" and aborts the whole save. `undefined` here means the
+        // asset exists NOWHERE and the salvage branch below must throw.
+        const entry = await assets.ensureEntry(assetId);
         if (entry?.blob) {
           const collected: DehydratedAsset = {
             blob: entry.blob,
@@ -237,6 +239,11 @@ export const Hydrating = {
             assetsPool[assetId] = {
               blob,
               mimeType: 'image/webp',
+              // Salvage marker: these bytes exist only in this pool — the
+              // local save flushes them into the asset store
+              // (`persistSalvaged`) before the shard write; the portable
+              // export packs the pool directly.
+              salvaged: true,
               // Geometry and identity prefer the pool entry — a failed encode
               // leaves it intact, only blob-less. After a revoke the entry is
               // gone, so the bitmap's own dimensions stand in and identity is

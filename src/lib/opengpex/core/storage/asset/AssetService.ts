@@ -232,6 +232,12 @@ export class AssetService {
   // notified whenever pool state a preview renderer reacts to changes (an
   // entry materializes, deferred bytes land, an entry is torn down).
   private listeners: Set<() => void> = new Set();
+  // Monotonic epoch bumped by every actual teardown (`revoke`, and therefore
+  // `clear` too). `ensureEntry` snapshots it before its async store read and
+  // abandons the result if it moved: an asset revoked WHILE the read was in
+  // flight must never be re-attached to the pool from the stale bytes — the
+  // read result describes a world that no longer exists.
+  private revokeGeneration = 0;
 
   constructor(callbacks: AssetServiceCallbacks = {}) {
     this.callbacks = callbacks;
@@ -1036,9 +1042,131 @@ export class AssetService {
     return record?.blob instanceof Blob ? record.blob : undefined;
   }
 
+  /**
+   * Resolves an asset to a live pool entry, falling back to the persisted
+   * store when the pool holds nothing usable. This is the pack path's
+   * resolver (`Hydrating.dehydrate`): the pool is the fast path, but a pool
+   * miss alone is NOT evidence of loss — after an HMR rebuild or a full page
+   * reload the pool can be empty while IndexedDB still holds the complete
+   * record, and reading only the pool misjudges that as "no stored bytes"
+   * and aborts the save.
+   *
+   * Order of operations:
+   * 1. Wait out an in-flight deferred encode (`ensureStored`). A rejection is
+   *    swallowed — a failed encode must still let the caller see the pool
+   *    metadata (or store bytes) instead of aborting.
+   * 2. Pool fast path: an entry WITH bytes returns directly — zero extra IDB
+   *    reads on the hot path (identical cost to the former gate+getPooled
+   *    sequence for every healthy asset).
+   * 3. Store fallback: read the persisted record. If a revoke landed while
+   *    the read was in flight (`revokeGeneration` moved), the result is stale
+   *    — return `undefined` rather than resurrecting a torn-down asset.
+   * 4. Materialize: a pool-missing record is warmed in (no `onLoaded` —
+   *    rehydration is storage recovery, not a fresh ingest worth cache
+   *    warming for). An existing blob-less entry (a `failDeferred` leftover)
+   *    has its bytes backfilled in place, provided it is still the live entry.
+   *
+   * `undefined` means the asset exists NOWHERE (neither pool nor store) —
+   * the caller's signal to fail loudly rather than pack a blank layer.
+   */
+  async ensureEntry(id: string): Promise<InMemAsset | undefined> {
+    try {
+      await this.ensureStored(id);
+    } catch {
+      // Deferred encode failed (or the window was revoke-cancelled): keep
+      // going — the pool metadata or the persisted store may still serve.
+    }
+
+    const pooled = this.pool.get(id);
+    if (pooled?.blob) return pooled;
+
+    const gen = this.revokeGeneration;
+    const item = await assetStore.get(id);
+    if (this.revokeGeneration !== gen) return undefined;
+
+    if (!pooled && item?.blob instanceof Blob) {
+      this.warmAsset(item, undefined, { notify: false });
+      return this.pool.get(id);
+    }
+    if (pooled && item?.blob instanceof Blob && this.pool.get(id) === pooled) {
+      pooled.blob = item.blob;
+    }
+    return pooled;
+  }
+
+  /**
+   * Idempotent backfill of a salvage re-encode produced by the packer.
+   *
+   * When `dehydrate` re-encodes display bytes from the in-memory bitmap (a
+   * deferred bake whose encode failed, or an asset whose pool entry was torn
+   * down), those bytes exist only inside the returned pool — nothing on disk
+   * holds them. The state shards written in the same save reference the
+   * asset id, so BEFORE those shards land the bytes must reach the store;
+   * otherwise the persisted document points at an id with no bytes anywhere
+   * and every later save of the affected frames fails permanently.
+   *
+   * Idempotent by construction: a no-op when the pool entry already has
+   * bytes or the store already holds the id, so a normal asset (whose pool
+   * entry is byte-backed by `register`/`commitDeferred`) never pays a store
+   * write or read here.
+   *
+   * The persisted record keeps the salvage's collected identity. When that
+   * identity claims a high-depth truth, the channel is carried from the live
+   * pool entry — the same registration-path derivation `register`/
+   * `registerDeferred` use — so a post-reload `getHD` routes to the key
+   * space the truth actually lives under (the salvage re-encode itself is an
+   * 8-bit WebP display proxy; it neither replaces nor erases the truth).
+   */
+  async persistSalvaged(
+    id: string,
+    salvaged: {
+      blob: Blob;
+      width: number;
+      height: number;
+      dprScale?: number;
+      sourceFileName?: string;
+      colorIdentity?: ColorIdentity;
+    },
+  ): Promise<void> {
+    if (this.pool.get(id)?.blob) return;
+    if (await assetStore.has(id)) return;
+
+    const identity = normalizeIdentity(salvaged.colorIdentity);
+    // Explicit per-field construction, same discipline as `commitDeferred`:
+    // no runtime-only field ever leaks into IDB.
+    const record: StoredAsset = {
+      id,
+      width: salvaged.width,
+      height: salvaged.height,
+      dprScale: salvaged.dprScale,
+      sourceFileName: salvaged.sourceFileName,
+      ...identity,
+      ...(identity.dataFormat ? { hdChannel: this.pool.get(id)?.hdChannel ?? 'dec' } : {}),
+      blob: salvaged.blob,
+      timestamp: Date.now(),
+    };
+    await assetStore.set(id, record);
+
+    const pooled = this.pool.get(id);
+    if (pooled && !pooled.blob) {
+      // `failDeferred` leftover: backfill the surviving entry in place so the
+      // session keeps its identity (and preview surfaces can mint now).
+      pooled.blob = salvaged.blob;
+      (pooled as InMemAsset & { timestamp?: number }).timestamp = record.timestamp;
+      this.notify();
+    } else if (!pooled) {
+      // Entry torn down before the flush: bring the record back under pool
+      // management silently (recovery, not a fresh ingest).
+      this.warmAsset(record, undefined, { notify: false });
+    }
+  }
+
   private revoke(id: string) {
     const asset = this.pool.get(id);
     if (asset) {
+      // Bump the epoch FIRST so any `ensureEntry` awaiting a store read for
+      // this (or any) asset observes the change and abandons its stale result.
+      this.revokeGeneration++;
       // Cancel any in-flight deferred persist FIRST: a background encode may
       // still be running against pixels this revoke is dropping. Resolving
       // (not rejecting) is deliberate — a teardown is not an error, and a

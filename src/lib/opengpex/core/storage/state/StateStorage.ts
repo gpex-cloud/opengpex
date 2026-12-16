@@ -18,7 +18,7 @@
  */
 
 import { AssetService, DEFAULT_COLOR_IDENTITY } from '@opengpex/editor/core/storage/asset/AssetService';
-import { Hydrating, type DehydratedAssetPool } from './Hydrating';
+import { Hydrating, type DehydratedAsset, type DehydratedAssetPool } from './Hydrating';
 import { ShardedStateDriver, StateDriver } from '@opengpex/editor/core/storage/Driver';
 import { EditorData, Frame, GlobalHistoryState, UIConfig } from '@opengpex/editor/core/types';
 import type { FrameExportResult } from '@opengpex/editor/core/types';
@@ -164,10 +164,17 @@ export class StateStorage {
       // 1. Physical dirty checking based on === references
       const dirtyFrames = state.frames.order.map(id => state.frames.byId[id]).filter(f => this.lastSavedFrameRefs.get(f.id) !== f);
 
+      // Salvage pool: normally stays empty (assets are independently
+      // persisted by AssetService). Only entries re-encoded by dehydrate from
+      // the in-memory bitmap carry `salvaged: true` — those bytes exist
+      // nowhere on disk yet and must be flushed into the asset store before
+      // step 5, so the shards written below never reference an id whose
+      // bytes would not survive a reload.
+      const salvagedPool: DehydratedAssetPool = {};
+
       // 2. Dehydrate only dirty artboards, and write into shard in frame:{id} format
       await Promise.all(dirtyFrames.map(async f => {
-        const dummyPool = {}; // Assets are independently persisted by AssetService
-        const serialized = await Hydrating.dehydrateSingleFrame(f, this.actionsProxyForAssets(), dummyPool);
+        const serialized = await Hydrating.dehydrateSingleFrame(f, this.actionsProxyForAssets(), salvagedPool);
         updates[`frame:${f.id}`] = serialized;
         this.lastSavedFrameRefs.set(f.id, f); // Update cached reference
       }));
@@ -176,8 +183,7 @@ export class StateStorage {
       state.frames.order.forEach(id => frameIds.push(id));
 
       // 3. Dehydrate incremental history records (Patch-on-Disk)
-      const dummyPoolHistory = {};
-      const serializedHistory = await Hydrating.dehydrate(state.history, this.actionsProxyForAssets(), dummyPoolHistory);
+      const serializedHistory = await Hydrating.dehydrate(state.history, this.actionsProxyForAssets(), salvagedPool);
       updates['history_index'] = serializedHistory;
 
       // 4. Update main config shard
@@ -208,6 +214,22 @@ export class StateStorage {
         },
         isLoaded: true
       };
+
+      // 4.5 Flush salvage re-encodes BEFORE the shard write (persistence
+      // invariant: any shard referencing an assetId is written only after the
+      // asset store holds that id's display bytes). Idempotent and zero-cost
+      // on the normal path — only bitmap-salvaged entries are marked, and a
+      // marker without salvage-provided geometry (unreachable by contract) is
+      // skipped rather than flushed as garbage.
+      const isFlushable = (
+        collected: DehydratedAsset,
+      ): collected is DehydratedAsset & { width: number; height: number } =>
+        collected.salvaged === true && typeof collected.width === 'number' && typeof collected.height === 'number';
+      const flushes: Array<Promise<void>> = [];
+      for (const [id, collected] of Object.entries(salvagedPool)) {
+        if (isFlushable(collected)) flushes.push(this.assets.persistSalvaged(id, collected));
+      }
+      await Promise.all(flushes);
 
       // 5. Call pseudo-transactional batch writing of the shard driver
       await ShardedStateDriver.setItems(updates);
