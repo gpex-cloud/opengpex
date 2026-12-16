@@ -116,6 +116,20 @@ export interface DabPaintParams {
    * never enters the per-stamp alpha lane — it is a per-pixel shader input.
    */
   wetEdges: boolean;
+  /**
+   * Texture-combine carve depth 0..1 ("Texture Depth" slider is 0..100
+   * percent): the shader multiplies the post-wet-edges coverage by
+   * mix(1 - depth, 1, pattern). Frozen at pointerdown; 0 = off (the exact
+   * byte-identity baseline — the gesture payload omits the whole texture
+   * field at depth 0, absent-means-off convention).
+   */
+  textureDepth: number;
+  /**
+   * Texture-combine repeat scale in percent (10..400): the pattern tiles
+   * 100/scale times across each stamp (100 = one full tile per stamp, 200 =
+   * a 2x2 tiling). Frozen at pointerdown; only consumed when depth > 0.
+   */
+  textureScale: number;
   roundness: number;
   angleDeg: number;
   followDirection: boolean;
@@ -218,6 +232,20 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
     : craft.brushWetEdges === undefined || craft.brushWetEdges === null
       ? def.defaults.wetEdges === true
       : false;
+  // Texture combine: the dialed depth slider (0..100 percent) rules when
+  // present, absent = 0 = off (the multiply-identity baseline — depth 0
+  // output is byte-identical to the texture-off pipeline). Scale is the
+  // per-stamp repeat percent (10..400), absent = 100 (one full tile across
+  // each stamp). Finite-checked like every numeric read — a NaN that slipped
+  // into the persisted config must not reach the GPU uniform block.
+  const rawTextureDepth = craft.brushTextureDepth ?? 0;
+  const textureDepth = Number.isFinite(rawTextureDepth)
+    ? Math.min(Math.max(rawTextureDepth, 0), 100) / 100
+    : 0;
+  const rawTextureScale = craft.brushTextureScale ?? 100;
+  const textureScale = Number.isFinite(rawTextureScale)
+    ? Math.min(Math.max(rawTextureScale, 10), 400)
+    : 100;
   // Sliders are the authority once dialed; the definition's own opacity is the fallback seed.
   const rawOpacity = craft.brushOpacity
     ?? Math.round((def.defaults.opacity ?? 1) * 100);
@@ -236,6 +264,8 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
       tipAssetId: bitmapTip.tipAssetId,
       flow,
       wetEdges,
+      textureDepth,
+      textureScale,
       // Finite-checked dialed reads: a NaN that slipped into the persisted
       // config must not enter the sampler or the GPU stamp stream — any NaN
       // poisons the whole fragment expression downstream. Falls back to the
@@ -293,6 +323,8 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
     tipAntiAliased: (craft.brushAntiAliased ?? analyticTip.antiAliased) !== false,
     flow,
     wetEdges,
+    textureDepth,
+    textureScale,
     roundness: Number.isFinite(craft.brushTipRoundness as number)
       ? Math.min(Math.max((craft.brushTipRoundness as number) / 100, 0.05), 1)
       : analyticTip.roundness,

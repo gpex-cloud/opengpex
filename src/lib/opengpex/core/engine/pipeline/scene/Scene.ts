@@ -291,6 +291,25 @@ export interface DabParams {
    * signature and the composite fingerprint carry it explicitly.
    */
   readonly wetEdges?: boolean;
+  /**
+   * Texture-combine lanes (absent = off): the fragment multiplies the
+   * post-wet-edges coverage by `mix(1 - depth, 1, pattern)` — the fixed
+   * builtin pattern tile (`assetId`, brightness in alpha) sampled with repeat
+   * addressing at `100 / scale` tiles across the stamp and a per-stamp
+   * phase offset hashed from the instance index. A pure shader input (the
+   * per-stamp phase rides the vertex stage's instance_index), so both the
+   * live-cache signature and the composite fingerprint carry the lanes
+   * explicitly. Absent = the byte-identity baseline (depth 0 would be one
+   * too — the payload omits the field whenever depth is 0).
+   */
+  readonly texture?: {
+    /** Registered pattern asset id (`brush.texture.<name>` convention). */
+    readonly assetId: string;
+    /** Carve depth 0..1 (0 = the multiply identity). */
+    readonly depth: number;
+    /** Pattern repeat scale in percent (10..400; 100 = one tile per stamp). */
+    readonly scale: number;
+  };
   /** Tip minor-to-major axis ratio (1 = circle). */
   readonly tipRoundness: number;
   /**

@@ -56,7 +56,7 @@ export const LEGACY_CRAFT_DRAWER_CONFIG_KEY = 'opengpex.drawers.craft_tools';
 /** Legacy brush/eraser preference fields copied verbatim by the one-time migration. */
 export type LegacyBrushFields = BrushOverlayConfig;
 
-/** Exhaustive list of the 19 brush/eraser config keys owned by BrushOverlay. */
+/** Exhaustive list of the 21 brush/eraser config keys owned by BrushOverlay. */
 export const BRUSH_CONFIG_KEYS: readonly (keyof BrushOverlayConfig)[] = [
   'brushSize',
   'brushOpacity',
@@ -77,6 +77,8 @@ export const BRUSH_CONFIG_KEYS: readonly (keyof BrushOverlayConfig)[] = [
   'brushSizeJitter',
   'brushAngleJitter',
   'brushScatter',
+  'brushTextureDepth',
+  'brushTextureScale',
 ] as const;
 
 /**
@@ -325,6 +327,15 @@ export function useBrushPanel() {
     brushScatter: typeof effectiveConfig.brushScatter === 'number' && Number.isFinite(effectiveConfig.brushScatter)
       ? effectiveConfig.brushScatter
       : 0,
+    // Dab texture-combine dials (depth 0..100 percent, absent/NaN = 0 = off;
+    // scale 10..400 percent, absent/NaN = 100 — one full pattern tile per
+    // stamp). Finite-checked like the jitter reads above.
+    brushTextureDepth: typeof effectiveConfig.brushTextureDepth === 'number' && Number.isFinite(effectiveConfig.brushTextureDepth)
+      ? effectiveConfig.brushTextureDepth
+      : 0,
+    brushTextureScale: typeof effectiveConfig.brushTextureScale === 'number' && Number.isFinite(effectiveConfig.brushTextureScale)
+      ? effectiveConfig.brushTextureScale
+      : 100,
     activeCraft,
     updateBrushFlag,
   }), [

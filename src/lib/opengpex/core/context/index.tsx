@@ -64,6 +64,7 @@ import { createFontService } from "@opengpex/editor/core/fonts";
 import { CORE_VERSION } from "@opengpex/editor/core/plugin/version";
 import { presets } from "@opengpex/editor/core/helpers/preferences";
 import { ensureBuiltinTipsReady } from "@opengpex/editor/core/brush/tip-assets";
+import { ensureBuiltinTexturesReady } from "@opengpex/editor/core/brush/texture-assets";
 import "../../index.css";
 
 export * from "@opengpex/editor/core/state/volatile";
@@ -302,6 +303,18 @@ export function EditorProvider({ children }: { children: ReactNode }) {
       // path.
       ensureBuiltinTipsReady(assets).catch((e) => {
         console.warn("[EditorProvider] Builtin brush-tip prewarm failed (non-fatal):", e);
+      });
+
+      // Builtin pattern-tile prewarm (the dab engine's texture combine): the
+      // SAME race shape as the tip prewarm above — the dab renderers read the
+      // decoded pattern bitmap SYNCHRONOUSLY through `textureBitmapPeek` every
+      // frame, so the decode must already be warm at the first gesture. A miss
+      // here is graceful (the renderers degrade that frame to the 1x1 white
+      // identity texture), but prewarming at startup keeps even the first
+      // textured stroke faithful. The per-gesture call stays as an idempotent
+      // best-effort fallback, mirroring the tip lifecycle.
+      ensureBuiltinTexturesReady(assets).catch((e) => {
+        console.warn("[EditorProvider] Builtin brush-texture prewarm failed (non-fatal):", e);
       });
 
       // Font hydration: restore cached fonts from IndexedDB (non-blocking, fire-and-forget)

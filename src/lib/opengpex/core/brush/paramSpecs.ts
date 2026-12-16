@@ -89,8 +89,8 @@ export interface BrushSwitchParamSpec {
 /**
  * The double-posture spec table, rows in the panel's display order.
  *
- * Brush posture carries the full set (12 numeric + 5 switches, including the
- * stroke/taper/dynamics groups); eraser posture is the rendered subset
+ * Brush posture carries the full set (14 numeric + 5 switches, including the
+ * stroke/taper/dynamics/texture groups); eraser posture is the rendered subset
  * (8 numeric + 2 switches — no stroke-shape group, no dynamics group, and
  * the edge-AA key is the eraser's own). Shared keys keep IDENTICAL specs
  * across postures (guard-tested).
@@ -125,6 +125,18 @@ export const BRUSH_PARAM_SPECS: Readonly<
       // this row — the display curve is skipped entirely when either bound
       // is missing and the dial degrades to a cramped linear 0..400.
       { key: 'brushScatter', label: 'Scatter', ariaLabel: 'Scatter', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 0, valueMax: 400, unit: '%', numericField: false, curvePower: 2 },
+      // Texture-combine dials (the dab engine's pattern modulation), the
+      // panel's "Texture" group beside Texture Jitter. Depth is a linear
+      // 0..100 percent readout (0 = off — the shader's multiply-identity
+      // baseline). Scale follows the Scatter-row convention: the slider is
+      // always 0..100 TRAVEL and the value domain carries the real range
+      // (10..400% repeats — one tile per stamp at 100, a 4x4 tiling at 400)
+      // under a quadratic display curve, so the dense-weave segment around
+      // the 100% default keeps fine travel resolution. valueMin/valueMax are
+      // REQUIRED on the scale row — the display curve is skipped entirely
+      // when either bound is missing and the dial degrades to a linear 10..400.
+      { key: 'brushTextureDepth', label: 'Depth', ariaLabel: 'Depth', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
+      { key: 'brushTextureScale', label: 'Scale', ariaLabel: 'Scale', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 10, valueMax: 400, unit: '%', numericField: false, curvePower: 2 },
     ],
     switches: [
       { key: 'brushAntiAliased', label: 'Anti Alias', ariaLabel: 'Anti Alias' },

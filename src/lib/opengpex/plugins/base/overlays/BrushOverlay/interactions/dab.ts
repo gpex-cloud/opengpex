@@ -66,6 +66,10 @@ import {
   ensureBuiltinTipsReady,
   tipBitmapPeek,
 } from '@opengpex/editor/core/brush/tip-assets';
+import {
+  builtinTextureAssetId,
+  ensureBuiltinTexturesReady,
+} from '@opengpex/editor/core/brush/texture-assets';
 import { AIRBRUSH_DWELL_INTERVAL_MS, packDabInstances, sampleDabStamps } from '@opengpex/editor/core/brush/dab-sampler';
 import { bakeDabToBitmap } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/dabRenderers/offscreenDabBake';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
@@ -86,6 +90,13 @@ const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
 const DRAWING_STROKE_KEY = P.BrushOverlayAPI.signals.drawingStroke;
 
 /**
+ * The fixed builtin pattern tile behind the dab engine's texture combine.
+ * Engine-fixed for now (no picker yet — the payload carries the asset id so
+ * the custom-brush generation can extend it without a payload migration).
+ */
+const PATTERN_ASSET_ID = builtinTextureAssetId('canvas_weave');
+
+/**
  * Built-in tip lifecycle: registration + decode lives in core
  * (`ensureBuiltinTipsReady`) and is prewarmed once at editor startup — the
  * startup bootstrap also registers the GPU renderer's synchronous tip lookup,
@@ -98,6 +109,18 @@ const DRAWING_STROKE_KEY = P.BrushOverlayAPI.signals.drawingStroke;
  */
 function ensureTipBitmapReady(assets: InteractionEvent['assets']): Promise<void> {
   return ensureBuiltinTipsReady(assets);
+}
+
+/**
+ * Texture-combine pattern lifecycle: the mirror of {@link ensureTipBitmapReady}
+ * for the fixed builtin pattern tile (`ensureBuiltinTexturesReady`, same
+ * idempotent best-effort re-entrant prewarm semantics). Decode failure never
+ * blocks the gesture — the renderers degrade that frame to the 1x1 white
+ * identity texture (the multiply identity), so the stroke still paints, just
+ * unmodulated, and the next frame picks the pattern up.
+ */
+function ensurePatternBitmapReady(assets: InteractionEvent['assets']): Promise<void> {
+  return ensureBuiltinTexturesReady(assets);
 }
 
 /**
@@ -260,6 +283,12 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             // shape as the jitter fields): off strokes omit the field so
             // payloads stay minimal and legacy readers see no change.
             ...(params.wetEdges ? { wetEdges: true } : {}),
+            // Texture combine rides the same absent-means-off convention:
+            // depth 0 omits the whole field (the off baseline output is
+            // byte-identical); depth > 0 carries the three lanes together.
+            ...(params.textureDepth > 0
+              ? { texture: { assetId: PATTERN_ASSET_ID, depth: params.textureDepth, scale: params.textureScale } }
+              : {}),
             roundness: params.roundness,
             angleDeg: params.angleDeg,
             followDirection: params.followDirection,
@@ -338,6 +367,7 @@ export const createDabStrokeHandler = (): InteractionHandler => {
       const def = e.brushes.resolveActiveBrushForTool('brush');
       if (!def || def.engineMode !== 'dab') return;
       void ensureTipBitmapReady(e.assets);
+      void ensurePatternBitmapReady(e.assets);
 
       params = readDabPaintParams(e, def);
       confinement = e.activeFrame.confinement ?? undefined;
@@ -481,10 +511,16 @@ export const createDabStrokeHandler = (): InteractionHandler => {
         try {
           // Bitmap tips: the decode kicked off at pointerdown; await it (a
           // no-op when warm) and bail if it never landed. Analytic tips have
-          // no texture dependency — they bake immediately.
+          // no texture dependency — they bake immediately. The pattern tile
+          // prewarm is awaited the same way (best-effort, idempotent), but a
+          // miss only degrades the bake to the white identity texture — it
+          // never blocks the stroke.
           if (p.tipAssetId) {
             await ensureTipBitmapReady(e.assets);
             if (!tipBitmapPeek(p.tipAssetId)) return;
+          }
+          if (p.textureDepth > 0) {
+            await ensurePatternBitmapReady(e.assets);
           }
           if (strokePoints.length === 0) return;
           // Re-base the trajectory into the bake box's local space, then sample —
@@ -527,6 +563,9 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             // Same absent-means-off convention as the preview payload, so the
             // bake and the preview carry the identical shader inputs.
             ...(p.wetEdges ? { wetEdges: true } : {}),
+            ...(p.textureDepth > 0
+              ? { texture: { assetId: PATTERN_ASSET_ID, depth: p.textureDepth, scale: p.textureScale } }
+              : {}),
             tipRoundness: p.roundness,
             width: Math.max(1, Math.ceil(box.w)),
             height: Math.max(1, Math.ceil(box.h)),

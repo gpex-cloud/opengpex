@@ -195,5 +195,16 @@ export interface BrushTunedParams {
   readonly sizeJitter?: number;
   readonly angleJitterDeg?: number;
   readonly scatter?: number;
+  /**
+   * Dab-engine texture-combine dial snapshot (texture-stamp brushes only;
+   * absent = off). Slider-scale values like the jitter dials: textureDepth is
+   * 0..100 percent (0 = off — the shader's multiply-identity baseline),
+   * textureScale is 10..400 percent (100 = one full pattern tile per stamp).
+   * The engine-fixed pattern asset id does NOT ride the tuned ledger: the
+   * combine is a single builtin tile until the custom-brush generation, so
+   * only the two percent dials are user state.
+   */
+  readonly textureDepth?: number;
+  readonly textureScale?: number;
 }
 

@@ -55,17 +55,27 @@
  * stroke rim saturates first under source-over accumulation (a watercolor
  * look). Flag off leaves the output byte-identical to the plain pipeline.
  *
+ * TEXTURE COMBINE: when the uniform `texture_enabled` flag is set, the
+ * coverage is multiplied by `mix(1 - depth, 1, pattern)` — a fixed builtin
+ * grayscale pattern tile (brightness in alpha) sampled with repeat addressing
+ * at `100 / scale` tiles across the stamp, phase-shifted per stamp by a hash
+ * of the instance index. Evaluation order is deliberate: wet edges reads the
+ * PRE-texture coverage (a stroke-shape property), the pattern carves LAST
+ * (a material property), and both land before the confinement multiply.
+ * Flag off leaves the output byte-identical to the plain pipeline.
+ *
  * @module core/gpu/shaders/dab
  */
 
 /**
- * Paint uniform block size in bytes (48 = struct 44 rounded to 16):
+ * Paint uniform block size in bytes (64 = struct 60 rounded to 16):
  * color vec4 (16) + target_size vec2 (8) + tip_roundness f32 (4) + the three
  * analytic tip lanes (analytic flag, hardness, AA flag — 12 bytes) + the
- * wet-edges flag (4 bytes) + 4 bytes struct rounding to the 16-byte uniform
+ * wet-edges flag (4 bytes) + the texture-combine lanes (enabled flag, depth,
+ * scale — 12 bytes) + two struct-rounding f32 pads to the 16-byte uniform
  * alignment.
  */
-export const DAB_UNIFORM_BUFFER_SIZE = 48;
+export const DAB_UNIFORM_BUFFER_SIZE = 64;
 
 /** Float32 lanes per packed instance: x, y, cos, sin, halfSize, alpha. */
 export const DAB_INSTANCE_FLOATS = 6;
@@ -110,9 +120,25 @@ struct DabUniforms {
   // edges output). A former padding slot; the 48-byte struct size is
   // unchanged.
   wet_edges    : f32,
-  // offset 44 (4 bytes) — explicit tail padding keeps the struct at 48 bytes,
-  // matching DAB_UNIFORM_BUFFER_SIZE and the layout's minBindingSize.
+  // offset 44 (4 bytes) — first tail padding lane (kept from the 48-byte
+  // era; the existing channels above never moved).
   pad_e : f32,
+  // offset 48 (4 bytes) — TEXTURE COMBINE flag: 1 = multiply the wet-edges
+  // coverage by mix(1 - texture_depth, 1, pattern) sampled from group 3;
+  // 0 = pass through untouched (byte-identical to the pre-texture output).
+  texture_enabled : f32,
+  // offset 52 (4 bytes) — pattern depth 0..1: how far the pattern's darkest
+  // texel carves the coverage (tex 0 multiplies by 1 - depth; tex 1 never
+  // reduces). depth 0 is the multiply identity.
+  texture_depth : f32,
+  // offset 56 (4 bytes) — pattern repeat scale in percent (10..400): the
+  // stamp's corner uv is multiplied by 100/scale before sampling, so 100 =
+  // one full tile across the stamp, 200 = a 2x2 tiling, 50 = one tile across
+  // two stamps. Clamped in the shader against a 10 floor.
+  texture_scale : f32,
+  // offset 60 (4 bytes) — second tail padding lane keeps the struct at 64
+  // bytes, matching DAB_UNIFORM_BUFFER_SIZE and the layout's minBindingSize.
+  pad_f : f32,
 };
 
 @group(0) @binding(0) var<uniform> u : DabUniforms;
@@ -131,6 +157,30 @@ struct DabUniforms {
 @group(2) @binding(0) var conf_tex : texture_2d<f32>;
 @group(2) @binding(1) var conf_smp : sampler;
 
+// Group 3 — the fixed builtin pattern tile (rgb white, brightness in alpha,
+// seamlessly repeatable). ALWAYS bound: texture-off strokes and strokes whose
+// pattern bitmap has not decoded yet bind a 1x1 all-white dummy — with the
+// flag gate off the sample never executes, and a degraded sample of white is
+// the multiply identity (coverage passes through untouched). The sampler is
+// the pattern cache's REPEAT-addressed linear sampler (owned renderer-side,
+// distinct from the clamp-addressed tip sampler).
+@group(3) @binding(0) var pattern_tex : texture_2d<f32>;
+@group(3) @binding(1) var pattern_smp : sampler;
+
+// Deterministic per-stamp pattern phase: a PCG-style u32 mix (multiply-xorshift
+// family, integer arithmetic only, so the result is bit-identical on every
+// device and driver). Seeded by the stamp's instance index — the stamp stream
+// is append-only and instance_index is stable for a given stamp across the
+// live preview, the pointerup bake and full re-stamps (every replay starts
+// from stream index 0), so one stamp always samples the pattern at the SAME
+// phase while overlapping stamps decorrelate: their weave phases differ, the
+// overlaps average instead of compounding into a coherent moiré.
+fn hashU32(seed : u32) -> u32 {
+  var x = seed * 747796405u + 2891336453u;
+  x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
+  return (x >> 22u) ^ x;
+}
+
 // Instance stream: pos (layer-local px), rot (unit cos/sin), params
 // (halfSize px, straight-alpha ink multiplier).
 struct VSInput {
@@ -138,19 +188,23 @@ struct VSInput {
   @location(1) rot    : vec2<f32>,
   @location(2) params : vec2<f32>,
   @builtin(vertex_index) vi : u32,
+  @builtin(instance_index) ii : u32,
 }
 
 // VSOut carries the unit quad corner ([-1 1]^2; the fragment reconstructs the
-// tip uv from it), the per-stamp straight-alpha ink multiplier, and the
+// tip uv from it), the per-stamp straight-alpha ink multiplier, the
 // stamp-space world position (target-space logical px — the normalized
 // world/target_size uv is what the confinement coverage samples 1:1, NOT the
 // per-instance quad corner: each stamp is a rotated sub-quad of the target,
-// so the quad-local corner cannot address the target-space coverage texture).
+// so the quad-local corner cannot address the target-space coverage texture),
+// and the per-stamp pattern phase (the hashed [0,1)^2 offset the fragment
+// adds to its pattern uv).
 struct VSOut {
   @builtin(position) clip_pos : vec4<f32>,
   @location(0) corner : vec2<f32>,
   @location(1) alpha  : f32,
   @location(2) world  : vec2<f32>,
+  @location(3) tex_phase : vec2<f32>,
 }
 
 // Six corners, two triangles, winding irrelevant (cullMode none).
@@ -201,6 +255,14 @@ fn vs_dab(in : VSInput) -> VSOut {
   out.corner = corner;
   out.alpha = in.params.y;
   out.world = world;
+  // Per-stamp pattern phase: two independent hash lanes give the [0,1)^2
+  // offset (u32 / 2^32 is exactly representable and < 1).
+  let h0 = hashU32(in.ii);
+  let h1 = hashU32(in.ii ^ 0x68bc21ebu);
+  out.tex_phase = vec2<f32>(
+    f32(h0) * (1.0 / 4294967296.0),
+    f32(h1) * (1.0 / 4294967296.0),
+  );
   return out;
 }
 
@@ -250,6 +312,22 @@ fn fs_dab(in : VSOut) -> @location(0) vec4<f32> {
   let wetGain = clamp(fwidth(tip) * WET_GAIN_STRENGTH, 0.0, 1.0);
   if (u.wet_edges > 0.5) {
     tip = tip * mix(WET_INTERIOR_SCALE, WET_EDGE_BOOST, wetGain);
+  }
+  // TEXTURE COMBINE — the pattern carves the stroke LAST (after wet edges,
+  // before confinement): wet edges reads the PRE-texture coverage because it
+  // is a stroke-shape property (the tip rim), while the pattern is a material
+  // property punched into the shaped stroke. The multiply factor mixes the
+  // depth floor (1 - depth, applied where the pattern is darkest) up to the
+  // identity at the pattern's brightest texels, so depth 0 is the exact
+  // byte-identity baseline. The repeat-scaled uv derives from the SAME
+  // corner→uv map the tip samples (tipUV), re-used across the stamp; the
+  // per-stamp hashed phase shifts the whole stamp's tile lattice so
+  // overlapping stamps decorrelate. textureSampleLevel at level 0 (no
+  // implicit derivatives — legal inside a uniform branch, same rule as the
+  // tip sample above); the branch wraps ONLY the multiply.
+  if (u.texture_enabled > 0.5) {
+    let tex = textureSampleLevel(pattern_tex, pattern_smp, tipUV * (100.0 / max(u.texture_scale, 10.0)) + in.tex_phase, 0.0).a;
+    tip = tip * mix(1.0 - clamp(u.texture_depth, 0.0, 1.0), 1.0, tex);
   }
   // Selection confinement: the fragment's normalized target-space position
   // samples the frozen selection coverage (same contract as the stroke paint

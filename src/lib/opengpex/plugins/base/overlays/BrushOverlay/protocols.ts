@@ -250,6 +250,20 @@ export interface BrushOverlayConfig {
   brushAngleJitter?: number;
   /** Dab scatter amplitude percentage (0..100). */
   brushScatter?: number;
+  /**
+   * Dab texture-combine carve depth percentage (0..100, omitted/0 = off): the
+   * shader multiplies each stamp's post-wet-edges coverage by
+   * mix(1 - depth, 1, pattern) against the fixed builtin pattern tile.
+   * Omitted defaults to off — the exact byte-identity baseline. Only consumed
+   * by the brush posture's dab path, like `brushFlow`.
+   */
+  brushTextureDepth?: number;
+  /**
+   * Dab texture-combine repeat scale percentage (10..400, omitted = 100): the
+   * pattern tiles 100/scale times across each stamp (100 = one full tile per
+   * stamp, 200 = a 2x2 tiling). Only consumed when `brushTextureDepth` > 0.
+   */
+  brushTextureScale?: number;
 }
 
 // ─── Cross-Plugin Typed Facade ──────────────────────────────────────────────────

@@ -75,6 +75,8 @@ export const BrushPanel = React.memo(function BrushPanel() {
     brushSizeJitter,
     brushAngleJitter,
     brushScatter,
+    brushTextureDepth,
+    brushTextureScale,
   } = useBrushPanel();
 
   // Header SplitButton "Reset to defaults" listener: resets the active
@@ -124,6 +126,9 @@ export const BrushPanel = React.memo(function BrushPanel() {
   // Texture Jitter starts COLLAPSED: it is a texture-stamp refinement — most
   // brushes (and all vector ones) don't expose it at all.
   const [openTextureJitter, setOpenTextureJitter] = React.useState(false);
+  // Texture (the pattern-combine dials) starts COLLAPSED for the same reason:
+  // it only arms on dab-engine brushes and defaults to off anyway.
+  const [openTexture, setOpenTexture] = React.useState(false);
 
   // AA <=> hardness two-way binding, IDENTICAL for brush and eraser: a soft tip
   // (hardness < 100) always needs AA, so dragging hardness below 100 forces the
@@ -403,6 +408,46 @@ export const BrushPanel = React.memo(function BrushPanel() {
                 spec={numSpec.brushScatter}
                 value={brushScatter}
                 onChange={(v) => updateBrushParam("brushScatter", v)}
+              />
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Group 6 · Texture (dab engine only, collapsible, starts collapsed) —
+          the per-stamp pattern modulation: carve Depth + repeat Scale against
+          the fixed builtin weave tile. Same gate as Flow / Wet Edges: the
+          vector extrude has no stamp coverage to modulate and the eraser's
+          stamp path never reads the dials, so the rows would be dead controls
+          there. Depth 0 = off (the engine's byte-identity baseline). */}
+      {!isEraser && activeBrushEngineMode === "dab" && (
+        <>
+          <div className="mx-1 border-t border-[var(--border-subtle)] dark:border-white/10" />
+          <button
+            type="button"
+            onClick={() => setOpenTexture((v) => !v)}
+            className="flex items-center justify-between px-2 py-0.5 outline-none"
+          >
+            <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight">
+              Texture
+            </span>
+            {openTexture ? (
+              <ChevronDown size={12} className="text-[var(--text-muted)]" />
+            ) : (
+              <ChevronRight size={12} className="text-[var(--text-muted)]" />
+            )}
+          </button>
+          {openTexture && (
+            <div className="flex flex-col gap-2 p-1">
+              <ParamSliderRow
+                spec={numSpec.brushTextureDepth}
+                value={brushTextureDepth}
+                onChange={(v) => updateBrushParam("brushTextureDepth", v)}
+              />
+              <ParamSliderRow
+                spec={numSpec.brushTextureScale}
+                value={brushTextureScale}
+                onChange={(v) => updateBrushParam("brushTextureScale", v)}
               />
             </div>
           )}

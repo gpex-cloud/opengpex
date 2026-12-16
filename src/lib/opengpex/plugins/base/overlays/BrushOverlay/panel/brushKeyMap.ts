@@ -132,6 +132,11 @@ export function craftKeysFromDefinition(def: BrushDefinition): Partial<BrushOver
     brushSizeJitter: toSlider(dynamics.sizeJitter ?? 0),
     brushAngleJitter: Math.round(dynamics.angleJitterDeg ?? 0),
     brushScatter: toSlider(dynamics.scatter ?? 0),
+    // Texture-combine dials seed OFF/one-tile: BrushDefinition carries no
+    // texture fields (the combine is a fixed builtin tile dialed per stroke),
+    // so every pick lands on the byte-identity baseline until the user dials.
+    brushTextureDepth: 0,
+    brushTextureScale: 100,
     ...tipKeys(tip.roundness, tip.angleDeg, tip.followDirection),
   };
 }
@@ -212,6 +217,8 @@ export function isDefinitionModified(config: Partial<BrushOverlayConfig>, def: B
     brushSizeJitter: config.brushSizeJitter ?? 0,
     brushAngleJitter: config.brushAngleJitter ?? 0,
     brushScatter: config.brushScatter ?? 0,
+    brushTextureDepth: config.brushTextureDepth ?? 0,
+    brushTextureScale: config.brushTextureScale ?? 100,
   };
   for (const [key, value] of Object.entries(actual)) {
     if (expected[key as keyof BrushOverlayConfig] !== value) return true;
@@ -244,6 +251,10 @@ export function tunedFromCraftKeys(config: Partial<BrushOverlayConfig>): BrushTu
     sizeJitter: finiteOr(config.brushSizeJitter, 0),
     angleJitterDeg: finiteOr(config.brushAngleJitter, 0),
     scatter: finiteOr(config.brushScatter, 0),
+    // Texture-combine dial snapshot (percent scale: depth 0 = off, scale 100
+    // = one full pattern tile per stamp; finite-checked like the jitter dials).
+    textureDepth: finiteOr(config.brushTextureDepth, 0),
+    textureScale: finiteOr(config.brushTextureScale, 100),
   };
 }
 
@@ -291,6 +302,10 @@ export function craftKeysFromTuned(tuned: BrushTunedParams): Partial<BrushOverla
     brushSizeJitter: Math.round(typeof tuned.sizeJitter === 'number' && Number.isFinite(tuned.sizeJitter) ? tuned.sizeJitter : 0),
     brushAngleJitter: Math.round(typeof tuned.angleJitterDeg === 'number' && Number.isFinite(tuned.angleJitterDeg) ? tuned.angleJitterDeg : 0),
     brushScatter: Math.round(typeof tuned.scatter === 'number' && Number.isFinite(tuned.scatter) ? tuned.scatter : 0),
+    // Texture-combine snapshot backfill (percent → percent: pre-texture tuned
+    // entries predate these fields and normalize to off / one-tile).
+    brushTextureDepth: Math.round(typeof tuned.textureDepth === 'number' && Number.isFinite(tuned.textureDepth) ? tuned.textureDepth : 0),
+    brushTextureScale: Math.round(typeof tuned.textureScale === 'number' && Number.isFinite(tuned.textureScale) ? tuned.textureScale : 100),
     ...tipKeys(roundness, angleDeg, tuned.followDirection === true),
   };
 }

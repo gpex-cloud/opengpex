@@ -774,6 +774,28 @@ export interface DabStrokeData {
    * field render byte-identically (zero migration).
    */
   readonly wetEdges?: boolean;
+  /**
+   * Texture-combine lanes (absent = off): the shader multiplies each stamp's
+   * post-wet-edges coverage by `mix(1 - depth, 1, pattern)` — the fixed
+   * builtin pattern tile (`assetId`, `brush.texture.<name>` convention,
+   * brightness in alpha) tiled across the stamp at `100 / scale` repeats with
+   * a per-stamp phase offset hashed from the stamp's stream index, so
+   * overlapping stamps average instead of compounding a coherent moiré.
+   * Unlike `flow` this never touches the per-stamp alpha lane: it is a
+   * per-PIXEL shader input, so the gesture omits the field when depth is 0
+   * (absent-means-off payload convention) and existing payloads without the
+   * field render byte-identically (zero migration). The pattern is engine-
+   * fixed for now (no picker yet); the payload carries the asset id so the
+   * custom-brush generation can extend it without a payload migration.
+   */
+  readonly texture?: {
+    /** Registered pattern asset id (`brush.texture.<name>` convention). */
+    readonly assetId: string;
+    /** Carve depth 0..1 (0 = the multiply identity). */
+    readonly depth: number;
+    /** Pattern repeat scale in percent (10..400; 100 = one tile per stamp). */
+    readonly scale: number;
+  };
   /** Tip minor-to-major axis ratio (1 = circle). */
   readonly roundness: number;
   /** Fixed base tip rotation in degrees (0..180). */

@@ -481,6 +481,10 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
       tipAntiAliased: data.tipAssetId ? undefined : data.tipAntiAliased,
       flow: data.flow,
       wetEdges: data.wetEdges,
+      // Texture-combine lanes pass through verbatim: the pattern uv math is
+      // per-stamp (corner uv × repeat + hashed phase), so nothing here is
+      // box-relative and no re-basing is needed.
+      texture: data.texture,
       tipRoundness: data.roundness,
       width: Math.max(1, layer.bounding?.w ?? 0),
       height: Math.max(1, layer.bounding?.h ?? 0),
@@ -513,9 +517,10 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
  * `'analytic'` marker, with the analytic hardness / AA lanes appended — they
  * are the only tip properties NOT baked into the instance stream, so a
  * mid-gesture hardness or AA change must flip the key. The wet-edges flag
- * rides a lane for the same reason: it is a shader input that changes pixel
- * output without touching the packed instance stream, so an off→on flip must
- * invalidate the composite cache.
+ * and the texture-combine lanes ride lanes for the same reason: shader
+ * inputs that change pixel output without touching the packed instance
+ * stream, so an off→on flip must invalidate the composite cache. Absent
+ * texture fingerprints as the stable `'tex0'` literal (the off baseline).
  */
 export function dabSourceFingerprint(dab: {
   readonly instances: Float32Array;
@@ -526,6 +531,11 @@ export function dabSourceFingerprint(dab: {
   readonly tipHardness?: number;
   readonly tipAntiAliased?: boolean;
   readonly wetEdges?: boolean;
+  readonly texture?: {
+    readonly assetId: string;
+    readonly depth: number;
+    readonly scale: number;
+  };
   readonly width: number;
   readonly height: number;
 }): string {
@@ -543,6 +553,9 @@ export function dabSourceFingerprint(dab: {
     dab.tipAntiAliased === false ? 'aa0' : 'aa1',
     // Absent / false both fingerprint as the stable 'wet0' literal.
     dab.wetEdges === true ? 'wet1' : 'wet0',
+    // Absent texture fingerprints as the stable 'tex0' literal; present
+    // rides all three lanes (asset id, depth, scale each change the output).
+    dab.texture ? `tex:${dab.texture.assetId}:${dab.texture.depth}:${dab.texture.scale}` : 'tex0',
     dab.color.join(','),
     `${dab.width}x${dab.height}`,
   );

@@ -102,6 +102,7 @@ import {
 } from '../shaders/maskedFilterCompose';
 import { MASK_TINT_WGSL, MASK_TINT_UNIFORM_BUFFER_SIZE } from '../shaders/maskTint';
 import { GPUBufferUsage, GPUTextureUsage, GPUShaderStage, GPUColorWrite } from '../constants';
+import { textureBitmapPeek } from '@opengpex/editor/core/brush/texture-assets';
 
 /** Unit quad vertices: 6 vertices, 2 triangles from (0,0) to (1,1). */
 const UNIT_QUAD_DATA = new Float32Array([
@@ -1658,6 +1659,13 @@ export class PipelineCache {
     ]);
   }
 
+  getDabTextureBindGroupLayout(): GPUBindGroupLayout {
+    return this.getOrCreateBindGroupLayout('dab-texture', 'Dab Texture Bind Group Layout', [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+    ]);
+  }
+
   getDabRenderPipelineLayout(): GPUPipelineLayout {
     return this.getOrCreatePipelineLayout('dab-render', 'Dab Render Pipeline Layout', [
       this.getDabRenderBindGroupLayout(),
@@ -1666,6 +1674,11 @@ export class PipelineCache {
       // the SAME bind group + all-white dummy fallback) the stroke pipeline
       // uses. The dab shader's fs_dab multiplies stamp coverage by it.
       this.getStrokeConfinementBindGroupLayout(),
+      // Group 3 — the fixed builtin pattern tile behind the dab engine's
+      // texture combine. Same texture+sampler shape as the tip group; the
+      // dummy is a 1x1 all-white texture so an off/degraded binding is the
+      // multiply identity.
+      this.getDabTextureBindGroupLayout(),
     ]);
   }
 
@@ -1715,6 +1728,100 @@ export class PipelineCache {
       entries: [
         { binding: 0, resource: this.dabTipDummy.view },
         { binding: 1, resource: this.dabTipDummy.sampler },
+      ],
+    });
+  }
+
+  // ── Dab pattern (texture combine) resources ──────────────────────────────
+
+  /** Dab REPEAT-addressed linear sampler — distinct from the clamp tip sampler. */
+  private dabPatternSampler: GPUSampler | null = null;
+  /** Per-asset GPU pattern textures uploaded from the decoded CPU bitmaps. */
+  private dabPatternTextures = new Map<string, GPUTexture>();
+  private dabPatternDummy: GPUTexture | null = null;
+
+  /** Shared bilinear REPEAT sampler for pattern tiles (patterns tile, tips clamp). */
+  private getDabPatternSampler(): GPUSampler {
+    if (this.dabPatternSampler) return this.dabPatternSampler;
+    this.dabPatternSampler = this.device.createSampler({
+      addressModeU: 'repeat',
+      addressModeV: 'repeat',
+      magFilter: 'linear',
+      minFilter: 'linear',
+      label: 'Dab Pattern Repeat Sampler',
+    });
+    return this.dabPatternSampler;
+  }
+
+  private getDabPatternDummyView(): GPUTextureView {
+    if (!this.dabPatternDummy) {
+      const texture = this.device.createTexture({
+        size: [1, 1, 1],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        label: 'Dab Pattern Dummy',
+      });
+      this.device.queue.writeTexture(
+        { texture },
+        new Uint8Array([255, 255, 255, 255]),
+        { bytesPerRow: 4, rowsPerImage: 1 },
+        [1, 1, 1],
+      );
+      this.dabPatternDummy = texture;
+    }
+    return this.dabPatternDummy.createView();
+  }
+
+  /**
+   * Group-3 pattern binding for a dab texture combine, keyed by the decoded
+   * CPU bitmap's asset id (the bitmap resolves through the brush domain's
+   * `textureBitmapPeek` cache — the same engine→brush direction the tip path
+   * already uses). Returns NULL while the pattern bitmap is not decoded yet:
+   * the callers degrade to {@link getDabTextureDummyBindGroup} (the 1x1 white
+   * multiply identity) for that frame instead of dropping stamps — unlike the
+   * tip lookup, a missing pattern only loses one modulation, never the stroke.
+   */
+  getDabTextureBindGroup(assetId: string): GPUBindGroup | null {
+    const bitmap = textureBitmapPeek(assetId);
+    if (!bitmap) return null;
+    let texture = this.dabPatternTextures.get(assetId);
+    if (!texture) {
+      texture = this.device.createTexture({
+        size: [bitmap.width, bitmap.height, 1],
+        format: 'rgba8unorm',
+        // RENDER_ATTACHMENT is REQUIRED on a copyExternalImageToTexture
+        // destination (the browser implements the upload through an internal
+        // render pass) — TEXTURE_BINDING | COPY_DST alone fails validation.
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+        label: `Dab Pattern (${assetId})`,
+      });
+      this.device.queue.copyExternalImageToTexture({ source: bitmap }, { texture }, [bitmap.width, bitmap.height]);
+      this.dabPatternTextures.set(assetId, texture);
+    }
+    return this.device.createBindGroup({
+      layout: this.getDabTextureBindGroupLayout(),
+      label: 'Dab Texture BindGroup',
+      entries: [
+        { binding: 0, resource: texture.createView() },
+        { binding: 1, resource: this.getDabPatternSampler() },
+      ],
+    });
+  }
+
+  /**
+   * Group-3 binding when the pattern is off (or not decoded yet): a 1x1
+   * all-white dummy under the same repeat sampler. With the shader's flag
+   * gate off the sample never executes; a degraded sample of white is the
+   * multiply identity — a pure binding formality, same placeholder
+   * convention as the analytic tip dummy.
+   */
+  getDabTextureDummyBindGroup(): GPUBindGroup {
+    return this.device.createBindGroup({
+      layout: this.getDabTextureBindGroupLayout(),
+      label: 'Dab Texture Dummy BindGroup',
+      entries: [
+        { binding: 0, resource: this.getDabPatternDummyView() },
+        { binding: 1, resource: this.getDabPatternSampler() },
       ],
     });
   }
@@ -1855,6 +1962,8 @@ export class PipelineCache {
     this.gainDummyTexture?.destroy();
     this.strokeConfinementDummy?.texture.destroy();
     this.dabTipDummy?.texture.destroy();
+    for (const texture of this.dabPatternTextures.values()) texture.destroy();
+    this.dabPatternDummy?.destroy();
 
     this.quadVertexBuffer = null;
     this.linearSampler = null;
@@ -1875,5 +1984,8 @@ export class PipelineCache {
     this.gainDummyView = null;
     this.strokeConfinementDummy = null;
     this.dabTipDummy = null;
+    this.dabPatternTextures.clear();
+    this.dabPatternDummy = null;
+    this.dabPatternSampler = null;
   }
 }

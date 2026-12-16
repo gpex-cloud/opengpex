@@ -50,6 +50,14 @@
  * white dummy tip as a layout formality — no decode wait, the analytic stroke
  * paints on its very first frame.
  *
+ * PATTERN TEXTURE (texture combine): sources carrying `texture` bind the
+ * fixed builtin pattern tile (group 3) resolved through the pipeline cache's
+ * per-asset GPU texture cache; group 3 is ALWAYS bound. A pattern bitmap
+ * that is not decoded yet degrades to the cache's 1x1 white dummy — the
+ * multiply identity — so the stamps still land that frame (graceful
+ * degradation, deliberately unlike the tip path's skip-frame: a missing
+ * pattern loses one modulation, never the stroke).
+ *
  * OUTPUT CONTRACT: straight-alpha, working-gamut linear pixels — identical to
  * the other strategies; `drawLayer` applies opacity/blend downstream.
  *
@@ -278,10 +286,12 @@ export class DabBrushRenderer implements VectorRenderer {
     const c = dab.color;
     // An absent tipAssetId is the analytic marker; hardness / AA are the
     // analytic tip's only live channels (the bitmap path carries them as
-    // inert constants). wetEdges is a shader input lane — it changes pixel
-    // output without touching the packed instance stream, so it must flip
-    // the signature or a toggled stroke would reuse the stale live texture.
-    return `${dab.tipAssetId ?? 'analytic'}|r${dab.tipRoundness}|h${dab.tipHardness ?? -1}|${dab.tipAntiAliased === false ? 'noaa' : 'aa'}|${dab.wetEdges === true ? 'wet1' : 'wet0'}|${c[0]},${c[1]},${c[2]},${c[3]}|${dab.width}x${dab.height}|n${dab.instanceCount}`;
+    // inert constants). wetEdges and the texture-combine lanes are shader
+    // input channels — they change pixel output without touching the packed
+    // instance stream, so each must flip the signature or a toggled stroke
+    // would reuse the stale live texture. Absent texture rides the stable
+    // 'tex0' literal (the off baseline).
+    return `${dab.tipAssetId ?? 'analytic'}|r${dab.tipRoundness}|h${dab.tipHardness ?? -1}|${dab.tipAntiAliased === false ? 'noaa' : 'aa'}|${dab.wetEdges === true ? 'wet1' : 'wet0'}|${dab.texture ? `tex:${dab.texture.assetId}:${dab.texture.depth}:${dab.texture.scale}` : 'tex0'}|${c[0]},${c[1]},${c[2]},${c[3]}|${dab.width}x${dab.height}|n${dab.instanceCount}`;
   }
 
   encodePrepass(encoder: GPUCommandEncoder, ctx: VectorRenderContext, args: VectorRenderArgs): void {
@@ -459,6 +469,12 @@ export class DabBrushRenderer implements VectorRenderer {
     // NOT part of the per-stamp alpha lane (that is flow's job) — see the
     // DabUniforms comment in the shader module.
     uniformData[10] = dab.wetEdges === true ? 1 : 0;
+    // Texture-combine lanes (the 64-byte block's new tail): enabled flag,
+    // depth fraction, scale percent — identical fill to the offscreen bake's
+    // uniform block so the modulation cannot drift between paths.
+    uniformData[11] = dab.texture ? 1 : 0;
+    uniformData[12] = dab.texture?.depth ?? 0;
+    uniformData[13] = dab.texture?.scale ?? 100;
 
     const slot = bufferRing.writeSlot(uniformData);
     const bindGroup = device.createBindGroup({
@@ -479,6 +495,14 @@ export class DabBrushRenderer implements VectorRenderer {
     // stroke pipeline's shared 1x1 all-white dummy: the fs_dab multiply is a
     // no-op for unconstrained strokes (same dummy, never a second mechanism).
     pass.setBindGroup(2, pipelineCache.getStrokeConfinementBindGroup(confinementCoverage));
+    // Group 3 — the fixed builtin pattern tile. Graceful degradation BY
+    // DESIGN, unlike the tip lookup above: a tip whose bitmap is not yet
+    // decoded skips the whole frame (stamping a wrong tip would burn the
+    // wrong grain into the live texture), while a missing pattern only
+    // degrades ONE modulation to the 1x1 white multiply identity — the stamps
+    // still land and the next frame with a decoded bitmap picks the pattern up.
+    const patternBindGroup = dab.texture ? pipelineCache.getDabTextureBindGroup(dab.texture.assetId) : null;
+    pass.setBindGroup(3, patternBindGroup ?? pipelineCache.getDabTextureDummyBindGroup());
     pass.draw(6, instanceCount, 0, firstInstance);
   }
 }

@@ -210,6 +210,12 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
     // Wet-edges flag (the former pad_d slot) — identical fill to the live
     // preview's drawInstances so the modulation cannot drift between paths.
     uniformData[10] = dab.wetEdges === true ? 1 : 0;
+    // Texture-combine lanes (the 64-byte block's new tail) — identical fill
+    // to the live preview's drawInstances so the pattern modulation cannot
+    // drift between paths.
+    uniformData[11] = dab.texture ? 1 : 0;
+    uniformData[12] = dab.texture?.depth ?? 0;
+    uniformData[13] = dab.texture?.scale ?? 100;
 
     const instanceSlot = res.instanceRing.writeSlot(dab.instances);
     const uniformSlot = res.uniformRing.writeSlot(uniformData);
@@ -243,6 +249,15 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
     // Group 2 — the selection multiply from the live preview, so the committed
     // bitmap is clipped by the SAME shader the user watched paint.
     pass.setBindGroup(2, res.pipelineCache.getStrokeConfinementBindGroup(confinementView));
+    // Group 3 — the pattern tile the live preview modulated with. A pattern
+    // bitmap that failed to decode degrades to the 1x1 white dummy (the
+    // multiply identity) instead of throwing: unlike the tip, a missing
+    // pattern is a graceful one-modulation loss, and the gesture prewarms the
+    // decode before the bake so the miss is a terminal failure, not a race.
+    const patternBindGroup = dab.texture
+      ? res.pipelineCache.getDabTextureBindGroup(dab.texture.assetId)
+      : null;
+    pass.setBindGroup(3, patternBindGroup ?? res.pipelineCache.getDabTextureDummyBindGroup());
     pass.draw(6, dab.instanceCount);
     pass.end();
     device.queue.submit([encoder.finish()]);
