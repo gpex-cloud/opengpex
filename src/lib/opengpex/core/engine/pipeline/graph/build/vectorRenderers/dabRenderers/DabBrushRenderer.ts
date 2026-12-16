@@ -67,10 +67,16 @@
 import { GPUBufferUsage, GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import { BufferRing, type BufferSlot } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
 import { DAB_INSTANCE_FLOATS, DAB_UNIFORM_BUFFER_SIZE } from '@opengpex/editor/core/engine/gpu/shaders/dab';
+import {
+  DAB_WET_MAX_RADIUS,
+  encodeDabWetPasses,
+  type DabWetRoi,
+} from '@opengpex/editor/core/engine/gpu/shaders/dabWet';
+import { expandTexelRectClamped } from '@opengpex/editor/core/engine/pipeline/graph/build/support/maskedFilterRoi';
 import { tipBitmapPeek } from '@opengpex/editor/core/brush/tip-assets';
 import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 import type { DabParams } from '../../../../scene/Scene';
-import type { VectorRenderer, VectorRenderContext, VectorRenderArgs } from '../VectorRenderer';
+import type { VectorRenderer, VectorRenderContext, VectorRenderArgs, VectorPostPassArgs } from '../VectorRenderer';
 
 /** Default capacity of the instance upload ring (2 MiB — ~87k stamps at 24 B). */
 const DAB_RING_CAPACITY = 2 * 1024 * 1024;
@@ -121,6 +127,74 @@ interface PendingInstances {
  * bootstrap prewarms builtin tips at startup, and per-gesture calls re-assert
  * it as a fallback), the same engine→brush direction the scene translators
  * already use for the dab sampler. */
+
+/**
+ * The stroke's wet-edges ROI: the bounding box of the packed stamp stream
+ * grown by the blur band, clamped to the transient extent — the sub-rect the
+ * three wet passes actually matter on (see `shaders/dabWet.ts`'s module
+ * header for why the ROI-domain clamping is semantics-preserving: the band
+ * reaches farther than the bbox, so every ROI-edge tap reads/clamps a texel
+ * whose accumulated alpha is 0 either way).
+ *
+ * PURE function (no GPU state), exported for the shader oracle tests.
+ *
+ * GEOMETRY: the instance stream packs `[x, y, cos, sin, halfSize, alpha]` in
+ * layer-local LOGICAL px, with `halfSize` already the per-stamp jittered
+ * radius — so each stamp's ink lives within `halfSize` of its center and the
+ * per-instance min/max is an exact logical bbox. `density` (transient texels
+ * per logical px) scales it into texel space; `expandTexelRectClamped` then
+ * rounds the rect OUTWARD per edge (floor min / ceil max, so a fractional
+ * density never clips a boundary texel), grows it by `bandPx` (already in
+ * transient px) on every side and clamps into `[0, 0, extentW, extentH]`.
+ *
+ * Returns `undefined` when there is nothing to post-process: no instances,
+ * a non-finite bbox (defence against a corrupt stream), or a rect whose
+ * clamp collapses to zero area (a stroke entirely outside the transient —
+ * the passes would be a whole-ROI no-op).
+ */
+export function computeDabWetStrokeRoi(
+  instances: Float32Array,
+  instanceCount: number,
+  density: number,
+  bandPx: number,
+  extentWidth: number,
+  extentHeight: number,
+): DabWetRoi | undefined {
+  if (instanceCount <= 0) return undefined;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < instanceCount; i++) {
+    const base = i * 6;
+    const x = instances[base];
+    const y = instances[base + 1];
+    const half = instances[base + 4];
+    if (x - half < minX) minX = x - half;
+    if (y - half < minY) minY = y - half;
+    if (x + half > maxX) maxX = x + half;
+    if (y + half > maxY) maxY = y + half;
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {
+    return undefined;
+  }
+  // Logical bbox -> transient texels, then band expansion + extent clamp in
+  // one step (the expansion uses the SAME clamped band the encoder will run,
+  // so the ROI always covers the full blur support of every stroke texel).
+  const rect = expandTexelRectClamped(
+    {
+      x: minX * density,
+      y: minY * density,
+      w: (maxX - minX) * density,
+      h: (maxY - minY) * density,
+    },
+    bandPx,
+    extentWidth,
+    extentHeight,
+  );
+  if (rect.w < 1 || rect.h < 1) return undefined;
+  return { x: rect.x, y: rect.y, width: rect.w, height: rect.h };
+}
 
 export class DabBrushRenderer implements VectorRenderer {
   readonly needsBackdrop = false;
@@ -286,12 +360,15 @@ export class DabBrushRenderer implements VectorRenderer {
     const c = dab.color;
     // An absent tipAssetId is the analytic marker; hardness / AA are the
     // analytic tip's only live channels (the bitmap path carries them as
-    // inert constants). wetEdges and the texture-combine lanes are shader
-    // input channels — they change pixel output without touching the packed
-    // instance stream, so each must flip the signature or a toggled stroke
-    // would reuse the stale live texture. Absent texture rides the stable
-    // 'tex0' literal (the off baseline).
-    return `${dab.tipAssetId ?? 'analytic'}|r${dab.tipRoundness}|h${dab.tipHardness ?? -1}|${dab.tipAntiAliased === false ? 'noaa' : 'aa'}|${dab.wetEdges === true ? 'wet1' : 'wet0'}|${dab.texture ? `tex:${dab.texture.assetId}:${dab.texture.depth}:${dab.texture.scale}` : 'tex0'}|${c[0]},${c[1]},${c[2]},${c[3]}|${dab.width}x${dab.height}|n${dab.instanceCount}`;
+    // inert constants). The wet band and the texture-combine lanes are
+    // post-pass / shader input channels — they change pixel output without
+    // touching the packed instance stream, so each must flip the signature or
+    // a toggled stroke would reuse the stale live texture. Absent wet rides
+    // the stable 'wet0' literal (the off baseline); present carries the band
+    // radius (a different band modulates different pixels, so it must
+    // invalidate). Absent texture rides the stable 'tex0' literal.
+    const wetLane = dab.wet ? `wet${dab.wet.bandPx}` : 'wet0';
+    return `${dab.tipAssetId ?? 'analytic'}|r${dab.tipRoundness}|h${dab.tipHardness ?? -1}|${dab.tipAntiAliased === false ? 'noaa' : 'aa'}|${wetLane}|${dab.texture ? `tex:${dab.texture.assetId}:${dab.texture.depth}:${dab.texture.scale}` : 'tex0'}|${c[0]},${c[1]},${c[2]},${c[3]}|${dab.width}x${dab.height}|n${dab.instanceCount}`;
   }
 
   encodePrepass(encoder: GPUCommandEncoder, ctx: VectorRenderContext, args: VectorRenderArgs): void {
@@ -439,6 +516,60 @@ export class DabBrushRenderer implements VectorRenderer {
     );
   }
 
+  /**
+   * STROKE-LEVEL WET EDGES (shaders/dabWet.ts), on the STROKE ROI: after the
+   * whole stamp stream has accumulated into the transient (every scheduler —
+   * export full re-stamp, live incremental prefix+tail, full-restamp probe —
+   * completes its accumulation BEFORE the spine calls this), a box-blur band
+   * estimate of the accumulated alpha drives the rim modulation: the flat
+   * interior attenuates toward the interior scale while the outer rim band
+   * keeps its deposited alpha. Overlap-independent (contrast comes from
+   * interior darkening, nothing above 1 to clamp away), hardness-independent
+   * (the rim IS the accumulated-alpha contour), grain-safe.
+   *
+   * Wet OFF (no `wet` lane): return before touching anything — the transient
+   * stays byte-identical to the plain pipeline and no compute work is
+   * encoded. Wet ON: the passes run on the stroke bbox grown by the band
+   * (`computeDabWetStrokeRoi`) instead of the whole canvas-sized transient —
+   * the drag-frame cost drops from O(canvas) to O(stroke) — through pooled
+   * ROI-sized filter scratches, then the shared encoder copies the modulated
+   * ROI sub-rect back over the transient. The live texture is NEVER touched —
+   * the modulation is recomputed from the unmodulated accumulation every
+   * frame, so it cannot compound across frames.
+   */
+  encodePostPass(encoder: GPUCommandEncoder, ctx: VectorRenderContext, args: VectorPostPassArgs): void {
+    if (args.params.renderer !== 'dab') {
+      throw new Error(`DabBrushRenderer received non-dab params: ${args.params.renderer}`);
+    }
+    const dab = args.params.dab;
+    const wet = dab.wet;
+    if (!wet || !args.layerId || !ctx.acquireFilterTransient) return;
+    const [reqW, reqH] = args.targetExtent;
+    // The band is clamped ONCE and rides both the ROI expansion and the
+    // encoder input, so the ROI always covers the blur support it will run.
+    const bandPx = Math.min(DAB_WET_MAX_RADIUS, Math.max(1, wet.bandPx));
+    const roi = computeDabWetStrokeRoi(dab.instances, dab.instanceCount, args.density ?? 1, bandPx, reqW, reqH);
+    if (!roi) return;
+    // Same scratch semantics as the spine's inline face un-premultiply: three
+    // ROI-sized, tag-pooled filter transients released after submit (the pool
+    // may hand back a POT-larger texture; the passes clamp against the ROI).
+    const acquire = ctx.acquireFilterTransient;
+    const blurH = acquire(args.layerId, 'dab-wet-h', { width: roi.width, height: roi.height });
+    const blurV = acquire(args.layerId, 'dab-wet-v', { width: roi.width, height: roi.height });
+    const out = acquire(args.layerId, 'dab-wet-out', { width: roi.width, height: roi.height });
+    encodeDabWetPasses(encoder, ctx.device, ctx.pipelineCache, ctx.bufferRing, {
+      format: args.workingFormat,
+      sourceView: args.targetView,
+      blurHView: blurH.view,
+      blurVView: blurV.view,
+      outView: out.view,
+      outTexture: out.texture,
+      targetTexture: args.targetTexture,
+      roi,
+      bandPx,
+    });
+  }
+
   private drawInstances(
     pass: GPURenderPassEncoder,
     ctx: VectorRenderContext,
@@ -465,10 +596,11 @@ export class DabBrushRenderer implements VectorRenderer {
     uniformData[7] = dab.tipAssetId ? 0 : 1;
     uniformData[8] = dab.tipHardness ?? 0;
     uniformData[9] = dab.tipAntiAliased === false ? 0 : 1;
-    // Wet-edges flag (the former pad_d slot): a per-pixel shader modulation,
-    // NOT part of the per-stamp alpha lane (that is flow's job) — see the
-    // DabUniforms comment in the shader module.
-    uniformData[10] = dab.wetEdges === true ? 1 : 0;
+    // Lane 10 (the former wet-edges flag slot) is retired tail padding — the
+    // wet-edges modulation moved to the stroke-level post pass below
+    // (`encodePostPass`, shaders/dabWet.ts). Written 0 so the block stays
+    // deterministic frame over frame (the shader never reads it).
+    uniformData[10] = 0;
     // Texture-combine lanes (the 64-byte block's new tail): enabled flag,
     // depth fraction, scale percent — identical fill to the offscreen bake's
     // uniform block so the modulation cannot drift between paths.

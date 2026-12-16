@@ -42,6 +42,7 @@
 
 import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
+import type { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import type { VectorParams } from '../../../scene/Scene';
 
 /** GPU resources the spine hands every strategy. Shape-agnostic. */
@@ -57,6 +58,21 @@ export interface VectorRenderContext {
    * Undefined when timing is off / unsupported — the strategy then omits the field.
    */
   readonly timestamp?: (label: string) => GPUComputePassTimestampWrites | undefined;
+  /**
+   * Optional pooled filter-scratch facility (the spine's `acquireFilterTransient`
+   * closure over its BuildContext): hands out a content-sized STORAGE_BINDING
+   * scratch — POT-pool bucket on the interactive path, resident slot when
+   * oversized — registered for post-submit release. A post-pass strategy uses
+   * it for its ping-pong intermediates instead of owning textures (the dab
+   * wet-edges post pass is the current consumer; the same pooling the spine's
+   * inline face un-premultiply rides). Undefined when the spine cannot supply
+   * scratch (degenerate contexts) — strategies then skip their post pass.
+   */
+  readonly acquireFilterTransient?: (
+    layerId: string,
+    slot: string,
+    content: { readonly width: number; readonly height: number },
+  ) => LayerTexture;
 }
 
 /** Per-draw inputs. `backdrop` is fed only when the strategy sets `needsBackdrop`. */
@@ -97,6 +113,22 @@ export interface VectorRenderArgs {
   readonly isExport?: boolean;
 }
 
+/**
+ * Per-post-pass inputs: the args every strategy receives plus the transient
+ * the render pass just wrote (texture + view), its exact texel extent and the
+ * storage format the post pass's pipelines and scratches must carry.
+ */
+export interface VectorPostPassArgs extends VectorRenderArgs {
+  /** The transient texture the render pass drew into. */
+  readonly targetTexture: GPUTexture;
+  /** A view over the whole transient texture (sampled by the post passes). */
+  readonly targetView: GPUTextureView;
+  /** Physical transient extent `[width, height]` in texels. */
+  readonly targetExtent: readonly [number, number];
+  /** Storage/sample format of the transient (the spine's workingFormat). */
+  readonly workingFormat: 'rgba16float' | 'rgba32float';
+}
+
 export interface VectorRenderer {
   /**
    * OPTIONAL compute prepass, encoded onto the surrounding command encoder BEFORE the
@@ -127,6 +159,24 @@ export interface VectorRenderer {
    * render pass lifetime so the draw can batch into the surrounding encoder.
    */
   render(pass: GPURenderPassEncoder, ctx: VectorRenderContext, args: VectorRenderArgs): void;
+
+  /**
+   * OPTIONAL post-pass transient modulation, encoded onto the surrounding
+   * command encoder AFTER the source's render pass has ended and BEFORE the
+   * spine publishes the raster (static cache store / downstream composite
+   * consumption). The intended shape: compute passes that read the finished
+   * transient and rewrite it in place through scratch intermediates (the dab
+   * wet-edges rim modulation is the current consumer). Same-encoder ordering
+   * makes the writes visible downstream; the hook runs for EVERY dispatch of
+   * the source — export frames (full re-stamp), the live incremental path and
+   * the full-restamp escape hatch all land here after the original
+   * accumulation is complete, so the modulation is recomputed from the same
+   * unmodulated input every frame and never compounds. A strategy without a
+   * post pass leaves this unset (zero spine overhead); one that needs scratch
+   * intermediates takes them from `ctx.acquireFilterTransient` (never the
+   * transient itself — same-texture read+write fails WebGPU validation).
+   */
+  encodePostPass?(encoder: GPUCommandEncoder, ctx: VectorRenderContext, args: VectorPostPassArgs): void;
 
   /**
    * Whether the spine must feed an already-composited backdrop texture into

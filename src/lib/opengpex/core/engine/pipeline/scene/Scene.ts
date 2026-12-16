@@ -284,23 +284,30 @@ export interface DabParams {
    */
   readonly flow?: number;
   /**
-   * Dab-engine wet edges (absent = off): the fragment stage remodulates each
-   * stamp's coverage by its own screen-space rate of change (edge band
-   * enhanced, interior attenuated). A pure shader input — it changes pixel
-   * output but never the packed instance stream — so both the live-cache
-   * signature and the composite fingerprint carry it explicitly.
+   * Dab-engine wet edges (absent = off): a STROKE-LEVEL post pass modulates
+   * the accumulated straight-alpha coverage after the whole stamp stream
+   * lands — a box-blur band estimate of the alpha drives a rim weight, the
+   * interior attenuates toward the interior scale and the outer rim band
+   * keeps its deposited alpha (see `shaders/dabWet.ts`). `bandPx` is the
+   * blur band radius in transient px, derived from the brush diameter at
+   * translation time (`dabWetBandPx`). A pure post-pass input — it changes
+   * pixel output but never the packed instance stream — so both the
+   * live-cache signature and the composite fingerprint carry it explicitly.
    */
-  readonly wetEdges?: boolean;
+  readonly wet?: {
+    /** Blur band radius in px (integer, 2..32). */
+    readonly bandPx: number;
+  };
   /**
-   * Texture-combine lanes (absent = off): the fragment multiplies the
-   * post-wet-edges coverage by `mix(1 - depth, 1, pattern)` — the fixed
-   * builtin pattern tile (`assetId`, brightness in alpha) sampled with repeat
-   * addressing at `100 / scale` tiles across the stamp and a per-stamp
-   * phase offset hashed from the instance index. A pure shader input (the
-   * per-stamp phase rides the vertex stage's instance_index), so both the
-   * live-cache signature and the composite fingerprint carry the lanes
-   * explicitly. Absent = the byte-identity baseline (depth 0 would be one
-   * too — the payload omits the field whenever depth is 0).
+   * Texture-combine lanes (absent = off): the fragment multiplies the stamp
+   * coverage by `mix(1 - depth, 1, pattern)` — the fixed builtin pattern
+   * tile (`assetId`, brightness in alpha) sampled with repeat addressing at
+   * `100 / scale` tiles across the stamp and a per-stamp phase offset hashed
+   * from the instance index. A pure shader input (the per-stamp phase rides
+   * the vertex stage's instance_index), so both the live-cache signature and
+   * the composite fingerprint carry the lanes explicitly. Absent = the
+   * byte-identity baseline (depth 0 would be one too — the payload omits the
+   * field whenever depth is 0).
    */
   readonly texture?: {
     /** Registered pattern asset id (`brush.texture.<name>` convention). */

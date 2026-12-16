@@ -29,11 +29,15 @@
  * the surface every dab feature has to touch.
  *
  * FLOW: allocate a box-sized `rgba16float` texture (`RENDER_ATTACHMENT |
- * COPY_SRC`) → one instanced render pass with the shared `getDabPipeline` →
- * `readbackToPixels` (linear working-gamut floats) → linear ProPhoto → sRGB
- * encode into an 8-bit straight-alpha ImageBitmap → destroy the texture in
- * `finally`. The readback is straight alpha by the pipeline's RGB-passthrough
- * blend contract, so no unpremultiply is needed before the encode.
+ * TEXTURE_BINDING | COPY_SRC`) → one instanced render pass with the shared
+ * `getDabPipeline` → (wet strokes only) the same three-pass stroke-level
+ * wet-edges modulation the live spine's `encodePostPass` encodes, through
+ * `shaders/dabWet.ts`'s shared `encodeDabWetPasses` → `readbackToPixels`
+ * (linear working-gamut floats) → linear ProPhoto → sRGB encode into an
+ * 8-bit straight-alpha ImageBitmap → destroy the textures in `finally`. The
+ * readback is straight alpha by the pipeline's RGB-passthrough blend
+ * contract (and the wet modulation only rescales alpha), so no unpremultiply
+ * is needed before the encode.
  *
  * The bake owns a private `PipelineCache` + buffer rings per device — it runs
  * off the render frame (pointerup), so it must never write into the live
@@ -46,6 +50,7 @@ import { GPUBufferUsage, GPUTextureUsage } from '@opengpex/editor/core/engine/gp
 import { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
 import { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 import { DAB_UNIFORM_BUFFER_SIZE } from '@opengpex/editor/core/engine/gpu/shaders/dab';
+import { DAB_WET_MAX_RADIUS, encodeDabWetPasses } from '@opengpex/editor/core/engine/gpu/shaders/dabWet';
 import { getSharedGpuDevice } from '@opengpex/editor/core/engine/gpu/device/GpuDevice';
 import { readbackToPixels } from '@opengpex/editor/core/engine/gpu/readback';
 import { getConversionMatrix, linearToSrgb } from '@opengpex/editor/core/color';
@@ -165,9 +170,29 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
   const target = device.createTexture({
     size: [width, height, 1],
     format: 'rgba16float',
-    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    // TEXTURE_BINDING + COPY_DST are required by the wet-edges post pass
+    // (samples the baked accumulation and copies the modulated output back).
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST,
     label: 'Dab Bake Target',
   });
+  // Wet-edges scratch trio (blur H / blur V / modulate output) — box-sized,
+  // baked per stroke and destroyed in the finally below (no pool here: the
+  // bake runs off the render frame with its own private PipelineCache).
+  const wetScratches: GPUTexture[] = [];
+  const wet = dab.wet;
+  if (wet) {
+    const scratchUsage =
+      GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING |
+      GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST;
+    for (const slot of ['dab-wet-h', 'dab-wet-v', 'dab-wet-out']) {
+      wetScratches.push(device.createTexture({
+        size: [width, height, 1],
+        format: 'rgba16float',
+        usage: scratchUsage,
+        label: `Dab Bake ${slot}`,
+      }));
+    }
+  }
 
   let pixels: Float32Array;
   // ONE encoder for the whole bake: the confinement compute (if any) encodes
@@ -207,9 +232,10 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
     uniformData[7] = dab.tipAssetId ? 0 : 1;
     uniformData[8] = dab.tipHardness ?? 0;
     uniformData[9] = dab.tipAntiAliased === false ? 0 : 1;
-    // Wet-edges flag (the former pad_d slot) — identical fill to the live
-    // preview's drawInstances so the modulation cannot drift between paths.
-    uniformData[10] = dab.wetEdges === true ? 1 : 0;
+    // Lane 10 (the former wet-edges flag slot) is retired tail padding — the
+    // wet-edges modulation runs as the stroke-level post pass below (kept
+    // fresh-zeroed so the block matches the live renderer's fill).
+    uniformData[10] = 0;
     // Texture-combine lanes (the 64-byte block's new tail) — identical fill
     // to the live preview's drawInstances so the pattern modulation cannot
     // drift between paths.
@@ -260,6 +286,30 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
     pass.setBindGroup(3, patternBindGroup ?? res.pipelineCache.getDabTextureDummyBindGroup());
     pass.draw(6, dab.instanceCount);
     pass.end();
+
+    // STROKE-LEVEL WET EDGES — the identical modulation the live spine's
+    // `encodePostPass` encodes (the shared `encodeDabWetPasses`: blur H ->
+    // blur V -> modulate -> copy back over the bake target), encoded after
+    // the whole stamp stream has accumulated and before the readback. Wet
+    // absent skips the passes entirely (byte-identical output). The bake
+    // target was created with TEXTURE_BINDING so the passes can sample the
+    // accumulated alpha; the scratches carry the same storage bits the pool's
+    // filter transients use on the live path. The bake target is EXACTLY the
+    // stroke box (instance positions are box-local), so the ROI is the full
+    // box — same encoding shape as the live path, zero-offset domain.
+    if (wet) {
+      encodeDabWetPasses(encoder, device, res.pipelineCache, res.uniformRing, {
+        format: 'rgba16float',
+        sourceView: target.createView(),
+        blurHView: wetScratches[0].createView(),
+        blurVView: wetScratches[1].createView(),
+        outView: wetScratches[2].createView(),
+        outTexture: wetScratches[2],
+        targetTexture: target,
+        roi: { x: 0, y: 0, width, height },
+        bandPx: Math.min(DAB_WET_MAX_RADIUS, Math.max(1, wet.bandPx)),
+      });
+    }
     device.queue.submit([encoder.finish()]);
 
     // `mapAsync` in the readback fences on everything submitted before it, so
@@ -275,6 +325,7 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
     // work is done — its cache entry is single-use dead weight now.
     sweepFrozenConfinementCache();
   } finally {
+    for (const texture of wetScratches) texture.destroy();
     target.destroy();
   }
 

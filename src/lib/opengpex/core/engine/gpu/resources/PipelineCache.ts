@@ -47,6 +47,12 @@ import {
 } from '../shaders/stroke';
 import { TEXT_PAINT_WGSL, TEXT_UNIFORM_BUFFER_SIZE, TEXT_INSTANCE_STRIDE } from '../shaders/text';
 import { DAB_PAINT_WGSL, DAB_UNIFORM_BUFFER_SIZE, DAB_INSTANCE_STRIDE } from '../shaders/dab';
+import {
+  buildDabWetBlurWgsl,
+  buildDabWetModulateWgsl,
+  DAB_WET_BLUR_UNIFORM_SIZE,
+  DAB_WET_MODULATE_UNIFORM_SIZE,
+} from '../shaders/dabWet';
 import { ADJUST_UNIFORM_BUFFER_SIZE } from '../shaders/adjust';
 import { ADJUST_PRE_WGSL, ADJUST_PRE_UNIFORM_BUFFER_SIZE } from '../shaders/adjustPre';
 import {
@@ -1855,6 +1861,93 @@ export class PipelineCache {
         alpha: { operation: 'add', srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
       },
       buffers: DAB_VERTEX_BUFFERS,
+    });
+  }
+
+  // ── Dab wet-edges post pass (stroke-level compute, shaders/dabWet.ts) ────
+
+  /** Shared texture sampleType rule of the face un-premultiply layouts: only
+   * rgba16float is filterable, so rgba32float bindings declare
+   * `unfilterable-float` (both are only ever textureLoad'ed). */
+  private dabWetSampleType(storageFormat: 'rgba16float' | 'rgba32float'): 'float' | 'unfilterable-float' {
+    return storageFormat === 'rgba32float' ? 'unfilterable-float' : 'float';
+  }
+
+  /**
+   * Layout of the separable box-blur pass: source alpha texture, storage
+   * target, and the dynamic-offset ring uniform (radius / direction / content
+   * size). One pipeline serves BOTH blur directions — the axis rides the
+   * uniform.
+   */
+  getDabWetBlurBindGroupLayout(
+    storageFormat: 'rgba16float' | 'rgba32float' = 'rgba16float',
+  ): GPUBindGroupLayout {
+    return this.getOrCreateBindGroupLayout(
+      `dab-wet-blur:${storageFormat}`,
+      `Dab Wet Blur Bind Group Layout [${storageFormat}]`,
+      [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: this.dabWetSampleType(storageFormat) } },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: 'write-only', format: storageFormat },
+        },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.COMPUTE,
+          buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: DAB_WET_BLUR_UNIFORM_SIZE },
+        },
+      ],
+    );
+  }
+
+  getDabWetBlurPipeline(storageFormat: 'rgba16float' | 'rgba32float' = 'rgba16float'): GPUComputePipeline {
+    return this.getOrCreateComputePipeline({
+      cacheKey: `dab-wet-blur:${storageFormat}`,
+      label: `Dab Wet Blur (${storageFormat})`,
+      moduleKey: `dab-wet-blur:${storageFormat}`,
+      wgsl: buildDabWetBlurWgsl(storageFormat),
+      entryPoint: 'cs_dab_wet_blur',
+      bindGroupLayout: this.getDabWetBlurBindGroupLayout(storageFormat),
+    });
+  }
+
+  /**
+   * Layout of the rim modulation pass: the accumulated transient (A), its box
+   * blur estimate (B), the storage output, and the dynamic-offset ring
+   * uniform carrying the three feel constants.
+   */
+  getDabWetModulateBindGroupLayout(
+    storageFormat: 'rgba16float' | 'rgba32float' = 'rgba16float',
+  ): GPUBindGroupLayout {
+    return this.getOrCreateBindGroupLayout(
+      `dab-wet-modulate:${storageFormat}`,
+      `Dab Wet Modulate Bind Group Layout [${storageFormat}]`,
+      [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: this.dabWetSampleType(storageFormat) } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: this.dabWetSampleType(storageFormat) } },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: 'write-only', format: storageFormat },
+        },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.COMPUTE,
+          buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: DAB_WET_MODULATE_UNIFORM_SIZE },
+        },
+      ],
+    );
+  }
+
+  getDabWetModulatePipeline(storageFormat: 'rgba16float' | 'rgba32float' = 'rgba16float'): GPUComputePipeline {
+    return this.getOrCreateComputePipeline({
+      cacheKey: `dab-wet-modulate:${storageFormat}`,
+      label: `Dab Wet Modulate (${storageFormat})`,
+      moduleKey: `dab-wet-modulate:${storageFormat}`,
+      wgsl: buildDabWetModulateWgsl(storageFormat),
+      entryPoint: 'cs_dab_wet_modulate',
+      bindGroupLayout: this.getDabWetModulateBindGroupLayout(storageFormat),
     });
   }
 

@@ -49,20 +49,25 @@
  * analytic mode still binds a 1x1 white dummy tip (the pipeline layout
  * requires the group; the fragment never reads it).
  *
- * WET EDGES: when the uniform `wet_edges` flag is set, the final coverage is
- * remodulated per pixel by its own screen-space derivative — the tip shape's
- * edge band deposits enhanced while the flat interior attenuates, so the
- * stroke rim saturates first under source-over accumulation (a watercolor
- * look). Flag off leaves the output byte-identical to the plain pipeline.
+ * WET EDGES (retired here): the former per-stamp derivative-gain modulation
+ * inside `fs_dab` was retired — on real hardware the screen-space derivative
+ * was polluted by grain high frequencies, clamped away under dense overlap,
+ * and vanished on fully soft tips. The wet-edges look now lives in a
+ * STROKE-LEVEL compute post pass over the accumulated transient (whole-stroke
+ * rim vs interior, overlap-independent, hardness-independent): see
+ * `shaders/dabWet.ts` and the dab renderer's `encodePostPass`. The flag lane
+ * returned to tail padding and the fragment emits plain coverage — wet off
+ * and on both take this exact fragment path.
  *
  * TEXTURE COMBINE: when the uniform `texture_enabled` flag is set, the
  * coverage is multiplied by `mix(1 - depth, 1, pattern)` — a fixed builtin
  * grayscale pattern tile (brightness in alpha) sampled with repeat addressing
  * at `100 / scale` tiles across the stamp, phase-shifted per stamp by a hash
- * of the instance index. Evaluation order is deliberate: wet edges reads the
- * PRE-texture coverage (a stroke-shape property), the pattern carves LAST
- * (a material property), and both land before the confinement multiply.
- * Flag off leaves the output byte-identical to the plain pipeline.
+ * of the instance index. The carve is the LAST per-stamp op (a material
+ * property punched into the shaped stamp), before the confinement multiply;
+ * the stroke-level wet-edges modulation runs AFTER this whole fragment path
+ * (see `shaders/dabWet.ts`). Flag off leaves the output byte-identical to the
+ * plain pipeline.
  *
  * @module core/gpu/shaders/dab
  */
@@ -70,10 +75,10 @@
 /**
  * Paint uniform block size in bytes (64 = struct 60 rounded to 16):
  * color vec4 (16) + target_size vec2 (8) + tip_roundness f32 (4) + the three
- * analytic tip lanes (analytic flag, hardness, AA flag — 12 bytes) + the
- * wet-edges flag (4 bytes) + the texture-combine lanes (enabled flag, depth,
- * scale — 12 bytes) + two struct-rounding f32 pads to the 16-byte uniform
- * alignment.
+ * analytic tip lanes (analytic flag, hardness, AA flag — 12 bytes) + two
+ * retired flag lanes now riding as tail pads (8 bytes) + the texture-combine
+ * lanes (enabled flag, depth, scale — 12 bytes) + one struct-rounding f32 pad
+ * to the 16-byte uniform alignment.
  */
 export const DAB_UNIFORM_BUFFER_SIZE = 64;
 
@@ -112,18 +117,15 @@ struct DabUniforms {
   // band on the coverage edge (fwidth-derived), 0 = binary step (pixel-pencil
   // convention).
   anti_aliased : f32,
-  // offset 40 (4 bytes) — WET EDGES flag: 1 = modulate the stamp coverage by
-  // its own screen-space rate of change (the tip shape's edge band deposits
-  // enhanced, the flat interior attenuated — a watercolor-style darker rim
-  // that saturates first as overlapping stamps accumulate source-over);
-  // 0 = pass the coverage through untouched (byte-identical to the pre-wet
-  // edges output). A former padding slot; the 48-byte struct size is
-  // unchanged.
-  wet_edges    : f32,
+  // offset 40 (4 bytes) — RETIRED wet-edges flag lane, now tail padding: the
+  // per-stamp fwidth modulation this lane gated was replaced by the
+  // stroke-level compute post pass (shaders/dabWet.ts). The slot never moved
+  // so the texture lanes below keep their offsets and the block stays 64 B.
+  pad_d : f32,
   // offset 44 (4 bytes) — first tail padding lane (kept from the 48-byte
   // era; the existing channels above never moved).
   pad_e : f32,
-  // offset 48 (4 bytes) — TEXTURE COMBINE flag: 1 = multiply the wet-edges
+  // offset 48 (4 bytes) — TEXTURE COMBINE flag: 1 = multiply the stamp
   // coverage by mix(1 - texture_depth, 1, pattern) sampled from group 3;
   // 0 = pass through untouched (byte-identical to the pre-texture output).
   texture_enabled : f32,
@@ -218,24 +220,6 @@ fn quadCorner(vi : u32) -> vec2<f32> {
   return c;
 }
 
-// WET EDGES modulation constants (first-pass feel values, hand-tuning gates
-// on real hardware; promote to uniform lanes only if per-brush control is
-// ever needed).
-//
-// WET_GAIN_STRENGTH scales the screen-space coverage derivative into a 0..1
-// edge-band gain: pixels where the coverage changes fast between neighbouring
-// fragments (the tip shape's edge band) approach gain 1, flat interiors fall
-// toward 0.
-const WET_GAIN_STRENGTH = 10.0;
-// Interior attenuation applied at gain 0 — the flat stamp body deposits at
-// this fraction so accumulated overlap keeps the stroke body lighter than its
-// rim.
-const WET_INTERIOR_SCALE = 0.45;
-// Edge boost applied at gain 1 — steep-edge pixels deposit above full so the
-// rim saturates first while overlapping stamps accumulate source-over (the
-// straight-alpha blend and the terminal 8-bit encode clamp anything above 1).
-const WET_EDGE_BOOST = 1.7;
-
 @vertex
 fn vs_dab(in : VSInput) -> VSOut {
   var out : VSOut;
@@ -298,33 +282,22 @@ fn fs_dab(in : VSOut) -> @location(0) vec4<f32> {
   } else {
     tip = textureSampleLevel(tip_tex, tip_smp, tipUV, 0.0).a;
   }
-  // WET EDGES — per-pixel edge-band remodulation of the stamp coverage. The
-  // gain source is the coverage's own screen-space rate of change:
-  // fast-changing pixels ARE the tip shape's edge band, so this lifts the rim
-  // and attenuates the flat interior with zero extra texture samples, and one
-  // identical expression serves BOTH tip modes (analytic and bitmap) because
-  // it reads only the final coverage. Preview and bake evaluate it in the
-  // same logical-px target space, so parity holds by construction.
-  // Derivative discipline: the derivative builtin is evaluated UNCONDITIONALLY
-  // here (outside every branch, same rule as the analytic AA band above) —
-  // only the multiplication below is gated on the flag, and flag OFF leaves
-  // the coverage byte-identical to the pre-wet-edges output.
-  let wetGain = clamp(fwidth(tip) * WET_GAIN_STRENGTH, 0.0, 1.0);
-  if (u.wet_edges > 0.5) {
-    tip = tip * mix(WET_INTERIOR_SCALE, WET_EDGE_BOOST, wetGain);
-  }
-  // TEXTURE COMBINE — the pattern carves the stroke LAST (after wet edges,
-  // before confinement): wet edges reads the PRE-texture coverage because it
-  // is a stroke-shape property (the tip rim), while the pattern is a material
-  // property punched into the shaped stroke. The multiply factor mixes the
-  // depth floor (1 - depth, applied where the pattern is darkest) up to the
-  // identity at the pattern's brightest texels, so depth 0 is the exact
-  // byte-identity baseline. The repeat-scaled uv derives from the SAME
-  // corner→uv map the tip samples (tipUV), re-used across the stamp; the
-  // per-stamp hashed phase shifts the whole stamp's tile lattice so
-  // overlapping stamps decorrelate. textureSampleLevel at level 0 (no
-  // implicit derivatives — legal inside a uniform branch, same rule as the
-  // tip sample above); the branch wraps ONLY the multiply.
+  // TEXTURE COMBINE — the pattern carves the stamp coverage (after the tip
+  // shape, before confinement): coverage is a stroke-shape property (the tip
+  // rim), while the pattern is a material property punched into the shaped
+  // stamp. The wet-edges modulation that used to sit between the two moved to
+  // the stroke-level compute post pass (shaders/dabWet.ts), which runs on the
+  // accumulated transient AFTER this whole fragment path — so the texture
+  // carve is the last per-stamp op and the wet rim lands on the finished
+  // stroke. The multiply factor mixes the depth floor (1 - depth, applied
+  // where the pattern is darkest) up to the identity at the pattern's
+  // brightest texels, so depth 0 is the exact byte-identity baseline. The
+  // repeat-scaled uv derives from the SAME corner→uv map the tip samples
+  // (tipUV), re-used across the stamp; the per-stamp hashed phase shifts the
+  // whole stamp's tile lattice so overlapping stamps decorrelate.
+  // textureSampleLevel at level 0 (no implicit derivatives — legal inside a
+  // uniform branch, same rule as the tip sample above); the branch wraps ONLY
+  // the multiply.
   if (u.texture_enabled > 0.5) {
     let tex = textureSampleLevel(pattern_tex, pattern_smp, tipUV * (100.0 / max(u.texture_scale, 10.0)) + in.tex_phase, 0.0).a;
     tip = tip * mix(1.0 - clamp(u.texture_depth, 0.0, 1.0), 1.0, tex);

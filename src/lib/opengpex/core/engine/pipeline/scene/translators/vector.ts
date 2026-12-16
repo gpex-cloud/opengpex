@@ -56,6 +56,7 @@
 import type { Layer, StrokeData, GamutId, DabStrokeData } from '@opengpex/editor/core/types';
 import { toWorkingLinearRgba } from '@opengpex/editor/core/color';
 import { sampleDabStamps, packDabInstances } from '@opengpex/editor/core/brush/dab-sampler';
+import { dabWetBandPx } from '@opengpex/editor/core/engine/gpu/shaders/dabWet';
 import {
   computeTextLayout,
   type TextMeasureContext,
@@ -480,7 +481,9 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
       tipHardness: data.tipAssetId ? undefined : data.tipHardness,
       tipAntiAliased: data.tipAssetId ? undefined : data.tipAntiAliased,
       flow: data.flow,
-      wetEdges: data.wetEdges,
+      // Wet edges derives the blur band from the brush diameter (a stroke
+      // shape property frozen at translation); absent = off (no post pass).
+      wet: data.wetEdges ? { bandPx: dabWetBandPx(data.size) } : undefined,
       // Texture-combine lanes pass through verbatim: the pattern uv math is
       // per-stamp (corner uv × repeat + hashed phase), so nothing here is
       // box-relative and no re-basing is needed.
@@ -516,10 +519,12 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
  * trajectory). An absent `tipAssetId` fingerprints as the literal
  * `'analytic'` marker, with the analytic hardness / AA lanes appended — they
  * are the only tip properties NOT baked into the instance stream, so a
- * mid-gesture hardness or AA change must flip the key. The wet-edges flag
- * and the texture-combine lanes ride lanes for the same reason: shader
+ * mid-gesture hardness or AA change must flip the key. The wet band (the
+ * blur radius modulates different pixels for different bands) and the
+ * texture-combine lanes ride lanes for the same reason: post-pass / shader
  * inputs that change pixel output without touching the packed instance
- * stream, so an off→on flip must invalidate the composite cache. Absent
+ * stream, so any change must invalidate the composite cache. Absent wet
+ * fingerprints as the stable `'wet0'` literal (the off baseline). Absent
  * texture fingerprints as the stable `'tex0'` literal (the off baseline).
  */
 export function dabSourceFingerprint(dab: {
@@ -530,7 +535,9 @@ export function dabSourceFingerprint(dab: {
   readonly tipRoundness: number;
   readonly tipHardness?: number;
   readonly tipAntiAliased?: boolean;
-  readonly wetEdges?: boolean;
+  readonly wet?: {
+    readonly bandPx: number;
+  };
   readonly texture?: {
     readonly assetId: string;
     readonly depth: number;
@@ -551,8 +558,9 @@ export function dabSourceFingerprint(dab: {
     String(dab.tipRoundness),
     String(dab.tipHardness ?? -1),
     dab.tipAntiAliased === false ? 'aa0' : 'aa1',
-    // Absent / false both fingerprint as the stable 'wet0' literal.
-    dab.wetEdges === true ? 'wet1' : 'wet0',
+    // Absent wet fingerprints as the stable 'wet0' literal; present rides the
+    // integer band radius (a different band modulates different pixels).
+    dab.wet ? `wet${dab.wet.bandPx}` : 'wet0',
     // Absent texture fingerprints as the stable 'tex0' literal; present
     // rides all three lanes (asset id, depth, scale each change the output).
     dab.texture ? `tex:${dab.texture.assetId}:${dab.texture.depth}:${dab.texture.scale}` : 'tex0',

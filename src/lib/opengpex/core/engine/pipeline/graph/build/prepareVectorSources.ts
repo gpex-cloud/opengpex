@@ -265,6 +265,13 @@ export function prepareVectorSources(
     // [PERF_MON] Let a compute-based strategy timestamp its own prepass into the
     // composite timer (undefined when timing is off — the strategy omits it).
     timestamp: ctx.gpuTimer ? (label) => ctx.gpuTimer?.pass(label) : undefined,
+    // Pooled filter-scratch facility for post-pass strategies: the SAME
+    // acquireFilterTransient the inline face un-premultiply rides, closed
+    // over this build's context (pool + scratch list + oversized routing),
+    // so a strategy's ping-pong intermediates get identical pooling
+    // semantics without the context type leaking into the strategy contract.
+    acquireFilterTransient: (layerId, slot, content) =>
+      acquireFilterTransient(ctx, layerId, slot, content),
   };
   for (const layer of compiled.scene.layers) {
     if (layer.source.kind !== 'vector') continue;
@@ -588,6 +595,25 @@ export function prepareVectorSources(
           );
         }
       }
+
+      // Strategy post pass (optional): runs on the FINISHED transient — after
+      // the render pass above has ended (and after the face un-premultiply,
+      // which owns the same slot for `face`), before the raster is published
+      // below. A compute-based modulation over the accumulated result (the
+      // dab wet-edges rim pass is the current consumer) — the hook fires for
+      // every dispatch of the source (export full re-stamp, live incremental,
+      // full-restamp escape hatch), always AFTER the original accumulation,
+      // so the modulation recomputes from the same unmodulated input each
+      // time and never compounds. A cached transient skips this whole branch
+      // (cache hits never re-rasterize), and the cache only admits stroke/sdf
+      // — which never declare a post pass.
+      renderer.encodePostPass?.(encoder, vectorCtx, {
+        ...baseVectorArgs,
+        confinementCoverages,
+        targetTexture: transient.texture,
+        targetView: transient.view,
+        workingFormat,
+      });
 
       // Publish the fresh raster for the next frame. Admission is
       // unconditional (see the cache module: eviction never refuses the

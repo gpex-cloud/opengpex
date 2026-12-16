@@ -72,6 +72,7 @@ import {
 } from '@opengpex/editor/core/brush/texture-assets';
 import { AIRBRUSH_DWELL_INTERVAL_MS, packDabInstances, sampleDabStamps } from '@opengpex/editor/core/brush/dab-sampler';
 import { bakeDabToBitmap } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/dabRenderers/offscreenDabBake';
+import { dabWetBandPx } from '@opengpex/editor/core/engine/gpu/shaders/dabWet';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { resolveAutoGroupPlacement } from '../../../drawers/CraftContainer/protocols';
 import * as P from '../protocols';
@@ -560,9 +561,11 @@ export const createDabStrokeHandler = (): InteractionHandler => {
               ? { tipAssetId: p.tipAssetId }
               : { tipHardness: p.tipHardness, tipAntiAliased: p.tipAntiAliased }),
             flow: p.flow,
-            // Same absent-means-off convention as the preview payload, so the
-            // bake and the preview carry the identical shader inputs.
-            ...(p.wetEdges ? { wetEdges: true } : {}),
+            // Wet edges rides the same absent-means-off convention as the
+            // preview payload, with the blur band derived from the SAME
+            // frozen brush size the scene translator derives it from — the
+            // bake and the preview carry the identical post-pass inputs.
+            ...(p.wetEdges ? { wet: { bandPx: dabWetBandPx(p.size) } } : {}),
             ...(p.textureDepth > 0
               ? { texture: { assetId: PATTERN_ASSET_ID, depth: p.textureDepth, scale: p.textureScale } }
               : {}),
