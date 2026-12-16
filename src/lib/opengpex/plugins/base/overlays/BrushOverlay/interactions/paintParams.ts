@@ -271,11 +271,15 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
   // per-stamp repeat percent (10..400), absent = 100 (one full tile across
   // each stamp). Finite-checked like every numeric read — a NaN that slipped
   // into the persisted config must not reach the GPU uniform block.
-  const rawTextureDepth = craft.brushTextureDepth ?? 0;
+  // Texture dials fall back to the definition's own texture seeds when the
+  // config key is absent (canvas-carrying presets arm their carve on pick).
+  const rawTextureDepth = craft.brushTextureDepth
+    ?? Math.round((def.defaults.texture?.depth ?? 0) * 100);
   const textureDepth = Number.isFinite(rawTextureDepth)
     ? Math.min(Math.max(rawTextureDepth, 0), 100) / 100
     : 0;
-  const rawTextureScale = craft.brushTextureScale ?? 100;
+  const rawTextureScale = craft.brushTextureScale
+    ?? Math.round(def.defaults.texture?.scale ?? 100);
   const textureScale = Number.isFinite(rawTextureScale)
     ? Math.min(Math.max(rawTextureScale, 10), 400)
     : 100;

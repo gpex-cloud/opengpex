@@ -148,8 +148,10 @@ export function craftKeysFromDefinition(def: BrushDefinition): Partial<BrushOver
     // Texture-combine dials seed OFF/one-tile: BrushDefinition carries no
     // texture fields (the combine is a fixed builtin tile dialed per stroke),
     // so every pick lands on the byte-identity baseline until the user dials.
-    brushTextureDepth: 0,
-    brushTextureScale: 100,
+    // Texture dials seed from the definition's texture block (absent on
+    // every builtin except canvas-carrying presets — 0 keeps the carve off).
+    brushTextureDepth: Math.round((def.defaults.texture?.depth ?? 0) * 100),
+    brushTextureScale: Math.round(def.defaults.texture?.scale ?? 100),
     // Noise dissolve seeds OFF too: purely programmatic, no definition field,
     // the same dialed-per-stroke story.
     brushNoise: 0,
@@ -238,8 +240,8 @@ export function isDefinitionModified(config: Partial<BrushOverlayConfig>, def: B
     brushColorJitterHue: config.brushColorJitterHue ?? 0,
     brushColorJitterSat: config.brushColorJitterSat ?? 0,
     brushColorJitterBri: config.brushColorJitterBri ?? 0,
-    brushTextureDepth: config.brushTextureDepth ?? 0,
-    brushTextureScale: config.brushTextureScale ?? 100,
+    brushTextureDepth: config.brushTextureDepth ?? Math.round((def.defaults.texture?.depth ?? 0) * 100),
+    brushTextureScale: config.brushTextureScale ?? Math.round(def.defaults.texture?.scale ?? 100),
     brushNoise: config.brushNoise ?? 0,
   };
   for (const [key, value] of Object.entries(actual)) {

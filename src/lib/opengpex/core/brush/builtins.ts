@@ -303,21 +303,139 @@ export const BUILTIN_BRUSHES: readonly BrushDefinition[] = [
     category: 'texture',
     builtin: true,
     engineMode: 'dab',
-    // Sponge: the porous dome tile stamps with moderate spacing so the pores
-    // stay visible instead of filling in across tight overlaps.
-    tip: { kind: 'bitmap', tipAssetId: 'brush.tip.sponge', roundness: 1, angleDeg: 0, followDirection: false, spacing: 0.45 },
+    // Sponge: irregular porous tip with tight spacing and low flow so pores
+    // build up as a brushed mottled texture instead of round stamped dots.
+    tip: { kind: 'bitmap', tipAssetId: 'brush.tip.sponge', roundness: 1, angleDeg: 0, followDirection: false, spacing: 0.14 },
     defaults: {
       size: 64,
       opacity: 0.9,
+      flow: 0.35,
       dynamics: {
         stabilizer: 0,
         taperStart: 0,
         taperEnd: 0,
         pressureOpacity: false,
         velocity: false,
-        sizeJitter: 0.2,
-        angleJitterDeg: 45,
-        scatter: 0.05,
+        sizeJitter: 0.25,
+        angleJitterDeg: 90,
+        scatter: 0.08,
+      },
+    },
+  },
+  {
+    id: 'brush.builtin.bristle_flat',
+    name: 'Bristle Flat',
+    category: 'paint',
+    builtin: true,
+    engineMode: 'dab',
+    // Bristle flat: the fan of bristle tufts arranged across Y sweeps along
+    // the stroke tangent (local X) into continuous parallel bristle streaks.
+    tip: { kind: 'bitmap', tipAssetId: 'brush.tip.bristle', roundness: 1, angleDeg: 0, followDirection: true, spacing: 0.08 },
+    defaults: {
+      size: 64,
+      opacity: 0.9,
+      flow: 0.75,
+      dynamics: {
+        stabilizer: 0,
+        taperStart: 0,
+        taperEnd: 0,
+        pressureOpacity: true,
+        velocity: false,
+        sizeJitter: 0.08,
+        scatter: 0.02,
+      },
+    },
+  },
+  {
+    id: 'brush.builtin.thick_paint',
+    name: 'Thick Paint',
+    category: 'paint',
+    builtin: true,
+    engineMode: 'dab',
+    // Thick paint (gouache): tight spacing + moderate flow avoids discrete
+    // coin steps and lets heavy body build smoothly along the stroke.
+    tip: { kind: 'bitmap', tipAssetId: 'brush.tip.gouache', roundness: 1, angleDeg: 0, followDirection: false, spacing: 0.1 },
+    defaults: {
+      size: 72,
+      opacity: 0.95,
+      flow: 0.35,
+      dynamics: {
+        stabilizer: 0,
+        taperStart: 0,
+        taperEnd: 0,
+        pressureOpacity: false,
+        velocity: false,
+        sizeJitter: 0.12,
+        scatter: 0.03,
+      },
+    },
+  },
+  {
+    id: 'brush.builtin.watercolor',
+    name: 'Watercolor',
+    category: 'paint',
+    builtin: true,
+    engineMode: 'dab',
+    // Watercolor: tight spacing + light wash flow builds smooth thin films
+    // with wet edges — no discrete stamp steps inside the wash.
+    tip: { kind: 'bitmap', tipAssetId: 'brush.tip.watercolor', roundness: 1, angleDeg: 0, followDirection: false, spacing: 0.1 },
+    defaults: {
+      size: 64,
+      opacity: 0.45,
+      flow: 0.28,
+      wetEdges: true,
+      dynamics: {
+        stabilizer: 0,
+        taperStart: 0,
+        taperEnd: 0,
+        pressureOpacity: false,
+        velocity: false,
+      },
+    },
+  },
+  {
+    id: 'brush.builtin.ink_bleed',
+    name: 'Ink Bleed',
+    category: 'ink',
+    builtin: true,
+    engineMode: 'dab',
+    // Ink bleed: dense blot with the wet-edge rim reading as the bleed halo.
+    tip: { kind: 'bitmap', tipAssetId: 'brush.tip.ink_bleed', roundness: 1, angleDeg: 0, followDirection: false, spacing: 0.25 },
+    defaults: {
+      size: 48,
+      opacity: 0.75,
+      wetEdges: true,
+      dynamics: {
+        stabilizer: 0,
+        taperStart: 0,
+        taperEnd: 0,
+        pressureOpacity: false,
+        velocity: false,
+      },
+    },
+  },
+  {
+    id: 'brush.builtin.canvas_texture',
+    name: 'Canvas Texture',
+    category: 'texture',
+    builtin: true,
+    engineMode: 'dab',
+    // Canvas texture: the canvas-weave tile rides the S2-2b texture dial —
+    // depth seeded at 60% so the weave reads on the first stroke.
+    // The tip is the analytic soft round — the WEAVE comes from the S2-2b
+    // texture-combine lane (the fixed weave pattern carved into coverage by
+    // the texture dials below), which applies to BOTH tip modes.
+    tip: { kind: 'analytic', roundness: 1, angleDeg: 0, followDirection: false, hardness: 0, antiAliased: true },
+    defaults: {
+      size: 64,
+      opacity: 0.9,
+      texture: { depth: 0.6, scale: 100 },
+      dynamics: {
+        stabilizer: 0,
+        taperStart: 0,
+        taperEnd: 0,
+        pressureOpacity: false,
+        velocity: false,
       },
     },
   },

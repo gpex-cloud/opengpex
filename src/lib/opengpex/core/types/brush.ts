@@ -172,6 +172,13 @@ export interface BrushDefinition {
      * multiplies the whole stamp.
      */
     readonly wetEdges?: boolean;
+    /** Per-stamp texture-carve dials (the Texture group's Depth / Scale
+     *  seeds; absent = the dials default to off/100). Carved per-stamp by
+     *  the S2-2b texture-combine lane. */
+    readonly texture?: {
+      readonly depth?: number;
+      readonly scale?: number;
+    };
     readonly dynamics: BrushDynamics;
   };
 }

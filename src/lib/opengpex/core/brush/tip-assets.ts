@@ -68,7 +68,7 @@ export function builtinTipAssetId(name: string): string {
 }
 
 /** Builtin tip names (order = gallery order once Batch 3b lists them). */
-export const BUILTIN_TIP_NAMES = ['charcoal', 'spatter', 'chalk', 'sketch_pencil', 'grunge', 'sponge'] as const;
+export const BUILTIN_TIP_NAMES = ['charcoal', 'spatter', 'chalk', 'sketch_pencil', 'grunge', 'sponge', 'bristle', 'gouache', 'watercolor', 'ink_bleed'] as const;
 export type BuiltinTipName = (typeof BUILTIN_TIP_NAMES)[number];
 
 /** Builtin tips are square; 64 px is plenty for a grain texture and decodes instantly. */
@@ -313,10 +313,15 @@ export function generateSpongeTipPixels(): TipPixels {
       const dx = (x - center) / radius;
       const dy = (y - center) / radius;
       const r = Math.hypot(dx, dy);
-      const falloff = r >= 1 ? 0 : Math.pow(1 - r * r, 0.55);
-      const coarse = bilinearNoise(x, y, 7, 71);
+      // Irregular noise-eaten edge so overlapping sponge dabs never read as a
+      // smooth round caterpillar contour when brushed along a stroke.
+      const angle = Math.atan2(dy, dx);
+      const rimWobble = bilinearNoise(Math.cos(angle) * 20 + 32, Math.sin(angle) * 20 + 32, 4, 733);
+      const rEdge = 1 - 0.22 * rimWobble;
+      const falloff = r >= rEdge ? 0 : Math.pow(1 - (r / rEdge) * (r / rEdge), 0.55);
+      const coarse = bilinearNoise(x, y, 6, 71);
       const grain = coarse * 0.7 + tipUnit(x, y * 7919 + 17) * 0.3;
-      let density = falloff * (0.3 + 0.7 * grain);
+      let density = falloff * (0.25 + 0.75 * grain);
       // Pores: full-depth holes with a one-texel soft rim, punched through
       // the dome after the body is composed.
       for (const pore of pores) {
@@ -352,7 +357,157 @@ export function generateBuiltinTipPixels(name: BuiltinTipName): TipPixels {
       return generateGrungeTipPixels();
     case 'sponge':
       return generateSpongeTipPixels();
+    case 'bristle':
+      return generateBristleTipPixels();
+    case 'gouache':
+      return generateGouacheTipPixels();
+    case 'watercolor':
+      return generateWatercolorTipPixels();
+    case 'ink_bleed':
+      return generateInkBleedTipPixels();
   }
+}
+
+/**
+ * Generate the builtin BRISTLE tip: a cross-section of 12 bristle tufts
+ * arranged top-to-bottom (along local Y, perpendicular to local X) and
+ * elongated slightly along local X. Because `followDirection: true` aligns
+ * local X with the stroke tangent, dragging the brush sweeps each tuft into
+ * a continuous parallel bristle streak along the stroke.
+ */
+export function generateBristleTipPixels(): TipPixels {
+  const size = TIP_TEXTURE_SIZE;
+  const rgba = new Uint8ClampedArray(size * size * 4);
+  const BRISTLES = 12;
+  const center = (size - 1) / 2;
+  const tufts: { y: number; xOff: number; rx: number; ry: number; alpha: number }[] = [];
+  for (let i = 0; i < BRISTLES; i++) {
+    tufts.push({
+      y: (i + 0.5) * (size / BRISTLES) + (tipUnit(i, 91) - 0.5) * 2.5,
+      xOff: center + (tipUnit(i, 149) - 0.5) * 8,
+      rx: 5 + tipUnit(i, 163) * 4,
+      ry: 1.2 + tipUnit(i, 113) * 1.3,
+      alpha: 0.45 + tipUnit(i, 127) * 0.55,
+    });
+  }
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      let density = 0;
+      for (const t of tufts) {
+        const dx = (x - t.xOff) / t.rx;
+        const dy = (y - t.y) / t.ry;
+        const d = Math.hypot(dx, dy);
+        const a = d >= 1 ? 0 : d >= 0.7 ? ((1 - d) / 0.3) * t.alpha : t.alpha;
+        if (a > density) density = a;
+      }
+      const base = (y * size + x) * 4;
+      rgba[base + 0] = 255;
+      rgba[base + 1] = 255;
+      rgba[base + 2] = 255;
+      rgba[base + 3] = Math.round(Math.max(0, Math.min(1, density)) * 255);
+    }
+  }
+  applyTransparentBorder(rgba, size);
+  return { width: size, height: size, rgba };
+}
+
+/**
+ * Generate the builtin GOUACHE tip: a chunky thick-paint body — high
+ * coverage with lumpy interior ridges (thick media reads by its uneven
+ * thickness, not by grain) and a blunt, slightly eroded edge.
+ */
+export function generateGouacheTipPixels(): TipPixels {
+  const size = TIP_TEXTURE_SIZE;
+  const rgba = new Uint8ClampedArray(size * size * 4);
+  const center = (size - 1) / 2;
+  const radius = size / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (x - center) / radius;
+      const dy = (y - center) / radius;
+      const r = Math.hypot(dx, dy);
+      const falloff = r >= 1 ? 0 : Math.pow(1 - r * r, 0.35);
+      const lumps = bilinearNoise(x, y, 9, 211);
+      const density = Math.max(0, Math.min(1, falloff * (0.7 + 0.3 * lumps)));
+      const base = (y * size + x) * 4;
+      rgba[base + 0] = 255;
+      rgba[base + 1] = 255;
+      rgba[base + 2] = 255;
+      rgba[base + 3] = Math.round(density * 255);
+    }
+  }
+  applyTransparentBorder(rgba, size);
+  return { width: size, height: size, rgba };
+}
+
+/**
+ * Generate the builtin WATERCOLOR tip: a soft irregular wash bloom — a
+ * rounded blob whose edge wanders with low-frequency noise, feathered over
+ * several texels, with a gently mottled interior (wash pooling). Light body
+ * by design: watercolour deposits thin, transparent films.
+ */
+export function generateWatercolorTipPixels(): TipPixels {
+  const size = TIP_TEXTURE_SIZE;
+  const rgba = new Uint8ClampedArray(size * size * 4);
+  const center = (size - 1) / 2;
+  const radius = size / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (x - center) / radius;
+      const dy = (y - center) / radius;
+      const r = Math.hypot(dx, dy);
+      const angle = Math.atan2(dy, dx);
+      const wander = bilinearNoise(Math.cos(angle) * 20 + 33, Math.sin(angle) * 20 + 33, 4, 577);
+      const rEdge = 1 - 0.22 * wander;
+      const t = Math.min(1, Math.max(0, (rEdge - r) / (rEdge * 0.55)));
+      const body = t * t;
+      const mottle = bilinearNoise(x, y, 6, 701);
+      const density = Math.max(0, Math.min(1, body * (0.35 + 0.5 * mottle)));
+      const base = (y * size + x) * 4;
+      rgba[base + 0] = 255;
+      rgba[base + 1] = 255;
+      rgba[base + 2] = 255;
+      rgba[base + 3] = Math.round(density * 255);
+    }
+  }
+  applyTransparentBorder(rgba, size);
+  return { width: size, height: size, rgba };
+}
+
+/**
+ * Generate the builtin INK BLEED tip: a dense ink core ringed by a bleeding
+ * fringe — the blot runs past its own boundary and dissolves into the paper.
+ */
+export function generateInkBleedTipPixels(): TipPixels {
+  const size = TIP_TEXTURE_SIZE;
+  const rgba = new Uint8ClampedArray(size * size * 4);
+  const center = (size - 1) / 2;
+  const radius = size / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (x - center) / radius;
+      const dy = (y - center) / radius;
+      const r = Math.hypot(dx, dy);
+      const angle = Math.atan2(dy, dx);
+      const wander = bilinearNoise(Math.cos(angle) * 22 + 55, Math.sin(angle) * 22 + 55, 4, 911);
+      const rEdge = 0.62 - 0.18 * wander;
+      let density = 0;
+      if (r < rEdge) {
+        density = 0.85 + 0.15 * bilinearNoise(x, y, 5, 13);
+      } else if (r < rEdge + 0.38) {
+        const t = (r - rEdge) / 0.38;
+        const speck = tipUnit(x, y * 7919 + 97);
+        density = speck < 1 - t ? 0.85 * (1 - t) : 0;
+      }
+      const base = (y * size + x) * 4;
+      rgba[base + 0] = 255;
+      rgba[base + 1] = 255;
+      rgba[base + 2] = 255;
+      rgba[base + 3] = Math.round(Math.max(0, Math.min(1, density)) * 255);
+    }
+  }
+  applyTransparentBorder(rgba, size);
+  return { width: size, height: size, rgba };
 }
 
 /**
