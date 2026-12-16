@@ -232,16 +232,20 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
     uniformData[7] = dab.tipAssetId ? 0 : 1;
     uniformData[8] = dab.tipHardness ?? 0;
     uniformData[9] = dab.tipAntiAliased === false ? 0 : 1;
-    // Lane 10 (the former wet-edges flag slot) is retired tail padding — the
-    // wet-edges modulation runs as the stroke-level post pass below (kept
-    // fresh-zeroed so the block matches the live renderer's fill).
-    uniformData[10] = 0;
-    // Texture-combine lanes (the 64-byte block's new tail) — identical fill
-    // to the live preview's drawInstances so the pattern modulation cannot
-    // drift between paths.
-    uniformData[11] = dab.texture ? 1 : 0;
-    uniformData[12] = dab.texture?.depth ?? 0;
-    uniformData[13] = dab.texture?.scale ?? 100;
+    // Noise-dissolve lanes (offsets 40/44 — the former wet-era pads) plus the
+    // stroke salt (offset 60) and the canvas origin (offset 64) — identical
+    // fill to the live preview's drawInstances so the dissolve cannot drift
+    // between paths.
+    uniformData[10] = dab.noise ? 1 : 0;
+    uniformData[11] = dab.noise?.amount ?? 0;
+    uniformData[15] = dab.noise?.salt ?? 0;
+    uniformData[16] = dab.noise?.origin[0] ?? 0;
+    uniformData[17] = dab.noise?.origin[1] ?? 0;
+    // Texture-combine lanes — identical fill to the live preview's
+    // drawInstances so the pattern modulation cannot drift between paths.
+    uniformData[12] = dab.texture ? 1 : 0;
+    uniformData[13] = dab.texture?.depth ?? 0;
+    uniformData[14] = dab.texture?.scale ?? 100;
 
     const instanceSlot = res.instanceRing.writeSlot(dab.instances);
     const uniformSlot = res.uniformRing.writeSlot(uniformData);

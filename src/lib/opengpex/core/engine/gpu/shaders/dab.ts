@@ -69,18 +69,41 @@
  * (see `shaders/dabWet.ts`). Flag off leaves the output byte-identical to the
  * plain pipeline.
  *
+ * NOISE DISSOLVE: when the uniform `noise_enabled` flag is set, every pixel
+ * draws two deterministic white-noise lanes hashed from the STROKE salt (the
+ * trajectory seed, uniform `noise_seed` — one value for the whole stroke)
+ * plus the pixel's quantized target-space coordinates (pixel-level frequency
+ * — 1 cycle/px, the classic salt-and-pepper grain). The salt is deliberately
+ * STROKE-level, not per-stamp: dense spacing stacks five-plus stamps over an
+ * interior pixel, and a per-stamp salt would let each stamp disagree about
+ * which pixels dissolve — the overlaps average the speckle back down to a
+ * flat density drop. With one shared salt every stamp evaluates the same
+ * dissolve decision for the same canvas pixel, so the speckle REINFORCES
+ * under overlap and reads at its nominal amount (fixed paper-grain
+ * behavior; a new stroke rolls a new seed and a new grain). Pixels whose
+ * threshold lane falls below `noise_amount` "dissolve": their coverage
+ * multiplies by the residual-depth lane, so the holes punch partway instead
+ * of vanishing and their depths scatter randomly (higher amount = more
+ * dissolved pixels; n2 keeps the hole depths uneven). The multiply sits
+ * AFTER the texture carve and BEFORE the confinement multiply — the last op
+ * of the per-stamp modulation chain; the stroke-level wet-edges post pass
+ * naturally runs after it, over an accumulation that already contains the
+ * noise. Flag off (and amount 0, where the threshold `n < 0` never fires)
+ * leaves the output byte-identical to the plain pipeline.
+ *
  * @module core/gpu/shaders/dab
  */
 
 /**
- * Paint uniform block size in bytes (64 = struct 60 rounded to 16):
+ * Paint uniform block size in bytes (80 = struct 72 rounded to 16):
  * color vec4 (16) + target_size vec2 (8) + tip_roundness f32 (4) + the three
- * analytic tip lanes (analytic flag, hardness, AA flag — 12 bytes) + two
- * retired flag lanes now riding as tail pads (8 bytes) + the texture-combine
- * lanes (enabled flag, depth, scale — 12 bytes) + one struct-rounding f32 pad
- * to the 16-byte uniform alignment.
+ * analytic tip lanes (analytic flag, hardness, AA flag — 12 bytes) + the
+ * noise-dissolve lanes riding the two former wet-era pads (enabled flag,
+ * amount — 8 bytes) + the texture-combine lanes (enabled flag, depth, scale —
+ * 12 bytes) + the noise seed (4) + the noise canvas origin vec2 (8) + one
+ * struct-rounding pad pair to the 16-byte uniform alignment.
  */
-export const DAB_UNIFORM_BUFFER_SIZE = 64;
+export const DAB_UNIFORM_BUFFER_SIZE = 80;
 
 /** Float32 lanes per packed instance: x, y, cos, sin, halfSize, alpha. */
 export const DAB_INSTANCE_FLOATS = 6;
@@ -117,14 +140,21 @@ struct DabUniforms {
   // band on the coverage edge (fwidth-derived), 0 = binary step (pixel-pencil
   // convention).
   anti_aliased : f32,
-  // offset 40 (4 bytes) — RETIRED wet-edges flag lane, now tail padding: the
-  // per-stamp fwidth modulation this lane gated was replaced by the
-  // stroke-level compute post pass (shaders/dabWet.ts). The slot never moved
-  // so the texture lanes below keep their offsets and the block stays 64 B.
-  pad_d : f32,
-  // offset 44 (4 bytes) — first tail padding lane (kept from the 48-byte
-  // era; the existing channels above never moved).
-  pad_e : f32,
+  // offset 40 (4 bytes) — NOISE DISSOLVE flag: 1 = pixels whose threshold
+  // hash lane falls below noise_amount multiply their coverage by the
+  // residual-depth hash lane (the salt-and-pepper dissolve); 0 = the fragment
+  // never runs the noise block and the output is byte-identical to the plain
+  // pipeline. The slot is the former wet-edges flag pad — the per-stamp
+  // fwidth modulation it gated was replaced by the stroke-level compute post
+  // pass (shaders/dabWet.ts), so the pad was free to host the noise lanes
+  // without moving the texture lanes below (the block stays 64 B).
+  noise_enabled : f32,
+  // offset 44 (4 bytes) — noise dissolve amount 0..1: the fraction of pixels
+  // below the per-pixel threshold hash that dissolve (coverage × residual
+  // depth). Clamped in the shader; amount 0 keeps the multiply at the exact
+  // identity (n ≥ 0 always, so the threshold comparison never fires) even
+  // when the flag is on.
+  noise_amount : f32,
   // offset 48 (4 bytes) — TEXTURE COMBINE flag: 1 = multiply the stamp
   // coverage by mix(1 - texture_depth, 1, pattern) sampled from group 3;
   // 0 = pass through untouched (byte-identical to the pre-texture output).
@@ -138,9 +168,23 @@ struct DabUniforms {
   // one full tile across the stamp, 200 = a 2x2 tiling, 50 = one tile across
   // two stamps. Clamped in the shader against a 10 floor.
   texture_scale : f32,
-  // offset 60 (4 bytes) — second tail padding lane keeps the struct at 64
-  // bytes, matching DAB_UNIFORM_BUFFER_SIZE and the layout's minBindingSize.
-  pad_f : f32,
+  // offset 60 (4 bytes) — NOISE salt: the stroke's trajectory seed (a small
+  // integer, exactly representable in f32). One value per STROKE — see the
+  // module-level NOISE DISSOLVE note for why the salt must not vary per
+  // stamp under dense overlap.
+  noise_seed : f32,
+  // offset 64 (8 bytes) — NOISE origin: the transient's box origin in canvas
+  // coordinates. The dissolve hashes the quantized CANVAS pixel
+  // (floor of world plus origin) so the grain is canvas-anchored and the
+  // preview (canvas-sized transient, origin 0,0) and the bake (stroke-box
+  // transient, origin = the box offset) hash the SAME canvas pixels —
+  // without the origin the committed stroke would roll a different grain
+  // than its preview. Grows the struct to 80 bytes.
+  noise_origin : vec2<f32>,
+  // offsets 72..79 — tail padding keeps the struct at 80 bytes, matching
+  // DAB_UNIFORM_BUFFER_SIZE and the layout's minBindingSize.
+  pad_g : f32,
+  pad_h : f32,
 };
 
 @group(0) @binding(0) var<uniform> u : DabUniforms;
@@ -199,14 +243,17 @@ struct VSInput {
 // world/target_size uv is what the confinement coverage samples 1:1, NOT the
 // per-instance quad corner: each stamp is a rotated sub-quad of the target,
 // so the quad-local corner cannot address the target-space coverage texture),
-// and the per-stamp pattern phase (the hashed [0,1)^2 offset the fragment
-// adds to its pattern uv).
+// the per-stamp pattern phase (the hashed [0,1)^2 offset the fragment adds to
+// its pattern uv), and the per-stamp noise salt (an integer hash lane the
+// fragment mixes with the pixel coordinates — flat-interpolated so every
+// fragment of the stamp reads the identical u32 without f32 rounding).
 struct VSOut {
   @builtin(position) clip_pos : vec4<f32>,
   @location(0) corner : vec2<f32>,
   @location(1) alpha  : f32,
   @location(2) world  : vec2<f32>,
   @location(3) tex_phase : vec2<f32>,
+  @location(4) @interpolate(flat) noise_salt : u32,
 }
 
 // Six corners, two triangles, winding irrelevant (cullMode none).
@@ -247,6 +294,14 @@ fn vs_dab(in : VSInput) -> VSOut {
     f32(h0) * (1.0 / 4294967296.0),
     f32(h1) * (1.0 / 4294967296.0),
   );
+  // Stroke-level noise salt: the SAME PCG mixer seeded from the uniform
+  // trajectory seed — ONE value for the whole stroke, so every stamp agrees
+  // on the canvas-anchored dissolve decision and the speckle reinforces
+  // under dense overlap (see the module-level NOISE DISSOLVE note). The
+  // seed integer is exact in f32, so u32() is lossless for any realistic
+  // stroke count. Flat u32 varying — the raw 32-bit hash travels without
+  // any f32 rounding.
+  out.noise_salt = hashU32(u32(u.noise_seed));
   return out;
 }
 
@@ -287,9 +342,9 @@ fn fs_dab(in : VSOut) -> @location(0) vec4<f32> {
   // rim), while the pattern is a material property punched into the shaped
   // stamp. The wet-edges modulation that used to sit between the two moved to
   // the stroke-level compute post pass (shaders/dabWet.ts), which runs on the
-  // accumulated transient AFTER this whole fragment path — so the texture
-  // carve is the last per-stamp op and the wet rim lands on the finished
-  // stroke. The multiply factor mixes the depth floor (1 - depth, applied
+  // accumulated transient AFTER this whole fragment path — the noise dissolve
+  // below is the one per-stamp op after the carve, and the wet rim lands on
+  // the finished stroke. The multiply factor mixes the depth floor (1 - depth, applied
   // where the pattern is darkest) up to the identity at the pattern's
   // brightest texels, so depth 0 is the exact byte-identity baseline. The
   // repeat-scaled uv derives from the SAME corner→uv map the tip samples
@@ -301,6 +356,41 @@ fn fs_dab(in : VSOut) -> @location(0) vec4<f32> {
   if (u.texture_enabled > 0.5) {
     let tex = textureSampleLevel(pattern_tex, pattern_smp, tipUV * (100.0 / max(u.texture_scale, 10.0)) + in.tex_phase, 0.0).a;
     tip = tip * mix(1.0 - clamp(u.texture_depth, 0.0, 1.0), 1.0, tex);
+  }
+  // NOISE DISSOLVE — the last op of the per-stamp modulation chain (after the
+  // texture carve, before the confinement multiply): a pixel-level
+  // salt-and-pepper dissolve of the stamp coverage. Two deterministic white
+  // noise lanes derive from the per-stamp flat salt (the instance_index hash
+  // through the 0x85ebca6b xor lane — deliberately a DIFFERENT lane than the
+  // texture phase's 0x68bc21eb, so the two per-stamp randomizations never
+  // correlate) mixed with the pixel's quantized target-space coordinates.
+  //
+  // PIXEL-LEVEL FREQUENCY AND QUANTIZATION STABILITY: pixel centers sit at
+  // half-integer coordinates, half a texel away from the integer lattice, and
+  // the interpolated in.world deviates from its exact value by far less than
+  // that half-texel margin — so floor() cannot flip for any realistically
+  // achievable interpolation error. f32 also represents integers exactly up
+  // to 2^24, far beyond any canvas extent, so the quantization stays stable
+  // on large documents; the max(...,0) guard keeps the f32→u32 cast in
+  // domain even for a degenerate instance that would interpolate negative.
+  //
+  // The threshold lane n gates the dissolve (n < amount → the pixel
+  // dissolves; higher amount = more dissolved pixels) and the residual-depth
+  // lane n2 scales the dissolved coverage — holes punch PARTWAY with random
+  // depths instead of vanishing. amount 0 keeps the multiply at the exact
+  // identity (n ≥ 0 always, so the threshold comparison never fires), making
+  // enabled+0 the byte-identity baseline. The gate wraps ONLY the dissolve
+  // multiply.
+  if (u.noise_enabled > 0.5) {
+    // Canvas-anchored pixel: in.world is box-transient-local (canvas px on
+    // the preview, box-local px in the bake), so the box origin rides the
+    // uniform and BOTH paths hash the same canvas pixel — the committed
+    // stroke keeps exactly the grain its preview rolled.
+    let px = vec2<u32>(max(floor(in.world + u.noise_origin), vec2<f32>(0.0, 0.0)));
+    let seed = in.noise_salt ^ (px.x * 1973u) ^ (px.y * 9277u);
+    let n = f32(hashU32(seed)) * (1.0 / 4294967296.0);
+    let n2 = f32(hashU32(seed ^ 0x9e3779b9u)) * (1.0 / 4294967296.0);
+    tip = tip * select(1.0, n2, n < clamp(u.noise_amount, 0.0, 1.0));
   }
   // Selection confinement: the fragment's normalized target-space position
   // samples the frozen selection coverage (same contract as the stroke paint

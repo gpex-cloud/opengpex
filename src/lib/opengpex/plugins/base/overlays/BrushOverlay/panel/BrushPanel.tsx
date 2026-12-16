@@ -77,6 +77,7 @@ export const BrushPanel = React.memo(function BrushPanel() {
     brushScatter,
     brushTextureDepth,
     brushTextureScale,
+    brushNoise,
   } = useBrushPanel();
 
   // Header SplitButton "Reset to defaults" listener: resets the active
@@ -416,10 +417,12 @@ export const BrushPanel = React.memo(function BrushPanel() {
 
       {/* Group 6 · Texture (dab engine only, collapsible, starts collapsed) —
           the per-stamp pattern modulation: carve Depth + repeat Scale against
-          the fixed builtin weave tile. Same gate as Flow / Wet Edges: the
+          the fixed builtin weave tile, plus the programmatic Noise dissolve
+          (per-pixel salt-and-pepper grain hashed from the stamp stream + the
+          pixel coordinates). Same gate as Flow / Wet Edges: the
           vector extrude has no stamp coverage to modulate and the eraser's
           stamp path never reads the dials, so the rows would be dead controls
-          there. Depth 0 = off (the engine's byte-identity baseline). */}
+          there. Depth 0 / Noise 0 = off (the engine's byte-identity baseline). */}
       {!isEraser && activeBrushEngineMode === "dab" && (
         <>
           <div className="mx-1 border-t border-[var(--border-subtle)] dark:border-white/10" />
@@ -448,6 +451,11 @@ export const BrushPanel = React.memo(function BrushPanel() {
                 spec={numSpec.brushTextureScale}
                 value={brushTextureScale}
                 onChange={(v) => updateBrushParam("brushTextureScale", v)}
+              />
+              <ParamSliderRow
+                spec={numSpec.brushNoise}
+                value={brushNoise}
+                onChange={(v) => updateBrushParam("brushNoise", v)}
               />
             </div>
           )}

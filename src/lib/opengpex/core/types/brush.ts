@@ -206,5 +206,11 @@ export interface BrushTunedParams {
    */
   readonly textureDepth?: number;
   readonly textureScale?: number;
+  /**
+   * Dab-engine noise-dissolve dial snapshot (texture-stamp brushes only;
+   * absent = off). Slider-scale value like the texture dials: 0..100 percent
+   * (0 = off — the shader's byte-identity baseline), linear direct read.
+   */
+  readonly noise?: number;
 }
 

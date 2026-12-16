@@ -137,6 +137,12 @@ export const BRUSH_PARAM_SPECS: Readonly<
       // when either bound is missing and the dial degrades to a linear 10..400.
       { key: 'brushTextureDepth', label: 'Depth', ariaLabel: 'Depth', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
       { key: 'brushTextureScale', label: 'Scale', ariaLabel: 'Scale', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 10, valueMax: 400, unit: '%', numericField: false, curvePower: 2 },
+      // Noise dissolve dial (the dab engine's per-pixel salt-and-pepper
+      // grain, purely programmatic): a linear 0..100 percent readout —
+      // slider travel maps 1:1 onto the 0..100 percent value domain, so
+      // neither a value domain nor a display curve applies (the same shape
+      // as the Depth row: 0 = off, the shader's byte-identity baseline).
+      { key: 'brushNoise', label: 'Noise', ariaLabel: 'Noise', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
     ],
     switches: [
       { key: 'brushAntiAliased', label: 'Anti Alias', ariaLabel: 'Anti Alias' },

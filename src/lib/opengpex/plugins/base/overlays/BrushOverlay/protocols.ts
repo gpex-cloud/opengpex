@@ -264,6 +264,15 @@ export interface BrushOverlayConfig {
    * stamp, 200 = a 2x2 tiling). Only consumed when `brushTextureDepth` > 0.
    */
   brushTextureScale?: number;
+  /**
+   * Dab noise-dissolve percentage (0..100, omitted/0 = off): the shader
+   * dissolves each stamp's coverage per pixel — pixels below a threshold
+   * hash lane (the noise fraction of them) multiply their coverage by a
+   * residual-depth hash lane, giving the salt-and-pepper grain. Omitted
+   * defaults to off — the exact byte-identity baseline. Only consumed by the
+   * brush posture's dab path, like `brushFlow`.
+   */
+  brushNoise?: number;
 }
 
 // ─── Cross-Plugin Typed Facade ──────────────────────────────────────────────────

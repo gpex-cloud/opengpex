@@ -58,6 +58,12 @@
  * degradation, deliberately unlike the tip path's skip-frame: a missing
  * pattern loses one modulation, never the stroke).
  *
+ * NOISE DISSOLVE: sources carrying `noise` flip the shader's uniform noise
+ * lanes (pure programmatic modulation — no asset, no bind group) so fs_dab
+ * dissolves the stamp coverage per pixel through two hash lanes (see
+ * `shaders/dab.ts`). Off strokes write the disabled lanes and stay
+ * byte-identical to the plain pipeline.
+ *
  * OUTPUT CONTRACT: straight-alpha, working-gamut linear pixels — identical to
  * the other strategies; `drawLayer` applies opacity/blend downstream.
  *
@@ -360,15 +366,19 @@ export class DabBrushRenderer implements VectorRenderer {
     const c = dab.color;
     // An absent tipAssetId is the analytic marker; hardness / AA are the
     // analytic tip's only live channels (the bitmap path carries them as
-    // inert constants). The wet band and the texture-combine lanes are
-    // post-pass / shader input channels — they change pixel output without
-    // touching the packed instance stream, so each must flip the signature or
-    // a toggled stroke would reuse the stale live texture. Absent wet rides
-    // the stable 'wet0' literal (the off baseline); present carries the band
-    // radius (a different band modulates different pixels, so it must
-    // invalidate). Absent texture rides the stable 'tex0' literal.
+    // inert constants). The wet band, the texture-combine lanes and the
+    // noise-dissolve lanes are post-pass / shader input channels — they
+    // change pixel output without touching the packed instance stream, so
+    // each must flip the signature or a toggled stroke would reuse the stale
+    // live texture. Absent wet rides the stable 'wet0' literal (the off
+    // baseline); present carries the band radius (a different band modulates
+    // different pixels, so it must invalidate). Absent texture rides the
+    // stable 'tex0' literal; absent noise rides the stable 'noise0' literal
+    // (the amount fraction changes which pixels dissolve, so it must
+    // invalidate too).
     const wetLane = dab.wet ? `wet${dab.wet.bandPx}` : 'wet0';
-    return `${dab.tipAssetId ?? 'analytic'}|r${dab.tipRoundness}|h${dab.tipHardness ?? -1}|${dab.tipAntiAliased === false ? 'noaa' : 'aa'}|${wetLane}|${dab.texture ? `tex:${dab.texture.assetId}:${dab.texture.depth}:${dab.texture.scale}` : 'tex0'}|${c[0]},${c[1]},${c[2]},${c[3]}|${dab.width}x${dab.height}|n${dab.instanceCount}`;
+    const noiseLane = dab.noise ? `noise:${dab.noise.amount}` : 'noise0';
+    return `${dab.tipAssetId ?? 'analytic'}|r${dab.tipRoundness}|h${dab.tipHardness ?? -1}|${dab.tipAntiAliased === false ? 'noaa' : 'aa'}|${wetLane}|${noiseLane}|${dab.texture ? `tex:${dab.texture.assetId}:${dab.texture.depth}:${dab.texture.scale}` : 'tex0'}|${c[0]},${c[1]},${c[2]},${c[3]}|${dab.width}x${dab.height}|n${dab.instanceCount}`;
   }
 
   encodePrepass(encoder: GPUCommandEncoder, ctx: VectorRenderContext, args: VectorRenderArgs): void {
@@ -596,17 +606,22 @@ export class DabBrushRenderer implements VectorRenderer {
     uniformData[7] = dab.tipAssetId ? 0 : 1;
     uniformData[8] = dab.tipHardness ?? 0;
     uniformData[9] = dab.tipAntiAliased === false ? 0 : 1;
-    // Lane 10 (the former wet-edges flag slot) is retired tail padding — the
-    // wet-edges modulation moved to the stroke-level post pass below
-    // (`encodePostPass`, shaders/dabWet.ts). Written 0 so the block stays
-    // deterministic frame over frame (the shader never reads it).
-    uniformData[10] = 0;
-    // Texture-combine lanes (the 64-byte block's new tail): enabled flag,
-    // depth fraction, scale percent — identical fill to the offscreen bake's
-    // uniform block so the modulation cannot drift between paths.
-    uniformData[11] = dab.texture ? 1 : 0;
-    uniformData[12] = dab.texture?.depth ?? 0;
-    uniformData[13] = dab.texture?.scale ?? 100;
+    // Noise-dissolve lanes (offsets 40/44 — the former wet-era pads): enabled
+    // flag + amount fraction, the stroke-level salt (offset 60 — the former
+    // tail pad) and the canvas origin (offset 64 — vec2) the fragment hashes
+    // the canvas pixel against. The shader gate wraps only the dissolve
+    // multiply, so off strokes stay byte-identical to the plain pipeline.
+    uniformData[10] = dab.noise ? 1 : 0;
+    uniformData[11] = dab.noise?.amount ?? 0;
+    uniformData[15] = dab.noise?.salt ?? 0;
+    uniformData[16] = dab.noise?.origin[0] ?? 0;
+    uniformData[17] = dab.noise?.origin[1] ?? 0;
+    // Texture-combine lanes: enabled flag, depth fraction, scale percent —
+    // identical fill to the offscreen bake's uniform block so the modulation
+    // cannot drift between paths.
+    uniformData[12] = dab.texture ? 1 : 0;
+    uniformData[13] = dab.texture?.depth ?? 0;
+    uniformData[14] = dab.texture?.scale ?? 100;
 
     const slot = bufferRing.writeSlot(uniformData);
     const bindGroup = device.createBindGroup({

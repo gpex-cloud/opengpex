@@ -130,6 +130,16 @@ export interface DabPaintParams {
    * a 2x2 tiling). Frozen at pointerdown; only consumed when depth > 0.
    */
   textureScale: number;
+  /**
+   * Noise-dissolve fraction 0..1 ("Noise" slider is 0..100 percent): the
+   * shader dissolves each stamp's coverage per pixel — pixels below a
+   * threshold hash lane (the `noise` fraction of them) multiply their
+   * coverage by a residual-depth hash lane. Frozen at pointerdown; 0 = off
+   * (the exact byte-identity baseline — the gesture payload omits the whole
+   * noise field at 0, absent-means-off convention). Purely programmatic: no
+   * asset, no prewarm.
+   */
+  noise: number;
   roundness: number;
   angleDeg: number;
   followDirection: boolean;
@@ -246,6 +256,14 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
   const textureScale = Number.isFinite(rawTextureScale)
     ? Math.min(Math.max(rawTextureScale, 10), 400)
     : 100;
+  // Noise dissolve: the dialed 0..100 percent slider (linear 0..100 → 0..1,
+  // no value domain or display curve), absent = 0 = off (the byte-identity
+  // baseline). Finite-checked like every numeric read — a NaN that slipped
+  // into the persisted config must not reach the GPU uniform block.
+  const rawNoise = craft.brushNoise ?? 0;
+  const noise = Number.isFinite(rawNoise)
+    ? Math.min(Math.max(rawNoise, 0), 100) / 100
+    : 0;
   // Sliders are the authority once dialed; the definition's own opacity is the fallback seed.
   const rawOpacity = craft.brushOpacity
     ?? Math.round((def.defaults.opacity ?? 1) * 100);
@@ -266,6 +284,7 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
       wetEdges,
       textureDepth,
       textureScale,
+      noise,
       // Finite-checked dialed reads: a NaN that slipped into the persisted
       // config must not enter the sampler or the GPU stamp stream — any NaN
       // poisons the whole fragment expression downstream. Falls back to the
@@ -325,6 +344,7 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
     wetEdges,
     textureDepth,
     textureScale,
+    noise,
     roundness: Number.isFinite(craft.brushTipRoundness as number)
       ? Math.min(Math.max((craft.brushTipRoundness as number) / 100, 0.05), 1)
       : analyticTip.roundness,

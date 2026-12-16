@@ -317,6 +317,36 @@ export interface DabParams {
     /** Pattern repeat scale in percent (10..400; 100 = one tile per stamp). */
     readonly scale: number;
   };
+  /**
+   * Noise-dissolve lanes (absent = off): the fragment dissolves each stamp's
+   * coverage per pixel through two deterministic hash lanes — a threshold
+   * lane gates which pixels dissolve (the fraction below `amount`) and a
+   * residual-depth lane scales the dissolved coverage, so holes punch partway
+   * with random depths (salt-and-pepper grain, pixel-level frequency; see
+   * `shaders/dab.ts`). The hash salt is the STROKE seed (`salt` — one value
+   * for the whole stroke, uniform-borne): dense spacing stacks several stamps
+   * over an interior pixel, and a per-stamp salt would let them disagree
+   * about which pixels dissolve until the overlaps wash the speckle down to
+   * a flat density drop — a shared salt makes every stamp reinforce the same
+   * canvas-anchored grain. The grain is hashed against quantized CANVAS
+   * pixels: `origin` is the transient's box offset in canvas coordinates
+   * (zero on the canvas-sized preview, the bake-box offset at commit) so
+   * preview and bake hash the SAME canvas pixels and the committed stroke
+   * keeps exactly the grain its preview rolled. A pure shader input, so both
+   * the live-cache signature and the composite fingerprint carry the amount
+   * explicitly; the salt and origin are per-stroke constants and every
+   * stroke payload is its own layer, so they need no signature lanes of
+   * their own. Absent = the byte-identity baseline (amount 0 with the flag
+   * on would be one too — the payload omits the field whenever amount is 0).
+   */
+  readonly noise?: {
+    /** Dissolve fraction 0..1: the pixel share below the threshold hash. */
+    readonly amount: number;
+    /** Stroke trajectory seed hashed into the pixel lanes (per-stroke constant). */
+    readonly salt: number;
+    /** The transient's box origin in canvas px (preview `[0, 0]`, bake the box offset). */
+    readonly origin: readonly [number, number];
+  };
   /** Tip minor-to-major axis ratio (1 = circle). */
   readonly tipRoundness: number;
   /**

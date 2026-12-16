@@ -796,6 +796,22 @@ export interface DabStrokeData {
     /** Pattern repeat scale in percent (10..400; 100 = one tile per stamp). */
     readonly scale: number;
   };
+  /**
+   * Per-pixel noise dissolve modulation (absent = off): the shader dissolves
+   * each stamp's coverage through two deterministic white-noise lanes hashed
+   * from the stamp's stream index plus the quantized pixel coordinates —
+   * pixels below the threshold lane (`amount` fraction of them) multiply
+   * their coverage by the residual-depth lane, so the salt-and-pepper holes
+   * punch partway with random depths instead of vanishing. Purely
+   * programmatic (no asset) and never touches the per-stamp alpha lane, so
+   * the gesture omits the field when amount is 0 (absent-means-off payload
+   * convention) and existing payloads without the field render
+   * byte-identically (zero migration).
+   */
+  readonly noise?: {
+    /** Dissolve fraction 0..1: the pixel share below the threshold hash. */
+    readonly amount: number;
+  };
   /** Tip minor-to-major axis ratio (1 = circle). */
   readonly roundness: number;
   /** Fixed base tip rotation in degrees (0..180). */

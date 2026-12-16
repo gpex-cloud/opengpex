@@ -488,6 +488,18 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
       // per-stamp (corner uv × repeat + hashed phase), so nothing here is
       // box-relative and no re-basing is needed.
       texture: data.texture,
+      // Noise-dissolve lanes: the payload carries the amount; the SALT is
+      // derived here from the stroke's trajectory seed — one value per
+      // STROKE, so every stamp hashes the same canvas-anchored dissolve
+      // decision and the speckle reinforces under dense overlap (a per-stamp
+      // salt would wash the pattern back down to a flat density drop). The
+      // pixel coordinates are quantized CANVAS pixels (`world + origin`) —
+      // this preview transient is canvas-sized with its box origin at (0,0),
+      // so the origin rides through verbatim and the bake (box-tight,
+      // origin = its box offset) hashes the identical canvas pixels.
+      noise: data.noise
+        ? { amount: data.noise.amount, salt: data.seed, origin: [data.box.x, data.box.y] as const }
+        : undefined,
       tipRoundness: data.roundness,
       width: Math.max(1, layer.bounding?.w ?? 0),
       height: Math.max(1, layer.bounding?.h ?? 0),
@@ -526,6 +538,9 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
  * stream, so any change must invalidate the composite cache. Absent wet
  * fingerprints as the stable `'wet0'` literal (the off baseline). Absent
  * texture fingerprints as the stable `'tex0'` literal (the off baseline).
+ * Absent noise fingerprints as the stable `'noise0'` literal (the off
+ * baseline; the amount fraction changes which pixels dissolve, so a present
+ * noise lane rides it verbatim).
  */
 export function dabSourceFingerprint(dab: {
   readonly instances: Float32Array;
@@ -542,6 +557,9 @@ export function dabSourceFingerprint(dab: {
     readonly assetId: string;
     readonly depth: number;
     readonly scale: number;
+  };
+  readonly noise?: {
+    readonly amount: number;
   };
   readonly width: number;
   readonly height: number;
@@ -564,6 +582,9 @@ export function dabSourceFingerprint(dab: {
     // Absent texture fingerprints as the stable 'tex0' literal; present
     // rides all three lanes (asset id, depth, scale each change the output).
     dab.texture ? `tex:${dab.texture.assetId}:${dab.texture.depth}:${dab.texture.scale}` : 'tex0',
+    // Absent noise fingerprints as the stable 'noise0' literal; present rides
+    // the amount fraction (a different amount dissolves different pixels).
+    dab.noise ? `noise:${dab.noise.amount}` : 'noise0',
     dab.color.join(','),
     `${dab.width}x${dab.height}`,
   );

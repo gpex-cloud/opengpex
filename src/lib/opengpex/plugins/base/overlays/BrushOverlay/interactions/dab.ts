@@ -290,6 +290,9 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             ...(params.textureDepth > 0
               ? { texture: { assetId: PATTERN_ASSET_ID, depth: params.textureDepth, scale: params.textureScale } }
               : {}),
+            // Noise dissolve rides the same convention: amount 0 omits the
+            // whole field (purely programmatic — no asset, no prewarm).
+            ...(params.noise > 0 ? { noise: { amount: params.noise } } : {}),
             roundness: params.roundness,
             angleDeg: params.angleDeg,
             followDirection: params.followDirection,
@@ -569,6 +572,14 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             ...(p.textureDepth > 0
               ? { texture: { assetId: PATTERN_ASSET_ID, depth: p.textureDepth, scale: p.textureScale } }
               : {}),
+            // Noise dissolve: identical absent-means-off convention as the
+            // preview payload, off the same frozen params — plus the
+            // stroke-level salt from the SAME frozen trajectory seed the
+            // scene translator derives it from, and the bake-box origin so
+            // the box-local bake coordinates hash the SAME canvas pixels the
+            // canvas-sized preview hashed (the committed stroke keeps
+            // exactly the grain its preview rolled).
+            ...(p.noise > 0 ? { noise: { amount: p.noise, salt: p.seed, origin: [box.x, box.y] as const } } : {}),
             tipRoundness: p.roundness,
             width: Math.max(1, Math.ceil(box.w)),
             height: Math.max(1, Math.ceil(box.h)),

@@ -137,6 +137,9 @@ export function craftKeysFromDefinition(def: BrushDefinition): Partial<BrushOver
     // so every pick lands on the byte-identity baseline until the user dials.
     brushTextureDepth: 0,
     brushTextureScale: 100,
+    // Noise dissolve seeds OFF too: purely programmatic, no definition field,
+    // the same dialed-per-stroke story.
+    brushNoise: 0,
     ...tipKeys(tip.roundness, tip.angleDeg, tip.followDirection),
   };
 }
@@ -219,6 +222,7 @@ export function isDefinitionModified(config: Partial<BrushOverlayConfig>, def: B
     brushScatter: config.brushScatter ?? 0,
     brushTextureDepth: config.brushTextureDepth ?? 0,
     brushTextureScale: config.brushTextureScale ?? 100,
+    brushNoise: config.brushNoise ?? 0,
   };
   for (const [key, value] of Object.entries(actual)) {
     if (expected[key as keyof BrushOverlayConfig] !== value) return true;
@@ -255,6 +259,9 @@ export function tunedFromCraftKeys(config: Partial<BrushOverlayConfig>): BrushTu
     // = one full pattern tile per stamp; finite-checked like the jitter dials).
     textureDepth: finiteOr(config.brushTextureDepth, 0),
     textureScale: finiteOr(config.brushTextureScale, 100),
+    // Noise-dissolve dial snapshot (percent scale, linear 0..100, 0 = off;
+    // finite-checked like the texture dials).
+    noise: finiteOr(config.brushNoise, 0),
   };
 }
 
@@ -306,6 +313,9 @@ export function craftKeysFromTuned(tuned: BrushTunedParams): Partial<BrushOverla
     // entries predate these fields and normalize to off / one-tile).
     brushTextureDepth: Math.round(typeof tuned.textureDepth === 'number' && Number.isFinite(tuned.textureDepth) ? tuned.textureDepth : 0),
     brushTextureScale: Math.round(typeof tuned.textureScale === 'number' && Number.isFinite(tuned.textureScale) ? tuned.textureScale : 100),
+    // Noise-dissolve snapshot backfill (percent → percent: pre-noise tuned
+    // entries predate the field and normalize to off).
+    brushNoise: Math.round(typeof tuned.noise === 'number' && Number.isFinite(tuned.noise) ? tuned.noise : 0),
     ...tipKeys(roundness, angleDeg, tuned.followDirection === true),
   };
 }
