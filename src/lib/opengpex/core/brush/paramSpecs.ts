@@ -135,6 +135,17 @@ export const BRUSH_PARAM_SPECS: Readonly<
       // Dynamics group) and directly after the jitter cluster in this table.
       { key: 'brushTransferFlow', label: 'Transfer Flow', ariaLabel: 'Transfer Flow', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
       { key: 'brushTransferOpacity', label: 'Transfer Opacity', ariaLabel: 'Transfer Opacity', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
+      // Color-dynamics dials (the dab engine's per-stamp colour jitter — the
+      // reference product's Color Dynamics): three linear 0..100 percent
+      // readouts (hue / saturation / brightness). Slider travel maps 1:1
+      // onto the 0..100 percent value domain, so neither a value domain nor
+      // a display curve applies (the same shape as the Noise row: 0 = off,
+      // the shader's byte-identity baseline). They sit beside the transfer
+      // dials semantically (the panel dispatches them into the Dynamics
+      // group) and directly after the transfer pair in this table.
+      { key: 'brushColorJitterHue', label: 'Hue', ariaLabel: 'Hue', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
+      { key: 'brushColorJitterSat', label: 'Saturation', ariaLabel: 'Saturation', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
+      { key: 'brushColorJitterBri', label: 'Brightness', ariaLabel: 'Brightness', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
       // Texture-combine dials (the dab engine's pattern modulation), the
       // panel's "Texture" group beside Texture Jitter. Depth is a linear
       // 0..100 percent readout (0 = off — the shader's multiply-identity

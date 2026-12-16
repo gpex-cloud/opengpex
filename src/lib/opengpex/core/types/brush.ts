@@ -121,6 +121,18 @@ export interface BrushDynamics {
    */
   readonly transferFlow?: number;
   readonly transferOpacity?: number;
+  /**
+   * Color-dynamics jitter amplitudes (dab engine only; absent/0 = off): how
+   * far each stamp's colour may wander from the brush colour — hue (0..1 of
+   * a full hue-circle turn), saturation and brightness (0..1 additive /
+   * multiplicative fractions around the stamp's own value, defined over the
+   * working-gamut linear colour). Input-response dynamics seeded per stamp
+   * from the stream index in the SHADER (they never enter the sampler, like
+   * the other shader-side modulations); absent = off.
+   */
+  readonly colorJitterHue?: number;
+  readonly colorJitterSat?: number;
+  readonly colorJitterBri?: number;
 }
 
 /** Rendering route: lossless vector capsules vs textured dab stamping. */
@@ -234,5 +246,14 @@ export interface BrushTunedParams {
    */
   readonly transferFlow?: number;
   readonly transferOpacity?: number;
+  /**
+   * Color-dynamics jitter dial snapshots (see `BrushDynamics.colorJitterHue`
+   * / `colorJitterSat` / `colorJitterBri`). Slider-scale values like the
+   * other jitter dials: 0..100 percent (0 = off — the byte-identity
+   * baseline), linear direct read.
+   */
+  readonly colorJitterHue?: number;
+  readonly colorJitterSat?: number;
+  readonly colorJitterBri?: number;
 }
 

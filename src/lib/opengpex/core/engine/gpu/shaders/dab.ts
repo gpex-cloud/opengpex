@@ -91,19 +91,35 @@
  * noise. Flag off (and amount 0, where the threshold `n < 0` never fires)
  * leaves the output byte-identical to the plain pipeline.
  *
+ * COLOR DYNAMICS: when the uniform `color_dynamics.x` flag is set, EVERY
+ * stamp of the stroke re-tints the brush colour by one deterministic random
+ * triplet (the reference product's Color Dynamics behavior): the vertex
+ * stage hashes the stamp's instance index through three independent xor
+ * lanes and maps each lane to [-1, 1), and the fragment converts
+ * `u.color.rgb` to HSV, jitters hue circularly (fract of hue + jitter),
+ * saturation additively (clamped to 0..1) and brightness multiplicatively
+ * (values above 1 ride the float pipeline and clamp only at the downstream
+ * encode). The HSV model is defined over the WORKING-GAMUT LINEAR RGB basis
+ * — basis-relative by construction, no sRGB roundtrip, wide-gamut safe.
+ * The gate wraps ONLY the colour conversion + jitter block: off strokes
+ * pass `u.color` through byte-identical to the plain pipeline (no identity
+ * roundtrip), and the block sits AFTER the noise dissolve and BEFORE the
+ * confinement multiply — the last op of the per-stamp modulation chain.
+ *
  * @module core/gpu/shaders/dab
  */
 
 /**
- * Paint uniform block size in bytes (80 = struct 72 rounded to 16):
+ * Paint uniform block size in bytes (96 = struct size rounded to 16):
  * color vec4 (16) + target_size vec2 (8) + tip_roundness f32 (4) + the three
  * analytic tip lanes (analytic flag, hardness, AA flag — 12 bytes) + the
  * noise-dissolve lanes riding the two former wet-era pads (enabled flag,
  * amount — 8 bytes) + the texture-combine lanes (enabled flag, depth, scale —
- * 12 bytes) + the noise seed (4) + the noise canvas origin vec2 (8) + one
- * struct-rounding pad pair to the 16-byte uniform alignment.
+ * 12 bytes) + the noise seed (4) + the noise canvas origin vec2 (8) + the
+ * tail pad pair (8) + the color-dynamics vec4 (enable flag + the hue/sat/bri
+ * jitter amounts — 16 bytes) to the 16-byte uniform alignment.
  */
-export const DAB_UNIFORM_BUFFER_SIZE = 80;
+export const DAB_UNIFORM_BUFFER_SIZE = 96;
 
 /** Float32 lanes per packed instance: x, y, cos, sin, halfSize, alpha. */
 export const DAB_INSTANCE_FLOATS = 6;
@@ -181,10 +197,19 @@ struct DabUniforms {
   // without the origin the committed stroke would roll a different grain
   // than its preview. Grows the struct to 80 bytes.
   noise_origin : vec2<f32>,
-  // offsets 72..79 — tail padding keeps the struct at 80 bytes, matching
-  // DAB_UNIFORM_BUFFER_SIZE and the layout's minBindingSize.
+  // offsets 72..79 — tail padding between the noise origin and the
+  // color-dynamics vec4 (which needs a 16-byte aligned offset).
   pad_g : f32,
   pad_h : f32,
+  // offset 80 (16 bytes) — COLOR DYNAMICS lanes (per-stamp colour jitter, the
+  // reference product's Color Dynamics): x = enable flag (1 = every stamp
+  // re-tints u.color by its hashed random triplet; 0 = the fragment skips the
+  // whole block and the colour passes through byte-identical), y/z/w = the
+  // hue / saturation / brightness jitter amounts 0..1. Amount 0 on a lane
+  // keeps that lane at the exact identity even with the flag on. The vec4
+  // rides after the pad pair because WGSL aligns it to 16 bytes — the block
+  // grows to 96 B for it, matching DAB_UNIFORM_BUFFER_SIZE.
+  color_dynamics : vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u : DabUniforms;
@@ -227,6 +252,67 @@ fn hashU32(seed : u32) -> u32 {
   return (x >> 22u) ^ x;
 }
 
+// SALT LANE TABLE — every u32 xor constant this module mixes into hashU32
+// seeds, one lane per independent randomization so two features never share
+// correlated hash streams:
+//   0x68bc21eb — per-stamp texture phase, lane 2 (in.ii)
+//   0x9e3779b9 — noise residual-depth lane (the pixel seed)
+//   0x85ebca6b — noise salt derivation lane (referenced by the fs_dab note)
+//   0xc2b2ae35 — color dynamics hue jitter lane (in.ii)
+//   0x27d4eb2f — color dynamics saturation jitter lane (in.ii)
+//   0x165667b1 — color dynamics brightness jitter lane (in.ii)
+// Any future hashed lane must pick a constant NOT in this table (and extend
+// it), or two randomizations correlate and both reads drift.
+
+// HSV conversion over the WORKING-GAMUT LINEAR RGB basis: HSV is defined
+// relative to whichever RGB basis its triple lives in, so these standard
+// formulas evaluate directly on working-gamut linear components —
+// basis-relative by construction, no sRGB roundtrip, wide-gamut safe (v can
+// exceed 1 for out-of-gamut brightness and the float pipeline carries it).
+fn linearRgbToHsv(rgb : vec3<f32>) -> vec3<f32> {
+  let maxc = max(rgb.r, max(rgb.g, rgb.b));
+  let minc = min(rgb.r, min(rgb.g, rgb.b));
+  let d = maxc - minc;
+  let v = maxc;
+  // s = d / max when there is a chroma difference; pure black stays s = 0.
+  let s = select(0.0, d / maxc, maxc > 0.0);
+  // Hue as a [0,1) fraction of the full circle; fract() wraps the negative
+  // sector (r < g) back into range. Zero-chroma (grey) hues to 0 — rotating
+  // a grey's hue is the identity, which is harmless.
+  var h = 0.0;
+  if (d > 0.0) {
+    let inv = 1.0 / d;
+    let seg = select(
+      select((rgb.r - rgb.g) * inv + 4.0, (rgb.b - rgb.r) * inv + 2.0, maxc == rgb.g),
+      (rgb.g - rgb.b) * inv,
+      maxc == rgb.r,
+    );
+    h = fract(seg / 6.0);
+  }
+  return vec3<f32>(h, s, v);
+}
+
+fn hsvToLinearRgb(hsv : vec3<f32>) -> vec3<f32> {
+  let h = fract(hsv.x) * 6.0;
+  let i = u32(h); // 0..5 — h is already wrapped below 1
+  let f = h - floor(h);
+  let v = hsv.z;
+  let s = hsv.y;
+  let p = v * (1.0 - s);
+  let q = v * (1.0 - f * s);
+  let t = v * (1.0 - (1.0 - f) * s);
+  // Sector 0 = (v, t, p); i == 6 (h exactly 1 after the wrap) also lands in
+  // the default branch, where f == 0 makes t == p — the sector-5/0 boundary
+  // value, so the wrap stays continuous.
+  var rgb = vec3<f32>(v, t, p);
+  if (i == 1u) { rgb = vec3<f32>(q, v, p); }
+  if (i == 2u) { rgb = vec3<f32>(p, v, t); }
+  if (i == 3u) { rgb = vec3<f32>(p, q, v); }
+  if (i == 4u) { rgb = vec3<f32>(t, p, v); }
+  if (i == 5u) { rgb = vec3<f32>(v, p, q); }
+  return rgb;
+}
+
 // Instance stream: pos (layer-local px), rot (unit cos/sin), params
 // (halfSize px, straight-alpha ink multiplier).
 struct VSInput {
@@ -244,9 +330,11 @@ struct VSInput {
 // per-instance quad corner: each stamp is a rotated sub-quad of the target,
 // so the quad-local corner cannot address the target-space coverage texture),
 // the per-stamp pattern phase (the hashed [0,1)^2 offset the fragment adds to
-// its pattern uv), and the per-stamp noise salt (an integer hash lane the
+// its pattern uv), the per-stamp noise salt (an integer hash lane the
 // fragment mixes with the pixel coordinates — flat-interpolated so every
-// fragment of the stamp reads the identical u32 without f32 rounding).
+// fragment of the stamp reads the identical u32 without f32 rounding), and
+// the per-stamp color-dynamics jitter triplet ([-1,1)^3 — flat-interpolated
+// so the WHOLE stamp re-tints by one random offset, the per-dab semantics).
 struct VSOut {
   @builtin(position) clip_pos : vec4<f32>,
   @location(0) corner : vec2<f32>,
@@ -254,6 +342,7 @@ struct VSOut {
   @location(2) world  : vec2<f32>,
   @location(3) tex_phase : vec2<f32>,
   @location(4) @interpolate(flat) noise_salt : u32,
+  @location(5) @interpolate(flat) cd_jitter : vec3<f32>,
 }
 
 // Six corners, two triangles, winding irrelevant (cullMode none).
@@ -302,6 +391,20 @@ fn vs_dab(in : VSInput) -> VSOut {
   // stroke count. Flat u32 varying — the raw 32-bit hash travels without
   // any f32 rounding.
   out.noise_salt = hashU32(u32(u.noise_seed));
+  // Per-stamp color-dynamics jitter: three independent hash lanes (the salt
+  // lane table's 0xc2b2ae35 / 0x27d4eb2f / 0x165667b1 — deliberately distinct
+  // from the texture phase and noise lanes) mapped to [-1, 1) through
+  // u32 / 2^31 - 1. ONE triplet per stamp: the fragment re-tints the whole
+  // stamp's colour by this offset (the per-dab semantics — hue/sat/bri vary
+  // from stamp to stamp, never within one stamp).
+  let cd_h = hashU32(in.ii ^ 0xc2b2ae35u);
+  let cd_s = hashU32(in.ii ^ 0x27d4eb2fu);
+  let cd_v = hashU32(in.ii ^ 0x165667b1u);
+  out.cd_jitter = vec3<f32>(
+    f32(cd_h) * (1.0 / 2147483648.0) - 1.0,
+    f32(cd_s) * (1.0 / 2147483648.0) - 1.0,
+    f32(cd_v) * (1.0 / 2147483648.0) - 1.0,
+  );
   return out;
 }
 
@@ -392,6 +495,24 @@ fn fs_dab(in : VSOut) -> @location(0) vec4<f32> {
     let n2 = f32(hashU32(seed ^ 0x9e3779b9u)) * (1.0 / 4294967296.0);
     tip = tip * select(1.0, n2, n < clamp(u.noise_amount, 0.0, 1.0));
   }
+  // COLOR DYNAMICS — the true last op of the per-stamp modulation chain
+  // (after the noise dissolve, before the confinement multiply): the whole
+  // stamp re-tints by its vertex-derived random triplet. Hue rotates on the
+  // circle (fract wraps; amount 1 reaches a full turn), saturation shifts
+  // additively inside 0..1, brightness scales multiplicatively and may push
+  // past 1 — the float pipeline carries the over-bright value and the
+  // downstream encode clamps it. The conversion pairs work on the
+  // working-gamut linear triple (see the helper notes above the functions);
+  // the gate wraps ONLY this colour block, so off strokes pass u.color
+  // through byte-identical to the plain pipeline — no identity roundtrip.
+  var ink_rgb = u.color.rgb;
+  if (u.color_dynamics.x > 0.5) {
+    let hsv = linearRgbToHsv(u.color.rgb);
+    let hue = fract(hsv.x + in.cd_jitter.x * clamp(u.color_dynamics.y, 0.0, 1.0));
+    let sat = clamp(hsv.y + in.cd_jitter.y * clamp(u.color_dynamics.z, 0.0, 1.0), 0.0, 1.0);
+    let bri = max(hsv.z * (1.0 + in.cd_jitter.z * clamp(u.color_dynamics.w, 0.0, 1.0)), 0.0);
+    ink_rgb = hsvToLinearRgb(vec3<f32>(hue, sat, bri));
+  }
   // Selection confinement: the fragment's normalized target-space position
   // samples the frozen selection coverage (same contract as the stroke paint
   // shader's in.p / target_size sample). Multiplied into the stamp coverage
@@ -402,6 +523,6 @@ fn fs_dab(in : VSOut) -> @location(0) vec4<f32> {
   // layer.opacity; the render pass accumulates overlapping stamps through the
   // straight source-over blend state (this is also how a low per-stamp flow
   // rebuilds full ink across overlaps).
-  return vec4<f32>(u.color.rgb, u.color.a * tip * in.alpha * conf);
+  return vec4<f32>(ink_rgb, u.color.a * tip * in.alpha * conf);
 }
 `;

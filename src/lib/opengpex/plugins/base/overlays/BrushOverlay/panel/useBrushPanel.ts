@@ -56,7 +56,7 @@ export const LEGACY_CRAFT_DRAWER_CONFIG_KEY = 'opengpex.drawers.craft_tools';
 /** Legacy brush/eraser preference fields copied verbatim by the one-time migration. */
 export type LegacyBrushFields = BrushOverlayConfig;
 
-/** Exhaustive list of the 24 brush/eraser config keys owned by BrushOverlay. */
+/** Exhaustive list of the 27 brush/eraser config keys owned by BrushOverlay. */
 export const BRUSH_CONFIG_KEYS: readonly (keyof BrushOverlayConfig)[] = [
   'brushSize',
   'brushOpacity',
@@ -82,6 +82,9 @@ export const BRUSH_CONFIG_KEYS: readonly (keyof BrushOverlayConfig)[] = [
   'brushNoise',
   'brushTransferFlow',
   'brushTransferOpacity',
+  'brushColorJitterHue',
+  'brushColorJitterSat',
+  'brushColorJitterBri',
 ] as const;
 
 /**
@@ -288,6 +291,21 @@ export function useBrushPanel() {
     [writeBrushKeys],
   );
 
+  // Per-row "dialed away from the definition" set — the slider-level twin of
+  // the card's modified dot (isDefinitionModified). A key counts only when
+  // the config slice carries an EXPLICIT value that differs from the
+  // definition's seed: an unset key reads as the seed at stroke time (not a
+  // modification), and dialing back to the exact seed value clears the flag.
+  const modifiedKeys = useMemo(() => {
+    const seeded = craftKeysFromDefinition(activeResolvedBrush ?? BUILTIN_BRUSHES[0]);
+    const set = new Set<string>();
+    for (const key of Object.keys(seeded) as (keyof BrushOverlayConfig)[]) {
+      const current = effectiveConfig[key];
+      if (current !== undefined && current !== seeded[key]) set.add(key);
+    }
+    return set;
+  }, [effectiveConfig, activeResolvedBrush]);
+
   return useMemo(() => ({
     brushSize,
     brushOpacity,
@@ -312,6 +330,7 @@ export function useBrushPanel() {
     brushWetEdges: effectiveConfig.brushWetEdges === true,
     activeBrushIsBitmapTip,
     activeBrushEngineMode,
+    modifiedKeys,
     // Finite-checked (not just nullish): a NaN that slipped into the persisted
     // config must never reach the range inputs — React crashes on `value={NaN}`.
     brushTipRoundness: typeof effectiveConfig.brushTipRoundness === 'number' && Number.isFinite(effectiveConfig.brushTipRoundness)
@@ -352,11 +371,23 @@ export function useBrushPanel() {
     brushTransferOpacity: typeof effectiveConfig.brushTransferOpacity === 'number' && Number.isFinite(effectiveConfig.brushTransferOpacity)
       ? effectiveConfig.brushTransferOpacity
       : 0,
+    // Dab color-dynamics dials (0..100 percent, absent/NaN = 0 = off).
+    // Finite-checked like the transfer dials above.
+    brushColorJitterHue: typeof effectiveConfig.brushColorJitterHue === 'number' && Number.isFinite(effectiveConfig.brushColorJitterHue)
+      ? effectiveConfig.brushColorJitterHue
+      : 0,
+    brushColorJitterSat: typeof effectiveConfig.brushColorJitterSat === 'number' && Number.isFinite(effectiveConfig.brushColorJitterSat)
+      ? effectiveConfig.brushColorJitterSat
+      : 0,
+    brushColorJitterBri: typeof effectiveConfig.brushColorJitterBri === 'number' && Number.isFinite(effectiveConfig.brushColorJitterBri)
+      ? effectiveConfig.brushColorJitterBri
+      : 0,
     activeCraft,
     updateBrushFlag,
   }), [
     activeBrushIsBitmapTip,
     activeBrushEngineMode,
+    modifiedKeys,
     brushSize,
     brushOpacity,
     brushFlow,

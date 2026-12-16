@@ -829,6 +829,21 @@ export interface DabStrokeData {
     /** Dissolve fraction 0..1: the pixel share below the threshold hash. */
     readonly amount: number;
   };
+  /**
+   * Per-stamp colour jitter amounts 0..1 (absent = off): every stamp
+   * re-tints the brush colour by one deterministic random triplet derived
+   * from the stamp's stream index — hue rotates circularly, saturation
+   * shifts additively inside 0..1, brightness scales multiplicatively (all
+   * defined over the working-gamut linear colour; see the dab shader).
+   * Purely programmatic (no asset) and never touches the per-stamp alpha
+   * lane, so the gesture omits each field when its amount is 0 (the
+   * absent-means-off payload convention; all three at 0 omit all three) and
+   * existing payloads without the fields render byte-identically (zero
+   * migration).
+   */
+  readonly colorJitterHue?: number;
+  readonly colorJitterSat?: number;
+  readonly colorJitterBri?: number;
   /** Tip minor-to-major axis ratio (1 = circle). */
   readonly roundness: number;
   /** Fixed base tip rotation in degrees (0..180). */

@@ -347,6 +347,28 @@ export interface DabParams {
     /** The transient's box origin in canvas px (preview `[0, 0]`, bake the box offset). */
     readonly origin: readonly [number, number];
   };
+  /**
+   * Color-dynamics lanes (absent = off): every stamp re-tints `color` by one
+   * deterministic random triplet — the vertex stage hashes the stamp's
+   * instance index into three [-1, 1) lanes and the fragment converts the
+   * working-gamut linear colour to HSV, jitters hue circularly (fract),
+   * saturation additively (clamped 0..1) and brightness multiplicatively
+   * (values above 1 ride the float pipeline to the downstream encode clamp).
+   * The HSV model is defined over the working-gamut linear RGB basis —
+   * basis-relative by construction, no sRGB roundtrip, wide-gamut safe. A
+   * pure shader input (the triplet rides the vertex stage's instance_index),
+   * so both the live-cache signature and the composite fingerprint carry the
+   * amounts explicitly. Absent = the byte-identity baseline (the gate skips
+   * the whole conversion block, so `color` passes through untouched).
+   */
+  readonly colorDynamics?: {
+    /** Hue jitter amount 0..1 (amount 1 = a full-turn hue offset). */
+    readonly hue: number;
+    /** Saturation jitter amount 0..1 (additive around the stamp's value). */
+    readonly sat: number;
+    /** Brightness jitter amount 0..1 (multiplicative around the stamp's value). */
+    readonly bri: number;
+  };
   /** Tip minor-to-major axis ratio (1 = circle). */
   readonly tipRoundness: number;
   /**

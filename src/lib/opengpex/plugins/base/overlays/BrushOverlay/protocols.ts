@@ -289,6 +289,29 @@ export interface BrushOverlayConfig {
    * consumed by the brush posture's dab path, like `brushFlow`.
    */
   brushTransferOpacity?: number;
+  /**
+   * Dab color-dynamics hue jitter percentage (0..100, omitted/0 = off):
+   * every stamp's hue rotates by up to this fraction of a full turn, hashed
+   * deterministically from the stamp's stream index in the shader. Omitted
+   * defaults to off — the exact byte-identity baseline. Only consumed by the
+   * brush posture's dab path, like `brushFlow`.
+   */
+  brushColorJitterHue?: number;
+  /**
+   * Dab color-dynamics saturation jitter percentage (0..100, omitted/0 =
+   * off): every stamp's saturation shifts additively inside 0..1 by up to
+   * this fraction. Omitted defaults to off. Only consumed by the brush
+   * posture's dab path, like `brushFlow`.
+   */
+  brushColorJitterSat?: number;
+  /**
+   * Dab color-dynamics brightness jitter percentage (0..100, omitted/0 =
+   * off): every stamp's brightness scales multiplicatively by up to this
+   * fraction (over-bright values ride the float pipeline to the downstream
+   * encode clamp). Omitted defaults to off. Only consumed by the brush
+   * posture's dab path, like `brushFlow`.
+   */
+  brushColorJitterBri?: number;
 }
 
 // ─── Cross-Plugin Typed Facade ──────────────────────────────────────────────────

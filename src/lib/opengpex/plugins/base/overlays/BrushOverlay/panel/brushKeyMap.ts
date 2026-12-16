@@ -138,6 +138,13 @@ export function craftKeysFromDefinition(def: BrushDefinition): Partial<BrushOver
     // rows on the dab engine mode anyway.
     brushTransferFlow: toSlider(dynamics.transferFlow ?? 0),
     brushTransferOpacity: toSlider(dynamics.transferOpacity ?? 0),
+    // Color-dynamics dials seed from the definition's dab dynamics like the
+    // transfer pair (slider scale: fractions x100). Vector brushes carry no
+    // colorJitter fields — the keys default to 0 (off) and the panel gates
+    // the rows on the dab engine mode anyway.
+    brushColorJitterHue: toSlider(dynamics.colorJitterHue ?? 0),
+    brushColorJitterSat: toSlider(dynamics.colorJitterSat ?? 0),
+    brushColorJitterBri: toSlider(dynamics.colorJitterBri ?? 0),
     // Texture-combine dials seed OFF/one-tile: BrushDefinition carries no
     // texture fields (the combine is a fixed builtin tile dialed per stroke),
     // so every pick lands on the byte-identity baseline until the user dials.
@@ -228,6 +235,9 @@ export function isDefinitionModified(config: Partial<BrushOverlayConfig>, def: B
     brushScatter: config.brushScatter ?? 0,
     brushTransferFlow: config.brushTransferFlow ?? 0,
     brushTransferOpacity: config.brushTransferOpacity ?? 0,
+    brushColorJitterHue: config.brushColorJitterHue ?? 0,
+    brushColorJitterSat: config.brushColorJitterSat ?? 0,
+    brushColorJitterBri: config.brushColorJitterBri ?? 0,
     brushTextureDepth: config.brushTextureDepth ?? 0,
     brushTextureScale: config.brushTextureScale ?? 100,
     brushNoise: config.brushNoise ?? 0,
@@ -274,6 +284,11 @@ export function tunedFromCraftKeys(config: Partial<BrushOverlayConfig>): BrushTu
     // linear 0..100, 0 = off; finite-checked like every numeric read).
     transferFlow: finiteOr(config.brushTransferFlow, 0),
     transferOpacity: finiteOr(config.brushTransferOpacity, 0),
+    // Color-dynamics dial snapshots (percent scale like the transfer dials,
+    // linear 0..100, 0 = off; finite-checked like every numeric read).
+    colorJitterHue: finiteOr(config.brushColorJitterHue, 0),
+    colorJitterSat: finiteOr(config.brushColorJitterSat, 0),
+    colorJitterBri: finiteOr(config.brushColorJitterBri, 0),
   };
 }
 
@@ -332,6 +347,11 @@ export function craftKeysFromTuned(tuned: BrushTunedParams): Partial<BrushOverla
     // tuned entries predate these fields and normalize to off).
     brushTransferFlow: Math.round(typeof tuned.transferFlow === 'number' && Number.isFinite(tuned.transferFlow) ? tuned.transferFlow : 0),
     brushTransferOpacity: Math.round(typeof tuned.transferOpacity === 'number' && Number.isFinite(tuned.transferOpacity) ? tuned.transferOpacity : 0),
+    // Color-dynamics snapshot backfill (percent → percent: pre-color-dynamics
+    // tuned entries predate these fields and normalize to off).
+    brushColorJitterHue: Math.round(typeof tuned.colorJitterHue === 'number' && Number.isFinite(tuned.colorJitterHue) ? tuned.colorJitterHue : 0),
+    brushColorJitterSat: Math.round(typeof tuned.colorJitterSat === 'number' && Number.isFinite(tuned.colorJitterSat) ? tuned.colorJitterSat : 0),
+    brushColorJitterBri: Math.round(typeof tuned.colorJitterBri === 'number' && Number.isFinite(tuned.colorJitterBri) ? tuned.colorJitterBri : 0),
     ...tipKeys(roundness, angleDeg, tuned.followDirection === true),
   };
 }

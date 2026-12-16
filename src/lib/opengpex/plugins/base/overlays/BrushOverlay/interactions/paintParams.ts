@@ -151,6 +151,18 @@ export interface DabPaintParams {
    */
   transferFlow: number;
   transferOpacity: number;
+  /**
+   * Color-dynamics jitter fractions 0..1 ("Color Jitter H/S/B" sliders are
+   * 0..100 percent): every stamp re-tints the brush colour by one shader-
+   * derived random triplet — hue circularly, saturation additively,
+   * brightness multiplicatively, all over the working-gamut linear colour.
+   * Frozen at pointerdown; all three at 0 = off (the byte-identity baseline
+   * — the gesture payload omits the fields, absent-means-off convention).
+   * Purely programmatic: no asset, no prewarm.
+   */
+  colorJitterHue: number;
+  colorJitterSat: number;
+  colorJitterBri: number;
   roundness: number;
   angleDeg: number;
   followDirection: boolean;
@@ -290,6 +302,27 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
   const transferOpacity = Number.isFinite(rawTransferOpacity)
     ? Math.min(Math.max(rawTransferOpacity, 0), 100) / 100
     : 0;
+  // Color dynamics: the dialed 0..100 percent sliders rule when present; an
+  // absent key falls back to the definition's own dynamics fraction (× 100
+  // slider scale), itself defaulting to 0 = off — the `?? 0` lands BEFORE
+  // the × 100 so an absent fraction never reads as a dialed value.
+  // Finite-checked + clamped like every numeric read — a NaN that slipped
+  // into the persisted config must never reach the GPU uniform block.
+  const rawColorJitterHue = craft.brushColorJitterHue
+    ?? Math.round((def.defaults.dynamics.colorJitterHue ?? 0) * 100);
+  const colorJitterHue = Number.isFinite(rawColorJitterHue)
+    ? Math.min(Math.max(rawColorJitterHue, 0), 100) / 100
+    : 0;
+  const rawColorJitterSat = craft.brushColorJitterSat
+    ?? Math.round((def.defaults.dynamics.colorJitterSat ?? 0) * 100);
+  const colorJitterSat = Number.isFinite(rawColorJitterSat)
+    ? Math.min(Math.max(rawColorJitterSat, 0), 100) / 100
+    : 0;
+  const rawColorJitterBri = craft.brushColorJitterBri
+    ?? Math.round((def.defaults.dynamics.colorJitterBri ?? 0) * 100);
+  const colorJitterBri = Number.isFinite(rawColorJitterBri)
+    ? Math.min(Math.max(rawColorJitterBri, 0), 100) / 100
+    : 0;
   // Sliders are the authority once dialed; the definition's own opacity is the fallback seed.
   const rawOpacity = craft.brushOpacity
     ?? Math.round((def.defaults.opacity ?? 1) * 100);
@@ -313,6 +346,9 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
       noise,
       transferFlow,
       transferOpacity,
+      colorJitterHue,
+      colorJitterSat,
+      colorJitterBri,
       // Finite-checked dialed reads: a NaN that slipped into the persisted
       // config must not enter the sampler or the GPU stamp stream — any NaN
       // poisons the whole fragment expression downstream. Falls back to the
@@ -375,6 +411,9 @@ export function readDabPaintParams(e: InteractionEvent, def: BrushDefinition): D
     noise,
     transferFlow,
     transferOpacity,
+    colorJitterHue,
+    colorJitterSat,
+    colorJitterBri,
     roundness: Number.isFinite(craft.brushTipRoundness as number)
       ? Math.min(Math.max((craft.brushTipRoundness as number) / 100, 0.05), 1)
       : analyticTip.roundness,

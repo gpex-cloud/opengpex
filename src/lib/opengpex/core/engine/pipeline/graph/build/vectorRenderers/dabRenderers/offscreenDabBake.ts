@@ -246,6 +246,13 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
     uniformData[12] = dab.texture ? 1 : 0;
     uniformData[13] = dab.texture?.depth ?? 0;
     uniformData[14] = dab.texture?.scale ?? 100;
+    // Color-dynamics lanes (uniform offset 80 — vec4) — identical fill to
+    // the live preview's drawInstances so the per-stamp re-tint cannot
+    // drift between paths.
+    uniformData[20] = dab.colorDynamics ? 1 : 0;
+    uniformData[21] = dab.colorDynamics?.hue ?? 0;
+    uniformData[22] = dab.colorDynamics?.sat ?? 0;
+    uniformData[23] = dab.colorDynamics?.bri ?? 0;
 
     const instanceSlot = res.instanceRing.writeSlot(dab.instances);
     const uniformSlot = res.uniformRing.writeSlot(uniformData);

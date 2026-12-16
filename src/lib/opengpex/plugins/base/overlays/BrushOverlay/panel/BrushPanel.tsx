@@ -24,10 +24,30 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import ColorSwatchRow from "@opengpex/editor/widgets/ColorSwatchRow";
 import { resolveBrushSpecs } from "@opengpex/editor/core/brush/paramSpecs";
 import {
-  ParamSliderRow,
-  ParamSwitchRow,
+  ParamSliderRow as BaseParamSliderRow,
+  ParamSwitchRow as BaseParamSwitchRow,
 } from "@opengpex/editor/core/helpers/param-engine";
 import { CraftContainerAPI } from "../../../drawers/CraftContainer/protocols";
+
+// Per-row modified indicator: a row whose dial sits away from the active
+// brush's seed value turns amber (the same signal the card's modified dot
+// carries, at single-row precision — the dot only says "something changed").
+// The wrappers consume the panel-level context so every existing call site
+// stays untouched; the slider thumb/track and the toggle's active color are
+// the amber carriers (text lanes keep their typography).
+const RowModifiedContext = React.createContext<ReadoutSet>(new Set<string>());
+type ReadoutSet = ReadonlySet<string>;
+const MODIFIED_ACCENT = "#f59e0b";
+
+function ParamSliderRow(props: React.ComponentProps<typeof BaseParamSliderRow>) {
+  const modified = React.useContext(RowModifiedContext).has(props.spec.key);
+  return <BaseParamSliderRow {...props} accentColor={modified ? MODIFIED_ACCENT : props.accentColor} />;
+}
+
+function ParamSwitchRow(props: React.ComponentProps<typeof BaseParamSwitchRow>) {
+  const modified = React.useContext(RowModifiedContext).has(props.spec.key);
+  return <BaseParamSwitchRow {...props} activeColor={modified ? MODIFIED_ACCENT : props.activeColor} />;
+}
 import { useBrushPanel, useBrush } from "./useBrushPanel";
 import { BrushPicker } from "./BrushPicker";
 
@@ -71,6 +91,7 @@ export const BrushPanel = React.memo(function BrushPanel() {
     brushTipFollow,
     activeBrushIsBitmapTip,
     activeBrushEngineMode,
+    modifiedKeys,
     updateBrushFlag,
     brushSizeJitter,
     brushAngleJitter,
@@ -80,6 +101,9 @@ export const BrushPanel = React.memo(function BrushPanel() {
     brushNoise,
     brushTransferFlow,
     brushTransferOpacity,
+    brushColorJitterHue,
+    brushColorJitterSat,
+    brushColorJitterBri,
   } = useBrushPanel();
 
   // Header SplitButton "Reset to defaults" listener: resets the active
@@ -132,6 +156,9 @@ export const BrushPanel = React.memo(function BrushPanel() {
   // Texture (the pattern-combine dials) starts COLLAPSED for the same reason:
   // it only arms on dab-engine brushes and defaults to off anyway.
   const [openTexture, setOpenTexture] = React.useState(false);
+  // Color Jitter (the per-stamp colour variation dials) starts COLLAPSED like
+  // the other refinement groups: dab-engine only and off by default.
+  const [openColorJitter, setOpenColorJitter] = React.useState(false);
 
   // AA <=> hardness two-way binding, IDENTICAL for brush and eraser: a soft tip
   // (hardness < 100) always needs AA, so dragging hardness below 100 forces the
@@ -159,6 +186,7 @@ export const BrushPanel = React.memo(function BrushPanel() {
   };
 
   return (
+    <RowModifiedContext.Provider value={modifiedKeys}>
     <div className="flex flex-col gap-2">
       {/* Shared brush library card — the single entry to the brush library
           (pick / search / custom management). Both brush and eraser postures
@@ -485,6 +513,55 @@ export const BrushPanel = React.memo(function BrushPanel() {
           )}
         </>
       )}
+
+      {/* Group 7 · Color Jitter (dab engine only, collapsible, starts
+          collapsed) — the per-stamp colour variation dials: every stamp
+          re-tints the brush colour by a hashed random triplet (hue
+          circularly, saturation additively, brightness multiplicatively)
+          inside the shader, so no two stamps carry the exact same tint. Same
+          gate as Flow / Wet Edges / Transfer: the vector extrude has no
+          per-stamp colour to modulate and the eraser's stamp path never
+          reads the dials, so the rows would be dead controls there. All
+          three at 0 = off (the byte-identity baseline). */}
+      {!isEraser && activeBrushEngineMode === "dab" && (
+        <>
+          <div className="mx-1 border-t border-[var(--border-subtle)] dark:border-white/10" />
+          <button
+            type="button"
+            onClick={() => setOpenColorJitter((v) => !v)}
+            className="flex items-center justify-between px-2 py-0.5 outline-none"
+          >
+            <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight">
+              Color Jitter
+            </span>
+            {openColorJitter ? (
+              <ChevronDown size={12} className="text-[var(--text-muted)]" />
+            ) : (
+              <ChevronRight size={12} className="text-[var(--text-muted)]" />
+            )}
+          </button>
+          {openColorJitter && (
+            <div className="flex flex-col gap-2 p-1">
+              <ParamSliderRow
+                spec={numSpec.brushColorJitterHue}
+                value={brushColorJitterHue}
+                onChange={(v) => updateBrushParam("brushColorJitterHue", v)}
+              />
+              <ParamSliderRow
+                spec={numSpec.brushColorJitterSat}
+                value={brushColorJitterSat}
+                onChange={(v) => updateBrushParam("brushColorJitterSat", v)}
+              />
+              <ParamSliderRow
+                spec={numSpec.brushColorJitterBri}
+                value={brushColorJitterBri}
+                onChange={(v) => updateBrushParam("brushColorJitterBri", v)}
+              />
+            </div>
+          )}
+        </>
+      )}
     </div>
+    </RowModifiedContext.Provider>
   );
 });

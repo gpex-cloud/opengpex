@@ -298,6 +298,13 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             // transfer factors multiply by exactly 1 when unarmed).
             ...(params.transferFlow > 0 ? { transferFlow: params.transferFlow } : {}),
             ...(params.transferOpacity > 0 ? { transferOpacity: params.transferOpacity } : {}),
+            // Color dynamics rides the same convention: all three dials at 0
+            // omit their fields (the shader's byte-identity baseline — the
+            // gate skips the whole re-tint block when unarmed). Purely
+            // programmatic shader lanes, like noise — no asset, no prewarm.
+            ...(params.colorJitterHue > 0 ? { colorJitterHue: params.colorJitterHue } : {}),
+            ...(params.colorJitterSat > 0 ? { colorJitterSat: params.colorJitterSat } : {}),
+            ...(params.colorJitterBri > 0 ? { colorJitterBri: params.colorJitterBri } : {}),
             roundness: params.roundness,
             angleDeg: params.angleDeg,
             followDirection: params.followDirection,
@@ -590,6 +597,14 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             // canvas-sized preview hashed (the committed stroke keeps
             // exactly the grain its preview rolled).
             ...(p.noise > 0 ? { noise: { amount: p.noise, salt: p.seed, origin: [box.x, box.y] as const } } : {}),
+            // Color dynamics: identical absent-means-off convention as the
+            // preview payload, off the same frozen params — the committed
+            // stroke re-tints with the same shader gate the preview painted
+            // (the triplet hashes are per-stamp, instance-index-derived, so
+            // no origin/salt lanes are needed).
+            ...(p.colorJitterHue > 0 || p.colorJitterSat > 0 || p.colorJitterBri > 0
+              ? { colorDynamics: { hue: p.colorJitterHue, sat: p.colorJitterSat, bri: p.colorJitterBri } }
+              : {}),
             tipRoundness: p.roundness,
             width: Math.max(1, Math.ceil(box.w)),
             height: Math.max(1, Math.ceil(box.h)),

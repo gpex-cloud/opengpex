@@ -64,6 +64,13 @@
  * `shaders/dab.ts`). Off strokes write the disabled lanes and stay
  * byte-identical to the plain pipeline.
  *
+ * COLOR DYNAMICS: sources carrying `colorDynamics` flip the shader's uniform
+ * color-dynamics vec4 so fs_dab re-tints every stamp's colour by one
+ * deterministic hash-derived triplet (hue circularly, saturation additively,
+ * brightness multiplicatively — all over the working-gamut linear basis; see
+ * `shaders/dab.ts`). Pure programmatic modulation, no asset, no bind group;
+ * off strokes write the disabled lanes and stay byte-identical.
+ *
  * OUTPUT CONTRACT: straight-alpha, working-gamut linear pixels — identical to
  * the other strategies; `drawLayer` applies opacity/blend downstream.
  *
@@ -366,19 +373,22 @@ export class DabBrushRenderer implements VectorRenderer {
     const c = dab.color;
     // An absent tipAssetId is the analytic marker; hardness / AA are the
     // analytic tip's only live channels (the bitmap path carries them as
-    // inert constants). The wet band, the texture-combine lanes and the
-    // noise-dissolve lanes are post-pass / shader input channels — they
-    // change pixel output without touching the packed instance stream, so
-    // each must flip the signature or a toggled stroke would reuse the stale
-    // live texture. Absent wet rides the stable 'wet0' literal (the off
-    // baseline); present carries the band radius (a different band modulates
-    // different pixels, so it must invalidate). Absent texture rides the
-    // stable 'tex0' literal; absent noise rides the stable 'noise0' literal
-    // (the amount fraction changes which pixels dissolve, so it must
-    // invalidate too).
+    // inert constants). The wet band, the texture-combine lanes, the
+    // noise-dissolve lanes and the color-dynamics lanes are post-pass /
+    // shader input channels — they change pixel output without touching the
+    // packed instance stream, so each must flip the signature or a toggled
+    // stroke would reuse the stale live texture. Absent wet rides the stable
+    // 'wet0' literal (the off baseline); present carries the band radius (a
+    // different band modulates different pixels, so it must invalidate).
+    // Absent texture rides the stable 'tex0' literal; absent noise rides the
+    // stable 'noise0' literal (the amount fraction changes which pixels
+    // dissolve, so it must invalidate too); absent color dynamics rides the
+    // stable 'cd0' literal (the amounts change which tint each stamp lands,
+    // so they must invalidate too).
     const wetLane = dab.wet ? `wet${dab.wet.bandPx}` : 'wet0';
     const noiseLane = dab.noise ? `noise:${dab.noise.amount}` : 'noise0';
-    return `${dab.tipAssetId ?? 'analytic'}|r${dab.tipRoundness}|h${dab.tipHardness ?? -1}|${dab.tipAntiAliased === false ? 'noaa' : 'aa'}|${wetLane}|${noiseLane}|${dab.texture ? `tex:${dab.texture.assetId}:${dab.texture.depth}:${dab.texture.scale}` : 'tex0'}|${c[0]},${c[1]},${c[2]},${c[3]}|${dab.width}x${dab.height}|n${dab.instanceCount}`;
+    const cdLane = dab.colorDynamics ? `cd:${dab.colorDynamics.hue}:${dab.colorDynamics.sat}:${dab.colorDynamics.bri}` : 'cd0';
+    return `${dab.tipAssetId ?? 'analytic'}|r${dab.tipRoundness}|h${dab.tipHardness ?? -1}|${dab.tipAntiAliased === false ? 'noaa' : 'aa'}|${wetLane}|${noiseLane}|${cdLane}|${dab.texture ? `tex:${dab.texture.assetId}:${dab.texture.depth}:${dab.texture.scale}` : 'tex0'}|${c[0]},${c[1]},${c[2]},${c[3]}|${dab.width}x${dab.height}|n${dab.instanceCount}`;
   }
 
   encodePrepass(encoder: GPUCommandEncoder, ctx: VectorRenderContext, args: VectorRenderArgs): void {
@@ -622,6 +632,14 @@ export class DabBrushRenderer implements VectorRenderer {
     uniformData[12] = dab.texture ? 1 : 0;
     uniformData[13] = dab.texture?.depth ?? 0;
     uniformData[14] = dab.texture?.scale ?? 100;
+    // Color-dynamics lanes (uniform offset 80 — vec4): enabled flag + the
+    // hue / saturation / brightness jitter amounts. Identical fill to the
+    // offscreen bake's uniform block so the per-stamp re-tint cannot drift
+    // between paths.
+    uniformData[20] = dab.colorDynamics ? 1 : 0;
+    uniformData[21] = dab.colorDynamics?.hue ?? 0;
+    uniformData[22] = dab.colorDynamics?.sat ?? 0;
+    uniformData[23] = dab.colorDynamics?.bri ?? 0;
 
     const slot = bufferRing.writeSlot(uniformData);
     const bindGroup = device.createBindGroup({
