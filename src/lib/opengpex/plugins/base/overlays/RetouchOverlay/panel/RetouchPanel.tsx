@@ -117,6 +117,7 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
     resetCurrentModeParams,
     maskedRowKey,
     maskedSpecs,
+    suggestedBlockSize,
     filterParamValue,
     filterParamChange,
     filterParamDragEnd,
@@ -242,6 +243,7 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
           <ParamSliderRow
             spec={maskedSpecs[maskedRowKey]}
             value={filterParamValue}
+            ghostValue={maskedRowKey === 'maskBlockSize' ? suggestedBlockSize : undefined}
             onChange={filterParamChange}
             onDragEnd={filterParamDragEnd}
           />

@@ -65,6 +65,7 @@ import type { RetouchToolContext } from '../shared/context';
 import { resolveMaskedFilterTarget } from './target';
 import {
   buildStampWeights,
+  buildMosaicStampWeights,
   compositeStampErase,
   compositeStampLocalMax,
   growMaskPixels,
@@ -294,10 +295,12 @@ export class MaskedFilterSession implements StrokeSession {
       deps?.readCommittedPixels ??
       ((assetId: string, width: number, height: number) =>
         readCommittedPixelsDefault(config.e, assetId, width, height));
-    this.stamp = buildStampWeights(
-      config.brushRadiusLogical * config.texelsPerLogical,
-      config.hardness / 100,
-    );
+    this.stamp = config.category === 'mosaic'
+      ? buildMosaicStampWeights(config.brushRadiusLogical * 2 * config.texelsPerLogical)
+      : buildStampWeights(
+          config.brushRadiusLogical * config.texelsPerLogical,
+          config.hardness / 100,
+        );
 
     const committed = config.committedMask;
     if (!committed) {

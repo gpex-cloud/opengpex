@@ -34,6 +34,7 @@ export {
 export { resolveMaskedFilterTarget, type MaskedFilterTarget } from './target';
 export {
   buildStampWeights,
+  buildMosaicStampWeights,
   compositeStampLocalMax,
   compositeStampErase,
   growMaskPixels,

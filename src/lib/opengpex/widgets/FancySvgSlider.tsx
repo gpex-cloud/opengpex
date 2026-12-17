@@ -103,6 +103,8 @@ export interface FancySvgSliderProps {
   /** Called when NumberField input is committed (Enter/blur). */
   onFieldCommit?: (value: number) => void;
 
+  /** Optional suggested/ghost marker value rendered as a hollow ghost knob on the track. */
+  ghostValue?: number;
   // ─── Accessibility ───
   ariaLabel: string;
   disabled?: boolean;
@@ -128,6 +130,7 @@ export default function FancySvgSlider({
   onChange,
   onDragEnd,
   onFieldCommit,
+  ghostValue,
   ariaLabel,
   disabled = false,
   className = '',
@@ -162,6 +165,10 @@ export default function FancySvgSlider({
   /** Normalized fraction [0, 1] for rendering. */
   const range = max - min;
   const frac = range > 0 ? Math.max(0, Math.min(1, (value - min) / range)) : 0;
+  const ghostFrac =
+    ghostValue !== undefined && Number.isFinite(ghostValue) && range > 0
+      ? Math.max(0, Math.min(1, (ghostValue - min) / range))
+      : null;
   const thumbX = frac * VB_W;
 
   // ─── Pointer event handlers ───────────────────────────────────────────────
@@ -328,6 +335,23 @@ export default function FancySvgSlider({
           )}
 
         </svg>
+
+        {/* Optional ghost tick — non-interactive suggested-value marker */}
+        {ghostFrac !== null && (
+          <div
+            data-ghost-tick
+            className="absolute top-1/2 -translate-y-1/2 pointer-events-none"
+            style={{ left: `${ghostFrac * 100}%` }}
+          >
+            <div
+              className="w-[1.5px] h-[12px] -ml-[0.75px] rounded-full"
+              style={{
+                backgroundColor: 'rgba(161, 161, 170, 0.75)',
+                boxShadow: '0 0 1px rgba(0, 0, 0, 0.6)',
+              }}
+            />
+          </div>
+        )}
 
         {/* Thumb — rendered as HTML div to avoid ellipse distortion from
             preserveAspectRatio="none" on the SVG track. Positioned via left%. */}

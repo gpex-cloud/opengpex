@@ -33,7 +33,11 @@
  * as exactly w. Nothing in this module may write a non-white RGB.
  */
 
-/** A square stamp of per-texel weights in 0..255, row-major, circular support. */
+/**
+ * A square stamp of per-texel weights in 0..255, row-major. Circular support
+ * for blur/sharpen (`buildStampWeights`), or a solid all-255 square for
+ * mosaic (`buildMosaicStampWeights`).
+ */
 export interface StampWeights {
   /** Texels per side (the stamp is always square, side = ceil(radius) * 2). */
   readonly size: number;
@@ -86,6 +90,17 @@ export function buildStampWeights(radiusTexels: number, hardness: number): Stamp
     }
   }
   return { size, data };
+}
+
+/**
+ * Builds the mosaic stamp's weight profile: a solid all-or-nothing square of
+ * side `sideTexels` (`brushDiameter * texelsPerLogical`). Unlike blur/sharpen,
+ * mosaic is block pixelation with no hardness falloff, and its footprint side
+ * stays strictly equal to the brush diameter (independent of `blockSize`).
+ */
+export function buildMosaicStampWeights(sideTexels: number): StampWeights {
+  const size = Math.max(1, Math.round(sideTexels));
+  return { size, data: new Uint8Array(size * size).fill(255) };
 }
 
 /**

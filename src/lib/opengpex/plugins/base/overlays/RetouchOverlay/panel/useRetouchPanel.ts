@@ -278,18 +278,18 @@ export function useRetouchPanel() {
   const customDiameter = effectiveConfig.retouchStampDiameter;
   const isCustomDiameter = customDiameter != null && customDiameter > 0;
   const stampDiameter = isCustomDiameter ? customDiameter : presetValues.brushDiameter;
-  // Mosaic block size derived from the diameter at the presets' ratio (d/2.5)
-  // — the fallback when no explicit Block Size dial value is stored.
-  const derivedBlockSize = isCustomDiameter
-    ? Math.max(2, Math.round(stampDiameter / 2.5))
-    : presetValues.blockSize;
+  // Suggested Block Size (2.5:1 ratio) shown purely as a non-binding ghost knob
+  // on the Block Size slider — changing Diameter never mutates Block Size.
+  const suggestedBlockSize = Math.max(
+    2,
+    Math.min(128, Math.round(stampDiameter / 2.5)),
+  );
   const toolMode = normalizeRetouchMode(effectiveConfig.retouchToolMode);
   const sampleScope = normalizeRetouchSampleScope(effectiveConfig.retouchSampleScope);
   const hardness = effectiveConfig.retouchHardness ?? 75;
   const dustSensitivity = effectiveConfig.retouchDustSensitivity ?? 25;
-  // Mosaic block size: an explicit Block Size dial value wins; otherwise it
-  // follows the diameter at the presets' ratio (d/2.5) so the pixelation
-  // grid stays proportional (M preset → 16px, the chain's factory default).
+  // Mosaic block size is completely independent of Diameter: an explicit dial
+  // value wins, otherwise the factory default (16 px) is used.
   const explicitBlockSize =
     effectiveConfig.retouchBlockSize != null
       ? readMaskedFilterRowValue('mosaic', 'maskBlockSize', {
@@ -297,12 +297,15 @@ export function useRetouchPanel() {
           config: effectiveConfig,
         })
       : null;
-  const effectiveBlockSize = explicitBlockSize ?? derivedBlockSize;
+  const effectiveBlockSize = explicitBlockSize ?? 16;
 
   const setSizePreset = useCallback(
     (preset: RetouchSizePreset) => {
-      // A preset click also clears any custom diameter override.
-      setOwnConfig({ retouchSizePreset: preset, retouchStampDiameter: undefined });
+      // A preset click clears any custom diameter override without touching Block Size.
+      setOwnConfig({
+        retouchSizePreset: preset,
+        retouchStampDiameter: undefined,
+      });
     },
     [setOwnConfig],
   );
@@ -534,6 +537,7 @@ export function useRetouchPanel() {
     maskedCategory,
     maskedRowKey,
     maskedSpecs,
+    suggestedBlockSize,
     filterTarget,
     filterParamValue,
     filterParamChange,

@@ -29,7 +29,7 @@
  * are encapsulated in the stroke/ module.
  */
 
-import type { InteractionHandler } from '@opengpex/editor/core/types';
+import type { InteractionHandler, Point2D } from '@opengpex/editor/core/types';
 import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
 import {
   RETOUCH_OVERLAY_SIGNAL_IS_STROKING,
@@ -80,6 +80,71 @@ let pendingBake: Promise<void> | null = null;
  * is in progress (anti-flash).
  */
 let previewHold: OffscreenCanvas | null = null;
+
+export interface MosaicAxisLock {
+  anchor: Point2D;
+  lastPoint: Point2D;
+  axis: 'x' | 'y' | null;
+}
+
+const MOSAIC_AXIS_LOCK_DEADZONE_PX = 3;
+const MOSAIC_AXIS_TURN_THRESHOLD_PX = 16;
+
+/**
+ * Constrains a mosaic stroke to orthogonal horizontal/vertical segments.
+ * Locks onto the dominant axis after the initial deadzone, and executes a
+ * crisp 90-degree corner turn whenever perpendicular drift exceeds the turn
+ * threshold (returning the corner vertex if a turn occurred).
+ */
+export function constrainMosaicAxisPoint(
+  lock: MosaicAxisLock,
+  point: Point2D,
+): { point: Point2D; corner?: Point2D } {
+  const dx = point.x - lock.anchor.x;
+  const dy = point.y - lock.anchor.y;
+
+  if (lock.axis === null) {
+    if (Math.max(Math.abs(dx), Math.abs(dy)) >= MOSAIC_AXIS_LOCK_DEADZONE_PX) {
+      lock.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+    }
+    const activeAxis = lock.axis ?? (Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y');
+    const next = activeAxis === 'x'
+      ? { x: point.x, y: lock.anchor.y }
+      : { x: lock.anchor.x, y: point.y };
+    if (lock.axis !== null) {
+      lock.lastPoint = next;
+    }
+    return { point: next };
+  }
+
+  if (lock.axis === 'x') {
+    if (Math.abs(dy) >= MOSAIC_AXIS_TURN_THRESHOLD_PX) {
+      const corner = { x: lock.lastPoint.x, y: lock.anchor.y };
+      lock.anchor = corner;
+      lock.axis = 'y';
+      const next = { x: corner.x, y: point.y };
+      lock.lastPoint = next;
+      return { point: next, corner };
+    }
+    const next = { x: point.x, y: lock.anchor.y };
+    lock.lastPoint = next;
+    return { point: next };
+  }
+
+  if (Math.abs(dx) >= MOSAIC_AXIS_TURN_THRESHOLD_PX) {
+    const corner = { x: lock.anchor.x, y: lock.lastPoint.y };
+    lock.anchor = corner;
+    lock.axis = 'x';
+    const next = { x: point.x, y: corner.y };
+    lock.lastPoint = next;
+    return { point: next, corner };
+  }
+  const next = { x: lock.anchor.x, y: point.y };
+  lock.lastPoint = next;
+  return { point: next };
+}
+
+let mosaicAxisLock: MosaicAxisLock | null = null;
 
 // ─── createRetouchStrokeHandler ─────────────────────────────────────────────────
 
@@ -177,15 +242,30 @@ export const createRetouchStrokeHandler = (): InteractionHandler => ({
     }
 
     session = createRetouchSession(e);
-    if (!session) return;
+    if (!session) {
+      mosaicAxisLock = null;
+      return;
+    }
 
+    mosaicAxisLock = currentMode(e) === 'mosaic'
+      ? { anchor: e.point.canvas, lastPoint: e.point.canvas, axis: null }
+      : null;
     session.begin(e.point.canvas, e.pointer.pressure || 0.5);
     e.actions.setStateSignal(IS_STROKING_KEY, true);
   },
 
   onMove: (e) => {
     if (!session) return;
-    session.move(e.point.canvas, e.pointer.pressure || 0.5, e);
+    const pressure = e.pointer.pressure || 0.5;
+    if (mosaicAxisLock) {
+      const { point, corner } = constrainMosaicAxisPoint(mosaicAxisLock, e.point.canvas);
+      if (corner) {
+        session.move(corner, pressure, e);
+      }
+      session.move(point, pressure, e);
+      return;
+    }
+    session.move(e.point.canvas, pressure, e);
   },
 
   onEnd: (e) => {
@@ -197,6 +277,7 @@ export const createRetouchStrokeHandler = (): InteractionHandler => ({
     // Hold preview canvas during bake for anti-flash
     previewHold = current.previewCanvas;
     session = null;
+    mosaicAxisLock = null;
 
     const bakePromise = (async () => {
       try {

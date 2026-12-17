@@ -388,6 +388,7 @@ export interface ParamSliderRowProps {
   onDoubleClick?: () => void;
   layout?: ParamRowLayout;
   accentColor?: string;
+  ghostValue?: number;
   rowClassName?: string;
   labelClassName?: string;
   valueBoxClassName?: string;
@@ -405,6 +406,7 @@ export function ParamSliderRow({
   onDoubleClick,
   layout = 'inline',
   accentColor = DEFAULT_ACCENT_COLOR,
+  ghostValue,
   rowClassName,
   labelClassName,
   valueBoxClassName,
@@ -412,6 +414,8 @@ export function ParamSliderRow({
   const isDisabled = spec.disabled || Boolean(disabled);
   const hasCurve = spec.curvePower !== undefined;
   const sliderValue = hasCurve ? valueToSlider(spec, value) : value;
+  const sliderGhostValue =
+    ghostValue !== undefined ? (hasCurve ? valueToSlider(spec, ghostValue) : ghostValue) : undefined;
   const numericMin = spec.valueMin ?? spec.sliderMin;
   const numericMax = spec.valueMax ?? spec.sliderMax;
   const latestValueRef = useRef(value);
@@ -438,6 +442,7 @@ export function ParamSliderRow({
         slim
         withInput={false}
         accentColor={accentColor}
+        ghostValue={sliderGhostValue}
         disabled={isDisabled}
         ariaLabel={spec.ariaLabel}
         onDragStart={onDragStart}

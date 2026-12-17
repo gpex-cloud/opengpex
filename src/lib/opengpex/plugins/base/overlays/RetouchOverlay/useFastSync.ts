@@ -44,7 +44,7 @@ export function computeHardnessInnerRing(
   mode: RetouchMode,
   hardness: number,
 ): HardnessInnerRingLayout {
-  if (RETOUCH_MODE_DESCRIPTORS[mode].family !== 'filter-mask') {
+  if (RETOUCH_MODE_DESCRIPTORS[mode].family !== 'filter-mask' || mode === 'mosaic') {
     return { visible: false, radius: 0, diameter: 0, dashed: false };
   }
   const safeDiameter = Number.isFinite(screenDiameter) ? Math.max(0, screenDiameter) : 0;

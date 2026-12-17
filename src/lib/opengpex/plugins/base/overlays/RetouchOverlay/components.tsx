@@ -164,6 +164,7 @@ const RetouchCursor = React.memo(function RetouchCursor() {
   const cameraK = activeFrame?.camera.k || 1;
   const screenDiameter = Math.max(brushDiameter * cameraK, 4);
   const halfSize = screenDiameter / 2;
+  const isSquare = mode === 'mosaic';
   const hardnessRing = computeHardnessInnerRing(screenDiameter, mode, hardness);
 
   return (
@@ -181,7 +182,7 @@ const RetouchCursor = React.memo(function RetouchCursor() {
     >
       {/* Outer ring: white solid stroke */}
       <div
-        className="absolute rounded-full"
+        className={isSquare ? 'absolute' : 'absolute rounded-full'}
         style={{
           width: `${screenDiameter}px`,
           height: `${screenDiameter}px`,
@@ -192,7 +193,7 @@ const RetouchCursor = React.memo(function RetouchCursor() {
 
       {/* Inner ring: black solid stroke */}
       <div
-        className="absolute rounded-full"
+        className={isSquare ? 'absolute' : 'absolute rounded-full'}
         style={{
           width: `${screenDiameter - 2}px`,
           height: `${screenDiameter - 2}px`,
