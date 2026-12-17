@@ -127,7 +127,7 @@ export function createCanvasMaskSurface(width: number, height: number): MaskedFi
       ctx.putImageData(img, x, y);
     },
     toBlob() {
-      return canvas.convertToBlob({ type: 'image/webp', quality: 1.0 });
+      return canvas.convertToBlob({ type: 'image/png' });
     },
     destroy() {
       // OffscreenCanvas has no explicit dispose; kept for surface symmetry.

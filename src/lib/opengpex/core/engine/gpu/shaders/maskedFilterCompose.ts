@@ -699,11 +699,18 @@ fn cs_masked_filter_compose(@builtin(global_invocation_id) gid : vec3<u32>) {
   var mask_w = 0.0;
   if (mask_off.x >= 0 && mask_off.y >= 0
     && f32(mask_off.x) < u.mask_bounds_dims.x && f32(mask_off.y) < u.mask_bounds_dims.y) {
-    let mask_xy = vec2<i32>(clamp(
-      floor(vec2<f32>(mask_off) * vec2<f32>(u.mask_dims) / max(u.mask_bounds_dims, vec2<f32>(1e-6))),
-      vec2<f32>(0.0),
-      vec2<f32>(f32(u.mask_dims.x) - 1.0, f32(u.mask_dims.y) - 1.0),
+    // Divide dims by bounds_dims first so large masks never overflow f32's 2^24
+    // mantissa, add 1e-4 to guard against Metal fast-math rcp(b) 1-ULP
+    // underflow (e.g. 55 * rcp(55) < 1.0), and bypass float division altogether
+    // on exact 1:1 density-matched masks.
+    let scaled_xy = vec2<i32>(floor(
+      vec2<f32>(mask_off) * (vec2<f32>(u.mask_dims) / max(u.mask_bounds_dims, vec2<f32>(1e-6))) + vec2<f32>(1e-4),
     ));
+    let mask_xy = clamp(
+      select(scaled_xy, mask_off, vec2<f32>(u.mask_dims) == u.mask_bounds_dims),
+      vec2<i32>(0),
+      vec2<i32>(u.mask_dims) - vec2<i32>(1),
+    );
     // Channel gate (same flag style as base_rgb): the default reads the
     // painted grayscale red; flags bit 1 reads the coverage bake's alpha
     // instead — that bake stores vec4(1, 1, 1, coverage), so the confining
