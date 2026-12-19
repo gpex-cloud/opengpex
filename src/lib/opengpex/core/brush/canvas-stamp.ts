@@ -127,7 +127,9 @@ export class StampEngine {
     return {
       scale: sizeJitter > 0 ? 1 + (dabJitterUnit(t.seed, index * 3) * 2 - 1) * sizeJitter : 1,
       angle: angleJitter > 0 ? (dabJitterUnit(t.seed, index * 3 + 1) * 2 - 1) * ((angleJitter * Math.PI) / 180) : 0,
-      offset: scatter > 0 ? dabJitterUnit(t.seed, index * 3 + 2) * scatter * this.radius * 2 : 0,
+      // sqrt(uniform) radius: uniform-DISK density (same fix as the dab
+      // sampler) — a linear radius piles stamps on the path line.
+      offset: scatter > 0 ? Math.sqrt(dabJitterUnit(t.seed, index * 3 + 2)) * scatter * this.radius * 2 : 0,
       theta: scatter > 0 ? dabJitterUnit(t.seed, index * 3 + 7777) * Math.PI * 2 : 0,
     };
   }

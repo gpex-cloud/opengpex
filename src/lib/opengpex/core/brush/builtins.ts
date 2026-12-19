@@ -190,7 +190,10 @@ export const BUILTIN_BRUSHES: readonly BrushDefinition[] = [
         taperEnd: 0,
         pressureOpacity: false,
         velocity: false,
-        sizeJitter: 0.6,
+        // Size jitter 0.35 (not 0.6): a wider envelope let single splats grow
+        // to 1.6x the brush diameter — 115px blocks after 47px dots read as
+        // the stroke "suddenly growing" instead of an even spatter.
+        sizeJitter: 0.35,
         angleJitterDeg: 15,
         scatter: 0.5,
       },
@@ -353,13 +356,14 @@ export const BUILTIN_BRUSHES: readonly BrushDefinition[] = [
     category: 'paint',
     builtin: true,
     engineMode: 'dab',
-    // Thick paint (gouache): tight spacing + moderate flow avoids discrete
-    // coin steps and lets heavy body build smoothly along the stroke.
+    // Thick paint (gouache): tight spacing + high flow keeps the heavy body
+    // deposit above the visibility floor on every texel, so no discrete coin
+    // steps show inside the stroke.
     tip: { kind: 'bitmap', tipAssetId: 'brush.tip.gouache', roundness: 1, angleDeg: 0, followDirection: false, spacing: 0.1 },
     defaults: {
       size: 72,
       opacity: 0.95,
-      flow: 0.35,
+      flow: 0.7,
       dynamics: {
         stabilizer: 0,
         taperStart: 0,

@@ -259,7 +259,11 @@ export function sampleDabStamps(
     let sy = y;
     if (scatter > 0) {
       const theta = unit(s2) * Math.PI * 2;
-      const mag = unit(hash2(opts.seed, index * 3 + 7777)) * scatter * Math.max(opts.size, 1e-3);
+      // Uniform-DISK sampling: the radius must be sqrt(uniform) so point
+      // density stays constant per unit area. A linear radius biases density
+      // ~1/r toward the path line — splats visibly pile on the centerline
+      // instead of scattering naturally.
+      const mag = Math.sqrt(unit(hash2(opts.seed, index * 3 + 7777))) * scatter * Math.max(opts.size, 1e-3);
       sx += Math.cos(theta) * mag;
       sy += Math.sin(theta) * mag;
     }

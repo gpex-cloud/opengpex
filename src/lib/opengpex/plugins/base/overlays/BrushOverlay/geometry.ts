@@ -493,6 +493,12 @@ export class IncrementalStrokeTrajectory {
   /**
    * Build the O(1) tapered StrokePoint array and solidified prefix count for
    * the current frame (optionally including a non-landed sub-threshold preview tail).
+   *
+   * Returns an OWNED SNAPSHOT: the internal buffer is truncated and
+   * re-densified in place on every build, so a retained reference would be
+   * retroactively rewritten by the next frame. Per-move re-publish carries
+   * the "latest wins" semantics; the snapshot makes each published payload
+   * immutable.
    */
   buildPointsView(previewTail?: StrokePoint): {
     readonly points: readonly StrokePoint[];
@@ -560,8 +566,9 @@ export class IncrementalStrokeTrajectory {
       this.combinedPoints.push(this.applyFactor(b, f1));
     }
 
+    // Snapshot copy — the internal buffer never escapes (see the doc above).
     return {
-      points: this.combinedPoints,
+      points: this.combinedPoints.slice(),
       solidifiedCount: this.solidifiedOutCount,
     };
   }

@@ -227,6 +227,12 @@ export function useBrushPanel() {
     () => brushes.getActiveBrushId(activeTool),
   );
   const activeResolvedBrush = brushes.resolveActiveBrush(activeBrushId);
+  // The active definition's own dynamics — the same definition-seed fallback
+  // the stroke-time read applies (`readPaintParams`), so a slider whose key is
+  // absent from the config displays exactly what a stroke will draw. The
+  // retired single-slider `brushTaper` key is never consulted for display:
+  // letting it speak here would show a taper the preset does not ship.
+  const activeDynamics = activeResolvedBrush?.defaults.dynamics;
   const activeBrushIsBitmapTip = activeResolvedBrush?.tip.kind === 'bitmap';
   // Rendering route of the ACTIVE brush ('vector' | 'dab'). The panel gates
   // engine-specific rows on this — e.g. the Flow slider is a dab-engine-only
@@ -319,12 +325,24 @@ export function useBrushPanel() {
     updateBrushColor,
     updateEraserAntiAliased,
     updateBrushAntiAliased,
-    brushStabilizer: effectiveConfig.brushStabilizer ?? 0,
-    brushPressureOpacity: effectiveConfig.brushPressureOpacity === true,
+    // Dynamics display reads mirror `readPaintParams` exactly (dialed key,
+    // then the definition's own dynamics, then neutral): a preset whose
+    // dynamics ship 0 must SHOW 0 even when the retired legacy single-slider
+    // key still holds a stale value in the persisted config.
+    brushStabilizer: effectiveConfig.brushStabilizer ?? activeDynamics?.stabilizer ?? 0,
+    brushPressureOpacity: (effectiveConfig.brushPressureOpacity ?? activeDynamics?.pressureOpacity) === true,
     brushTaper: effectiveConfig.brushTaper ?? 0,
-    brushTaperStart: effectiveConfig.brushTaperStart ?? effectiveConfig.brushTaper ?? 0,
-    brushTaperEnd: effectiveConfig.brushTaperEnd ?? effectiveConfig.brushTaper ?? 0,
-    brushVelocity: effectiveConfig.brushVelocity === true,
+    brushTaperStart: effectiveConfig.brushTaperStart !== undefined
+      ? effectiveConfig.brushTaperStart
+      : activeDynamics
+        ? Math.round(activeDynamics.taperStart * 100)
+        : 0,
+    brushTaperEnd: effectiveConfig.brushTaperEnd !== undefined
+      ? effectiveConfig.brushTaperEnd
+      : activeDynamics
+        ? Math.round(activeDynamics.taperEnd * 100)
+        : 0,
+    brushVelocity: (effectiveConfig.brushVelocity ?? activeDynamics?.velocity) === true,
     // Dab wet edges (absent/false both normalize to off — the boolean === true
     // convention, same as the other flag reads).
     brushWetEdges: effectiveConfig.brushWetEdges === true,
@@ -387,6 +405,7 @@ export function useBrushPanel() {
   }), [
     activeBrushIsBitmapTip,
     activeBrushEngineMode,
+    activeDynamics,
     modifiedKeys,
     brushSize,
     brushOpacity,
@@ -522,6 +541,16 @@ export function useBrush(activeCraft: string | null) {
     setOwnConfig(craftKeysFromDefinition(activeDef));
   }, [setOwnConfig, activeDef, brushes]);
 
+  /** Wipe the ENTIRE tuned ledger — every brush's dialed snapshot (builtin
+   *  AND custom) — and backfill the ACTIVE brush's definition defaults (the
+   *  same backfill the single-brush reset performs). Definitions (the
+   *  custom-brush library) and the per-tool slot selection are untouched:
+   *  resetting parameters is not deleting brushes or re-picking. */
+  const resetAll = useCallback(() => {
+    brushes.clearAllTunedEntries();
+    setOwnConfig(craftKeysFromDefinition(activeDef));
+  }, [setOwnConfig, activeDef, brushes]);
+
   return {
     tool,
     customs,
@@ -533,5 +562,6 @@ export function useBrush(activeCraft: string | null) {
     saveAsNew,
     removeCustom,
     resetActive,
+    resetAll,
   };
 }

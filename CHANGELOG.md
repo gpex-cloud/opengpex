@@ -2,6 +2,15 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.4.1
+
+- Brushes: Scatter brushes (Spatter, Charcoal, Sketching Pencil and others) now spread their dots evenly around the stroke instead of piling them along the centerline.
+- Brushes: Thick Paint strokes are now smooth and opaque — the individual dab structure no longer shows through as overlapping coin-shaped blobs.
+- Brushes: Spatter dots no longer suddenly grow far larger than the brush size mid-stroke.
+- Brushes: Stroke ends no longer grow a thin tail or a small bump caused by an old leftover setting.
+- Brushes: A new "Reset all to defaults" action in the brush panel restores every brush to its factory parameters in one click (your saved custom brushes and per-tool brush choices are untouched).
+- Brushes: The Transfer Opacity dial is temporarily hidden — it currently behaved identically to Transfer Flow and will return once it can genuinely lower a stroke's opacity ceiling under light pressure.
+
 ## 2.4.0
 
 - Brushes: 12 new factory brushes arrive in a new Paint category — Chalk, Sketching Pencil, Willow Charcoal, Spatter, Grunge Stamp, Sponge, Bristle Flat, Thick Paint, Watercolor, Ink Bleed, Canvas Texture and Confetti.

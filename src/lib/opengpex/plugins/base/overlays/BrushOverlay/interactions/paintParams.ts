@@ -188,13 +188,28 @@ function resolveTipShape(craft: BrushOverlayConfig, _tool: 'brush' | 'eraser' | 
   return tipShapeFromCraftKeys(craft);
 }
 
-/** Read the vector paint parameters out of BrushOverlay / ColorOptions config. */
+/**
+ * Read the vector paint parameters out of BrushOverlay / ColorOptions config.
+ *
+ * Dynamics resolution order (stabilizer / pressure opacity / per-end taper /
+ * velocity): an explicitly dialed slider key wins; an absent key seeds from
+ * the ACTIVE brush definition's own dynamics — the same definition-seed
+ * pattern `readDabPaintParams` applies to every dab dial — and only a
+ * definition-less brush service falls back to neutral. The retired
+ * single-slider `brushTaper` key is deliberately NOT consulted here: through
+ * the config resolver's read-only legacy fallback, a value dialed in the old
+ * CraftDrawer era silently re-arms taper on every preset whose dynamics ship
+ * 0, rendering a thin tapered needle the user never asked for (a preset whose
+ * definition says "round cap" must draw a round cap until the user dials
+ * taper themselves).
+ */
 export function readPaintParams(e: InteractionEvent): PaintParams {
   const craft = resolveBrushConfig(
     e.state.pluginConfig[BrushOverlayAPI.configKey] as BrushOverlayConfig | undefined,
     e.state.pluginConfig[LEGACY_CRAFT_DRAWER_CONFIG_KEY] as BrushOverlayConfig | undefined,
   );
   const colorCfg = e.state.pluginConfig[ColorOptionsAPI.configKey] || {};
+  const dynamics = e.brushes.resolveActiveBrushForTool('brush')?.defaults.dynamics;
 
   return {
     // The full structured ColorValue, NOT a hex string: StrokeData carries the
@@ -211,14 +226,21 @@ export function readPaintParams(e: InteractionEvent): PaintParams {
     opacity: (craft.brushOpacity ?? 100) / 100,
     // Normalize the tri-state config field: omitted = AA on.
     antiAliased: (craft.brushAntiAliased ?? true) !== false,
-    // Input dynamics (all default off / neutral).
-    stabilizer: craft.brushStabilizer ?? 0,
-    pressureOpacity: craft.brushPressureOpacity === true,
-    // Per-end taper fractions; fall back to the legacy single-slider key so
-    // pre-split configs and old presets keep their behaviour.
-    taperHead: (craft.brushTaperStart ?? craft.brushTaper ?? 0) / 100,
-    taperTail: (craft.brushTaperEnd ?? craft.brushTaper ?? 0) / 100,
-    velocity: craft.brushVelocity === true,
+    // Input dynamics: dialed key first, the definition's own dynamics as the
+    // seed, neutral as the last resort (all default off).
+    stabilizer: craft.brushStabilizer ?? dynamics?.stabilizer ?? 0,
+    pressureOpacity: (craft.brushPressureOpacity ?? dynamics?.pressureOpacity) === true,
+    // Per-end taper fractions: the split slider keys are the only config
+    // source (the per-end seeds are fractions, the slider keys are 0..100).
+    taperHead:
+      craft.brushTaperStart !== undefined
+        ? craft.brushTaperStart / 100
+        : (dynamics?.taperStart ?? 0),
+    taperTail:
+      craft.brushTaperEnd !== undefined
+        ? craft.brushTaperEnd / 100
+        : (dynamics?.taperEnd ?? 0),
+    velocity: (craft.brushVelocity ?? dynamics?.velocity) === true,
     // Round tips normalize to `undefined` so round strokes omit the field.
     tip: resolveTipShape(craft, 'brush'),
   };

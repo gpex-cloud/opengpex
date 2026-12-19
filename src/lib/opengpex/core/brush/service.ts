@@ -143,6 +143,17 @@ export interface BrushService {
   getTunedParams(brushId: string): BrushTunedParams | undefined;
   /** Write/DELETE one definition's tuned snapshot (`undefined` = drop the entry). */
   setTunedEntry(brushId: string, tuned: BrushTunedParams | undefined): void;
+  /**
+   * Clear ALL brushes' tuned overrides in one operation ("Reset all to
+   * defaults"): every brush — builtin AND custom — falls back to its
+   * definition defaults and every "modified" dot turns off. ONLY the tuned
+   * ledger is wiped: brush definitions (the custom library is the user's
+   * asset) and the per-tool slot selection are untouched; panels re-seed the
+   * ACTIVE brush's dials from its definition defaults afterwards. When the
+   * per-tool slot ledger lands later, this method stays the whole-ledger
+   * wipe and naturally covers every slot.
+   */
+  clearAllTunedEntries(): void;
 }
 
 // ─── Implementation ────────────────────────────────────────────────────────────
@@ -249,6 +260,12 @@ export function createBrushService(): BrushService {
       if (tuned === undefined) delete next[brushId];
       else next[brushId] = tuned;
       tunedByBrush = next;
+      changed();
+    },
+    clearAllTunedEntries: () => {
+      // Replace (not mutate) so useSyncExternalStore sees a new snapshot;
+      // notify + persist ride the SAME `changed()` channel as setTunedEntry.
+      tunedByBrush = {};
       changed();
     },
   };

@@ -384,6 +384,13 @@ export const CraftContainerComponent = React.memo(
     const canReset =
       effectiveCraft != null && RESETTABLE_CRAFTS.has(effectiveCraft);
     const isTextCraft = effectiveCraft === "text";
+    // The "Reset all to defaults" item belongs ONLY to the brush family: the
+    // tuned ledger it wipes is brush-owned (brush / eraser / restore share
+    // one panel); other crafts have no whole-tool reset-all semantics.
+    const isBrushFamily =
+      effectiveCraft === "brush" ||
+      effectiveCraft === "eraser" ||
+      effectiveCraft === "restore";
 
     return (
       <div className="flex flex-col gap-2 px-2 pt-1 pb-1 min-h-0">
@@ -420,14 +427,32 @@ export const CraftContainerComponent = React.memo(
                           value: "reset-params",
                           icon: <ResetIcon size={10} />,
                         },
+                        ...(isBrushFamily
+                          ? [
+                              {
+                                label: "Reset all to defaults",
+                                value: "reset-all-params",
+                                icon: <ResetIcon size={10} />,
+                              },
+                            ]
+                          : []),
                       ]
                     : []
                 }
                 onDropdownSelect={(value) => {
-                  if (value === "reset-params" && effectiveCraft) {
+                  if (!effectiveCraft) return;
+                  if (value === "reset-params") {
                     window.dispatchEvent(
                       new CustomEvent(CraftContainerAPI.events.resetPanel, {
                         detail: { craft: effectiveCraft },
+                      }),
+                    );
+                  } else if (value === "reset-all-params") {
+                    // scope: "all" — the brush panel confirms, then wipes the
+                    // ENTIRE tuned ledger (every brush's dialed snapshot).
+                    window.dispatchEvent(
+                      new CustomEvent(CraftContainerAPI.events.resetPanel, {
+                        detail: { craft: effectiveCraft, scope: "all" },
                       }),
                     );
                   }

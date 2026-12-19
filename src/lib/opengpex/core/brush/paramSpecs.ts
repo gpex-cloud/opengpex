@@ -126,8 +126,8 @@ export const BRUSH_PARAM_SPECS: Readonly<
       // is missing and the dial degrades to a cramped linear 0..400.
       { key: 'brushScatter', label: 'Scatter', ariaLabel: 'Scatter', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 0, valueMax: 400, unit: '%', numericField: false, curvePower: 2 },
       // Pressure-transfer dials (the dab engine's pen-pressure control over
-      // per-stamp deposition — the Photoshop "Transfer" pair with Control
-      // pinned to Pen Pressure). Linear 0..100 percent readouts — slider
+      // per-stamp deposition: pen pressure pulls each stamp's flow fraction
+      // and deposit level). Linear 0..100 percent readouts — slider
       // travel maps 1:1 onto the 0..100 percent value domain, so neither a
       // value domain nor a display curve applies (the same shape as the
       // Noise row: 0 = off, the sampler's byte-identity baseline). They sit
@@ -135,8 +135,9 @@ export const BRUSH_PARAM_SPECS: Readonly<
       // Dynamics group) and directly after the jitter cluster in this table.
       { key: 'brushTransferFlow', label: 'Flow', ariaLabel: 'Flow', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
       { key: 'brushTransferOpacity', label: 'Opacity', ariaLabel: 'Opacity', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
-      // Color-dynamics dials (the dab engine's per-stamp colour jitter — the
-      // reference product's Color Dynamics): three linear 0..100 percent
+      // Color-dynamics dials (the dab engine's per-stamp colour jitter —
+      // each stamp deviates from the stroke colour in hue, saturation and
+      // brightness): three linear 0..100 percent
       // readouts (hue / saturation / brightness). Slider travel maps 1:1
       // onto the 0..100 percent value domain, so neither a value domain nor
       // a display curve applies (the same shape as the Noise row: 0 = off,

@@ -22,6 +22,7 @@
 import React, { useEffect } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import ColorSwatchRow from "@opengpex/editor/widgets/ColorSwatchRow";
+import FancyConfirm from "@opengpex/editor/widgets/FancyConfirm";
 import { resolveBrushSpecs } from "@opengpex/editor/core/brush/paramSpecs";
 import {
   ParamSliderRow as BaseParamSliderRow,
@@ -178,20 +179,33 @@ export const BrushPanel = React.memo(function BrushPanel() {
     brushTextureScale,
     brushNoise,
     brushTransferFlow,
-    brushTransferOpacity,
+    // brushTransferOpacity: dial hidden (P2) — the config field and the
+    // tuned read/write chain stay live; only the panel binding is dropped
+    // while the row is hidden.
     brushColorJitterHue,
     brushColorJitterSat,
     brushColorJitterBri,
   } = useBrushPanel();
 
-  // Header SplitButton "Reset to defaults" listener: resets the active
+  // Header SplitButton reset listener: "Reset to defaults" resets the active
   // posture's brush tuned parameters back to factory definition defaults.
-  const { resetActive } = useBrush(activeCraft);
+  // "Reset all to defaults" (scope: "all") opens a CONFIRM dialog first — it
+  // erases every brush's tuning at once, deliberately irreversible without
+  // re-dialing — and on confirmation wipes the entire tuned ledger while the
+  // panel dials backfill the active brush's definition defaults.
+  const { resetActive, resetAll } = useBrush(activeCraft);
+  const [confirmResetAll, setConfirmResetAll] = React.useState(false);
   useEffect(() => {
     const handleReset = (e: Event) => {
-      const craft = (e as CustomEvent<{ craft?: string }>).detail?.craft;
+      const detail = (e as CustomEvent<{ craft?: string; scope?: string }>)
+        .detail;
+      const craft = detail?.craft;
       if (craft === "brush" || craft === "eraser" || craft === "restore") {
-        resetActive();
+        if (detail?.scope === "all") {
+          setConfirmResetAll(true);
+        } else {
+          resetActive();
+        }
       }
     };
     window.addEventListener(CraftContainerAPI.events.resetPanel, handleReset);
@@ -520,11 +534,14 @@ export const BrushPanel = React.memo(function BrushPanel() {
                 value={brushTransferFlow}
                 onChange={(v) => updateBrushParam("brushTransferFlow", v)}
               />
-              <ParamSliderRow
-                spec={numSpec.brushTransferOpacity}
-                value={brushTransferOpacity}
-                onChange={(v) => updateBrushParam("brushTransferOpacity", v)}
-              />
+              {/* Transfer Opacity row is deliberately hidden: the sampler
+              applies it as a per-stamp multiplier identical to Transfer
+              Flow, so the dial has no distinct semantics yet — light
+              pressure cannot lower the stroke's accumulation ceiling. The
+              spec entry, the config key, and the tuned read/write chain
+              stay intact — this row returns with the per-dab
+              accumulation-ceiling project (cap-map), which will give the
+              dial its real pressure-lowered ceiling semantics. */}
             </div>
           )}
         </>
@@ -625,6 +642,22 @@ export const BrushPanel = React.memo(function BrushPanel() {
         </>
       )}
 
+      {/* Reset-all confirmation: wiping the tuned ledger erases EVERY
+          brush's dialed tuning in one shot, so it must be confirmed
+          explicitly before the destructive write happens. */}
+      <FancyConfirm
+        isVisible={confirmResetAll}
+        title="Reset All Brushes"
+        message="Restore EVERY brush's parameters to factory defaults? All dialed tuning across all brushes is erased (saved custom brushes and picks are kept)."
+        type="danger"
+        variant="square"
+        confirmText="Reset All"
+        onConfirm={() => {
+          setConfirmResetAll(false);
+          resetAll();
+        }}
+        onCancel={() => setConfirmResetAll(false)}
+      />
     </div>
     </RowModifiedContext.Provider>
   );
