@@ -34,7 +34,7 @@ export const STORAGE_KEY_TIPS = "gpex_onboarding_tips_disabled";
 // Bump the embedded version whenever WelcomeModal's content changes to a new
 // release: the new key reads as unset, so users who checked "Don't show
 // again" on the previous version see the updated modal exactly once more.
-export const STORAGE_KEY_WELCOME_V2 = "gpex_onboarding_welcome_v2_3_shown";
+export const STORAGE_KEY_WELCOME_V2 = "gpex_onboarding_welcome_v2_4_shown";
 
 // ─── Spotlight Definitions ──────────────────────────────────────────────────
 

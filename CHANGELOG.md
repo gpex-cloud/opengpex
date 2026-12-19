@@ -2,6 +2,15 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.4.0
+
+- Brushes: 12 new factory brushes arrive in a new Paint category — Chalk, Sketching Pencil, Willow Charcoal, Spatter, Grunge Stamp, Sponge, Bristle Flat, Thick Paint, Watercolor, Ink Bleed, Canvas Texture and Confetti.
+- Brushes: New brush settings — Flow, Airbrush build-up, Wet Edges, Texture, Noise, Transfer and Color Dynamics — and the brush panel is regrouped into collapsible sections with per-row modified indicators.
+- Retouch: Blur, Sharpen, Mosaic, Clone and Heal now show a preview rendered by the same engine that produces the final result — what you see while holding the stroke is exactly what you get on release, at any zoom level and under any layer stack. Clone also responds faster while dragging.
+- Mosaic: Mosaic is now made of square blocks aligned to the pixel grid — strokes start and end square, straight strokes lock to an axis while you hold the key, and a dedicated Block Size control replaces borrowing the brush diameter.
+- Storage: Saving is more robust on large documents — an interrupted save no longer strands pictures, and dev-mode hot reloads keep image caches alive.
+- Filters: Blur, Sharpen and Mosaic strokes could sample slightly wrong pixels on some GPUs; the painted filter masks are now also stored losslessly.
+
 ## 2.3.5
 
 - Pen: Dark specks are now also gone from the stroked outlines of feathered vector shapes — the previous fix covered fill-only edges, this one completes shapes whose stroke color differs from their fill.

@@ -522,6 +522,36 @@ export const CONTRACT_GROUPS: TranslatorContractGroup[] = [
     ],
   },
   {
+    id: 'SH-BRUSH-WET',
+    name: 'Stroke-level wet-edges contour modulation (blur / re-weight / apply passes over the accumulated dab alpha)',
+    domain: 'brush',
+    backend: 'gpu',
+    cache: 'none',
+    sites: [
+      { file: 'core/engine/gpu/shaders/dabWet.ts', symbol: 'encodeDabWetPasses', role: 'contract-authority' },
+    ],
+  },
+  {
+    id: 'SH-BRUSH-CARVE',
+    name: 'Stroke-level texture carve (canvas-anchored pattern multiply over the accumulated dab alpha)',
+    domain: 'brush',
+    backend: 'gpu',
+    cache: 'none',
+    sites: [
+      { file: 'core/engine/gpu/shaders/dabTexture.ts', symbol: 'encodeDabTextureCarve', role: 'contract-authority' },
+    ],
+  },
+  {
+    id: 'SH-BRUSH-STAMP-SESSION',
+    name: 'Sampled stamp session accumulation (per-session stamp render + straighten over a registry-adopted accumulator)',
+    domain: 'brush',
+    backend: 'gpu',
+    cache: 'none',
+    sites: [
+      { file: 'core/engine/gpu/shaders/sampledStamp.ts', symbol: 'buildSampledStampWgsl', role: 'contract-authority' },
+    ],
+  },
+  {
     id: 'SH-BRUSH-STROKE',
     name: 'Stroke swept-disc capsule extrusion and paint',
     domain: 'brush',
