@@ -43,7 +43,7 @@
 import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
 import type { TexturePool } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
-import type { ResidentTransientDesc } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
+import type { TransientDesc } from '@opengpex/editor/core/engine/gpu/resources/TransientCache';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { GAUSS_FLAG_SRC_ZERO_OOB, GAUSS_EFFECT_MAX_RADIUS } from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
 import { acquireEffectOutputTransient, gaussianBlur } from '../support/filterDispatch';
@@ -83,7 +83,7 @@ export interface EffectShadowPassContext {
    */
   readonly acquireResidentTransient?: (
     key: string,
-    desc: ResidentTransientDesc,
+    desc: TransientDesc,
   ) => GPUTexture;
 }
 

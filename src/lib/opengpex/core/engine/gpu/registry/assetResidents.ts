@@ -18,66 +18,118 @@
  */
 
 /**
- * ResidentAssetRegistry.ts — Resident GPU asset, 1D LUT, and 3D LUT registry.
+ * assetResidents.ts — the ASSET-DERIVED resident family + the shared
+ * resolution table it (and the volatile family) park entries in.
  *
- * Owns texture upload, content-based deduplication, per-asset epoch tracking
- * (for composite-signature invalidation), and the alpha->red scratch canvas for
- * single-channel bitmap masks.
+ * Family contract: identity = content-addressed `assetId`, lifecycle = the
+ * asset's own. `uploadSource` is the entry: it arbitrates identity by source
+ * reference + version stamp (identical source object AND version ⇒ the pixels
+ * already landed — no copy, no epoch bump), re-transfers on genuine change,
+ * and bumps the shared epoch ledger. Eviction (`release`) is explicit and
+ * caller-driven; there is no gesture-period protection because these residents
+ * are not gesture-scoped.
  *
- * @module core/gpu/resources/ResidentAssetRegistry
+ * The SINGLE resolution table (`ResidentAssetTable`) is deliberately a shared
+ * substrate: the RenderGraph contract resolves draw sources from ONE
+ * `assets: Map<string, LayerTexture>` (see `getAssetsMap`), so committed
+ * assets, volatile tool-gesture previews, and adopted session textures must
+ * all live in that one map. The families split the LIFECYCLE DISCIPLINE, not
+ * the physical table — the volatile family composes this table for its own
+ * entries (see tempResidents.ts).
+ *
+ * @module core/engine/gpu/registry/assetResidents
  */
 
-import { LayerTexture } from './LayerTexture';
+import { LayerTexture } from '../resources/LayerTexture';
 import { GPUTextureUsage } from '../constants';
-import type { UploadSource, LutUpload } from '@opengpex/editor/core/engine/pipeline/IEngine';
-import type { Lut3dUpload } from '@opengpex/editor/core/engine/pipeline/scene/lut3dPlan';
+import type { EpochLedger } from './epochLedger';
+import type { UploadSource } from '@opengpex/editor/core/engine/pipeline/IEngine';
 
+/** The device-backed host every resident family resolves through. */
 export interface ResidentAssetHost {
   isReady(): boolean;
   getDevice(): GPUDevice | null;
 }
 
-export class ResidentAssetRegistry {
-  private readonly assets = new Map<string, LayerTexture>();
-  private readonly luts = new Map<string, { texture: GPUTexture; view: GPUTextureView }>();
-  private readonly luts3d = new Map<string, { texture: GPUTexture; view: GPUTextureView }>();
-  private readonly assetMeta = new Map<
-    string,
-    { source: ImageBitmap | VideoFrame | OffscreenCanvas | Float32Array | Uint16Array; version?: number }
-  >();
-  private readonly assetEpochs = new Map<string, number>();
-  private assetEpochVersion = 0;
+/** Bookkeeping for one resident entry's dedup arbitration (source identity). */
+export interface ResidentAssetMeta {
+  source: ImageBitmap | VideoFrame | OffscreenCanvas | Float32Array | Uint16Array;
+  version?: number;
+}
+
+/**
+ * The SINGLE shared resolution table: one textures map (what the RenderGraph's
+ * `assets: Map` contract resolves against) + one source-meta map (what the
+ * upload dedup arbitrates against). Both the asset family and the volatile
+ * family write their entries here; `release` is the one destroy-and-drop
+ * primitive either family uses.
+ */
+export class ResidentAssetTable {
+  readonly textures = new Map<string, LayerTexture>();
+  readonly sources = new Map<string, ResidentAssetMeta>();
+
+  get(assetId: string): LayerTexture | undefined {
+    return this.textures.get(assetId);
+  }
+
+  has(assetId: string): boolean {
+    return this.textures.has(assetId);
+  }
+
+  /** Destroy one resident texture and drop both of its entries. Idempotent on
+   * unknown ids. */
+  release(assetId: string): void {
+    const layerTex = this.textures.get(assetId);
+    if (layerTex) {
+      layerTex.destroy();
+      this.textures.delete(assetId);
+    }
+    this.sources.delete(assetId);
+  }
+}
+
+export class AssetResidents {
+  private readonly table: ResidentAssetTable;
+  private readonly ledger: EpochLedger;
   private alphaRedScratch: OffscreenCanvas | HTMLCanvasElement | null = null;
 
-  constructor(private readonly host: ResidentAssetHost) {}
+  constructor(
+    private readonly host: ResidentAssetHost,
+    table: ResidentAssetTable,
+    ledger: EpochLedger,
+  ) {
+    this.table = table;
+    this.ledger = ledger;
+  }
 
+  /** The unified resolution view — the RenderGraph's `assets: Map` contract. */
   getAssetsMap(): Map<string, LayerTexture> {
-    return this.assets;
+    return this.table.textures;
   }
 
   /** Per-key read of one resident texture — the narrow accessor contexts
    * expose as a resolver function when they must not hold the whole map. */
   getAsset(assetId: string): LayerTexture | undefined {
-    return this.assets.get(assetId);
+    return this.table.get(assetId);
   }
 
   getAssetEpoch(assetId: string): number {
-    return this.assetEpochs.get(assetId) ?? 0;
-  }
-
-  getEpochVersion(): number {
-    return this.assetEpochVersion;
+    return this.ledger.epochOf(assetId);
   }
 
   has(assetId: string): boolean {
-    return this.assets.has(assetId);
+    return this.table.has(assetId);
+  }
+
+  release(assetId: string): void {
+    this.table.release(assetId);
   }
 
   uploadSource(assetId: string, src: UploadSource, version?: number): void {
     if (!this.host.isReady()) return;
 
-    const existing = this.assets.get(assetId);
-    const meta = this.assetMeta.get(assetId);
+    const existing = this.table.get(assetId);
+    const meta = this.table.sources.get(assetId);
     if (existing && meta) {
       // Skip upload only when the source object is the SAME reference AND
       // (when versioned) the version matches. A new canvas/bitmap object
@@ -89,7 +141,7 @@ export class ResidentAssetRegistry {
     }
 
     const device = this.host.getDevice()!;
-    this.release(assetId);
+    this.table.release(assetId);
 
     let layerTex: LayerTexture;
 
@@ -148,112 +200,19 @@ export class ResidentAssetRegistry {
       layerTex = new LayerTexture({ texture, width: w, height: h, format });
     }
 
-    this.assets.set(assetId, layerTex);
-    this.assetMeta.set(assetId, { source: src.data, version });
-    this.assetEpochs.set(assetId, (this.assetEpochs.get(assetId) ?? 0) + 1);
-    this.assetEpochVersion++;
+    this.table.textures.set(assetId, layerTex);
+    this.table.sources.set(assetId, { source: src.data, version });
+    this.ledger.bump(assetId);
   }
 
-  release(assetId: string): void {
-    const layerTex = this.assets.get(assetId);
-    if (layerTex) {
-      layerTex.destroy();
-      this.assets.delete(assetId);
-    }
-    this.assetMeta.delete(assetId);
-  }
-
-  hasLut(lutId: string): boolean {
-    return this.luts.has(lutId);
-  }
-
-  uploadLut(lut: LutUpload): void {
-    if (!this.host.isReady()) return;
-    if (this.luts.has(lut.lutId)) return;
-
-    const device = this.host.getDevice()!;
-    const rows = Math.max(1, lut.rows);
-    const texture = device.createTexture({
-      size: [lut.width, rows, 1],
-      dimension: '2d',
-      format: 'rgba16float',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-      label: `LUT atlas (${lut.lutId})`,
-    });
-    device.queue.writeTexture(
-      { texture },
-      lut.data,
-      { bytesPerRow: lut.width * 8, rowsPerImage: rows },
-      [lut.width, rows, 1],
-    );
-    this.luts.set(lut.lutId, { texture, view: texture.createView({ dimension: '2d' }) });
-  }
-
-  releaseLut(lutId: string): void {
-    const entry = this.luts.get(lutId);
-    if (entry) {
-      entry.texture.destroy();
-      this.luts.delete(lutId);
-    }
-  }
-
-  getLutView(lutId: string): GPUTextureView | undefined {
-    return this.luts.get(lutId)?.view;
-  }
-
-  hasLut3d(lutId: string): boolean {
-    return this.luts3d.has(lutId);
-  }
-
-  uploadLut3d(lut: Lut3dUpload): void {
-    if (!this.host.isReady()) return;
-    if (this.luts3d.has(lut.lutId)) return;
-
-    const device = this.host.getDevice()!;
-    const texture = device.createTexture({
-      size: [lut.size, lut.size, lut.size],
-      dimension: '3d',
-      format: lut.format,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-      label: `LUT3D (${lut.lutId})`,
-    });
-    device.queue.writeTexture(
-      { texture },
-      lut.data,
-      { bytesPerRow: lut.bytesPerRow, rowsPerImage: lut.size },
-      [lut.size, lut.size, lut.size],
-    );
-    this.luts3d.set(lut.lutId, { texture, view: texture.createView({ dimension: '3d' }) });
-  }
-
-  releaseLut3d(lutId: string): void {
-    const entry = this.luts3d.get(lutId);
-    if (entry) {
-      entry.texture.destroy();
-      this.luts3d.delete(lutId);
-    }
-  }
-
-  getLut3dView(lutId: string): GPUTextureView | undefined {
-    return this.luts3d.get(lutId)?.view;
-  }
-
+  /** Destroy every resident and drop the whole table (device loss / engine
+   * destroy). The ledger clear itself stamps the global version. */
   clear(): void {
-    for (const asset of this.assets.values()) {
+    for (const asset of this.table.textures.values()) {
       asset.destroy();
     }
-    this.assets.clear();
-    this.assetMeta.clear();
-    for (const entry of this.luts.values()) {
-      entry.texture.destroy();
-    }
-    this.luts.clear();
-    for (const entry of this.luts3d.values()) {
-      entry.texture.destroy();
-    }
-    this.luts3d.clear();
-    this.assetEpochs.clear();
-    this.assetEpochVersion++;
+    this.table.textures.clear();
+    this.table.sources.clear();
   }
 
   private maskAlphaToRed(

@@ -24,7 +24,7 @@ import { useEditorState, useEditorServices, usePluginConfig, useVolatileInteract
 import { useFastSync } from '@opengpex/editor/core/state/volatile';
 import { RETOUCH_MODE_DESCRIPTORS } from './stroke/modes';
 import { exportCloneSources, getCloneOriginFor, getCloneSourceFor, restoreCloneSource, subscribeCloneSource } from './stroke/clone/cloneSource';
-import { clearCloneSourceFor } from './stroke/clone/cloneSource';
+import { clearCloneSourceFor, hasCloneSourceFor } from './stroke/clone/cloneSource';
 import { useRetouchCursorFastSync } from './useFastSync';
 import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
 import { RETOUCH_SIZE_PRESETS } from './paramSpecs';
@@ -67,19 +67,24 @@ export function useRetouchOverlayState() {
     };
   }, [isRetouchMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Escape key exits retouch mode. It also clears the clone source anchor
-  // (explicit-arm semantics: leaving the tool must never leave a stale
-  // sample origin behind for the next session).
+  // Escape is STAGED while a clone source anchor is on file: the first press
+  // cancels the sampling point and STAYS in the tool (the intuitive gesture
+  // right after an Alt+Click pick), and with no anchor on file it exits
+  // retouch mode. Leaving the tool therefore never leaves a stale sample
+  // origin behind — the anchor is consumed by the first stage, and a plain
+  // exit has nothing left to clear.
   useEffect(() => {
     if (!isRetouchMode || !activeFrame) return;
 
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (hasCloneSourceFor(activeFrame.id)) {
         clearCloneSourceFor(activeFrame.id);
-        actions.executeCommand(CraftContainerAPI.commands.deactivate.uid);
+        return;
       }
+      actions.executeCommand(CraftContainerAPI.commands.deactivate.uid);
     };
 
     document.addEventListener('keydown', handleEscape);

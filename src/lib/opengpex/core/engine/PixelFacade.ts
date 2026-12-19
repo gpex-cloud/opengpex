@@ -40,6 +40,8 @@ import { getGpuEngine } from './pipeline/WebGpuEngine';
 import { ImageDispatcher } from './dispatch/ImageDispatcher';
 import { CompositeDispatcher } from './dispatch/CompositeDispatcher';
 import { ExportDispatcher } from './dispatch/ExportDispatcher';
+import { SessionedDispatcher } from './dispatch/SessionedDispatcher';
+import { SampledStampRunner } from './gpu/passes/SampledStampRunner';
 import type { ExportRequest } from './dispatch/ExportDispatcher';
 import { imageBitmapCache } from './sources/ImageBitmapCache';
 import { highDepthCache } from './sources/HighDepthCache';
@@ -70,6 +72,12 @@ import type {
   GamutId,
 } from '@opengpex/editor/core/types';
 import { asWorldShape } from '@opengpex/editor/core/types';
+import type {
+  GpuIntRect,
+  GpuSessionReadback,
+  GpuSessionSetup,
+  GpuSessionBatch,
+} from './dispatch/SessionedDispatcher';
 import type { ImageMetadata, FileService } from '@opengpex/editor/core/files';
 
 export interface PixelFacadeDeps {
@@ -96,6 +104,18 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
   const compositeDispatcher = new CompositeDispatcher(geometry, assets, files);
   // Unified document export, symmetric to composite.
   const exportDispatcher = new ExportDispatcher(geometry, assets, files);
+  // The GENERIC GPU-session dispatcher (lifecycle + registry wiring) —
+  // sibling of Composite/Export/Image. The facade is the composition root:
+  // this registerPassRunner block is the single authoritative inventory of
+  // GPU session kinds; a new kind = its contract+runner pair under
+  // gpu/passes/ plus one registration line here.
+  const sessionDispatcher = new SessionedDispatcher();
+  sessionDispatcher.registerPassRunner('sampled-stamp', new SampledStampRunner());
+  // Wire the engine's offscreen-source id resolution to the dispatcher
+  // that mints the ids: `render.compositeOffscreen` parks a retained GPU
+  // texture under an opaque string id here, and the engine resolves
+  // (and takes ownership of) such an id when a GPU session adopts its
+  // frozen input window — the raw texture never crosses to plugins.
   // ICC colour conversion (and all other vips-backed file transcoding) now lives
   // in the files-layer shared lib-vips worker (`core/files/shared/lib-vips.ts`).
   // The engine Worker no longer loads wasm-vips at all (20260912 migration).
@@ -345,12 +365,84 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
       ): Promise<SampledPixels> => {
         return compositeDispatcher.capture(frame, opts);
       },
-      renderForExport: (request: ExportRequest) => {
+      /**
+       * Composite a layer subset into a RETAINED GPU texture parked under an
+       * opaque string id (symmetric with `capture`: same synthetic-frame
+       * composite path, but the result never leaves the GPU and never
+       * crosses this facade as a raw texture). The caller owns the ID:
+       * pass it to `pixels.session.attach` to adopt the texture
+       * into a live GPU session, or to `releaseOffscreen` to discard it.
+       * Null when WebGPU is unavailable.
+       */
+      compositeOffscreen: (
+        frame: Frame,
+        opts: { layers: Layer[]; roi?: WorldShape },
+      ): Promise<{ sourceId: string; region: Rect } | null> => {
+        return compositeDispatcher.compositeOffscreen(frame, opts);
+      },
+      /**
+       * Release a still-hosted offscreen render id (idempotent — an
+       * id already adopted by a GPU session is a no-op here; the
+       * session's own teardown owns the texture from that point). Routed
+       * through the engine's registry hand-out (the volatile family owns the
+       * hosted map).
+       */
+      releaseOffscreen: (sourceId: string): void => {
+        compositeDispatcher.releaseOffscreen(sourceId);
+      },
+      export: (request: ExportRequest) => {
         return exportDispatcher.export(request);
       },
       /** Premultiplied-linear internal composite, dual-track un-premultiplied exit. */
       compositePainting: (request: PaintingCompositeRequest): Promise<PaintingCompositeResult | null> => {
         return compositeDispatcher.compositePainting(request);
+      },
+    },
+
+    // ════════════════════════════════════════════════════════════
+    // 4. Sessions namespace (the generic GPU-session gate)
+    // ════════════════════════════════════════════════════════════
+    /**
+     * The generic GPU-session gate (see the PixelService contract): pass
+     * work routes by the setup's `kind` through the dispatcher's pass-runner
+     * registry. Deliberately a sub-service and NOT part of the IEngine
+     * contract: tool-specific session hosting lives behind this facade so
+     * plugins never touch the engine singleton or a raw GPUTexture — the
+     * input window arrives as the `compositeOffscreen` string id and is
+     * resolved (and adopted) engine-side.
+     */
+    session: {
+      /** Create the GPU accumulation host for one session (idempotent). */
+      begin: (previewId: string, setup: GpuSessionSetup): void => {
+        sessionDispatcher.begin(previewId, setup);
+      },
+      /**
+       * Adopt a `compositeOffscreen` result as the session's frozen input
+       * window: the engine resolves `sourceId`, takes ownership of the
+       * texture, and covers the canvas-space `region`. An invalid id or
+       * a session that already retired resolves to an immediate engine-side
+       * release (the texture cannot leak through either path).
+       */
+      attach: (previewId: string, sourceId: string, region: GpuIntRect): void => {
+        sessionDispatcher.attach(previewId, sourceId, region);
+      },
+      /** Dispatch one ordered work batch (encodes the GPU passes). */
+      submit: (previewId: string, batch: GpuSessionBatch): void => {
+        sessionDispatcher.submit(previewId, batch);
+      },
+      /** Pen-up readback of the accumulated straight-linear pixels. */
+      read: (previewId: string, rect: GpuIntRect): Promise<GpuSessionReadback | null> => {
+        return sessionDispatcher.read(previewId, rect);
+      },
+      /**
+       * Tear the session down (accumulators + input window + registry
+       * entry). Idempotent. Cancel/failure/zero-stroke paths MUST call this —
+       * the RenderController's frame-end backstop only fires for ids that
+       * were published into the render bridge, so an unpublished session
+       * would otherwise leak its textures.
+       */
+      end: (previewId: string): void => {
+        sessionDispatcher.end(previewId);
       },
     },
 

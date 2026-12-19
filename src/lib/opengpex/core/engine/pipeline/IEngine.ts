@@ -32,8 +32,8 @@
 import type { Capabilities } from '@opengpex/editor/core/engine/gpu/device/Capabilities';
 import type { SurfaceConfig } from '@opengpex/editor/core/engine/gpu/device/GpuDevice';
 import type { GpuInfo } from '@opengpex/editor/core/engine/gpu/GpuInfo';
+import type { RegistryCapabilities } from '@opengpex/editor/core/engine/gpu/registry';
 import type { Scene } from './scene/Scene';
-import type { Lut3dUpload } from './scene/lut3dPlan';
 import type { GamutId, RenderHints } from '@opengpex/editor/core/types';
 
 // ────────────────────────────────────────────────────────────
@@ -65,8 +65,8 @@ export interface ExportOptions {
    * derived from the document); the source→target gamut
    * matrix + target TRC are applied CPU-side by `unpremultiplyEncodeGamut` after
    * this readback. This field documents export intent and reserves a future GPU
-   * hook to fuse the conversion into the readback pass; `export()` currently just
-   * threads it through without altering pixels.
+   * hook to fuse the conversion into the readback pass; `renderForExport()`
+   * currently just threads it through without altering pixels.
    */
   readonly targetGamut?: GamutId;
 }
@@ -143,6 +143,31 @@ export interface LutUpload {
   readonly rows: number;
 }
 
+/**
+ * The id-shaped `renderOffscreen` exit: what plugins see through
+ * `PixelFacade.render.renderOffscreen`. `sourceId` resolves against the
+ * registry's hosted map (adoption transfers ownership out of it; a later
+ * release of the same id is a clean miss — double-release is
+ * unrepresentable).
+ */
+export interface HostedOffscreenSource {
+  readonly sourceId: string;
+  readonly width: number;
+  readonly height: number;
+  readonly format: GPUTextureFormat;
+}
+
+// ────────────────────────────────────────────────────────────
+// GPU session types (live tool-session accumulation)
+// ────────────────────────────────────────────────────────────
+
+// The GPU-session vocabulary (setup/readback/mask/rect + the pass-runner
+// interface) lives in core/engine/dispatch/SessionedDispatcher — the generic
+// session dispatcher behind the facade's `pixels.session` gate. This
+// contract carries NO session business types: the dispatcher is a facade
+// construction piece, not an IEngine capability, so the contract stays
+// tool-agnostic and never grows session keys.
+
 // ────────────────────────────────────────────────────────────
 // Render hints (the volatile side-channel injection seam)
 // ────────────────────────────────────────────────────────────
@@ -161,10 +186,20 @@ export type { RenderHints };
  *
  * Design notes:
  *   • No implicit ordering — every method is independently callable.
- *   • `render` is synchronous and fire-and-forget; batching / dirty-region
- *     culling are internal concerns, not caller obligations.
- *   • Asset lifecycle is explicit (`uploadSource` / `release`) so textures stay
- *     resident in VRAM instead of being copied across threads each frame.
+ *   • The THREE render exits (`renderOnscreen` / `renderForExport` /
+ *     `renderOffscreen`) share one compiled composite core and differ only in
+ *     their terminal sink (swapchain present / readback encode / retained
+ *     texture). Tool-specific GPU-session capabilities deliberately stay OFF
+ *     this contract — they live behind the facade's generic session
+ *     dispatcher (`PixelFacade.sessions` over the SessionedDispatcher).
+ *   • `renderOnscreen` is synchronous and fire-and-forget; batching /
+ *     dirty-region culling are internal concerns, not caller obligations.
+ *   • ALL registry-domain operations (resident asset upload/release, LUTs,
+ *     volatile previews/adoptions, hosted offscreen sources) cross through the
+ *     SINGLE `getRegistry()` accessor and its narrow
+ *     {@link RegistryCapabilities} view — the contract carries no per-key
+ *     forwarding methods for them, so it never grows keys when a new session
+ *     capability arrives (2026-12-18 collapse of the ≈14-key forwarding set).
  */
 export interface IEngine {
   /** Initialize device/context/pools. Idempotent. Returns negotiated capabilities. */
@@ -179,6 +214,8 @@ export interface IEngine {
     beginDim(): Promise<void>;
     cancelDim(): void;
   };
+
+  // ── The three render exits (one composite core, three sinks) ──
 
   /**
    * Declaratively render one frame to the swapchain.
@@ -200,7 +237,56 @@ export interface IEngine {
    * optional so every existing caller (tests, export, replay) keeps rendering
    * identically: omitted hints are exactly a "no live gesture" frame.
    */
-  render(scene: Scene, hints?: RenderHints): void;
+  renderOnscreen(scene: Scene, hints?: RenderHints): void;
+
+  /** Render the same Scene to an offscreen target and read it back (export). */
+  renderForExport(scene: Scene, opts: ExportOptions): Promise<ExportResult>;
+
+  /**
+   * Composite a compiled scene into a RETAINED GPU texture — the readback
+   * pipeline's non-readback twin. The composite runs through the exact same
+   * compile + RenderGraph.composite path (so its pixels ≡ preview pixels for
+   * the same scene), but the result texture is HOSTED INSIDE THE ENGINE's
+   * registry under an opaque string id instead of read back or released.
+   * Returns null when the engine has no device. The id resolves against
+   * the registry's hosted map — adoption transfers ownership out of it
+   * (today a GPU session's frozen source-window attach, via the session
+   * dispatcher's `takeOffscreenSource` wiring), and
+   * `getRegistry().volatile.releaseOffscreen` discards a still-hosted one.
+   * Plugins consume this through `PixelFacade.render.renderOffscreen`, whose
+   * result is the same opaque id — never a raw texture.
+   */
+  renderOffscreen(scene: Scene): HostedOffscreenSource | null;
+
+  // ── The registry hand-out (the only registry access path on the contract) ──
+
+  /**
+   * The narrow {@link RegistryCapabilities} view over the engine's resident
+   * registry: three families (assets / luts / volatile) over ONE shared
+   * resolution table + ONE shared epoch ledger. This replaces the ≈14
+   * per-key forwarding methods the contract used to carry (`has`,
+   * `uploadSource`, `release`, the LUT set, `syncVolatilePreview`,
+   * `takeOffscreenSource`, `adoptVolatileTexture`, `bumpAssetEpoch`,
+   * `releaseResident`, `releaseOffscreenSource`, `releaseVolatilePreview`).
+   * The view is an interface over legal operations — never the concrete
+   * registry, never a raw map — so the map/eviction invariants stay
+   * engine-owned while external consumers (session hosts in particular) get
+   * a stable, type-enforced surface that does not grow with each new session
+   * capability.
+   */
+  getRegistry(): RegistryCapabilities;
+
+  /**
+   * Return one pooled scratch texture the caller holds back to the pool
+   * (e.g. a retained offscreen texture after its owning session is done with
+   * it). Releasing a texture that is not a pool allocation is a caller error.
+   * POOL domain, deliberately NOT registry domain: pool textures never enter
+   * the resolution table.
+   */
+  releaseScratchTexture(texture: GPUTexture): void;
+
+  /** The device capability profile (working format, limits, tier facts). */
+  getCapabilities(): Capabilities | null;
 
   /**
    * Register a ONE-SHOT callback fired after the NEXT successful frame is
@@ -211,64 +297,18 @@ export interface IEngine {
    * decoded bitmap is NOT the same milestone as "the GPU has drawn this frame".
    * The checkerboard (synchronous SVG) would fade in the instant a bitmap
    * lands, while the WebGPU canvas still waits for the next ticker tick to
-   * `render()`, so the board flashes ahead of the image. This callback lets the
+   * render, so the board flashes ahead of the image. This callback lets the
    * gate wait for the true first paint instead. Returns an unsubscribe fn.
    */
   onFirstPaint(cb: () => void): () => void;
 
-  /** Render the same Scene to an offscreen target and read it back (export). */
-  export(scene: Scene, opts: ExportOptions): Promise<ExportResult>;
-
-  /**
-   * Is this asset already resident in VRAM? SceneAssembler MUST query this
-   * before uploading, so pan/zoom frames skip re-transfer entirely.
-   */
-  has(assetId: string): boolean;
-
-  /**
-   * Upload/update a resident GPUTexture from an ingested source.
-   *
-   * The source bit depth deterministically selects the resident texture format
-   * (precision invariant): `bitmap` → `rgba8unorm` (zero-copy), or `r8unorm`
-   * when `channel: 'r'` (bitmap masks — alpha remapped into R), `raw` →
-   * `rgba16float`/`rgba32float`. Callers never pick precision.
-   *
-   * Dedup contract: if `assetId` is already resident and unchanged, this
-   * is a no-op — no release/create/DMA. "Unchanged" means either the optional
-   * `version` stamp matches the resident one, or (when no version is given) the
-   * `src.data` reference is identical to the resident source. Only a genuine
-   * pixel change (draw/erase/filter → new source or bumped version) re-transfers.
-   */
-  uploadSource(assetId: string, src: UploadSource, version?: number): void;
-
-  /**
-   * Upload/dedup a resident 1D LUT texture for curves/levels. If
-   * `lutId` is already resident this is a no-op (deterministic content id ⇒ same
-   * pixels), so calling it every frame is zero-transfer. See {@link LutUpload}.
-   */
-  uploadLut(lut: LutUpload): void;
-
-  /** Is this LUT already resident? (dedup contract mirror of {@link has}.) */
-  hasLut(lutId: string): boolean;
-
-  /**
-   * Upload/dedup a resident 3D `.cube` LUT texture. Same dedup
-   * contract as {@link uploadLut}. The plan's `format` is capability-adapted by
-   * `lut3dPlan.selectLut3dFormat` — the engine just uploads what it is given.
-   */
-  uploadLut3d(lut: Lut3dUpload): void;
-
-  /** Is this 3D LUT already resident? */
-  hasLut3d(lutId: string): boolean;
-
-  /** Release a resident 3D LUT texture. */
-  releaseLut3d(lutId: string): void;
-
-  /** Release a resident LUT texture. */
-  releaseLut(lutId: string): void;
-
-  /** Release a resident texture. */
-  release(assetId: string): void;
+  // (The per-key resident/LUT/volatile forwarding set — `has`, `uploadSource`,
+  // `release`, `uploadLut`, `hasLut`, `releaseLut`, `uploadLut3d`, `hasLut3d`,
+  // `releaseLut3d`, `getLutView`, `getLut3dView`, `syncVolatilePreview`,
+  // `releaseVolatilePreview`, `takeOffscreenSource`, `adoptVolatileTexture`,
+  // `bumpAssetEpoch`, `releaseResident`, `releaseOffscreenSource` — collapsed
+  // into `getRegistry()` above, 2026-12-18. The full dedup/upload contracts
+  // live on the registry families; see gpu/registry.)
 
   /** True once a device has been negotiated and is ready. */
   isReady(): boolean;

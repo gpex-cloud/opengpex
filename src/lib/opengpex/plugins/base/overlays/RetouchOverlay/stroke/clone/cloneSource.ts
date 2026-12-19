@@ -74,6 +74,11 @@ export function getCloneOriginFor(frameId: string): Point2D | null {
   return entries.get(frameId)?.origin ?? null;
 }
 
+/** Whether a picked source anchor exists for a frame (the staged-Esc probe). */
+export function hasCloneSourceFor(frameId: string): boolean {
+  return entries.has(frameId);
+}
+
 /** Alt+Click pick for a frame: (re)sets the anchor and invalidates the offset. */
 export function pickCloneSource(frameId: string, anchor: Point2D): void {
   entries.set(frameId, { anchor: { x: anchor.x, y: anchor.y }, origin: null });

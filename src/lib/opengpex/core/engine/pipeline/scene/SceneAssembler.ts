@@ -58,7 +58,7 @@ import { translateLayer } from './translators';
 import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
 import { resolveCompositeDensity } from '@opengpex/editor/core/engine/pipeline/runtime/densityComposite';
 import { resolveClipBaseId } from '@opengpex/editor/core/layer/cmask';
-import type { VectorPreviewPayload } from '@opengpex/editor/core/state/volatile';
+import type { VectorPreviewPayload, RasterPreviewPayload } from '@opengpex/editor/core/state/volatile';
 
 /**
  * UNIFIED raw-upload seam — the single convergence point for every
@@ -83,6 +83,32 @@ function toRawUpload(
     };
   }
   return undefined;
+}
+
+/**
+ * Insert an in-flight preview `LayerNode` as a SIBLING into the bottom→top
+ * layer fold, directly above `anchorLayerId` (the anchor's index + 1 slot).
+ *
+ * DIRECTION CONTRACT (shared by the vector and raster preview seams): the
+ * fold array is bottom→top, so "insert after the anchor" = "render directly
+ * above the anchor" — the same z-order the paint commit produces (a new
+ * layer lands at the stack top above the active layer; an overwrite keeps
+ * its own slot with the stroke composited above it). An absent anchor
+ * (undefined, unknown id, or a not-yet-committed layer id — which is exactly
+ * the new-layer gesture's anchor) or a last-slot anchor resolves to a
+ * STACK-TOP insertion, matching the commit's default placement. Pure, so
+ * the position/inheritance contract is unit-testable without an engine.
+ */
+export function insertSiblingPreviewNode(
+  layers: readonly LayerNode[],
+  node: LayerNode,
+  anchorLayerId: string | undefined,
+): LayerNode[] {
+  const anchorIdx = anchorLayerId ? layers.findIndex((l) => l.id === anchorLayerId) : -1;
+  if (anchorIdx >= 0 && anchorIdx < layers.length - 1) {
+    return [...layers.slice(0, anchorIdx + 1), node, ...layers.slice(anchorIdx + 1)];
+  }
+  return [...layers, node];
 }
 
 /**
@@ -293,13 +319,22 @@ export interface SceneViewOptions {
    * bridge from the volatile tint station; Omitted ⇒ the gate is OFF and no
    * node is ever stamped (tests, export, idle frames).
    */
-  readonly tintGate?: (layerId: string, maskId: string) => boolean;
+  readonly maskTintGate?: (layerId: string, maskId: string) => boolean;
   /**
    * Optional vector preview layer (in-flight tool gesture that creates its
    * persisted layer on pointer-up). Assembled directly onto `Scene.layers` in
    * `composeView` without invalidating `SceneContentCache`.
    */
   readonly vectorPreview?: VectorPreviewPayload;
+  /**
+   * Optional in-flight PIXEL-STAMP raster preview (heal/clone retouch): an
+   * ordinary raster node over the gesture's volatile texture, inserted as a
+   * sibling at the commit-side z-order by `composeView`. Same present-time
+   * discipline as `vectorPreview` — never enters `SceneContentCache`, never
+   * part of a composite signature beyond the volatile texture's own per-flush
+   * asset epoch (which is exactly the "new pixels ⇒ re-composite" signal).
+   */
+  readonly rasterPreview?: RasterPreviewPayload;
 }
 
 // (The 8-bit canvas fold is `tellDisplayProxyGamut`, living in the dependency-free
@@ -1254,6 +1289,58 @@ export class SceneAssembler {
   }
 
   /**
+   * Assemble the in-flight pixel-stamp retouch preview (heal/clone) into a
+   * full-canvas raster `LayerNode` backed by the gesture's namespaced-id
+   * resident texture (uploaded by the render bridge through
+   * `syncVolatilePreview`). The node is an ordinary `{kind:'raster'}` in the
+   * engine's vocabulary, so every downstream spine (blend, grade, clip,
+   * masked filter) treats it like a committed layer with zero special cases.
+   *
+   * COLOR IDENTITY: the preview texture is `rgba8unorm-srgb`, so the hardware
+   * sampler performs the sRGB transfer-curve decode and the shader-side `trc`
+   * must NOT decode again — hence `'linear'`. The gamut tag rides the
+   * session's encoding authority (`payload.encoding.gamut`): the stroke bytes
+   * are encoded in that gamut, and the shader's gamut→working matrix is the
+   * same conversion the commit path applies to the same canvas bytes (the
+   * commit's canvas-tag detour composes to the identical srgb→working
+   * transform). The mapping from the session's `{trc:'srgb-trc'}` canvas
+   * identity to the node's `{trc:'linear'}` texture identity is documented
+   * HERE and nowhere else.
+   *
+   * PLACEMENT GEOMETRY: the session canvas spans the whole document with its
+   * texel (0,0) at canvas (0,0), so the node is a full-canvas quad with the
+   * identity transform — the exact local→canvas mapping of a committed
+   * full-canvas paint layer (`cx: 0, cy: 0, bounding = canvas`), i.e. where
+   * the stroke pixels land when the bake commits.
+   *
+   * SIBLING SEMANTICS: blend/opacity inherit from the payload (normal/1 for
+   * a new-layer gesture — the committed layer's own semantics; the reused
+   * layer's values for an overwrite gesture — see the station's known
+   * approximation note for blend ≠ normal or opacity < 1).
+   */
+  static assembleRasterPreviewLayer(payload: RasterPreviewPayload): LayerNode {
+    return {
+      // The namespaced id doubles as the node id: unique per gesture,
+      // impossible to collide with a real layer id.
+      id: payload.previewId,
+      source: {
+        kind: 'raster',
+        assetId: payload.previewId,
+        trc: 'linear',
+        gamut: payload.encoding.gamut,
+      },
+      // Full-canvas quad at the document origin (see the placement note).
+      transform: { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 },
+      width: payload.width,
+      height: payload.height,
+      dprScale: 1,
+      opacity: payload.opacity,
+      blendMode: payload.blendMode,
+      clipMasked: false,
+    };
+  }
+
+  /**
    * Fold the CAMERA-DEPENDENT view onto a (possibly reused) {@link SceneContent}
    * to produce the final immutable `Scene`. CHEAP and
    * pure: one snap + one matrix multiply + object spread — the only assembly work
@@ -1325,18 +1412,22 @@ export class SceneAssembler {
         geometry,
       );
       if (previewNode) {
-        const anchorId = options.vectorPreview.insertAfterLayerId;
-        const anchorIdx = anchorId ? layers.findIndex((l) => l.id === anchorId) : -1;
-        if (anchorIdx >= 0 && anchorIdx < layers.length - 1) {
-          layers = [
-            ...layers.slice(0, anchorIdx + 1),
-            previewNode,
-            ...layers.slice(anchorIdx + 1),
-          ];
-        } else {
-          layers = [...layers, previewNode];
-        }
+        layers = insertSiblingPreviewNode(layers, previewNode, options.vectorPreview.insertAfterLayerId);
       }
+    }
+
+    // In-flight PIXEL-STAMP raster preview (heal/clone): an ordinary raster
+    // node backed by the gesture's volatile texture, inserted as a sibling at
+    // the payload's anchor (the commit-side z-order — see
+    // assembleRasterPreviewLayer + insertSiblingPreviewNode). Gestures are
+    // exclusive, so at most one of the two preview seams is ever armed; the
+    // render bridge already dropped handover-landed payloads before this fold.
+    if (options.rasterPreview && options.rasterPreview.frameId === f.id) {
+      layers = insertSiblingPreviewNode(
+        layers,
+        SceneAssembler.assembleRasterPreviewLayer(options.rasterPreview),
+        options.rasterPreview.anchorLayerId,
+      );
     }
 
     // Stamp the mask-coverage-tint overlays (present-time dispatch hint, same
@@ -1349,11 +1440,11 @@ export class SceneAssembler {
     // helps read a locked layer's mask boundary). When the gate selects
     // nothing anywhere, the layers array keeps its reference and every node
     // stays unstamped — the exact zero-cost gate-off shape.
-    const tintGate = options.tintGate;
-    if (tintGate) {
+    const maskTintGate = options.maskTintGate;
+    if (maskTintGate) {
       let anyTint = false;
       const tinted = layers.map((l) => {
-        const overlays = assembleMaskTintOverlays(l, tintGate);
+        const overlays = assembleMaskTintOverlays(l, maskTintGate);
         if (!overlays) return l;
         anyTint = true;
         return { ...l, tintOverlays: overlays };
@@ -1413,21 +1504,23 @@ export class SceneAssembler {
 
   /**
    * Flush the upload plan produced by {@link SceneAssembler.buildScene} into the
-   * engine. Idempotent w.r.t. residency: the engine
+   * engine. Idempotent w.r.t. residency: the registry
    * dedups unchanged assets + LUTs, so calling this every frame is
-   * zero-transfer on pan/zoom.
+   * zero-transfer on pan/zoom. Registry access crosses the engine's single
+   * `getRegistry()` hand-out (the assets / luts families).
    */
   static syncAssets(
     uploads: readonly AssetUpload[],
     engine: IEngine,
     lutUploads?: readonly LutUpload[],
   ): void {
+    const registry = engine.getRegistry();
     for (const u of uploads) {
-      engine.uploadSource(u.assetId, u.source, u.version);
+      registry.assets.uploadSource(u.assetId, u.source, u.version);
     }
     if (lutUploads) {
       for (const lut of lutUploads) {
-        engine.uploadLut(lut);
+        registry.luts.uploadLut(lut);
       }
     }
   }

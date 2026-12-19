@@ -53,7 +53,7 @@ import type { TexturePool } from '@opengpex/editor/core/engine/gpu/resources/Tex
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { snapToPowerOfTwo } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
 import { isOversizedTransient } from '@opengpex/editor/core/engine/gpu/resources/oversizedTransient';
-import type { ResidentTransientDesc } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
+import type { TransientDesc } from '@opengpex/editor/core/engine/gpu/resources/TransientCache';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import {
   packGaussianUniform,
@@ -209,7 +209,7 @@ export function acquireFilterTransient(
      */
     readonly acquireResidentTransient?: (
       key: string,
-      desc: ResidentTransientDesc,
+      desc: TransientDesc,
     ) => GPUTexture;
   },
   layerId: string,
@@ -217,7 +217,7 @@ export function acquireFilterTransient(
   content: { readonly width: number; readonly height: number },
 ): LayerTexture {
   if (isOversizedTransient(content.width, content.height)) {
-    const desc: ResidentTransientDesc = {
+    const desc: TransientDesc = {
       width: content.width,
       height: content.height,
       format: ctx.workingFormat,
@@ -281,7 +281,7 @@ export function acquireEffectOutputTransient(
      */
     readonly acquireResidentTransient?: (
       key: string,
-      desc: ResidentTransientDesc,
+      desc: TransientDesc,
     ) => GPUTexture;
   },
   layerId: string,
@@ -290,7 +290,7 @@ export function acquireEffectOutputTransient(
   height: number,
 ): LayerTexture {
   if (isOversizedTransient(width, height)) {
-    const desc: ResidentTransientDesc = {
+    const desc: TransientDesc = {
       width,
       height,
       format: ctx.workingFormat,
@@ -447,7 +447,7 @@ export function gaussianBlur(
      */
     readonly acquireResidentTransient?: (
       key: string,
-      desc: ResidentTransientDesc,
+      desc: TransientDesc,
     ) => GPUTexture;
   },
   layer: Pick<LayerNode, 'id'>,
@@ -705,7 +705,7 @@ export function downsampleForFilterPreview(
     readonly scratch: GPUTexture[];
     readonly acquireResidentTransient?: (
       key: string,
-      desc: ResidentTransientDesc,
+      desc: TransientDesc,
     ) => GPUTexture;
   },
   layer: Pick<LayerNode, 'id'>,

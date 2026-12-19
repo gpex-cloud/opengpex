@@ -358,7 +358,8 @@ export class MaskedFilterSession implements StrokeSession {
     return this.placeholderCanvas;
   }
 
-  /** Dirty counter for the shared StrokePreview version probe. */
+  /** Dirty counter (interface compliance; this session previews through the
+   * filter-mask override stream, not the pixel-stamp GPU preview seam). */
   get version(): number {
     return this._version;
   }

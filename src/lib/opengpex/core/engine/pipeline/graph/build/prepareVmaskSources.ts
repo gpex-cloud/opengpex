@@ -54,7 +54,7 @@
  */
 
 import type { CompiledScene } from '../SceneCompiler';
-import type { GpuTimer } from '@opengpex/editor/core/engine/gpu/resources/GpuTimer';
+import type { GpuTimer } from '@opengpex/editor/core/engine/gpu/GpuTimer';
 import { GPUBufferUsage, GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
 import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';

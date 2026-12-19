@@ -18,8 +18,14 @@
  */
 
 /**
- * ResidentTransientCache.ts — engine-owned, exact-size reuse for the ONE class
+ * TransientCache.ts — engine-owned, exact-size reuse for the ONE class
  * of compositor transient the POT pool can't hold: full-canvas / oversized ones.
+ *
+ * (Named `ResidentTransientCache` until 2026-12-18: the "Resident" prefix was
+ * dropped because it does not describe a resolution-table registry entry — this
+ * cache holds CROSS-FRAME REUSE SLOTS keyed by shape, not keyed entries. The
+ * slots are still resident-by-intent; `TransientDesc` drops the prefix to match
+ * `TransientCache`, while the `acquireResidentTransient` seam keeps its name.)
  *
  * It mirrors the composite-target pattern: a full-canvas-class transient
  * (the active vector stroke's transient, the ping-pong buffers) is allocated
@@ -58,7 +64,7 @@
  * first render frame after the window elapses. No high-water-mark, no manual
  * release.
  *
- * @module core/engine/gpu/resources/ResidentTransientCache
+ * @module core/engine/gpu/resources/TransientCache
  */
 
 import { estimateTextureBytes } from './TexturePool';
@@ -73,8 +79,8 @@ import { PERF_MON } from '@opengpex/editor/core/helpers/config';
  */
 const IDLE_GRACE_MS = 2000;
 
-/** Shape of a resident slot's texture — the reuse key beyond the string id. */
-export interface ResidentTransientDesc {
+/** Shape of a transient slot's texture — the reuse key beyond the string id. */
+export interface TransientDesc {
   readonly width: number;
   readonly height: number;
   readonly format: GPUTextureFormat;
@@ -82,7 +88,7 @@ export interface ResidentTransientDesc {
   readonly label?: string;
 }
 
-interface ResidentSlot {
+interface TransientSlot {
   texture: GPUTexture;
   width: number;
   height: number;
@@ -97,13 +103,13 @@ interface ResidentSlot {
 }
 
 /** Shape signature: two slots share a reuse bucket iff every dimension matches. */
-function shapeSig(desc: ResidentTransientDesc): string {
+function shapeSig(desc: TransientDesc): string {
   return `${desc.width}×${desc.height}:${desc.format}:${desc.usage}`;
 }
 
-export class ResidentTransientCache {
+export class TransientCache {
   /** All live textures, reused across frames by shape (see header). */
-  private slots: ResidentSlot[] = [];
+  private slots: TransientSlot[] = [];
   private gen = 0;
 
   constructor(private readonly device: GPUDevice) {}
@@ -119,7 +125,7 @@ export class ResidentTransientCache {
    * no free slot of that shape exists. `key` is diagnostic only — reuse is by
    * shape, not by key (see header). Marks the slot live for the current frame.
    */
-  acquire(key: string, desc: ResidentTransientDesc): GPUTexture {
+  acquire(key: string, desc: TransientDesc): GPUTexture {
     const { width, height, format, usage, label } = desc;
     const sig = shapeSig(desc);
     const now = performance.now();
@@ -139,7 +145,7 @@ export class ResidentTransientCache {
       size: [width, height, 1],
       format,
       usage,
-      label: label ?? `Resident Transient (${key})`,
+      label: label ?? `Transient (${key})`,
     });
     this.slots.push({ texture, width, height, format, usage, sig, lastGen: this.gen, lastUsedAt: now });
 
@@ -150,7 +156,7 @@ export class ResidentTransientCache {
     if (PERF_MON) {
       const mib = estimateTextureBytes(width, height, format) / (1024 * 1024);
       console.warn(
-        `[ResidentTransient] CREATE ${key} ${width}×${height} ${format} ≈${mib.toFixed(1)}MiB (live slots: ${this.slots.length})`,
+        `[TransientCache] CREATE ${key} ${width}×${height} ${format} ≈${mib.toFixed(1)}MiB (live slots: ${this.slots.length})`,
       );
     }
 

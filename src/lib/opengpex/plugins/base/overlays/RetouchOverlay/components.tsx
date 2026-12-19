@@ -23,18 +23,24 @@ import React, { useRef } from 'react';
 import { useEditorState } from '@opengpex/editor/core/context';
 import { EDITOR_Z_INDEX } from '@opengpex/editor/core/helpers/config';
 import { useRetouchOverlayState, useRetouchCursorTracking, useRetouchParams, useCloneGhostTracking, useCloneSourcePersistence, useMaskTintAltGate } from './hooks';
-import { computeHardnessInnerRing, useStrokePreviewFastSync } from './useFastSync';
+import { computeHardnessInnerRing } from './useFastSync';
 import { RETOUCH_MODE_DESCRIPTORS } from './stroke/modes';
 import { RETOUCH_MODE_ICONS } from './icons';
 
 // ─── RetouchOverlayMain ─────────────────────────────────────────────────────────
 
 /**
- * RetouchOverlayMain: Mosaic overlay main component
+ * RetouchOverlayMain: Retouch overlay main component
  *
  * Render in STAGE_OVERLAY layer:
  * - RetouchCursor: Circular cursor with checkerboard badge (follows mouse, 60fps DOM manipulation)
- * - StrokePreview: Real-time stroke preview canvas
+ *
+ * NOTE on the stroke preview: the pixel-stamp family (heal/clone) previews
+ * THROUGH the GPU RenderGraph — the session streams its sRGB stroke canvas
+ * into a volatile sibling raster layer via the render bridge (the
+ * `rasterPreview` volatile station), so the retired DOM `<canvas>` overlay
+ * (the old StrokePreview) is gone. The masked-filter family never had a
+ * pixel preview here (its coverage rides the engine's mask pipeline).
  */
 export const RetouchOverlayMain = React.memo(function RetouchOverlayMain() {
   const { isRetouchMode } = useRetouchOverlayState();
@@ -67,7 +73,6 @@ export const RetouchOverlayMain = React.memo(function RetouchOverlayMain() {
     <>
       <RetouchCursor />
       {mountsCloneMarker && <CloneSourceMarker />}
-      <StrokePreview />
     </>
   );
 });
@@ -86,8 +91,8 @@ export const RetouchOverlayMain = React.memo(function RetouchOverlayMain() {
  * useCloneGhostTracking mount and unmount with the affordance itself.
  *
  * The anchor lives in module state (picked from non-React interaction code),
- * so the component subscribes via useSyncExternalStore. Camera follow reuses
- * the StrokePreview idiom: one container div transformed per tick by the
+ * so the component subscribes via useSyncExternalStore. Camera follow uses
+ * the overlay idiom: one container div transformed per tick by the
  * volatile fast-sync channel, with the marker positioned at the anchor in
  * canvas coordinates inside it.
  */
@@ -332,43 +337,3 @@ const RetouchCursor = React.memo(function RetouchCursor() {
   );
 });
 
-// ─── StrokePreview ─────────────────────────────────────────────────────────────
-
-/**
- * StrokePreview: Real-time stroke preview
- */
-const StrokePreview = React.memo(function StrokePreview() {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const { activeFrame } = useEditorState();
-
-  const canvasW = activeFrame?.camera ? activeFrame.canvas.w : 0;
-  const canvasH = activeFrame?.camera ? activeFrame.canvas.h : 0;
-
-  useStrokePreviewFastSync(containerRef, canvasRef);
-
-  if (!activeFrame || !canvasW || !canvasH) return null;
-
-  return (
-    <div
-      ref={containerRef}
-      className="absolute top-0 left-0 pointer-events-none"
-      style={{
-        transformOrigin: '0 0',
-        willChange: 'transform',
-      }}
-    >
-      <canvas
-        ref={canvasRef}
-        width={canvasW}
-        height={canvasH}
-        className="block"
-        style={{
-          width: `${canvasW}px`,
-          height: `${canvasH}px`,
-          imageRendering: 'pixelated',
-        }}
-      />
-    </div>
-  );
-});

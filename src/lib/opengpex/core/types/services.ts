@@ -29,6 +29,12 @@ import type {
 import type { PaintBakeJob } from '../engine/protocol/jobs';
 import type { PaintBakeHandoff } from '../engine/protocol/results';
 import type { HighDepthSource } from '../engine/sources/HighDepthCache';
+import type {
+  GpuIntRect,
+  GpuSessionReadback,
+  GpuSessionSetup,
+  GpuSessionBatch,
+} from '../engine/dispatch/SessionedDispatcher';
 import type { LayerHistogramData } from '../color/histograms';
 import type { AssetStoreAuditEntry } from '../storage/asset/AssetService';
 
@@ -665,7 +671,31 @@ export interface PixelService {
       opts: { layers: Layer[]; roi?: WorldShape; scale?: number },
     ) => Promise<SampledPixels>;
     /**
-     * renderForExport — Render `request.frame` on the SAME WebGPU pipeline the
+     * compositeOffscreen — Composite a layer subset into a RETAINED GPU texture
+     * parked under an opaque string id (the non-readback twin of
+     * `capture`: same ONE-PIPELINE synthetic-frame composite, so the retained
+     * pixels ≡ preview pixels for the same subset). The raw texture never
+     * leaves the engine; the caller owns only the id and MUST retire it
+     * through one of: `pixels.session.attach` (adopt into a live GPU
+     * session) or `render.releaseOffscreen` (discard). Returns null
+     * when WebGPU is unavailable.
+     *
+     * @param frame       Document frame (ROI resolution + gamut arbitration).
+     * @param opts.layers Layer subset composited in draw order.
+     * @param opts.roi    World-space coverage region. Defaults to the full artboard.
+     */
+    compositeOffscreen: (
+      frame: Frame,
+      opts: { layers: Layer[]; roi?: WorldShape },
+    ) => Promise<{ sourceId: string; region: Rect } | null>;
+    /**
+     * Release a still-hosted `compositeOffscreen` id (idempotent: an id
+     * already adopted by a GPU session is a no-op — the session's own
+     * teardown owns the texture from that point).
+     */
+    releaseOffscreen: (sourceId: string) => void;
+    /**
+     * export — Render `request.frame` on the SAME WebGPU pipeline the
      * on-screen preview uses (ONE PIPELINE EQUIVALENCE) and return an
      * `EncodeSource` ready for `files.encode()`.
      *
@@ -677,7 +707,7 @@ export interface PixelService {
      * GPU readback + terminal gamut encode. The readback's own (source) gamut is
      * the engine invariant `WORKING_GAMUT` and is therefore not a parameter.
      */
-    renderForExport: (request: {
+    export: (request: {
       frame: Frame;
       viewportDim: Dimensions;
       targetWidth: number;
@@ -711,6 +741,55 @@ export interface PixelService {
      * Worker 2D track).
      */
     compositePainting: (request: PaintingCompositeRequest) => Promise<PaintingCompositeResult | null>;
+  };
+
+  /**
+   * Sessions namespace: the GENERIC GPU-session gate (sibling of `render`)
+   * over the engine's session dispatcher — live tool-session accumulation
+   * keyed by the caller's namespaced preview id, with the pass work routed
+   * by the setup's `kind` through the dispatcher's pass-runner registry
+   * (kind extensions register a runner; this contract never grows methods).
+   * Plugins never import the engine singleton or transit a raw GPUTexture:
+   * a frozen input window arrives as the `render.compositeOffscreen` string id
+   * and is resolved (and adopted) engine-side on `attach`. The batch
+   * payload type is named after the CURRENT registered kind's member
+   * ('sampled-stamp'); a new kind extends `GpuSessionSetup` + registers its own
+   * runner, and this submit signature widens with it.
+   */
+  session: {
+    /**
+     * Create the GPU accumulation host for one session (idempotent per id).
+     * The id is the caller's namespaced preview id — the resident
+     * accumulator registers under it so the composite previews the session
+     * while it runs. A declining runner (no device) parks nothing.
+     */
+    begin: (previewId: string, setup: GpuSessionSetup) => void;
+    /**
+     * Adopt a `compositeOffscreen` result as the session's frozen INPUT window:
+     * the engine resolves `sourceId`, takes ownership of the texture, and
+     * covers the canvas-space `region`. A later attach replaces the previous
+     * window (the engine releases it). An invalid id or an already
+     * retired session releases the adopted texture immediately — the texture
+     * cannot leak through either path.
+     */
+    attach: (previewId: string, sourceId: string, region: GpuIntRect) => void;
+    /** Dispatch one ordered work batch (the runner encodes the GPU passes;
+     * a genuine encode bumps the id's asset epoch). */
+    submit: (previewId: string, batch: GpuSessionBatch) => void;
+    /**
+     * Pen-up readback of the accumulated STRAIGHT working-linear pixels over
+     * a canvas-space rect. Returns null when the session is unknown or the
+     * device was lost.
+     */
+    read: (previewId: string, rect: GpuIntRect) => Promise<GpuSessionReadback | null>;
+    /**
+     * Tear the session down (accumulators + input window + registry entry).
+     * Idempotent. Cancel / failure / zero-stroke paths MUST call this: the
+     * RenderController's frame-end release backstop only covers ids that
+     * were published into the render bridge, so an unpublished session would
+     * otherwise leak its textures.
+     */
+    end: (previewId: string) => void;
   };
 
   utils: {

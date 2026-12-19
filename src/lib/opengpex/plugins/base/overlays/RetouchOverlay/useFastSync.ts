@@ -20,7 +20,6 @@
 import { useRef } from 'react';
 import { useFastSync } from '@opengpex/editor/core/state/volatile';
 import { VolatileState, Frame, CameraState } from '@opengpex/editor/core/types';
-import { getStrokeBuffer, getStrokeVersion } from './interactions';
 import { RETOUCH_MODE_DESCRIPTORS } from './stroke/modes';
 import type { RetouchMode } from './stroke/types';
 
@@ -61,76 +60,12 @@ export function computeHardnessInnerRing(
 }
 
 /**
- * useStrokePreviewFastSync: Stroke preview camera follow + dirty detection.
+ * NOTE on the retired stroke preview: the pixel-stamp family (heal/clone)
+ * now previews THROUGH the GPU RenderGraph (the `rasterPreview` volatile
+ * station + the render bridge's volatile texture seam). The DOM `<canvas>`
+ * overlay and its camera-follow fast-sync hook were deleted with that seam;
+ * only the cursor fast-sync below remains.
  *
- * Follows camera via CSS transform and detects strokeVersion changes to trigger
- * canvas drawImage only when the stroke buffer is actually dirty.
- * [Perf] Throttled to ~60Hz during interaction.
- */
-export function useStrokePreviewFastSync(
-  containerRef: React.RefObject<HTMLDivElement | null>,
-  canvasRef: React.RefObject<HTMLCanvasElement | null>,
-) {
-  const lastVersionRef = useRef<number>(0);
-  const lastCamRef = useRef<{ x: number; y: number; k: number } | null>(null);
-  const isCleanRef = useRef<boolean>(true);
-  const lastWidthRef = useRef<number>(0);
-  const lastHeightRef = useRef<number>(0);
-
-  useFastSync(containerRef, true, (_v: VolatileState, _f: Frame, cam: CameraState) => {
-    const el = containerRef.current;
-    const cvs = canvasRef.current;
-    if (!el || !cvs) return;
-
-    if (cvs.width !== lastWidthRef.current || cvs.height !== lastHeightRef.current) {
-      lastWidthRef.current = cvs.width;
-      lastHeightRef.current = cvs.height;
-      isCleanRef.current = true;
-    }
-
-    // Positioning: canvas top-left corner (0,0) screen position
-    const camChanged = !lastCamRef.current ||
-      lastCamRef.current.x !== cam.x ||
-      lastCamRef.current.y !== cam.y ||
-      lastCamRef.current.k !== cam.k;
-
-    if (camChanged) {
-      lastCamRef.current = { x: cam.x, y: cam.y, k: cam.k };
-      el.style.transform = `translate(${cam.x}px, ${cam.y}px) scale(${cam.k})`;
-    }
-
-    // Detect strokeVersion changes -> redraw preview
-    const currentVersion = getStrokeVersion();
-    const versionChanged = currentVersion !== lastVersionRef.current;
-    if (versionChanged) {
-      lastVersionRef.current = currentVersion;
-    }
-
-    const strokeCanvas = getStrokeBuffer();
-    const hasStroke = !!strokeCanvas;
-
-    if (versionChanged) {
-      const ctx = cvs.getContext('2d');
-      if (ctx) {
-        ctx.clearRect(0, 0, cvs.width, cvs.height);
-        if (hasStroke) {
-          ctx.drawImage(strokeCanvas, 0, 0);
-          isCleanRef.current = false;
-        } else {
-          isCleanRef.current = true;
-        }
-      }
-    } else if (!hasStroke && !isCleanRef.current && cvs.width > 0) {
-      const ctx = cvs.getContext('2d');
-      if (ctx) {
-        ctx.clearRect(0, 0, cvs.width, cvs.height);
-        isCleanRef.current = true;
-      }
-    }
-  }, { throttleHz: 60 });
-}
-
-/**
  * useRetouchCursorFastSync: Mosaic cursor size synchronization with camera.k.
  *
  * Resizes cursor DOM elements when camera zoom changes.

@@ -22,7 +22,7 @@
  * data + the capability-adapted texture format (3D LUT precision adaptation).
  *
  * WHY A SEPARATE MODULE: `cubeLut.ts` is pure text→samples (no GPU concepts);
- * `WebGpuEngine.uploadLut3d` is pure GPU plumbing. This module is the policy layer
+ * the engine registry's `luts.uploadLut3d` is pure GPU plumbing. This module is the policy layer
  * between them — RGB→RGBA expansion, half-float packing, and the format/degradation
  * decision — so all three stay independently testable.
  *

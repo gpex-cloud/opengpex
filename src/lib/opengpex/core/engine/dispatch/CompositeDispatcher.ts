@@ -41,16 +41,19 @@
  *   We assemble a SYNTHETIC frame whose canvas IS the ROI box, and RIGIDLY SHIFT
  *   the subset layers so the ROI's top-left lands on the canvas origin. A rigid
  *   translation of `cx/cy` changes only WHERE a layer lands, never its pixels.
- *   The synthetic frame reuses the SAME `layer.assetId`s, the SAME
- *   `HighDepthCache`, and the SAME working format the preview warmed, so
- *   `SceneAssembler.syncAssets` dedups by residency and `engine.export`
- *   runs the identical compile + `RenderGraph.composite` path as `render()`.
- *   Hence composite pixels ≡ preview pixels for the same layers.
+   *   The synthetic frame reuses the SAME `layer.assetId`s, the SAME
+   *   `HighDepthCache`, and the SAME working format the preview warmed, so
+   *   `SceneAssembler.syncAssets` dedups by residency and
+   *   `engine.renderForExport`
+   *   runs the identical compile + `RenderGraph.composite` path as the
+   *   onscreen render.
+   *   Hence composite pixels ≡ preview pixels for the same layers.
  *
- * Architecture: facade → CompositeDispatcher → getGpuEngine().export() (readback)
+ * Architecture: facade → CompositeDispatcher → getGpuEngine().renderForExport() (readback)
  */
 
 import { getGpuEngine } from '@opengpex/editor/core/engine/pipeline/WebGpuEngine';
+
 import { SceneAssembler } from '@opengpex/editor/core/engine/pipeline/scene/SceneAssembler';
 import { highDepthCache } from '@opengpex/editor/core/engine/sources/HighDepthCache';
 import { imageBitmapCache } from '@opengpex/editor/core/engine/sources/ImageBitmapCache';
@@ -145,43 +148,88 @@ export class CompositeDispatcher {
   }
 
   /**
-   * Shared GPU-readback core for {@link composite} and {@link capture} — the ONE
-   * path that turns a layer subset + world ROI into a premultiplied LINEAR f32
-   * readback plus the arbitrated document identity. Both callers diverge only in
-   * the TERMINAL encode (8-bit blob bake vs. f32/8-bit in-memory capture); keeping
-   * the synthetic-frame build + assemble + export + gamut arbitration here means
-   * the two can never drift.
+   * The READBACK terminal of the subset pipeline: renders an ALREADY-BUILT
+   * subset scene ({@link buildScene}) and reads the pixels back, plus the
+   * arbitrated document identity. The production twins ({@link capture},
+   * {@link composite}, {@link compositePainting}) each run
+   * {@link buildScene} → this terminal; the retained-texture twin
+   * ({@link renderOffscreen}) SKIPS this stage by design — that is its
+   * entire point.
    *
-   * 1. Build a synthetic ROI-sized frame with the subset layers rigidly shifted.
-   * 2. `SceneAssembler.buildScene` + `syncAssets` (reuses resident textures).
-   * 3. `engine.export({ bitDepth: 32 })` → premultiplied LINEAR RGBA readback.
-   * 4. Arbitrate the document's OWN baseline gamut/bit-depth (via
-   *    `frame.assetId` → `StoredAsset`), never inflated by a participating layer.
+   * `engine.renderForExport({ bitDepth: 32 })` → premultiplied LINEAR RGBA
+   * readback, then arbitrate the document's OWN baseline gamut/bit-depth (via
+   * `frame.assetId` → `StoredAsset`), never inflated by a participating layer.
    */
-  private async renderReadback(
-    layers: Layer[],
-    roi: WorldShape,
-    frame: Frame,
+  /**
+   * Stage 2 of the subset pipeline — drive the engine's renderForExport
+   * terminal: render the built scene and read the RAW product back (f32
+   * premultiplied linear + dimensions). The document-identity arbitration
+   * lives in {@link readback}.
+   */
+  private async renderForExport(
+    scene: ReturnType<typeof SceneAssembler.buildScene>['scene'],
     /**
-     * Snapshot texels per world pixel. Omitted (bake/export) = `1`, i.e. 1:1
+     * Snapshot texels per world pixel. Omitted = `1`, i.e. 1:1
      * document pixels. Below 1 the readback is DOWNSAMPLED by the same composite
      * pass that draws the viewport, so a texel is a filtered display texel, not a
      * document pixel — the caller must record the factor and scale its indexing.
      */
     scale = 1,
-    poseOverrides?: Record<string, LayerPoseOverride>,
+  ): Promise<{ pixels: Float32Array; width: number; height: number }> {
+    const exported = await getGpuEngine().renderForExport(scene, {
+      bitDepth: 32,
+      ...(scale !== 1 ? { scale } : {}),
+    });
+    return { pixels: exported.pixels as Float32Array, width: exported.width, height: exported.height };
+  }
+
+  /**
+   * Stage 3 of the subset pipeline — read the raw rendered product back into
+   * caller-usable shape: the pixels themselves (already premultiplied LINEAR
+   * RGBA, ALWAYS f32 — a superset) plus the arbitrated document identity
+   * (via `frame.assetId` → `StoredAsset`), never inflated by a participating
+   * layer.
+   */
+  private async readback(
+    raw: { pixels: Float32Array; width: number; height: number },
+    frame: Frame,
   ): Promise<{
     fpixels: Float32Array;
     width: number;
     height: number;
     docGamut: GamutId;
     docBitDepth: ColorIdentity['bitDepth'];
-    roiRect: Rect;
-    /** The world rect ACTUALLY covered: `roiRect` with its size ceil'd to whole
-     *  pixels (the synthetic canvas is integral). This — not `roiRect` — is what a
-     *  caller must publish as its snapshot's world bounds. */
-    coveredRect: Rect;
   }> {
+    const docAsset = frame.assetId ? this.assets.getPooled(frame.assetId) : undefined;
+    return {
+      fpixels: raw.pixels,
+      width: raw.width,
+      height: raw.height,
+      docGamut: docAsset?.gamut ?? 'srgb',
+      docBitDepth: docAsset?.bitDepth ?? 8,
+    };
+  }
+
+  /**
+   * The synthetic subset scene builder — stage 1 of the subset pipeline,
+   * shared verbatim with the readback ({@link readback}) and retained-texture
+   * ({@link renderOffscreen}) terminals so they can never drift:
+   *
+   * 1. A synthetic ROI-sized frame with the subset layers rigidly shifted
+   *    onto the document pixel lattice (see the ONE-PIPELINE EQUIVALENCE
+   *    note on the class).
+   * 2. `SceneAssembler.buildScene` + `syncAssets` on the SAME engine the
+   *    preview uses (resident textures reuse).
+   *
+   * Also owns the high-depth warm-up: the assembly's `getHighDepthSource` is
+   * a synchronous `.get`, so the cache must be warm BEFORE it runs.
+   */
+  private async buildScene(
+    layers: Layer[],
+    roi: WorldShape,
+    frame: Frame,
+    poseOverrides?: Record<string, LayerPoseOverride>,
+  ): Promise<{ scene: ReturnType<typeof SceneAssembler.buildScene>['scene']; roiRect: Rect }> {
     await this.warmHighDepth(layers);
 
     // The ROI must sit ON the document pixel lattice (see
@@ -191,11 +239,11 @@ export class CompositeDispatcher {
     // roiRect.w/h are INTEGERS by the Expanded contract (edges floored/ceiled
     // onto the document lattice) — the synthetic frame consumes them directly.
 
-    // ── 1. Synthetic subset frame (ROI box as canvas, layers shifted to origin) ──
+    // ── Synthetic subset frame (ROI box as canvas, layers shifted to origin) ──
     // Rigid shift: worldPoint (X,Y) → canvas (X - roiRect.x, Y - roiRect.y).
     // getLayerLocalMatrix adds `+canvas.w/2` (= roiRect.w/2); subtracting it
     // here makes the two terms cancel exactly (synth canvas dims and this
-    // shift read the SAME roiRect.w/h). See ONE-PIPELINE EQUIVALENCE note above.
+    // shift read the SAME roiRect.w/h).
     const Dx = -roiRect.x - roiRect.w / 2;
     const Dy = -roiRect.y - roiRect.h / 2;
 
@@ -233,7 +281,7 @@ export class CompositeDispatcher {
       activeLayerId: null,
     } as unknown as Frame;
 
-    // ── 2. Assemble + upload on the SAME engine the preview uses ──
+    // ── Assemble + upload on the SAME engine the preview uses ──
     const engine = getGpuEngine();
     const { scene, uploads, lutUploads } = SceneAssembler.buildScene({
       frame: synthFrame,
@@ -249,40 +297,75 @@ export class CompositeDispatcher {
     });
     SceneAssembler.syncAssets(uploads, engine, lutUploads);
 
-    // ── 3. Readback (premultiplied LINEAR RGBA). ALWAYS f32 (a superset). ──
-    const exported = await engine.export(scene, {
-      bitDepth: 32,
-      ...(scale !== 1 ? { scale } : {}),
-    });
-    const fpixels = exported.pixels as Float32Array;
+    return { scene, roiRect };
+  }
 
-    // ── 4. Self-adaptive gamut/bit-depth from the document's own identity ──
-    const docAsset = frame.assetId ? this.assets.getPooled(frame.assetId) : undefined;
-    const docGamut: GamutId = docAsset?.gamut ?? 'srgb';
-    const docBitDepth: ColorIdentity['bitDepth'] = docAsset?.bitDepth ?? 8;
-
-    return {
-      fpixels,
-      width: exported.width,
-      height: exported.height,
-      docGamut,
-      docBitDepth,
-      roiRect,
-      coveredRect: { x: roiRect.x, y: roiRect.y, w: roiRect.w, h: roiRect.h } as Rect,
+  /**
+   * Composite a layer subset into a RETAINED GPU texture HOSTED INSIDE THE
+   * ENGINE under an opaque string id — the readback pipeline's
+   * non-readback twin. Shares the {@link buildScene} front half with the
+   * (synthetic ROI frame + assemble + resident-asset sync, so the retained
+   * pixels ≡ preview pixels for the same subset), but the terminal keeps the
+   * composite texture ON the GPU and the ENGINE hosts it: the caller receives
+   * only `{ sourceId, region }` — never a `GPUTexture`. Returns null when
+   * the engine has no device (the caller's degraded path, matching `capture`'s
+   * GPU-only contract).
+   *
+   * Hosted-lifetime contract: minting and resolution both hit the engine
+   * singleton's own map (see `IEngine.renderOffscreen`), so the pair can never
+   * split across instances. A hosted id ends either ADOPTED (ownership transfers
+   * to the consumer — today the GPU clone-stroke session's frozen source
+   * window attach) or released via `PixelFacade.render.releaseOffscreen`
+   * (idempotent no-op once adopted). Consumer: the GPU clone-stroke session
+   * (the FROZEN-SOURCE contract makes one full render per gesture exactly
+   * equivalent to — and cheaper than — per-ROI lazy captures).
+   */
+  async compositeOffscreen(
+    frame: Frame,
+    opts: { layers: Layer[]; roi?: WorldShape },
+  ): Promise<{ sourceId: string; region: Rect } | null> {
+    if (!getSharedGpuDevice().getDevice()) return null;
+    const engine = getGpuEngine();
+    const roi: WorldShape = opts.roi
+      ?? asWorldShape({ x: -frame.canvas.w / 2, y: -frame.canvas.h / 2, w: frame.canvas.w, h: frame.canvas.h });
+    const { scene, roiRect } = await this.buildScene(opts.layers, roi, frame);
+    const hosted = engine.renderOffscreen(scene);
+    if (!hosted) return null;
+    // Canvas-space coverage: the world ROI shifted back onto the canvas grid
+    // (canvas (0,0) = world (-w/2, -h/2)). The synthetic canvas is integral,
+    // so the rounding only normalizes float literals.
+    const region: Rect = {
+      x: Math.round(roiRect.x + frame.canvas.w / 2),
+      y: Math.round(roiRect.y + frame.canvas.h / 2),
+      w: hosted.width,
+      h: hosted.height,
     };
+    return { sourceId: hosted.sourceId, region };
+  }
+
+  /**
+   * Release a STILL-HOSTED offscreen source by the id minted above (idempotent
+   * no-op once adopted — ownership had transferred to the consumer, whose own
+   * teardown owns the texture from that point). The dispatcher owns this lane
+   * as the MINTER of the ids: `renderOffscreen` and this release are the pair,
+   * so the facade never needs engine access for the hosted-source lifecycle.
+   */
+  releaseOffscreen(sourceId: string): void {
+    getGpuEngine().getRegistry().offscreen.release(sourceId);
   }
 
   /**
    * Composite a layer subset on the GPU and read it back as a bitmap asset.
    *
-   * Shares `renderReadback()` with {@link capture}; this method owns the BAKE
+   * Runs {@link buildScene} → {@link readback} like {@link capture}; owns the BAKE
    * terminal: dual-track encode (8-bit display blob + optional high-depth naked
    * pixels) wrapped as a persistable `CompositedImage`. Bake semantics/product
    * are unchanged by the extraction.
    */
   async composite(request: CompositeRequest): Promise<CompositedImage> {
-    const { fpixels, width, height, docGamut, docBitDepth, roiRect } =
-      await this.renderReadback(request.layers, request.roi, request.frame, 1, request.poseOverrides);
+    const { scene, roiRect } = await this.buildScene(request.layers, request.roi, request.frame, request.poseOverrides);
+    const raw = await this.renderForExport(scene);
+    const { fpixels, width, height, docGamut, docBitDepth } = await this.readback(raw, request.frame);
 
     // High-depth truth arbitration: does the document's OWN identity carry a
     // high-depth track (depth > 8 or a naked-pixel container)? The same
@@ -373,7 +456,7 @@ export class CompositeDispatcher {
 
   /**
    * Lightweight PURE-MEMORY pixel capture — the sampler/mosaic
-   * hot path. Shares `renderReadback()` with {@link composite} but SKIPS
+   * hot path. Runs {@link buildScene} like {@link composite} but SKIPS
    * `canvasToBlob`/`blobToImageData` AND the terminal encode entirely: it returns
    * the raw premultiplied-linear working-gamut readback. No persistence, no ICC,
    * no bake semantics.
@@ -405,17 +488,19 @@ export class CompositeDispatcher {
 
     const scale = opts?.scale && opts.scale > 0 ? Math.min(1, opts.scale) : 1;
 
-    const { fpixels, width, height, docGamut, coveredRect } =
-      await this.renderReadback(layers, roi, frame, scale);
+    const { scene, roiRect } = await this.buildScene(layers, roi, frame);
+    const raw = await this.renderForExport(scene, scale);
+    const { fpixels, width, height, docGamut } = await this.readback(raw, frame);
 
     return {
       linearPixels: fpixels,
       width,
       height,
-      // WORLD-space coverage, straight from the composite's own integral canvas.
-      // `width`/`height` are TEXELS (`≈ covered × scale`), so the two only coincide
-      // at scale 1 — index through `sampleGpuRawData`, never by subtraction alone.
-      bounds: coveredRect,
+      // WORLD-space coverage: the build-stage roiRect, verbatim (already
+      // lattice-snapped and integral). `width`/`height` are TEXELS
+      // (`≈ covered × scale`), so the two only coincide at scale 1 — index
+      // through `sampleGpuRawData`, never by subtraction alone.
+      bounds: { x: roiRect.x, y: roiRect.y, w: roiRect.w, h: roiRect.h } as Rect,
       scale,
       gamut: docGamut,
     };
@@ -432,8 +517,9 @@ export class CompositeDispatcher {
    */
   async compositePainting(request: PaintingCompositeRequest): Promise<PaintingCompositeResult | null> {
     if (!getSharedGpuDevice().getDevice()) return null;
-    const { fpixels, width, height, docGamut, docBitDepth, roiRect } =
-      await this.renderReadback(request.layers, request.roi, request.frame);
+    const { scene, roiRect } = await this.buildScene(request.layers, request.roi, request.frame);
+    const raw = await this.renderForExport(scene);
+    const { fpixels, width, height, docGamut, docBitDepth } = await this.readback(raw, request.frame);
 
     const allowHighDepth = tellIsHighDepth(docBitDepth);
     const canvasColorSpace = tellDisplayProxyGamut(docGamut);

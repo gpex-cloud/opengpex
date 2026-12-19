@@ -43,7 +43,7 @@
 import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
 import type { TexturePool } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
-import type { ResidentTransientDesc } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
+import type { TransientDesc } from '@opengpex/editor/core/engine/gpu/resources/TransientCache';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { acquireEffectOutputTransient } from '../support/filterDispatch';
 import {
@@ -84,7 +84,7 @@ export interface EffectGradientPassContext {
    */
   readonly acquireResidentTransient?: (
     key: string,
-    desc: ResidentTransientDesc,
+    desc: TransientDesc,
   ) => GPUTexture;
 }
 

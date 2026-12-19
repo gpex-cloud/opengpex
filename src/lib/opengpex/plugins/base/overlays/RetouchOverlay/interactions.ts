@@ -29,7 +29,13 @@
  * are encapsulated in the stroke/ module.
  */
 
-import type { InteractionHandler, Point2D } from '@opengpex/editor/core/types';
+import type { InteractionEvent, InteractionHandler, LayerBlendMode, Point2D } from '@opengpex/editor/core/types';
+import {
+  RASTER_PREVIEW_TRANSIENT_KEY,
+  createRasterPreviewId,
+  type RasterPreviewHandover,
+  type RasterPreviewPayload,
+} from '@opengpex/editor/core/state/volatile';
 import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
 import {
   RETOUCH_OVERLAY_SIGNAL_IS_STROKING,
@@ -46,6 +52,7 @@ import { RETOUCH_MODE_DESCRIPTORS } from './stroke/modes';
 import { normalizeRetouchMode, type RetouchMode } from './stroke/types';
 import { pickCloneSource } from './stroke/clone/cloneSource';
 import { gateMaskedFilterTarget } from './stroke/maskedFilter/target';
+import { findOrCreateRetouchPaintLayer } from './stroke/shared/paintLayer';
 import type { StrokeSession } from './stroke/types';
 
 /** Shared signal keys */
@@ -74,12 +81,135 @@ let session: StrokeSession | null = null;
  */
 let pendingBake: Promise<void> | null = null;
 
+// ─── GPU volatile preview seam (heal / clone) ──────────────────────────────────
+
 /**
- * Holds the preview canvas reference during async bake.
- * This ensures StrokePreview continues to render the stroke buffer while the bake
- * is in progress (anti-flash).
+ * The per-gesture arming record for the GPU volatile preview seam: the z-order
+ * anchor, the inherited blend/opacity, and the handover contract the render
+ * bridge's retirement guard evaluates. Built ONCE at gesture start from the
+ * same find-or-create the bake runs at end, so the previewed sibling semantics
+ * and the landing semantics cannot drift.
  */
-let previewHold: OffscreenCanvas | null = null;
+interface RetouchPreviewArm {
+  readonly frameId: string;
+  readonly previewId: string;
+  readonly targetLayerId: string;
+  readonly anchorLayerId: string;
+  readonly blendMode: LayerBlendMode;
+  readonly opacity: number;
+  readonly handover: RasterPreviewHandover;
+  /** Flips on the first published payload (it uploads the FULL canvas). */
+  published: boolean;
+}
+
+/** The armed preview of the CURRENT gesture (null = seam inactive). */
+let previewArm: RetouchPreviewArm | null = null;
+
+/** Clears the volatile preview slot (the render bridge folds null to "absent"). */
+function clearRetouchPreviewSlot(e: InteractionEvent): void {
+  e.actions.fast.setTransient(RASTER_PREVIEW_TRANSIENT_KEY, null);
+}
+
+/**
+ * Arms the GPU volatile preview seam for the gesture. Only pixel-stamp
+ * sessions (heal/clone) expose the seam (`consumePreviewFlush` +
+ * `previewEncoding`); the masked-filter family previews through its own
+ * override stream, so its gestures leave the seam unarmed.
+ *
+ * The source variant follows the session: a canvas-producer session (heal)
+ * publishes its live sRGB canvas (the render bridge uploads it per flush),
+ * while a GPU-accumulator session (the clone GPU path) carries only its
+ * namespaced id — the engine runtime already hosts the resident
+ * accumulation texture there, so the render bridge uploads nothing.
+ *
+ * The target resolution runs the SAME `findOrCreateRetouchPaintLayer` the
+ * session's bake will run at end:
+ *   - new layer → the minted 'blank' layer id IS the final id (the bake
+ *     reuses it), so the handover guard is "id appears in byId" and the
+ *     anchor is that id itself — which resolves to a stack-top insertion,
+ *     exactly where the default commit placement lands;
+ *   - reused layer → the handover guard is "assetId left its stroke-start
+ *     snapshot", the anchor is the layer itself (preview directly above it),
+ *     and blend/opacity are inherited.
+ */
+function armRetouchPreview(e: InteractionEvent, session: StrokeSession): void {
+  if (!session.consumePreviewFlush || !session.previewEncoding) {
+    previewArm = null;
+    return;
+  }
+  const frame = e.activeFrame;
+  const { layer, isNew } = findOrCreateRetouchPaintLayer(e.layers, frame, currentMode(e));
+  // A GPU-accumulator session mints its id at construction (the engine
+  // runtime keys the accumulation texture by it); a canvas session mints
+  // here — one shared minting authority, never a collision.
+  const previewId = session.previewId ?? createRasterPreviewId();
+  previewArm = isNew
+    ? {
+        frameId: frame.id,
+        previewId,
+        targetLayerId: layer.id,
+        anchorLayerId: layer.id,
+        blendMode: 'source-over',
+        opacity: 1,
+        handover: { kind: 'insert', layerId: layer.id },
+        published: false,
+      }
+    : {
+        frameId: frame.id,
+        previewId,
+        targetLayerId: layer.id,
+        anchorLayerId: layer.id,
+        blendMode: layer.blendMode || 'source-over',
+        opacity: typeof layer.opacity === 'number' ? layer.opacity : 1,
+        handover: { kind: 'overwrite', baselineAssetId: layer.assetId ?? '' },
+        published: false,
+      };
+}
+
+/**
+ * Publishes one volatile preview payload from the session's unconsumed flush
+ * window. Called after every stroke-advancing call (begin / move / end), so
+ * the engine carries exactly the fresh pixels per frame; a flush with no
+ * painted pixels (points still buffered behind source readiness) keeps the
+ * slot unarmed. The payload object is REBUILT per publish — its identity is
+ * the render bridge's per-tick dirty signal.
+ */
+function publishRetouchPreviewFlush(e: InteractionEvent, session: StrokeSession): void {
+  const arm = previewArm;
+  if (!arm || !session.consumePreviewFlush || !session.previewEncoding) return;
+  const flush = session.consumePreviewFlush();
+  if (!flush.rect) return;
+  // The source variant follows the session's producer (canvas vs GPU
+  // accumulator). A GPU-accumulator session must publish under its own
+  // id — the resident texture is keyed by it — and its preview pixel
+  // dims are the document canvas (the accumulator's exact size).
+  const isGpu = !!session.previewId;
+  const gpuSize = isGpu ? { w: e.activeFrame.canvas.w, h: e.activeFrame.canvas.h } : null;
+  const previewId = session.previewId ?? arm.previewId;
+  const payload: RasterPreviewPayload = {
+    frameId: arm.frameId,
+    previewId,
+    ...(isGpu
+      ? { source: { kind: 'gpu-texture' as const } }
+      : { source: { kind: 'canvas' as const, sourceCanvas: session.previewCanvas! } }),
+    width: isGpu ? gpuSize!.w : session.previewCanvas!.width,
+    height: isGpu ? gpuSize!.h : session.previewCanvas!.height,
+    version: flush.version,
+    // The FIRST publish omits the rect: the engine creates the resident
+    // texture with a full-canvas upload. Later publishes carry the union
+    // dirty rect for in-place sub-rect copies. (The GPU variant carries it
+    // for wire parity only — the engine host needs no upload.)
+    ...(arm.published ? { dirtyRect: flush.rect } : {}),
+    targetLayerId: arm.targetLayerId,
+    anchorLayerId: arm.anchorLayerId,
+    blendMode: arm.blendMode,
+    opacity: arm.opacity,
+    handover: arm.handover,
+    encoding: session.previewEncoding,
+  };
+  arm.published = true;
+  e.actions.fast.setTransient(RASTER_PREVIEW_TRANSIENT_KEY, payload);
+}
 
 export interface MosaicAxisLock {
   anchor: Point2D;
@@ -244,13 +374,23 @@ export const createRetouchStrokeHandler = (): InteractionHandler => ({
     session = createRetouchSession(e);
     if (!session) {
       mosaicAxisLock = null;
+      // Defensive: a stale parked payload (a previous gesture's teardown that
+      // never ran) must never survive a fresh press.
+      clearRetouchPreviewSlot(e);
       return;
     }
+
+    // Arm the GPU volatile preview seam for THIS gesture (pixel-stamp
+    // sessions only — the arm decides anchor + handover; see the function
+    // doc). Any stale slot from a previous gesture is overwritten by the
+    // first publish below.
+    armRetouchPreview(e, session);
 
     mosaicAxisLock = currentMode(e) === 'mosaic'
       ? { anchor: e.point.canvas, lastPoint: e.point.canvas, axis: null }
       : null;
     session.begin(e.point.canvas, e.pointer.pressure || 0.5);
+    publishRetouchPreviewFlush(e, session);
     e.actions.setStateSignal(IS_STROKING_KEY, true);
   },
 
@@ -261,11 +401,14 @@ export const createRetouchStrokeHandler = (): InteractionHandler => ({
       const { point, corner } = constrainMosaicAxisPoint(mosaicAxisLock, e.point.canvas);
       if (corner) {
         session.move(corner, pressure, e);
+        publishRetouchPreviewFlush(e, session);
       }
       session.move(point, pressure, e);
+      publishRetouchPreviewFlush(e, session);
       return;
     }
     session.move(e.point.canvas, pressure, e);
+    publishRetouchPreviewFlush(e, session);
   },
 
   onEnd: (e) => {
@@ -273,34 +416,67 @@ export const createRetouchStrokeHandler = (): InteractionHandler => ({
 
     e.actions.setStateSignal(IS_STROKING_KEY, false);
     const current = session;
-
-    // Hold preview canvas during bake for anti-flash
-    previewHold = current.previewCanvas;
     session = null;
     mosaicAxisLock = null;
+    // This gesture's own arm, captured synchronously before the async bake
+    // runs. The teardown clears below are gated on slot ownership: a fast
+    // successive stroke re-arms `previewArm` under a new id and publishes
+    // its own payload while this bake is still in flight, so an ungated clear
+    // would wipe the live preview of THAT stroke for a frame.
+    const myArm = previewArm;
+    const clearSlotIfMine = () => {
+      if (previewArm === null || previewArm === myArm) clearRetouchPreviewSlot(e);
+    };
+    /**
+     * Explicit GPU-session teardown for the NON-COMMIT exits (nothing
+     * painted, or the bake failed). A GPU-accumulator session (the clone GPU
+     * path) owns engine-side textures keyed by its `previewId` from the
+     * moment `begin` ran — even if nothing was ever published into the
+     * render bridge, in which case the bridge's frame-end release backstop
+     * never sees the id and the textures would leak. Success commits
+     * keep the handover release semantics (this teardown is idempotent with
+     * that backstop, so ordering cannot double-free).
+     */
+    const releaseGpuStrokeSession = () => {
+      if (current.previewId) e.pixels.session?.end(current.previewId);
+    };
 
     const bakePromise = (async () => {
       try {
         const request = await current.end(e.activeFrame);
         if (request) {
+          // Final flush → publish, so the resident preview texture carries
+          // the exact bytes the bake reads. The payload then stays parked
+          // (anti-flash handover): the render bridge's handover guard retires
+          // the preview in the very frame the commit lands (see the station's
+          // handover contract).
+          publishRetouchPreviewFlush(e, current);
           // Baseline anchor: seed a fresh frame's null checkpoint before raw paint writes
           // so the post-commit diff captures the first stroke as an undoable step.
           e.actions.history.commitCheckpoint(e.activeFrame.id);
           await e.layers.paint.commit(e.activeFrame, request);
           // Diff step: close one undoable checkpoint over the baked stroke.
           e.actions.history.commitCheckpoint(e.activeFrame.id);
+        } else {
+          // Nothing painted (or the session manages its own commit, like the
+          // masked-filter family): retire any parked payload immediately AND
+          // release the gesture's GPU session (see releaseGpuStrokeSession).
+          clearSlotIfMine();
+          releaseGpuStrokeSession();
         }
       } catch (err) {
+        clearSlotIfMine();
+        releaseGpuStrokeSession();
         console.error('[RetouchOverlay] Bake failed:', err);
         e.actions.notifyHUD('Retouch commit failed — layer was not modified; please try again', 'error');
       } finally {
         pendingBake = null;
-
-        // Defer previewHold cleanup by one rAF frame
-        const myHold = previewHold;
-        requestAnimationFrame(() => {
-          if (previewHold === myHold) previewHold = null;
-        });
+        // Eventual slot teardown: the handover guard normally retires the
+        // preview the frame the commit lands; this deferred clear is the
+        // backstop that drops the transient reference afterwards. Both are
+        // idempotent, every in-between ordering is flash-free, and the
+        // ownership gate keeps a follow-up gesture's live slot intact.
+        requestAnimationFrame(clearSlotIfMine);
       }
     })();
 
@@ -308,19 +484,3 @@ export const createRetouchStrokeHandler = (): InteractionHandler => ({
     return bakePromise;
   },
 });
-
-// ─── StrokePreview Interface ───────────────────────────────────────────────────
-
-/**
- * Gets currently active stroke buffer (for StrokePreview component reading).
- */
-export function getStrokeBuffer(): OffscreenCanvas | null {
-  return session?.previewCanvas ?? previewHold ?? null;
-}
-
-/**
- * Gets current stroke version for dirty detection.
- */
-export function getStrokeVersion(): number {
-  return session?.version ?? 0;
-}

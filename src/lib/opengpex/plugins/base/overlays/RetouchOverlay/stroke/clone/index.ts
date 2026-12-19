@@ -17,48 +17,98 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-import type { SampledPixels } from '@opengpex/editor/core/engine/types';
+/**
+ * Clone session factory — wires the pure gesture state machine to the engine
+ * seams, EXCLUSIVELY through the pixel facade (`e.pixels`). The GPU clone
+ * path needs exactly two facade capabilities: a retained offscreen render
+ * for the frozen source window (`pixels.render.compositeOffscreen` over the
+ * SAME `captureLayers` subset the retired per-ROI capture used — the "same
+ * composite semantics" parity anchor) and the generic GPU-session gate
+ * (`pixels.session` with the 'sampled-stamp' kind — all clone business
+ * vocabulary lives HERE, the engine side stays tool-agnostic). No CPU
+ * readback anywhere: the source window stays on the GPU and stamps sample it
+ * in the shader, and the session only ever transits opaque string ids —
+ * never a raw GPUTexture, never the engine singleton.
+ */
+
 import { asWorldShape } from '@opengpex/editor/core/types';
+import type { WorldShape } from '@opengpex/editor/core/types';
+import { createRasterPreviewId } from '@opengpex/editor/core/state/volatile';
 import type { RetouchToolContext } from '../shared/context';
 import type { StrokeSession } from '../types';
-import { CloneStrokeSession } from './cloneSession';
 import { getCloneSourceFor } from './cloneSource';
 import {
-  CloneSourceSurface, decodeCaptureToLinearWindow, resolveCloneCacheBudgetBytes,
-  type CaptureFn, type IntRect,
-} from './sourceSurface';
+  resolveCloneSourcePlan,
+  rasterizeCloneConfinement,
+  type CloneSourcePlanFacts,
+} from './sourcePlan';
+import {
+  CloneStrokeSession,
+  type CloneGpuSeam,
+  type CloneIntRect,
+  type CloneSourceBinding,
+} from './cloneSession';
 
 /**
- * Builds the clone stroke's capture backend: one incremental 1:1 GPU ROI
- * readback per capture group, decoded straight into the working-linear
- * window the clone kernel copies verbatim. Canvas-space rect → world-space
- * ROI uses the canvas-origin convention (canvas (0,0) = world (-w/2, -h/2)),
- * and the returned rect is the readback's OWN lattice-snapped coverage so
- * cached blocks always align with the pixels they hold.
+ * Builds the facade seam behind the session's narrow {@link CloneGpuSeam}
+ * contract: frozen-source renders go through `pixels.render.compositeOffscreen`
+ * (the same ONE-PIPELINE composite path every other subset consumer uses),
+ * and the accumulation side goes through `pixels.session` (the engine's
+ * generic session dispatcher behind the facade, 'sampled-stamp' kind). The
+ * session itself stays GPU-object-free (it only transits opaque string ids
+ * back into the seam).
  */
-function buildCaptureFn(ctx: RetouchToolContext): CaptureFn {
+function buildCloneGpuSeam(ctx: RetouchToolContext): CloneGpuSeam {
   const { e, frame, captureLayers } = ctx;
-  return async (rect: IntRect) => {
-    const snap: SampledPixels = await e.pixels.render.capture(frame, {
-      layers: captureLayers,
-      scale: 1,
-      roi: asWorldShape({
-        x: rect.x - frame.canvas.w / 2,
-        y: rect.y - frame.canvas.h / 2,
-        w: rect.w,
-        h: rect.h,
-      }),
+  const pixels = e.pixels;
+
+  // Canvas-space rect → world-space ROI with the canvas-origin convention
+  // (canvas (0,0) = world (-w/2, -h/2)); the facade's region comes back
+  // canvas-space, spanning exactly the retained texture.
+  const freeze = async (rect: CloneIntRect): Promise<CloneSourceBinding | null> => {
+    const roi: WorldShape = asWorldShape({
+      x: rect.x - frame.canvas.w / 2,
+      y: rect.y - frame.canvas.h / 2,
+      w: rect.w,
+      h: rect.h,
     });
+    const rendered = await pixels.render.compositeOffscreen(frame, {
+      layers: captureLayers,
+      roi,
+    });
+    if (!rendered) return null;
     return {
-      rect: {
-        // `bounds` is the world rect actually covered; back to canvas space.
-        x: Math.round(snap.bounds.x + frame.canvas.w / 2),
-        y: Math.round(snap.bounds.y + frame.canvas.h / 2),
-        w: snap.width,
-        h: snap.height,
+      sourceId: rendered.sourceId,
+      region: {
+        x: rendered.region.x,
+        y: rendered.region.y,
+        w: rendered.region.w,
+        h: rendered.region.h,
       },
-      data: decodeCaptureToLinearWindow(snap),
+      width: rendered.region.w,
+      height: rendered.region.h,
     };
+  };
+
+  return {
+    freeze,
+    begin: (previewId, setup) =>
+      pixels.session.begin(previewId, {
+        kind: 'sampled-stamp',
+        width: setup.width,
+        height: setup.height,
+        ...(setup.tipFootprint ? { tipFootprint: setup.tipFootprint } : {}),
+        ...(setup.confinementMask ? { confinementMask: setup.confinementMask } : {}),
+      }),
+    attach: (previewId, binding) =>
+      pixels.session.attach(previewId, binding.sourceId, binding.region),
+    append: (previewId, stamps) => pixels.session.submit(previewId, stamps),
+    read: async (previewId, rect) => {
+      const read = await pixels.session.read(previewId, rect);
+      return read ? { data: read.data, width: read.width, height: read.height } : null;
+    },
+    end: (previewId) => pixels.session.end(previewId),
+    releaseSource: (sourceId) => pixels.render.releaseOffscreen(sourceId),
   };
 }
 
@@ -71,27 +121,36 @@ export function createCloneSession(ctx: RetouchToolContext): StrokeSession | nul
   }
 
   try {
-    // Empty ROI cache at gesture start; the first stamp registers the first
-    // capture group. No whole-canvas snapshot anymore: resident memory is
-    // proportional to the stroke footprint, bounded by the device-tier budget.
-    const surface = CloneSourceSurface.create({
-      canvas: { w: frame.canvas.w, h: frame.canvas.h },
-      capture: buildCaptureFn(ctx),
-      budgetBytes: resolveCloneCacheBudgetBytes(e.pixels.system?.gpuInfo?.()),
-    });
-    // The session wires the landing drain itself (surface exists first).
-    return new CloneStrokeSession(
-      {
-        brushDiameter,
-        hardness,
-        cloneSource,
-        cloneFrameId: frame.id,
-        canvasSize: { w: frame.canvas.w, h: frame.canvas.h },
-        layers: e.layers,
-        sourceSurface: surface,
-      },
-      confinement,
+    // Pure device-tier plan for the frozen source (full canvas vs bounded
+    // region): resolved from the same diagnostics seam the engine exposes.
+    const plan = resolveCloneSourcePlan(
+      frame.canvas.w,
+      frame.canvas.h,
+      e.pixels.system?.gpuInfo?.() as unknown as CloneSourcePlanFacts | undefined,
     );
+    // The confinement coverage is rasterized HERE, once at gesture
+    // construction (plain 2D-canvas even-odd fill, the CPU clamp's exact
+    // rasterization), and rides the seam as ready-to-upload bytes — the
+    // engine only executes the result, never rasterizes. A null mask (no
+    // selection / empty selection / zero dims) degrades to the bbox reject
+    // alone.
+    const confinementMask = confinement
+      ? rasterizeCloneConfinement(confinement, frame.canvas.w, frame.canvas.h)
+      : null;
+    const previewId = createRasterPreviewId();
+    return new CloneStrokeSession({
+      brushDiameter,
+      hardness,
+      cloneSource,
+      cloneFrameId: frame.id,
+      canvasSize: { w: frame.canvas.w, h: frame.canvas.h },
+      layers: e.layers,
+      previewId,
+      seam: buildCloneGpuSeam(ctx),
+      sourcePlan: plan,
+      confinement,
+      ...(confinementMask ? { confinementMask } : {}),
+    });
   } catch (err) {
     console.warn('[RetouchOverlay] CloneStrokeSession creation failed:', err);
     return null;

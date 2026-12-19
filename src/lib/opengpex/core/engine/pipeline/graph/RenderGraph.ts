@@ -37,12 +37,12 @@
 import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
 import type { TexturePool } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
-import type { GpuTimer } from '@opengpex/editor/core/engine/gpu/resources/GpuTimer';
+import type { GpuTimer } from '@opengpex/editor/core/engine/gpu/GpuTimer';
 import { snapToPowerOfTwo } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
 import { isOversizedTransient } from '@opengpex/editor/core/engine/gpu/resources/oversizedTransient';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
-import type { ResidentTransientDesc } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
+import type { TransientDesc } from '@opengpex/editor/core/engine/gpu/resources/TransientCache';
 import type { Scene, LayerNode } from '../scene/Scene';
 import type { CompiledScene } from './SceneCompiler';
 import { CompositePass, type CompositePassContext } from './composite/CompositePass';
@@ -219,12 +219,12 @@ export interface CompositeContext {
    * Engine-owned exact-size reuse for FULL-CANVAS /
    * oversized transients that must bypass the POT pool (`isOversizedTransient`).
    * When present (render path), the vector-stroke transient + ping-pong buffers
-   * are `acquire`d from the engine's `ResidentTransientCache` — resident, reused
+   * are `acquire`d from the engine's `TransientCache` — resident, reused
    * in place, swept when idle — instead of thrashing large blocks through the
    * pool every frame. Absent on export/tests, which fall back to a
    * one-shot exact-size texture destroyed after the frame (via `scratch`).
    */
-  readonly acquireResidentTransient?: (key: string, desc: ResidentTransientDesc) => GPUTexture;
+  readonly acquireResidentTransient?: (key: string, desc: TransientDesc) => GPUTexture;
   /**
    * Start the composite from the target's EXISTING content instead of clearing
    * it (first render pass uses `loadOp: 'load'`). The below-cache fast path

@@ -25,7 +25,7 @@
  * @module core/engine/pipeline/runtime/RenderPerfMonitor
  */
 
-import { GpuTimer } from '@opengpex/editor/core/engine/gpu/resources/GpuTimer';
+import { GpuTimer } from '@opengpex/editor/core/engine/gpu/GpuTimer';
 import { formatWorkingSetMiB, type WorkingSet } from '@opengpex/editor/core/engine/gpu/resources/WorkingSet';
 import { PERF_MON } from '@opengpex/editor/core/helpers/config';
 

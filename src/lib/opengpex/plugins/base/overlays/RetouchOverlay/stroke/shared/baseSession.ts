@@ -52,7 +52,7 @@ import { linearFloatToFloat16 } from '@opengpex/editor/core/color/float16';
 import { decodeTrcForGamut, encodeTrcForGamut } from '@opengpex/editor/core/color/trc';
 import type { ArcLengthFollower } from './follow';
 import { TiledFloatBuffer, TILE_SIZE, type FloatPatch } from './tiledBuffer';
-import type { BakeRequest, PaintBakeRequest, Point2D, RetouchMode, StrokeSession } from '../types';
+import type { BakeRequest, PaintBakeRequest, Point2D, PreviewEncoding, PreviewFlush, PreviewFlushRect, RetouchMode, StrokeSession } from '../types';
 import { findOrCreateRetouchPaintLayer } from './paintLayer';
 
 export interface BaseTiledSessionConfig {
@@ -106,6 +106,20 @@ function normalizeSourceWindow(source: RetouchSourceWindow | ImageData): Retouch
 const PREVIEW_GAMUT: GamutId = 'srgb';
 
 /**
+ * The preview canvas' color identity — the session's SINGLE encoding
+ * authority, exposed verbatim through `previewEncoding`. Both consumers of
+ * the same canvas bytes derive from this one declaration:
+ *   • the GPU volatile preview seam tags its node from it (the resident
+ *     texture is `rgba8unorm-srgb`, so the hardware sampler performs this
+ *     TRC decode and the node's shader-side trc is 'linear' — that mapping
+ *     lives at the assembly site, documented there);
+ *   • the commit path's decode of the stroke bitmap inverts exactly this
+ *     encode (sRGB transfer curve, `PREVIEW_GAMUT` chromaticities).
+ * Nothing else may hard-code a second assumption about these bytes.
+ */
+const PREVIEW_ENCODING: PreviewEncoding = { trc: 'srgb-trc', gamut: PREVIEW_GAMUT };
+
+/**
  * Shared CPU retouch stroke session base backed by a lazy 256x256 straight
  * linear-light `TiledFloatBuffer` and an sRGB `OffscreenCanvas` preview.
  */
@@ -134,9 +148,31 @@ export abstract class BaseTiledStrokeSession implements StrokeSession {
   private bufferedPoints: Array<{ x: number; y: number }> = [];
   private confinementMask: Uint8Array | null = null;
   private _version = 0;
+  /**
+   * Union dirty rect of the preview flushes that have not been consumed by
+   * the GPU preview seam yet (canvas pixels). Accumulated by `flushPreview`,
+   * consumed (and cleared) by `consumePreviewFlush` — so a clone's deferred
+   * draw landing outside the begin/move call stack still reaches the next
+   * published payload instead of silently lagging behind.
+   */
+  private pendingFlushRect: PreviewFlushRect | null = null;
 
   get previewCanvas(): OffscreenCanvas { return this.canvas; }
   get version(): number { return this._version; }
+  get previewEncoding(): PreviewEncoding { return PREVIEW_ENCODING; }
+
+  /**
+   * Consume the preview-flush dirty window: the union rect of every flush
+   * since the last call plus the current version. The gesture loop publishes
+   * a volatile preview payload from this after every move/end, so the engine
+   * uploads exactly the fresh pixels per frame (the FIRST publish of a
+   * gesture carries no rect and uploads the full canvas).
+   */
+  consumePreviewFlush(): PreviewFlush {
+    const rect = this.pendingFlushRect;
+    this.pendingFlushRect = null;
+    return { version: this._version, rect };
+  }
 
   /**
    * Bumps the dirty-version counter and repaints the preview from the tile
@@ -294,6 +330,20 @@ export abstract class BaseTiledStrokeSession implements StrokeSession {
       const rw = rect.x1 - rect.x0;
       const rh = rect.y1 - rect.y0;
       if (rw <= 0 || rh <= 0) return;
+      // Union this tile's painted rect into the pending flush window (the
+      // GPU preview seam consumes it per published payload).
+      const wx = tileX + rect.x0;
+      const wy = tileY + rect.y0;
+      if (this.pendingFlushRect) {
+        const p = this.pendingFlushRect;
+        const x0 = Math.min(p.x, wx);
+        const y0 = Math.min(p.y, wy);
+        const x1 = Math.max(p.x + p.w, wx + rw);
+        const y1 = Math.max(p.y + p.h, wy + rh);
+        this.pendingFlushRect = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+      } else {
+        this.pendingFlushRect = { x: wx, y: wy, w: rw, h: rh };
+      }
       const img = new ImageData(new Uint8ClampedArray(rw * rh * 4), rw, rh);
       const out = img.data;
       for (let y = 0; y < rh; y++) {

@@ -30,21 +30,20 @@ import type { GpuInfo } from '@opengpex/editor/core/engine/gpu/GpuInfo';
 import { GpuDevice, getSharedGpuDevice, type SurfaceConfig } from '@opengpex/editor/core/engine/gpu/device/GpuDevice';
 import type { Scene } from '@opengpex/editor/core/engine/pipeline/scene/Scene';
 import { TexturePool } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
-import { ResidentTransientCache } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
+import { TransientCache } from '@opengpex/editor/core/engine/gpu/resources/TransientCache';
 import { strokeRenderer } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/StrokeRenderer';
-import { ResidentAssetRegistry } from '@opengpex/editor/core/engine/gpu/resources/ResidentAssetRegistry';
+import { ResidentRegistry, type RegistryCapabilities } from '@opengpex/editor/core/engine/gpu/registry';
 import { derivePoolBudget } from '@opengpex/editor/core/engine/gpu/resources/poolBudget';
 import { WorkingSet } from '@opengpex/editor/core/engine/gpu/resources/WorkingSet';
 import { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
 import { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 import { SceneCompiler } from '@opengpex/editor/core/engine/pipeline/graph/SceneCompiler';
-import { RenderGraph, compositeDims, type ExportViewport } from '@opengpex/editor/core/engine/pipeline/graph/RenderGraph';
+import { RenderGraph, compositeDims, type ExportViewport, type CompositeResult } from '@opengpex/editor/core/engine/pipeline/graph/RenderGraph';
 import { GainPresenter } from '@opengpex/editor/core/engine/pipeline/runtime/gainPresenter';
 import { engineContentCache } from '@opengpex/editor/core/engine/gpu/resources/EngineContentCache';
 import { releaseExportGlyphAtlas } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/TextRenderer';
 import { readbackToPixels } from '@opengpex/editor/core/engine/gpu/readback';
-import type { IEngine, ExportOptions, ExportResult, UploadSource, LutUpload, RenderHints } from '@opengpex/editor/core/engine/pipeline/IEngine';
-import type { Lut3dUpload } from '@opengpex/editor/core/engine/pipeline/scene/lut3dPlan';
+import type { IEngine, ExportOptions, ExportResult, RenderHints, HostedOffscreenSource } from '@opengpex/editor/core/engine/pipeline/IEngine';
 import { PERF_MON } from '@opengpex/editor/core/helpers/config';
 import { RenderPerfMonitor } from './runtime/RenderPerfMonitor';
 import { CompositeChannelCache } from './runtime/CompositeChannelCache';
@@ -62,7 +61,7 @@ export class WebGpuEngine implements IEngine {
   private readonly gpu = getSharedGpuDevice();
 
   private texturePool: TexturePool | null = null;
-  private residentTransients: ResidentTransientCache | null = null;
+  private residentTransients: TransientCache | null = null;
   private pipelineCache: PipelineCache | null = null;
   private bufferRing: BufferRing | null = null;
   private initPromise: Promise<Capabilities> | null = null;
@@ -72,17 +71,27 @@ export class WebGpuEngine implements IEngine {
   #visibilityListenerAttached = false;
 
   private readonly perf = new RenderPerfMonitor();
-  private readonly registry = new ResidentAssetRegistry({
+  /**
+   * The resident registry (three families over one shared resolution table +
+   * one shared epoch ledger — see gpu/registry). Hosted offscreen sources and
+   * the hosted-map singleton invariants live INSIDE the registry's volatile
+   * family; the engine delegates minting/resolution to it, so the singleton
+   * discipline (minting and resolution hit the same map no matter how many
+   * facade instances exist) is preserved structurally.
+   */
+  private readonly registry = new ResidentRegistry({
     isReady: () => this.gpu.isReady(),
     getDevice: () => this.gpu.getDevice(),
+    releaseScratchTexture: (texture) => this.texturePool?.release(texture),
   });
   private readonly channelCache = new CompositeChannelCache(this.registry, this.perf);
-
+  /** Engine-side host of live GPU clone-stroke gestures (volatile gpu-texture
+   * preview variant). Recreated with the device — its textures die with it. */
   readonly gainPresenter = new GainPresenter({
     getDevice: () => this.gpu.getDevice(),
     isHdrActive: () => this.gpu.isHdrPresentation(),
     replayFrame: () => {
-      if (this.lastScene) this.render(this.lastScene);
+      if (this.lastScene) this.renderOnscreen(this.lastScene);
     },
   });
 
@@ -126,7 +135,7 @@ export class WebGpuEngine implements IEngine {
           this.texturePool?.destroy();
           this.texturePool = this.#makeTexturePool(device, caps);
           this.residentTransients?.clear();
-          this.residentTransients = new ResidentTransientCache(device);
+          this.residentTransients = new TransientCache(device);
         }
         if (!this.pipelineCache || this.pipelineCache.device !== device) {
           this.pipelineCache?.destroy();
@@ -152,7 +161,7 @@ export class WebGpuEngine implements IEngine {
             if (reloadedDevice) {
               this.#adoptDevice(reloadedDevice, this.gpu.getCapabilities());
             }
-            if (scene) this.render(scene);
+            if (scene) this.renderOnscreen(scene);
           });
         });
 
@@ -177,7 +186,73 @@ export class WebGpuEngine implements IEngine {
     };
   }
 
-  render(scene: Scene, hints?: RenderHints): void {
+  // ────────────────────────────────────────────────────────────
+  // The three render exits (one composite core, three terminal sinks):
+  //   renderOnscreen  → swapchain present
+  //   renderForExport → readback + pixel encode
+  //   renderOffscreen → retained GPU texture (no readback)
+  // ────────────────────────────────────────────────────────────
+
+  /**
+   * The shared composite core behind every render exit. Owns the frame's
+   * buffer-ring reset + `SceneCompiler.compile` and binds the RenderGraph
+   * dependency block (assets map, working format, LUT resolvers, epoch
+   * reader) exactly once:
+   *   • `renderForExport` / `renderOffscreen` run the returned
+   *     `runComposite` directly — the two direct-composite exits cannot
+   *     drift from each other;
+   *   • `renderOnscreen` feeds the SAME compiled scene into the
+   *     signature-memoized channel cache (which invokes
+   *     `RenderGraph.composite` internally with the same dependency block),
+   *     so the preview's composite stays cache-keyed while sharing this
+   *     compile step.
+   * Returns null when the engine has no usable device/pools.
+   */
+  #compositeScene(
+    scene: Scene,
+    opts: { hints?: RenderHints; exportViewport?: ExportViewport } = {},
+  ): {
+    device: GPUDevice;
+    caps: Capabilities;
+    workingFormat: GPUTextureFormat;
+    compiled: ReturnType<typeof SceneCompiler.compile>;
+    /** Run the raw (non-memoized) RenderGraph composite for this scene. */
+    runComposite(): CompositeResult;
+  } | null {
+    if (!this.gpu.isReady() || !this.pipelineCache || !this.bufferRing || !this.texturePool) {
+      return null;
+    }
+    const device = this.gpu.getDevice();
+    const caps = this.gpu.getCapabilities();
+    if (!device || !caps) return null;
+    const workingFormat: GPUTextureFormat = caps.workingFormat ?? 'rgba16float';
+    this.bufferRing.reset();
+    const compiled = SceneCompiler.compile(scene);
+    const pipelineCache = this.pipelineCache;
+    const bufferRing = this.bufferRing;
+    const texturePool = this.texturePool;
+    return {
+      device,
+      caps,
+      workingFormat,
+      compiled,
+      runComposite: () =>
+        RenderGraph.composite(compiled, {
+          device,
+          pipelineCache,
+          bufferRing,
+          texturePool,
+          assets: this.registry.getAssetsMap(),
+          workingFormat,
+          resolveLutView: (lutId) => this.registry.getLutView(lutId),
+          resolveLut3dView: (lutId) => this.registry.getLut3dView(lutId),
+          getAssetEpoch: (assetId) => this.registry.getAssetEpoch(assetId),
+          ...(opts.exportViewport ? { exportViewport: opts.exportViewport } : {}),
+        }),
+    };
+  }
+
+  renderOnscreen(scene: Scene, hints?: RenderHints): void {
     this.lastScene = scene;
     if (!this.gpu.isReady() || !this.pipelineCache || !this.bufferRing || !this.texturePool) {
       return;
@@ -214,19 +289,17 @@ export class WebGpuEngine implements IEngine {
     }
     const currentView = currentTexture.createView();
 
-    this.bufferRing.reset();
-
     const compileT0 = PERF_MON ? performance.now() : 0;
-    const compiled = SceneCompiler.compile(scene);
+    const prepared = this.#compositeScene(scene, { hints });
     const compileMs = PERF_MON ? performance.now() - compileT0 : 0;
+    if (!prepared) return; // device/pool vanished mid-tick — nothing to draw
 
-    const workingFormat: GPUTextureFormat = caps.workingFormat ?? 'rgba16float';
     const frame = this.channelCache.renderFrame({
-      device,
-      caps,
+      device: prepared.device,
+      caps: prepared.caps,
       scene,
-      compiled,
-      workingFormat,
+      compiled: prepared.compiled,
+      workingFormat: prepared.workingFormat,
       pipelineCache: this.pipelineCache,
       bufferRing: this.bufferRing,
       texturePool: this.texturePool,
@@ -291,18 +364,8 @@ export class WebGpuEngine implements IEngine {
     }
   }
 
-  async export(scene: Scene, opts: ExportOptions): Promise<ExportResult> {
-    if (!this.gpu.isReady() || !this.pipelineCache || !this.bufferRing || !this.texturePool) {
-      throw new Error('[WebGpuEngine] export() called before init().');
-    }
-    const device = this.gpu.getDevice();
-    const caps = this.gpu.getCapabilities();
-    if (!device || !caps) {
-      throw new Error('[WebGpuEngine] export() has no device.');
-    }
-
+  async renderForExport(scene: Scene, opts: ExportOptions): Promise<ExportResult> {
     const { frameWidth: docW, frameHeight: docH } = compositeDims(scene);
-    const workingFormat: GPUTextureFormat = caps.workingFormat ?? 'rgba16float';
 
     const srcX = opts.region?.x ?? 0;
     const srcY = opts.region?.y ?? 0;
@@ -319,80 +382,75 @@ export class WebGpuEngine implements IEngine {
       sourceRect: [srcX, srcY, srcW, srcH],
     };
 
-    this.bufferRing.reset();
-    const compiled = SceneCompiler.compile(scene);
-    const { result: composite, scratch } = RenderGraph.composite(compiled, {
-      device,
-      pipelineCache: this.pipelineCache,
-      bufferRing: this.bufferRing,
-      texturePool: this.texturePool,
-      assets: this.registry.getAssetsMap(),
-      workingFormat,
-      resolveLutView: (lutId) => this.getLutView(lutId),
-      resolveLut3dView: (lutId) => this.getLut3dView(lutId),
-      getAssetEpoch: (assetId) => this.registry.getAssetEpoch(assetId),
-      exportViewport,
-    });
+    const prepared = this.#compositeScene(scene, { exportViewport });
+    if (!prepared) {
+      throw new Error('[WebGpuEngine] renderForExport() called before init() or without a device.');
+    }
+
+    const { result: composite, scratch } = prepared.runComposite();
 
     let pixels: Uint8ClampedArray | Uint16Array | Float32Array;
     try {
-      pixels = await readbackToPixels(device, composite.texture, {
+      pixels = await readbackToPixels(prepared.device, composite.texture, {
         width: targetW,
         height: targetH,
-        workingFormat: workingFormat as 'rgba16float' | 'rgba32float',
+        workingFormat: prepared.workingFormat as 'rgba16float' | 'rgba32float',
         bitDepth: opts.bitDepth,
       });
     } finally {
-      this.texturePool.release(composite.texture);
-      for (const tex of scratch) this.texturePool.release(tex);
+      this.texturePool?.release(composite.texture);
+      for (const tex of scratch) this.texturePool?.release(tex);
       releaseExportGlyphAtlas(Math.max(targetW / Math.max(1, srcW), targetH / Math.max(1, srcH)));
     }
 
     return { width: targetW, height: targetH, bitDepth: opts.bitDepth, pixels };
   }
 
-  has(assetId: string): boolean {
-    return this.registry.has(assetId);
+  // ── The registry hand-out (the only registry access path on the contract) ──
+
+  /**
+   * The NARROW registry capability view (see {@link RegistryCapabilities}).
+   * Every registry-domain operation — asset upload/release, LUT upload, the
+   * volatile preview/adopt/bump family, hosted offscreen sources — crosses
+   * through this one accessor; the engine contract carries NO per-key
+   * forwarding methods for them (the ≈14-key set collapsed here, 2026-12-18).
+   * The narrow shape exposes the three families' legal operations and nothing
+   * else — no concrete registry, no raw resolution map.
+   */
+  getRegistry(): RegistryCapabilities {
+    return this.registry.getRegistry();
   }
 
-  uploadSource(assetId: string, src: UploadSource, version?: number): void {
-    this.registry.uploadSource(assetId, src, version);
+  // ── Retained offscreen render (the composite's non-readback twin) ──
+
+  renderOffscreen(scene: Scene): HostedOffscreenSource | null {
+    // The same composite the export path runs; the result texture is HOSTED
+    // in the registry's volatile family under an opaque id instead of
+    // released — minting and resolution share that family singleton, so the
+    // pair can never split across instances.
+    const prepared = this.#compositeScene(scene);
+    if (!prepared) return null;
+    const { result, scratch } = prepared.runComposite();
+    for (const tex of scratch) this.texturePool?.release(tex);
+    const sourceId = this.registry.offscreenResidents.hostTexture({
+      texture: result.texture,
+      width: result.width,
+      height: result.height,
+      format: prepared.workingFormat,
+    });
+    return {
+      sourceId,
+      width: result.width,
+      height: result.height,
+      format: prepared.workingFormat,
+    };
   }
 
-  release(assetId: string): void {
-    this.registry.release(assetId);
-  }
-
-  hasLut(lutId: string): boolean {
-    return this.registry.hasLut(lutId);
-  }
-
-  uploadLut(lut: LutUpload): void {
-    this.registry.uploadLut(lut);
-  }
-
-  releaseLut(lutId: string): void {
-    this.registry.releaseLut(lutId);
-  }
-
-  getLutView(lutId: string): GPUTextureView | undefined {
-    return this.registry.getLutView(lutId);
-  }
-
-  hasLut3d(lutId: string): boolean {
-    return this.registry.hasLut3d(lutId);
-  }
-
-  uploadLut3d(lut: Lut3dUpload): void {
-    this.registry.uploadLut3d(lut);
-  }
-
-  releaseLut3d(lutId: string): void {
-    this.registry.releaseLut3d(lutId);
-  }
-
-  getLut3dView(lutId: string): GPUTextureView | undefined {
-    return this.registry.getLut3dView(lutId);
+  /** Return one pooled scratch texture the caller holds (see IEngine). This
+   * is POOL domain, not registry domain — pool textures never enter the
+   * resolution table. */
+  releaseScratchTexture(texture: GPUTexture): void {
+    this.texturePool?.release(texture);
   }
 
   destroy(): void {
@@ -464,6 +522,14 @@ export class WebGpuEngine implements IEngine {
   }
 
   #releaseCaches(): void {
+    // The registry sweep runs the volatile family FIRST: adopted entries
+    // release through the standard path, firing their per-adopt observers —
+    // which is how the clone dispatcher's live sessions (owned by the pixel
+    // facade) tear down without this engine importing any clone module. The
+    // sweep also releases hosted offscreen sources back to the pool
+    // (still-hosted textures are pool allocations — device loss reclaims
+    // them regardless) and stamps the epoch version so every composite
+    // signature memo drops.
     this.registry.clear();
     this.gainPresenter.release();
     this.channelCache.clear();
@@ -477,7 +543,7 @@ export class WebGpuEngine implements IEngine {
     this.texturePool?.destroy();
     this.texturePool = this.#makeTexturePool(device, caps);
     this.residentTransients?.clear();
-    this.residentTransients = new ResidentTransientCache(device);
+    this.residentTransients = new TransientCache(device);
     this.pipelineCache?.destroy();
     this.pipelineCache = new PipelineCache(device);
     this.#warmUpCommonPipelines();

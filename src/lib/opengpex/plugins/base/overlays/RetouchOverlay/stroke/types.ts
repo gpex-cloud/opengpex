@@ -24,7 +24,7 @@
  * data types for mosaic interaction.
  */
 
-import type { Frame, InteractionEvent } from '@opengpex/editor/core/types';
+import type { Frame, InteractionEvent, GamutId } from '@opengpex/editor/core/types';
 
 export interface Point2D {
   x: number;
@@ -109,13 +109,81 @@ export type PaintBakeRequest = CorePaintBakeRequest;
 
 export type BakeRequest = PaintBakeRequest;
 
+// ─── GPU Preview Seam Types ────────────────────────────────────────────────────
+
+/** Canvas-space rect in preview pixel coordinates (document pixels, origin 0,0). */
+export interface PreviewFlushRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * The preview surface's color identity — the session's SINGLE encoding
+ * authority. The session's producer writes pixels into exactly this
+ * encoding, and every consumer of the same pixels (the commit path's decode
+ * and the GPU preview node's sampling tags) must derive from this
+ * declaration instead of hard-coding its own assumption:
+ *   • `srgb-trc` — a canvas-producer session: the flush encodes
+ *     working-linear buffer pixels into sRGB transfer-curve bytes in
+ *     `gamut` chromaticities.
+ *   • `linear` — a GPU-accumulator session: the accumulation texture holds
+ *     working-gamut linear light directly (`gamut` names the working gamut).
+ */
+export interface PreviewEncoding {
+  trc: 'srgb-trc' | 'linear';
+  gamut: GamutId;
+}
+
+/**
+ * One consumable preview flush: the union dirty rect of every preview flush
+ * since the last consume (null when nothing was flushed — e.g. points still
+ * buffered behind source readiness), plus the session version the pixels
+ * correspond to (the texture upload's dedup version).
+ */
+export interface PreviewFlush {
+  version: number;
+  rect: PreviewFlushRect | null;
+}
+
 // ─── StrokeSession Interface ───────────────────────────────────────────────────
 
 export interface StrokeSession {
-  /** Preview canvas (read by StrokePreview component via getStrokeBuffer) */
-  readonly previewCanvas: OffscreenCanvas;
+  /**
+   * Preview canvas (the live stroke raster) for CANVAS-producer sessions.
+   * The retired DOM preview used to read this through `getStrokeBuffer`; it
+   * now feeds the GPU volatile preview seam (see `consumePreviewFlush` /
+   * `previewEncoding`). GPU-accumulator sessions (the clone GPU path) omit
+   * it — their live pixels are already on the GPU under `previewId`.
+   */
+  readonly previewCanvas?: OffscreenCanvas;
+  /**
+   * The namespaced preview id of a GPU-accumulator session: its live
+   * pixels are a resident engine-side texture registered under this id
+   * (the payload's gpu-texture source variant — the render bridge uploads
+   * nothing and the engine bumps the texture's epoch per dispatch).
+   */
+  readonly previewId?: string;
   /** Dirty version counter (incremented on each move draw, for dirty detection) */
   readonly version: number;
+
+  /**
+   * The preview canvas' encoding authority (see {@link PreviewEncoding}).
+   * Optional: sessions whose live preview reaches the scene through another
+   * volatile channel (the masked-filter family's override stream) omit it,
+   * and the GPU preview seam skips them.
+   */
+  readonly previewEncoding?: PreviewEncoding;
+
+  /**
+   * Consume the union dirty rect of every preview flush since the last call
+   * (see {@link PreviewFlush}). The gesture loop publishes a volatile preview
+   * payload from the result after every move/end, so the engine uploads
+   * exactly the fresh pixels per frame. Optional for the same reason as
+   * `previewEncoding`.
+   */
+  consumePreviewFlush?(): PreviewFlush;
 
   /** Start a stroke at the given point */
   begin(point: Point2D, pressure: number): void;

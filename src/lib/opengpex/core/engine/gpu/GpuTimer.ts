@@ -43,7 +43,7 @@
  * delta / 1e6 is milliseconds. Zero cost / no allocation when the adapter lacks
  * `timestamp-query` — every method degrades to a no-op and `supported` is false.
  *
- * @module core/gpu/resources/GpuTimer
+ * @module core/engine/gpu/GpuTimer
  */
 
 import { GPUBufferUsage, GPUMapMode } from '@opengpex/editor/core/engine/gpu/constants';

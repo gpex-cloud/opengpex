@@ -86,7 +86,7 @@ export const FrameExportCommands = {
 
       // ═══ Unified WebGPU export (Readback → encode) ═══════════════════════
       // Sunk into `ExportDispatcher`, reached
-      // via `pixels.render.renderForExport`. ONE PIPELINE
+      // via `pixels.render.export`. ONE PIPELINE
       // EQUIVALENCE — see `ExportDispatcher.ts`'s doc comment.
       // `hdrSemantics` was resolved above, before the egest decision.
 
@@ -106,7 +106,7 @@ export const FrameExportCommands = {
         ? await files.decodeGainMap(activeFrame.metadata)
         : null;
 
-      const rendered = await pixels.render.renderForExport({
+      const rendered = await pixels.render.export({
         frame: activeFrame,
         viewportDim: ctx.state.ui.viewportDim,
         targetWidth: exportWidth,

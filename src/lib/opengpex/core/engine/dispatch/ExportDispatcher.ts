@@ -37,12 +37,13 @@
  *   `frame` (same `layer.assetId` set, same working format `caps.workingFormat`)
  *   and the SAME high-depth source cache the preview uses; `syncAssets` →
  *   `uploadSource` dedups by assetId/ref, so already-resident preview
- *   textures are reused with zero re-transfer / re-decode. `export()` runs the
- *   identical compile + `RenderGraph.composite` path as `render()` and never
- *   touches the view/present pass, so passing `frame.camera`/`dpr:1` cannot
- *   perturb the composited pixels. Hence export pixels ≡ preview pixels.
+ *   textures are reused with zero re-transfer / re-decode. `renderForExport()`
+ *   runs the identical compile + `RenderGraph.composite` path as the onscreen
+ *   render and never touches the view/present pass, so passing
+ *   `frame.camera`/`dpr:1` cannot perturb the composited pixels. Hence export
+ *   pixels ≡ preview pixels.
  *
- * Architecture: facade → ExportDispatcher → getGpuEngine().export() (readback)
+ * Architecture: facade → ExportDispatcher → getGpuEngine().renderForExport() (readback)
  */
 
 import { getGpuEngine } from '@opengpex/editor/core/engine/pipeline/WebGpuEngine';
@@ -177,9 +178,10 @@ export class ExportDispatcher {
     });
     SceneAssembler.syncAssets(uploads, engine, lutUploads);
 
-    // export() directly renders at target dimensions (and crop region) on WebGPU.
-    // Request f32 so the terminal un-premultiply + TRC encode happen in float.
-    const exported = await engine.export(scene, {
+    // renderForExport() directly renders at target dimensions (and crop
+    // region) on WebGPU. Request f32 so the terminal un-premultiply + TRC
+    // encode happen in float.
+    const exported = await engine.renderForExport(scene, {
       bitDepth: 32,
       targetWidth,
       targetHeight,
@@ -255,8 +257,8 @@ export class ExportDispatcher {
     // format `caps.workingFormat`) and the SAME high-depth source cache
     // the preview uses; `syncAssets`→`uploadSource` dedups by assetId/ref,
     // so already-resident preview textures are reused with zero
-    // re-transfer / re-decode. `export()` runs the identical compile +
-    // `RenderGraph.composite` path as `render()` and never touches the
+    // re-transfer / re-decode. `renderForExport()` runs the identical compile +
+    // `RenderGraph.composite` path as the onscreen render and never touches the
     // view/present pass, so passing `frame.camera`/`dpr:1` cannot
     // perturb the composited pixels. Hence export pixels ≡ preview pixels.
     const exported = await this.renderComposite(frame, viewportDim, targetWidth, targetHeight, region, targetGamut);

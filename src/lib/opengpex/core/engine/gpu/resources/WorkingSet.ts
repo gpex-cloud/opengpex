@@ -31,7 +31,7 @@
  * ── WHY PROVIDERS, NOT REGISTER/UNREGISTER ──
  * Every category is already owned and lifecycle-managed by exactly one engine
  * field (`compositeTexture`, `roiTexture`, `belowCacheTexture`,
- * `ResidentTransientCache`, `TexturePool`). Mirroring those lifecycles with
+ * `TransientCache`, `TexturePool`). Mirroring those lifecycles with
  * parallel register/unregister calls would double-bookkeep them — one missed
  * unregister site is a silent ledger leak. Instead the engine hands over
  * zero-arg byte providers (closures over its own fields, computed with
@@ -64,7 +64,7 @@ export interface WorkingSetProviders {
   readonly roiTargetBytes: () => number;
   /** Below-layers cache of the live-edit fast path (exact-size, non-pool). */
   readonly belowCacheBytes: () => number;
-  /** Resident vector-stroke / ping-pong transients (`ResidentTransientCache`). */
+  /** Resident vector-stroke / ping-pong transients (`TransientCache`). */
   readonly residentTransientBytes: () => number;
   /** TexturePool total: in-use + cached-free pooled textures. */
   readonly poolBytes: () => number;

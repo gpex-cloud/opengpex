@@ -27,10 +27,10 @@
 import type { Capabilities } from '@opengpex/editor/core/engine/gpu/device/Capabilities';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { TexturePool, estimateTextureBytes } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
-import type { ResidentTransientCache } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
+import type { TransientCache } from '@opengpex/editor/core/engine/gpu/resources/TransientCache';
 import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
-import type { ResidentAssetRegistry } from '@opengpex/editor/core/engine/gpu/resources/ResidentAssetRegistry';
+import type { ResidentRegistry } from '@opengpex/editor/core/engine/gpu/registry';
 import {
   derivePoolBudget,
   deriveEngineWorkingSetBudget,
@@ -126,7 +126,7 @@ export class CompositeChannelCache {
   private sigMemoValue: string | null = null;
 
   constructor(
-    private readonly registry: ResidentAssetRegistry,
+    private readonly registry: ResidentRegistry,
     private readonly perf: RenderPerfMonitor,
   ) {}
 
@@ -213,7 +213,7 @@ export class CompositeChannelCache {
     pipelineCache: PipelineCache;
     bufferRing: BufferRing;
     texturePool: TexturePool;
-    residentTransients: ResidentTransientCache | null;
+    residentTransients: TransientCache | null;
     /** Volatile side channels, injected per frame by the engine (see RenderHints). */
     hints?: RenderHints;
   }): ChannelFrameResult {
@@ -592,7 +592,7 @@ export class CompositeChannelCache {
       pipelineCache: PipelineCache;
       bufferRing: BufferRing;
       texturePool: TexturePool;
-      residentTransients: ResidentTransientCache | null;
+      residentTransients: TransientCache | null;
       target: LayerTexture;
       interactiveScale: readonly [number, number];
       exportViewport?: ExportViewport;
@@ -685,7 +685,7 @@ export class CompositeChannelCache {
     pipelineCache: PipelineCache;
     bufferRing: BufferRing;
     texturePool: TexturePool;
-    residentTransients: ResidentTransientCache | null;
+    residentTransients: TransientCache | null;
     density: readonly [number, number];
     densityScale: number;
     rebuildKey: string | null;

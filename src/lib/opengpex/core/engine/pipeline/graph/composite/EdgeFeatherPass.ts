@@ -71,7 +71,7 @@ import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/P
 import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
 import type { TexturePool } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
 import type { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
-import type { ResidentTransientDesc } from '@opengpex/editor/core/engine/gpu/resources/ResidentTransientCache';
+import type { TransientDesc } from '@opengpex/editor/core/engine/gpu/resources/TransientCache';
 import {
   GAUSS_AXIS_HORIZONTAL,
   GAUSS_AXIS_VERTICAL,
@@ -121,7 +121,7 @@ export class EdgeFeatherPass {
        */
       readonly acquireResidentTransient?: (
         key: string,
-        desc: ResidentTransientDesc,
+        desc: TransientDesc,
       ) => GPUTexture;
     },
     params: {

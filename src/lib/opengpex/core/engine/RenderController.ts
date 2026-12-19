@@ -70,10 +70,9 @@ import type { Frame, CameraState, Dimensions, GeometryService, AssetService, Bit
 import {
   straightenTickOf,
   fragmentTickOf,
-  filterTickOf,
-  vectorPreviewOf,
-  maskTintTickOf,
+  volatileTickOf,
   isMaskTintTargetActive,
+  isRasterPreviewLanded,
 } from '@opengpex/editor/core/state/volatile';
 import { CHANNEL_MASK_RGB } from '@opengpex/editor/core/engine';
 import type { SceneChannelMask } from '@opengpex/editor/core/engine/pipeline/scene/Scene';
@@ -86,8 +85,8 @@ import {
   SceneAssembler,
   SceneContentCache,
 } from '@opengpex/editor/core/engine';
+import type { VolatileTickBundle } from '@opengpex/editor/core/state/volatile';
 import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
-import { renderTickInputsChanged } from './renderTickInputs';
 import type { FileService } from '@opengpex/editor/core/files';
 
 /** The fast-sync volatile the ticker hands to each tick (buffered drafts,
@@ -176,32 +175,28 @@ export class RenderController {
    * neither the frame nor the camera reference, so the stamp diff is what
    * makes the preview repaint per pointermove. */
   private lastPoseStamp = '';
-  /** Opaque last-rendered token for the vector preview: the field only ever
-   * holds the payload REFERENCE of the last rendered tick, and reference
-   * identity IS the change signal (the writer replaces the object on every
-   * move; the payload carries live pixel data, so value fingerprints are
-   * impractical). Typed `unknown` on purpose — the bridge treats it as an
-   * identity token; the payload's shape belongs to the vector station and
-   * the scene-assembly seam. */
-  private lastVectorPreview: unknown;
-  /** Per-tick snapshot of the filter-chain preview layer id (the volatile
-   * station's drag flag). A grade-panel gesture changes neither the frame nor
-   * the camera reference, so this diff is what makes the reduced-resolution
-   * preview frames render mid-drag — and, on release, what forces the exact
-   * 1:1 frame when the ONLY change is the flag clearing (without it the
-   * canvas would stay parked on the last low-resolution preview frame). */
-  private lastFilterPreviewLayerId: string | undefined = undefined;
-  /** Per-tick snapshots of the mask-tint gate state (the volatile station's
-   * pinned record and transient preview target, both held BY REFERENCE).
-   * A pin toggle or a transient preview flip changes no frame/camera
-   * reference, so this reference diff is what makes the tint overlay appear
-   * or disappear on its own frame — and, critically, what lets the RELEASE
-   * (clear) frame render even when nothing else changed. The station's
-   * writers replace the stored objects on every write, so identity IS the
-   * change signal. */
-  private lastMaskTintPinned: unknown;
-  private lastMaskTintTransientTarget: unknown;
-
+  /** The volatile family's last-rendered tick bundle (`volatileTickOf`'s
+   * product) — ONE mirror where the per-station `last*` tokens used to be
+   * spread across five fields. The dirty gate diffs it member-by-member
+   * through `renderTickInputsChanged`, preserving each station's own
+   * comparison discipline: reference identity for the vector/raster preview
+   * payloads (the writers replace them per move / per published flush) and
+   * for the mask-tint records (replaced per toggle / preview flip), value
+   * equality for the filter-preview drag flag (the hints object itself is
+   * rebuilt every tick, so only its carried value may compare). `undefined`
+   * until the first rendered tick — the fold treats it as every member
+   * absent, exactly the old per-field `undefined` initializers. */
+  private lastVolatileTick: VolatileTickBundle | undefined = undefined;
+  /**
+   * The volatile preview id currently resident in the engine's registry
+   * (one per gesture). The registry entry's lifecycle is owned HERE: created
+   * lazily by the first preview upload of a tick that renders the preview,
+   * released only AFTER a tick has rendered without it (handover guard fired,
+   * payload cleared, or frame switched) — never while the composited frame
+   * could still reference the texture. A device loss clears the registry
+   * wholesale, so a stale id here re-creates lazily or releases onto an
+   * empty map, both harmless.
+   */
   // ── [PERF_MON] rolling-window diagnostics (assemble vs render split) ──
   private lastTickTs = 0;
   private renderCount = 0;
@@ -345,47 +340,30 @@ export class RenderController {
     const straighten = straightenTickOf(input.volatile.transient);
     const fragment = fragmentTickOf(input.volatile.transient);
     const poseStamp = `${straighten.stamp}|${fragment.stamp}`;
-    // Controlled cast: the tick contract narrows the transient bag
-    // structurally (`Record<string, unknown>`), while the station readers
-    // keep the full bag shape; at runtime the ticker hands the same live
-    // store through. The payload comes back BY REFERENCE — the dirty check
-    // below relies on that identity.
-    const vectorPreview = vectorPreviewOf(
-      input.volatile.transient as Record<string, Record<string, unknown>>,
-    );
-    // Volatile side channels travel OUT of the scene as render hints, assembled
-    // by the volatile family's own reader (single barrel seam — the engine
-    // bridge never imports individual station modules). ONE `filterTickOf`
-    // read per tick, hoisted ABOVE the dirty gate: its filter-preview layer id
-    // is part of the volatile snapshot diff, so a gesture that only sets or
-    // clears the flag still dirties (and on release re-renders 1:1); the same
-    // hints object feeds the engine render below.
-    const hints = filterTickOf(input.volatile as VolatileState);
-    // Mask-tint gate state: ONE station read per tick, hoisted above the
-    // dirty gate like the filter hints — both members ride the volatile
-    // snapshot diff below, so a pin toggle or a transient preview flip
-    // dirties the frame by itself.
-    const maskTint = maskTintTickOf(input.volatile.transient);
-    const inputChanged = renderTickInputsChanged(
-      {
-        channelMask: this.lastChannelMask,
-        adaptiveDensity: this.lastAdaptiveDensity,
-        poseStamp: this.lastPoseStamp,
-        vectorPreview: this.lastVectorPreview,
-        filterPreviewLayerId: this.lastFilterPreviewLayerId,
-        maskTintPinned: this.lastMaskTintPinned,
-        maskTintTransientTarget: this.lastMaskTintTransientTarget,
-      },
-      {
-        channelMask,
-        adaptiveDensity: input.adaptiveDensity,
-        poseStamp,
-        vectorPreview,
-        filterPreviewLayerId: hints.filterPreviewLayerId,
-        maskTintPinned: maskTint.pinned,
-        maskTintTransientTarget: maskTint.transientTarget,
-      },
-    );
+    // ONE volatile-family read per tick: the barrel's aggregate bundle
+    // (`volatileTickOf`) replaces the four per-station readers the tick used
+    // to call, hoisted ABOVE the dirty gate because every member rides the
+    // volatile snapshot diff there — a gesture that only writes a preview
+    // payload, sets or clears the filter drag flag, or flips a mask-tint
+    // gate still dirties (and a release re-renders 1:1). The SAME bundle
+    // feeds every consumption below: the raster preview gate + upload, the
+    // composeView preview insertion, the render hints, and the tint gate.
+    // Controlled cast: the tick contract narrows the volatile structurally
+    // (`RenderTickVolatile`, a plain transient bag), while the station
+    // readers keep the full `VolatileState` shape; at runtime the ticker
+    // hands the same live store through. Every payload member comes back BY
+    // REFERENCE — the dirty check below relies on that identity.
+    const volatileTick = volatileTickOf(input.volatile as VolatileState);
+    const prevTick = this.lastVolatileTick;
+    const inputChanged =
+      channelMask !== this.lastChannelMask ||
+      input.adaptiveDensity !== this.lastAdaptiveDensity ||
+      poseStamp !== this.lastPoseStamp ||
+      volatileTick.vectorPreview !== prevTick?.vectorPreview ||
+      volatileTick.rasterPreview !== prevTick?.rasterPreview ||
+      volatileTick.filterHint.filterPreviewLayerId !== prevTick?.filterHint.filterPreviewLayerId ||
+      volatileTick.maskTint.pinned !== prevTick?.maskTint.pinned ||
+      volatileTick.maskTint.transientTarget !== prevTick?.maskTint.transientTarget;
     const isDirty =
       this.needsRender || inputChanged || this.syncCanvasBuffer(input.canvas, input.viewportDim, input.dpr);
 
@@ -399,15 +377,13 @@ export class RenderController {
     if (PERF_MON) frameT0 = performance.now();
 
     // Update snapshot
+    const prevRaster = this.lastVolatileTick?.rasterPreview;
     this.lastFrame = input.frame;
     this.lastCam = input.camera;
     this.lastChannelMask = channelMask;
     this.lastAdaptiveDensity = input.adaptiveDensity;
     this.lastPoseStamp = poseStamp;
-    this.lastVectorPreview = vectorPreview;
-    this.lastFilterPreviewLayerId = hints.filterPreviewLayerId;
-    this.lastMaskTintPinned = maskTint.pinned;
-    this.lastMaskTintTransientTarget = maskTint.transientTarget;
+    this.lastVolatileTick = volatileTick;
     this.needsRender = false;
 
     if (PERF_MON) assembleT0 = performance.now();
@@ -491,6 +467,27 @@ export class RenderController {
     // Flush the (possibly empty on a cache hit) upload plan into the engine.
     SceneAssembler.syncAssets(uploads, this.gpuEngine, lutUploads);
 
+    // Resolve the active raster preview for this frame and upload the canvas
+    // variant only when the payload reference changed.
+    const rasterPreview = volatileTick.rasterPreview;
+    const activeRaster =
+      rasterPreview &&
+        rasterPreview.frameId === input.frame.id &&
+        !isRasterPreviewLanded(rasterPreview, input.frame.layers.byId)
+        ? rasterPreview
+        : undefined;
+
+    if (activeRaster && activeRaster !== prevRaster && activeRaster.source.kind === 'canvas') {
+      this.gpuEngine.getRegistry().temp.upload({
+        previewId: activeRaster.previewId,
+        source: activeRaster.source.sourceCanvas,
+        width: activeRaster.width,
+        height: activeRaster.height,
+        version: activeRaster.version,
+        ...(activeRaster.dirtyRect ? { dirtyRect: activeRaster.dirtyRect } : {}),
+      });
+    }
+
     // Fold the camera-dependent view onto the content to get the final Scene.
     const scene = SceneAssembler.composeView(content, {
       frame: input.frame,
@@ -514,17 +511,21 @@ export class RenderController {
       // transient preview target, both read once per tick above the dirty
       // gate. The assembler stamps overlay descs only for gated masks, so a
       // closed gate costs nothing.
-      tintGate: (layerId, maskId) =>
-        isMaskTintTargetActive(maskTint.pinned, maskTint.transientTarget, layerId, maskId),
+      maskTintGate: (layerId, maskId) =>
+        isMaskTintTargetActive(volatileTick.maskTint.pinned, volatileTick.maskTint.transientTarget, layerId, maskId),
       vectorPreview:
-        vectorPreview &&
-        vectorPreview.frameId === input.frame.id &&
-        // Implicit handover guard: the preview layer pre-allocates its FINAL
-        // id, so its presence in `byId` means the baked layer renders this
-        // exact frame — drop the preview (zero blank/double flash).
-        !(input.frame.layers.byId[vectorPreview.layer.id])
-          ? vectorPreview
+        volatileTick.vectorPreview &&
+          volatileTick.vectorPreview.frameId === input.frame.id &&
+          // Implicit handover guard: the preview layer pre-allocates its FINAL
+          // id, so its presence in `byId` means the baked layer renders this
+          // exact frame — drop the preview (zero blank/double flash).
+          !(input.frame.layers.byId[volatileTick.vectorPreview.layer.id])
+          ? volatileTick.vectorPreview
           : undefined,
+      // Sibling raster node for the in-flight pixel-stamp gesture (heal /
+      // clone): already handover-guarded above, so the fold inserts the
+      // volatile texture only while the gesture truly runs.
+      rasterPreview: activeRaster,
     });
 
     // Gain-map presentation warm: probe the source cache once for a
@@ -547,10 +548,15 @@ export class RenderController {
       this.gpuEngine.attachCanvas(input.canvas, { hdr: this.hdrPresentation });
     }
 
-    // Render hints were assembled above the dirty gate (single `filterTickOf`
-    // read per tick — see the volatile snapshot there).
-    this.gpuEngine.render(scene, hints);
+    // Render hints came out of the volatile bundle assembled above the dirty
+    // gate (one `volatileTickOf` read per tick — see the snapshot there).
+    this.gpuEngine.renderOnscreen(scene, volatileTick.filterHint);
 
+    // Volatile preview texture lifecycle — post-render retirement when the
+    // previewId disappears or switches (never while the active stroke runs).
+    if (prevRaster && prevRaster.previewId !== activeRaster?.previewId) {
+      this.gpuEngine.getRegistry().temp.release(prevRaster.previewId);
+    }
     if (PERF_MON) {
       this.recordPerf(frameT0, assembleT0, renderT0, scene.layers.length, isInteracting);
     }
@@ -585,10 +591,10 @@ export class RenderController {
     if (win.n > 0 && now - win.lastFlush >= 1000) {
       console.warn(
         `[RenderController] window(${win.n}f) ` +
-          `assemble avg=${(win.assembleSum / win.n).toFixed(2)}ms max=${win.assembleMax.toFixed(2)}ms | ` +
-          `render avg=${(win.renderSum / win.n).toFixed(2)}ms max=${win.renderMax.toFixed(2)}ms | ` +
-          `gap avg=${(win.gapSum / win.n).toFixed(2)}ms max=${win.gapMax.toFixed(2)}ms | ` +
-          `over8.3ms=${win.over83}/${win.n} layers=${layerCount} interacting=${interacting}`,
+        `assemble avg=${(win.assembleSum / win.n).toFixed(2)}ms max=${win.assembleMax.toFixed(2)}ms | ` +
+        `render avg=${(win.renderSum / win.n).toFixed(2)}ms max=${win.renderMax.toFixed(2)}ms | ` +
+        `gap avg=${(win.gapSum / win.n).toFixed(2)}ms max=${win.gapMax.toFixed(2)}ms | ` +
+        `over8.3ms=${win.over83}/${win.n} layers=${layerCount} interacting=${interacting}`,
       );
       win.n = 0; win.assembleSum = 0; win.assembleMax = 0;
       win.renderSum = 0; win.renderMax = 0;

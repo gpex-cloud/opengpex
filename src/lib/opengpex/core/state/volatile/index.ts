@@ -44,6 +44,16 @@
  * `createFastFacade`.
  */
 
+import type { RenderHints } from '@opengpex/editor/core/types';
+import type { VolatileState } from './types';
+import { vectorPreviewOf } from './stations/vector';
+import { rasterPreviewOf } from './stations/raster';
+import { filterTickOf } from './stations/filter';
+import { maskTintTickOf } from './stations/maskTint';
+import type { VectorPreviewPayload } from './stations/vector';
+import type { RasterPreviewPayload } from './stations/raster';
+import type { MaskTintTick } from './stations/maskTint';
+
 export { useVolatileState, INITIAL_VOLATILE } from './useVolatileState';
 export { createFastFacade } from './facade';
 export type { FastFacadeDeps } from './facade';
@@ -69,6 +79,20 @@ export { VECTOR_TRANSIENT_KEY } from './stations/vector';
 export type { VectorPreviewPayload } from './stations/vector';
 export { vectorPreviewOf } from './stations/vector';
 export {
+  RASTER_PREVIEW_TRANSIENT_KEY,
+  RASTER_PREVIEW_ID_PREFIX,
+  createRasterPreviewId,
+  rasterPreviewOf,
+  isRasterPreviewLanded,
+} from './stations/raster';
+export type {
+  RasterPreviewPayload,
+  RasterPreviewSource,
+  RasterPreviewEncoding,
+  RasterPreviewHandover,
+  RasterPreviewDirtyRect,
+} from './stations/raster';
+export {
   straightenPreviewRotation,
   straightenPreviewStamp,
   straightenPoseOverrideOf,
@@ -93,3 +117,52 @@ export {
   maskTintCompositeKey,
 } from './stations/maskTint';
 export type { MaskTintTick } from './stations/maskTint';
+
+/**
+ * The volatile family's aggregate per-tick bundle — ONE call
+ * ({@link volatileTickOf}) yields everything the engine bridge consumes from
+ * the preview stations for a single frame. Each member is the exact product
+ * of its station reader, forwarded by reference with zero transformation, so
+ * every station's own semantics ride through untouched:
+ *
+ *   - `vectorPreview` / `rasterPreview` — payload objects handed back BY
+ *     REFERENCE (the writers replace them per move / per published flush, so
+ *     reference identity IS the per-tick change signal);
+ *   - `filter` — the station's `RenderHints` bundle (the drag flag value plus
+ *     the consume-once stroke-rect closure capturing THIS call's volatile;
+ *     the hints object itself is rebuilt fresh every call and must never be
+ *     diffed as a whole);
+ *   - `maskTint` — the gate members the writers replace per write (fresh
+ *     record per pin toggle, fresh target per preview flip), so their object
+ *     identity tracks every gate flip including the release frame.
+ *
+ * The bundle is a COMPOSITION seam, not a new wire: it adds no state, no
+ * writes and no judgment — consumers that need a single station's product
+ * keep calling that station's reader directly.
+ */
+export interface VolatileTickBundle {
+  /** `vectorPreviewOf`'s product (reference-identity token). */
+  readonly vectorPreview: VectorPreviewPayload | undefined;
+  /** `rasterPreviewOf`'s product (reference-identity token). */
+  readonly rasterPreview: RasterPreviewPayload | undefined;
+  /** `filterTickOf`'s product (rebuilt per call — diff its FIELDS, never it). */
+  readonly filterHint: RenderHints;
+  /** `maskTintTickOf`'s product (both members reference-diffed per write). */
+  readonly maskTint: MaskTintTick;
+}
+
+/**
+ * Reads ALL preview-station products for one frame in a single call: the
+ * aggregate consumer seam for bridges that consume the whole volatile family
+ * per tick (the render bridge's dirty gate). Pure forwarding over the four
+ * station readers above — each member keeps its reader's exact return value,
+ * by reference, with no re-reading, caching or transformation.
+ */
+export function volatileTickOf(volatile: VolatileState): VolatileTickBundle {
+  return {
+    vectorPreview: vectorPreviewOf(volatile.transient),
+    rasterPreview: rasterPreviewOf(volatile.transient),
+    filterHint: filterTickOf(volatile),
+    maskTint: maskTintTickOf(volatile.transient),
+  };
+}

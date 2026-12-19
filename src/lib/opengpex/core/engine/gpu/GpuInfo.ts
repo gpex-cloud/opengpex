@@ -82,7 +82,7 @@ export interface GpuInfo {
     readonly roiTargetBytes: number;
     /** Below-layers cache of the live-edit fast path (`0` outside a gesture). */
     readonly belowCacheBytes: number;
-    /** Resident vector-stroke / ping-pong transients (`ResidentTransientCache`). */
+    /** Resident vector-stroke / ping-pong transients (`TransientCache`). */
     readonly residentTransientBytes: number;
     /**
      * The total volatile engine working set (pool total + the four exact-size
