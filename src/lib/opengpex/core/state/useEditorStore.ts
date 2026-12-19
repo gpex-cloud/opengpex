@@ -643,6 +643,7 @@ export function useEditorStore() {
             updateParams: advRef(P.ADV_LAYER_FILTER_UPDATE_PARAMS, (payload: { layerId: string; instanceId: string; params: Partial<LayerFilterParams> }) => executeCommand(P.ADV_LAYER_FILTER_UPDATE_PARAMS, payload)),
             toggle: advRef(P.ADV_LAYER_FILTER_TOGGLE, (payload: { layerId: string; instanceId: string; enabled?: boolean }) => executeCommand(P.ADV_LAYER_FILTER_TOGGLE, payload)),
             remove: advRef(P.ADV_LAYER_FILTER_REMOVE, (payload: { layerId: string; instanceId: string }) => executeCommand(P.ADV_LAYER_FILTER_REMOVE, payload)),
+            removeAll: advRef(P.ADV_LAYER_FILTER_REMOVE_ALL, (payload: { layerId: string }) => executeCommand(P.ADV_LAYER_FILTER_REMOVE_ALL, payload)),
           },
           merge: {
             down: advRef(P.ADV_LAYER_MERGE_DOWN, () => executeCommand(P.ADV_LAYER_MERGE_DOWN)),

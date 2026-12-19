@@ -489,6 +489,20 @@ export function removeFilterInstance(
 }
 
 /**
+ * Remove every filter instance at once. Like `removeFilterInstance`'s
+ * last-removal case, the whole chain clears `Layer.filters` to `undefined`.
+ * Returns `null` when the chain is already empty so callers can skip the
+ * no-op instead of landing a dead entry in undo history.
+ */
+export function clearFilterInstances(
+  layer: Pick<Layer, 'filters'>,
+): Partial<Layer> | null {
+  const chain = getFilterChain(layer);
+  if (chain.length === 0) return null;
+  return { filters: undefined };
+}
+
+/**
  * Deep-clone a layer's filter chain for duplicated or inherited layers: mints
  * fresh unique ids and clones mutable params and mask bounds while keeping each
  * content-addressed `mask.assetId` shared. Returns `undefined` for empty input.

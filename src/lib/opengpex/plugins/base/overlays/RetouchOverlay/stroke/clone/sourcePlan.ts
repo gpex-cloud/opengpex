@@ -112,62 +112,6 @@ export interface CloneIntRect {
   h: number;
 }
 
-/** True when `outer` fully covers `inner`. */
-export function cloneRectCovers(outer: CloneIntRect | null, inner: CloneIntRect): boolean {
-  if (!outer) return false;
-  return inner.w <= 0 || inner.h <= 0
-    ? true
-    : inner.x >= outer.x
-      && inner.y >= outer.y
-      && inner.x + inner.w <= outer.x + outer.w
-      && inner.y + inner.h <= outer.y + outer.h;
-}
-
-/**
- * Grows a union of rects by the reuse margin and clamps it to the canvas,
- * then — in the bounded mode — shrinks it around its center to at most
- * `maxSide` per axis (an extreme fast drag's union beyond the cap drops its
- * outliers this tick; the next tick's window re-centers on the stroke).
- * Pure.
- */
-export function clonePlanRegionRect(
-  rects: readonly CloneIntRect[],
-  canvas: { w: number; h: number },
-  margin: number,
-  maxSide: number,
-): CloneIntRect {
-  let x0 = Infinity;
-  let y0 = Infinity;
-  let x1 = -Infinity;
-  let y1 = -Infinity;
-  for (const r of rects) {
-    x0 = Math.min(x0, r.x);
-    y0 = Math.min(y0, r.y);
-    x1 = Math.max(x1, r.x + r.w);
-    y1 = Math.max(y1, r.y + r.h);
-  }
-  if (x0 === Infinity) return { x: 0, y: 0, w: 0, h: 0 };
-  const x = Math.max(0, Math.floor(x0 - margin));
-  const y = Math.max(0, Math.floor(y0 - margin));
-  const cx1 = Math.min(canvas.w, Math.ceil(x1 + margin));
-  const cy1 = Math.min(canvas.h, Math.ceil(y1 + margin));
-  let rw = Math.max(0, cx1 - x);
-  let rh = Math.max(0, cy1 - y);
-  if (rw > maxSide) {
-    const center = x + rw / 2;
-    const nx = Math.max(0, Math.min(canvas.w - maxSide, Math.round(center - maxSide / 2)));
-    rw = Math.min(maxSide, canvas.w - nx);
-    return clonePlanRegionRect([{ x: nx, y, w: rw, h: rh }], canvas, 0, maxSide);
-  }
-  if (rh > maxSide) {
-    const center = y + rh / 2;
-    const ny = Math.max(0, Math.min(canvas.h - maxSide, Math.round(center - maxSide / 2)));
-    rh = Math.min(maxSide, canvas.h - ny);
-    return clonePlanRegionRect([{ x, y: ny, w: rw, h: rh }], canvas, 0, maxSide);
-  }
-  return { x, y, w: rw, h: rh };
-}
-
 /**
  * Rasterizes the gesture's confinement polygon into the ready-to-upload
  * {@link GpuConfinementMask}: an even-odd canvas-space alpha coverage

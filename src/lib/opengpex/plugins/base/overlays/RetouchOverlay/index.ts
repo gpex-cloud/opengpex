@@ -86,12 +86,6 @@ export const plugin: EditorPlugin = {
 
   signals: [
     {
-      id: P.SIGNAL_IS_STROKING,
-      name: 'Is Retouch Stroking',
-      defaultValue: false,
-      scope: 'public',
-    },
-    {
       id: P.SIGNAL_ACTIVE_FILTER_INSTANCE,
       name: 'Active Filter Instance (jump-to-retouch)',
       defaultValue: null,

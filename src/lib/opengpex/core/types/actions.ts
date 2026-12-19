@@ -289,6 +289,7 @@ export interface EditorActions {
         updateParams: AdvCommandRef<{ layerId: string; instanceId: string; params: Partial<LayerFilterParams> }>;
         toggle: AdvCommandRef<{ layerId: string; instanceId: string; enabled?: boolean }>;
         remove: AdvCommandRef<{ layerId: string; instanceId: string }>;
+        removeAll: AdvCommandRef<{ layerId: string }>;
       };
       merge: {
         down: AdvCommandRef;

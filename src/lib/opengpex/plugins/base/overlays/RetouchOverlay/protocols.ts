@@ -31,10 +31,6 @@ export const PLUGIN_AUTHOR = 'opengpex';
 
 // ─── Signal IDs ────────────────────────────────────────────────────────────────
 
-/** Whether a retouch stroke is currently in progress (true = drawing in progress). */
-export const SIGNAL_DRAWING_RETOUCH = 'signal.drawing_retouch';
-export const SIGNAL_IS_STROKING = SIGNAL_DRAWING_RETOUCH;
-
 /**
  * The filter instance the user jumped to from the layers drawer's filter
  * list. Payload: `{ layerId, instanceId, nonce }` — named after what it
@@ -70,15 +66,6 @@ export interface RetouchCloneSourceEntry {
   anchor: { x: number; y: number };
   origin: { x: number; y: number } | null;
 }
-
-/**
- * Op vocabulary for the masked-filter strokes (blur / sharpen / mosaic):
- * 'add' paints coverage into the filter mask (Paint), 'remove' erases it
- * (Restore). Purely the transient Alt-driven op handed between the
- * interaction handler, the stroke factory, and the session — NOT a persisted
- * config value (holding Alt is the live switch; no stored field exists).
- */
-export type RetouchMaskAction = 'add' | 'remove';
 
 /**
  * RetouchOverlayConfig: Scoped retouch tool preferences stored under
@@ -128,9 +115,6 @@ export interface RetouchOverlayConfig {
 
 // ─── Cross-Plugin Constants ────────────────────────────────────────────────────
 
-/** Cross-plugin signal storage key: whether a retouch stroke is in progress. */
-export const RETOUCH_OVERLAY_SIGNAL_IS_STROKING = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${SIGNAL_IS_STROKING}` as const;
-
 /** Cross-plugin command UID: cycle active retouch sub-mode forward (Tab). */
 export const RETOUCH_OVERLAY_CMD_CYCLE_FORWARD = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_CYCLE_RETOUCH_MODE_FORWARD}` as const;
 
@@ -144,8 +128,6 @@ export const RETOUCH_OVERLAY_CMD_CYCLE_BACKWARD = `${PLUGIN_AUTHOR}.${PLUGIN_ID}
  */
 export const RetouchOverlayAPI = {
   signals: {
-    /** Whether a retouch stroke is currently in progress. */
-    isStroking: RETOUCH_OVERLAY_SIGNAL_IS_STROKING,
     /**
      * Cross-plugin jump channel from the layers drawer's filter list:
      * `{ layerId, instanceId, nonce }` — the filter row the user clicked.

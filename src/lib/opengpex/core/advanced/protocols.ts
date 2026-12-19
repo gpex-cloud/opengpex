@@ -109,6 +109,7 @@ export const ADV_LAYER_FILTER_SET_MASK = 'adv.layer.filter.setMask';
 export const ADV_LAYER_FILTER_UPDATE_PARAMS = 'adv.layer.filter.updateParams';
 export const ADV_LAYER_FILTER_TOGGLE = 'adv.layer.filter.toggle';
 export const ADV_LAYER_FILTER_REMOVE = 'adv.layer.filter.remove';
+export const ADV_LAYER_FILTER_REMOVE_ALL = 'adv.layer.filter.removeAll';
 
 // 5. Irregular Selection (lasso / wand / AI matting → polygon → bitmap mask)
 //

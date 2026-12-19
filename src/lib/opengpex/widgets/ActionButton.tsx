@@ -162,5 +162,11 @@ export default function ActionButton({
     return <Tooltip content={tooltip} position={tooltipPosition} align={tooltipAlign} containerClassName={className}>{buttonContent}</Tooltip>;
   }
 
-  return <div className={className}>{buttonContent}</div>;
+  // The glass/solid button has NO size classes of its own (the caller's
+  // sizing lands here), so this wrapper is the sizing box. A plain block
+  // wrapper makes the inline-block button ride the text baseline, leaving a
+  // ~1px asymmetric gap below it — every sized wrapper renders the button
+  // visibly low in its row. Flex-centering the wrapper (vertical only;
+  // horizontal stays left-aligned) removes the baseline offset.
+  return <div className={`flex items-center ${className}`}>{buttonContent}</div>;
 }

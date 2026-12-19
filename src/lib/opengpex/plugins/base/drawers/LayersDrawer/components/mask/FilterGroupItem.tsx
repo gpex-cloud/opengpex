@@ -45,6 +45,16 @@
  *    `adv.layer.filter.toggle` / `adv.layer.filter.remove` (undoable document
  *    mutations; the toggle flips the enabled flag because `enabled` is
  *    omitted from the payload).
+ *  - The collapsed group row carries a trailing hover trash that deletes the
+ *    WHOLE stack in one undoable step via `adv.layer.filter.removeAll`; it
+ *    must stopPropagation first so the row click never toggles the panel.
+ *  - Hover-close discipline mirrors the mask family: leaving BOTH the group
+ *    row and the floating panel arms the 200ms grace timer; re-entering
+ *    either surface within the window cancels the pending close, and pointer
+ *    events inside the panel never close it (no paint-session pin exists for
+ *    filters). Escape / an outside pointerdown / layer-list scroll / clicking
+ *    the group row again remain the other dismissal paths, owned by the
+ *    MaskGroupPanel's outside-press handling.
  *  - Clicking a row SELECTS the instance: it selects the host layer, sets the
  *    retouch sub-mode to the instance's category (a tool-preference config
  *    write, not a document mutation), activates the retouch tool, and
@@ -314,9 +324,11 @@ export function FilterGroupItem({
   const rowRef = useRef<HTMLDivElement>(null);
   const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rowHovered = useRef(false);
   const panelHovered = useRef(false);
   const [open, setOpen] = useState(false);
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
+  const { actions } = useEditorServices();
 
   // Collapsed-row tint indicator: ONE subscription for the whole group ("any
   // member's coverage tint on"), re-rendering the row only when that boolean
@@ -343,6 +355,7 @@ export function FilterGroupItem({
   }, []);
 
   const handlePointerEnter = useCallback(() => {
+    rowHovered.current = true;
     if (closeTimer.current) {
       clearTimeout(closeTimer.current);
       closeTimer.current = null;
@@ -356,10 +369,16 @@ export function FilterGroupItem({
       openTimer.current = null;
     }
     if (!open) return;
+    if (closeTimer.current) clearTimeout(closeTimer.current);
     closeTimer.current = setTimeout(() => {
-      if (!panelHovered.current) setOpen(false);
+      if (!panelHovered.current && !rowHovered.current) setOpen(false);
     }, FILTER_PANEL_CLOSE_DELAY_MS);
   }, [open]);
+
+  const handleRowPointerLeave = useCallback(() => {
+    rowHovered.current = false;
+    armAutoClose();
+  }, [armAutoClose]);
 
   return (
     <>
@@ -367,7 +386,7 @@ export function FilterGroupItem({
         ref={rowRef}
         data-testid="filter-family-group"
         onPointerEnter={handlePointerEnter}
-        onPointerLeave={armAutoClose}
+        onPointerLeave={handleRowPointerLeave}
         onClick={(e) => {
           e.stopPropagation();
           if (open) {
@@ -402,6 +421,29 @@ export function FilterGroupItem({
             title="A filter's mask coverage tint is on"
           />
         )}
+        {/* Group-delete hover action cluster — the member rows' reveal
+            discipline: hidden until row hover, pinned visible while any
+            member's tint is on. The trash deletes the WHOLE stack through
+            the undoable `adv.layer.filter.removeAll` command (no confirm
+            dialog, matching the member rows); stopPropagation first so the
+            row click never toggles the floating panel. Sits BEFORE the
+            count so the count stays the row's rightmost anchor and never
+            moves when the cluster reveals. */}
+        <div
+          data-testid="filter-family-delete"
+          className={`flex items-center gap-0 transition-opacity ${actionClusterVisibilityClass(anyTintActive, 'filter')}`}
+        >
+          <ActionButton
+            icon={<Trash2 size={11} />}
+            onClick={(e) => {
+              e.stopPropagation();
+              actions.adv.layer.filter.removeAll.execute({ layerId });
+            }}
+            variant="glass"
+            size="sm"
+            className="w-5 h-5 hover:text-rose-500"
+          />
+        </div>
         <span className="text-[10px] font-bold text-[var(--text-muted)] shrink-0 leading-none tracking-tight">
           {`×${instances.length}`}
         </span>
@@ -414,9 +456,14 @@ export function FilterGroupItem({
           remeasureKey={instances.length}
           onPointerEnter={() => {
             panelHovered.current = true;
+            if (closeTimer.current) {
+              clearTimeout(closeTimer.current);
+              closeTimer.current = null;
+            }
           }}
           onPointerLeave={() => {
             panelHovered.current = false;
+            armAutoClose();
           }}
           onClose={() => setOpen(false)}
         >

@@ -68,21 +68,6 @@ export function normalizeRetouchMode(value: unknown): RetouchMode {
 
 // ─── Shared Stamp-Path Parameters ──────────────────────────────────────────────
 
-/**
- * Stamp-path parameters shared by every arc-length-spaced retouch mode
- * (heal/clone today; smudge and friends later). The session feeds these to
- * the ArcLengthFollower; kernels stay geometry-only and never see spacing.
- */
-export interface RetouchStampParams {
-  /** Stamp (brush) diameter in canvas pixels. */
-  brushDiameter: number;
-  /**
-   * Distance between consecutive stamps as a fraction of the brush diameter
-   * (the Photoshop Spacing semantics). The Photoshop default is 0.25.
-   */
-  spacingRatio: number;
-}
-
 /** The family default spacing (PS default): a stamp every 25% of the diameter. */
 export const RETOUCH_SPACING_RATIO = 0.25;
 
@@ -103,7 +88,6 @@ export const RETOUCH_HARD_SPACING_RATIO = 0.1;
  * Worker message types live in the engine protocol. This alias keeps the
  * stroke-session vocabulary (`BakeRequest`) pointing at the core contract.
  */
-export type { PaintBakePlacement } from '@opengpex/editor/core/layer/services/painting';
 import type { PaintBakeRequest as CorePaintBakeRequest } from '@opengpex/editor/core/layer/services/painting';
 export type PaintBakeRequest = CorePaintBakeRequest;
 

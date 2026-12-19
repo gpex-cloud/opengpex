@@ -53,14 +53,6 @@
 /** Side length of one tile (256x256 RGBA floats = 1 MB per tile). */
 export const TILE_SIZE = 256;
 
-/** Straight linear-light RGBA float buffer (the capture-side source contract). */
-export interface RgbaFloatBuffer {
-  /** Row-major RGBA, `width*height*4` floats, rgb linear (headroom allowed), a in [0,1]. */
-  data: Float32Array;
-  width: number;
-  height: number;
-}
-
 /** Square straight linear RGBA float patch (a kernel stamp result). */
 export interface FloatPatch {
   /** Row-major RGBA, `size*size*4` floats. */

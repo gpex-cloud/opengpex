@@ -38,7 +38,6 @@ import {
 } from '@opengpex/editor/core/state/volatile';
 import { CraftContainerAPI } from '../../drawers/CraftContainer/protocols';
 import {
-  RETOUCH_OVERLAY_SIGNAL_IS_STROKING,
   RetouchOverlayAPI,
   type RetouchOverlayConfig,
 } from './protocols';
@@ -57,7 +56,6 @@ import type { StrokeSession } from './stroke/types';
 
 /** Shared signal keys */
 export const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
-const IS_STROKING_KEY = RETOUCH_OVERLAY_SIGNAL_IS_STROKING;
 
 /** Reads the persisted retouch mode from RetouchOverlay's scoped config with legacy fallback. */
 function currentMode(e: { state: { pluginConfig: Record<string, unknown> } }): RetouchMode {
@@ -391,7 +389,6 @@ export const createRetouchStrokeHandler = (): InteractionHandler => ({
       : null;
     session.begin(e.point.canvas, e.pointer.pressure || 0.5);
     publishRetouchPreviewFlush(e, session);
-    e.actions.setStateSignal(IS_STROKING_KEY, true);
   },
 
   onMove: (e) => {
@@ -414,7 +411,6 @@ export const createRetouchStrokeHandler = (): InteractionHandler => ({
   onEnd: (e) => {
     if (!session) return;
 
-    e.actions.setStateSignal(IS_STROKING_KEY, false);
     const current = session;
     session = null;
     mosaicAxisLock = null;

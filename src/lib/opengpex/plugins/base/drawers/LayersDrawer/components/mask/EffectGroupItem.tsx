@@ -30,6 +30,15 @@
  * The caller passes ENABLED instances only; this component adds no commands
  * and derives nothing into storage — pure display + the panel orchestration,
  * the same discipline as MaskGroupItem.
+ *
+ * Interaction rules:
+ *  - Hover-close discipline mirrors the mask family: leaving BOTH the group
+ *    row and the floating panel arms the 200ms grace timer; re-entering
+ *    either surface within the window cancels the pending close, and pointer
+ *    events inside the panel never close it (no paint-session pin exists for
+ *    effects). Escape / an outside pointerdown / layer-list scroll / clicking
+ *    the group row again remain the other dismissal paths, owned by the
+ *    MaskGroupPanel's outside-press handling.
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -143,6 +152,7 @@ export function EffectGroupItem({
   const rowRef = useRef<HTMLDivElement>(null);
   const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rowHovered = useRef(false);
   const panelHovered = useRef(false);
   const [open, setOpen] = useState(false);
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
@@ -163,6 +173,7 @@ export function EffectGroupItem({
   }, []);
 
   const handlePointerEnter = useCallback(() => {
+    rowHovered.current = true;
     if (closeTimer.current) {
       clearTimeout(closeTimer.current);
       closeTimer.current = null;
@@ -176,10 +187,16 @@ export function EffectGroupItem({
       openTimer.current = null;
     }
     if (!open) return;
+    if (closeTimer.current) clearTimeout(closeTimer.current);
     closeTimer.current = setTimeout(() => {
-      if (!panelHovered.current) setOpen(false);
+      if (!panelHovered.current && !rowHovered.current) setOpen(false);
     }, EFFECT_PANEL_CLOSE_DELAY_MS);
   }, [open]);
+
+  const handleRowPointerLeave = useCallback(() => {
+    rowHovered.current = false;
+    armAutoClose();
+  }, [armAutoClose]);
 
   return (
     <>
@@ -187,7 +204,7 @@ export function EffectGroupItem({
         ref={rowRef}
         data-testid="effect-family-group"
         onPointerEnter={handlePointerEnter}
-        onPointerLeave={armAutoClose}
+        onPointerLeave={handleRowPointerLeave}
         onClick={(e) => {
           e.stopPropagation();
           if (open) {
@@ -223,9 +240,14 @@ export function EffectGroupItem({
           remeasureKey={instances.length}
           onPointerEnter={() => {
             panelHovered.current = true;
+            if (closeTimer.current) {
+              clearTimeout(closeTimer.current);
+              closeTimer.current = null;
+            }
           }}
           onPointerLeave={() => {
             panelHovered.current = false;
+            armAutoClose();
           }}
           onClose={() => setOpen(false)}
         >
