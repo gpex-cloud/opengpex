@@ -433,6 +433,10 @@ export const CraftContainerComponent = React.memo(
                                 label: "Reset all to defaults",
                                 value: "reset-all-params",
                                 icon: <ResetIcon size={10} />,
+                                // Whole-ledger wipe is destructive — read as a
+                                // danger row (rose text + icon via currentColor,
+                                // shared with every other destructive menu item).
+                                variant: "danger" as const,
                               },
                             ]
                           : []),

@@ -73,6 +73,18 @@
  * `shaders/dab.ts`). Pure programmatic modulation, no asset, no bind group;
  * off strokes write the disabled lanes and stay byte-identical.
  *
+ * TRANSFER OPACITY CEILING: sources carrying `transferCeiling` arm a
+ * per-pixel accumulation ceiling on the finished stroke. A parallel cap
+ * instance stream (identical geometry, the alpha slot carrying the per-stamp
+ * ceiling) rides a SECOND stamp pass into a per-gesture rg8unorm cap map
+ * (R ceiling / G recorded flag, MAX-blend ratchet) through the fs_cap
+ * fragment (see `shaders/dab.ts`), and a clamp compute pass lowers the
+ * accumulated alpha to min(A, ceiling) wherever the flag says a ceiling was
+ * recorded (`shaders/dabCap.ts`). Both passes are armed-only: an unarmed
+ * stroke encodes neither, and the packed ink stream is untouched by the
+ * dial (the ceiling rode out of the rate lane — see `dabParamSig`'s cap
+ * lane, the only invalidation signal an armed-state change has).
+ *
  * OUTPUT CONTRACT: straight-alpha, working-gamut linear pixels — identical to
  * the other strategies; `drawLayer` applies opacity/blend downstream.
  *
@@ -88,6 +100,7 @@ import {
   type DabWetRoi,
 } from '@opengpex/editor/core/engine/gpu/shaders/dabWet';
 import { encodeDabTextureCarve } from '@opengpex/editor/core/engine/gpu/shaders/dabTexture';
+import { encodeDabCapClampPass } from '@opengpex/editor/core/engine/gpu/shaders/dabCap';
 import { FACE_UNPREMULTIPLY_WORKGROUP } from '@opengpex/editor/core/engine/gpu/shaders/face';
 
 /** Un-premultiply ROI margin in transient px: the ink bbox grown by this
@@ -136,12 +149,35 @@ interface LiveDabEntry {
   paramSig: string;
   /** Instances already solidified into `texture` (the direction-final prefix). */
   committedInstanceCount: number;
+  /**
+   * The gesture's rg8unorm ceiling cap map (R ceiling / G recorded flag) —
+   * lazily created by `ensureCapMap` on the first armed frame, else null
+   * (an unarmed stroke allocates nothing). Shares the live texture's
+   * lifecycle: rebuilt and destroyed with the entry (the cap map records
+   * THIS gesture's ceilings; a rebuilt live texture has no ink, so its cap
+   * map must start empty too).
+   */
+  capMap: GPUTexture | null;
+  /**
+   * Cap instances already recorded into `capMap` — each stamp's ceiling is
+   * recorded exactly once per gesture (append-only stream, per-stamp
+   * ceilings are stable), so every armed frame stamps only
+   * `[capCursor .. instanceCount)` and ratchets the cursor forward.
+   */
+  capCursor: number;
 }
 
 interface PendingInstances {
   instances: BufferSlot;
   instanceCount: number;
   dab: DabParams;
+  /**
+   * The parallel cap instance stream's ring slot — present only while the
+   * ceiling dial is armed (`dab.transferCeiling !== undefined &&
+   * dab.capInstances`), valid for this frame's encode window like
+   * `instances`.
+   */
+  capSlot?: BufferSlot;
 }
 
 /** Tip bitmaps are read straight from the brush domain's decoded cache
@@ -241,6 +277,15 @@ export class DabBrushRenderer implements VectorRenderer {
    */
   private pendingTailStart = 0;
 
+  /**
+   * This frame's cap instance ring slot (armed ceiling strokes only).
+   * Mirrors `pending.capSlot`: `render` consumes and nulls `pending` before
+   * the spine calls `encodePostPass`, so the cap pass's slot needs its own
+   * field with the same per-frame lifecycle (uploaded in encodePrepass,
+   * consumed and nulled in encodePostPass).
+   */
+  private pendingCapSlot: BufferSlot | null = null;
+
   /** Lazily create (or rebuild on device change / capacity growth) the ring. */
   private ensureRing(device: GPUDevice): BufferRing {
     if (this.instancesRing && this.ringDevice === device && this.instancesRing.capacity === this.ringCapacity) {
@@ -272,6 +317,7 @@ export class DabBrushRenderer implements VectorRenderer {
     for (const [id, entry] of this.liveCache) {
       if (!this.seenLiveIds.has(id)) {
         entry.texture.destroy();
+        entry.capMap?.destroy();
         this.liveCache.delete(id);
       }
     }
@@ -280,11 +326,15 @@ export class DabBrushRenderer implements VectorRenderer {
 
   /** Destroy everything (device loss / engine teardown). */
   clearLiveCache(): void {
-    for (const entry of this.liveCache.values()) entry.texture.destroy();
+    for (const entry of this.liveCache.values()) {
+      entry.texture.destroy();
+      entry.capMap?.destroy();
+    }
     this.liveCache.clear();
     this.seenLiveIds.clear();
     this.pending = null;
     this.pendingTailStart = 0;
+    this.pendingCapSlot = null;
   }
 
   private acquireLiveEntry(
@@ -307,16 +357,46 @@ export class DabBrushRenderer implements VectorRenderer {
       return existing;
     }
     existing?.texture.destroy();
+    existing?.capMap?.destroy();
     const texture = device.createTexture({
       size: [width, height, 1],
       format,
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
       label: `Dab Live Cache (${layerId})`,
     });
-    // A rebuilt texture has no accumulated ink — the commit cursor restarts.
-    const entry: LiveDabEntry = { device, texture, width, height, format, paramSig, committedInstanceCount: 0 };
+    // A rebuilt texture has no accumulated ink — the commit cursor restarts
+    // and the (lazily created) cap map restarts with it.
+    const entry: LiveDabEntry = {
+      device,
+      texture,
+      width,
+      height,
+      format,
+      paramSig,
+      committedInstanceCount: 0,
+      capMap: null,
+      capCursor: 0,
+    };
     this.liveCache.set(layerId, entry);
     return entry;
+  }
+
+  /**
+   * Lazily create the entry's rg8unorm ceiling cap map, sized to the live
+   * texture (canvas extent — the transient's texel grid, so the clamp pass's
+   * one ROI translation addresses both). RENDER_ATTACHMENT for the cap stamp
+   * pass, TEXTURE_BINDING for the clamp pass's reads.
+   */
+  private ensureCapMap(entry: LiveDabEntry, device: GPUDevice, layerId: string): GPUTexture {
+    if (entry.capMap) return entry.capMap;
+    const capMap = device.createTexture({
+      size: [entry.width, entry.height, 1],
+      format: 'rg8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      label: `Dab Cap Map (${layerId})`,
+    });
+    entry.capMap = capMap;
+    return capMap;
   }
 
   /** Resolve (and cache) the GPU texture + sampler for a tip asset id. */
@@ -377,7 +457,13 @@ export class DabBrushRenderer implements VectorRenderer {
     return this.resolveTipTexture(device, pipelineCache, dab.tipAssetId)?.bindGroup ?? null;
   }
 
-  /** Instance live-cache signature: everything the stamp result depends on. */
+  /**
+   * Instance live-cache signature: everything the stamp result depends on.
+   * The ceiling lane is the armed-state invalidation basis: transferOpacity
+   * moved out of the rate lane, so the packed instance stream no longer
+   * encodes that dial and the `cap:`/`cap0` lane is the only signal a
+   * ceiling-arm change can invalidate the stale live texture through.
+   */
   private dabParamSig(dab: DabParams): string {
     const c = dab.color;
     // An absent tipAssetId is the analytic marker; hardness / AA are the
@@ -394,13 +480,20 @@ export class DabBrushRenderer implements VectorRenderer {
     // absent noise rides the stable 'noise0' literal (the amount fraction
     // changes which pixels dissolve, so it must invalidate too); absent
     // color dynamics rides the stable 'cd0' literal (the amounts change
-    // which tint each stamp lands, so they must invalidate too). The noise
+    // which tint each stamp lands, so they must invalidate too). The
+    // accumulation-ceiling lane rides the same rule — and carries MORE than
+    // a usual shader input: after Transfer Opacity moved out of the rate
+    // lane, the packed instance stream no longer encodes the dial at all,
+    // so this lane is the ONLY live-cache invalidation signal for an
+    // armed-state change (off <-> amount, or a re-dialed amount). Absent
+    // rides the stable 'cap0' literal (the off baseline). The noise
     // salt and both origins are per-stroke constants — every stroke payload
     // is its own layer — so they need no signature lanes of their own.
     const wetLane = dab.wet ? `wet${dab.wet.bandPx}` : 'wet0';
     const noiseLane = dab.noise ? `noise:${dab.noise.amount}` : 'noise0';
     const cdLane = dab.colorDynamics ? `cd:${dab.colorDynamics.hue}:${dab.colorDynamics.sat}:${dab.colorDynamics.bri}` : 'cd0';
-    return `${dab.tipAssetId ?? 'analytic'}|r${dab.tipRoundness}|h${dab.tipHardness ?? -1}|${dab.tipAntiAliased === false ? 'noaa' : 'aa'}|${wetLane}|${noiseLane}|${cdLane}|${dab.texture ? `tex:${dab.texture.assetId}:${dab.texture.depth}:${dab.texture.scale}` : 'tex0'}|${c[0]},${c[1]},${c[2]},${c[3]}|${dab.width}x${dab.height}|n${dab.instanceCount}`;
+    const capLane = dab.transferCeiling !== undefined ? `cap:${dab.transferCeiling}` : 'cap0';
+    return `${dab.tipAssetId ?? 'analytic'}|r${dab.tipRoundness}|h${dab.tipHardness ?? -1}|${dab.tipAntiAliased === false ? 'noaa' : 'aa'}|${wetLane}|${noiseLane}|${cdLane}|${capLane}|${dab.texture ? `tex:${dab.texture.assetId}:${dab.texture.depth}:${dab.texture.scale}` : 'tex0'}|${c[0]},${c[1]},${c[2]},${c[3]}|${dab.width}x${dab.height}|n${dab.instanceCount}`;
   }
 
   encodePrepass(encoder: GPUCommandEncoder, ctx: VectorRenderContext, args: VectorRenderArgs): void {
@@ -410,13 +503,20 @@ export class DabBrushRenderer implements VectorRenderer {
     const dab = args.params.dab;
     this.pending = null;
     this.pendingTailStart = 0;
+    this.pendingCapSlot = null;
     if (dab.instanceCount <= 0) return;
 
-    const bytes = dab.instanceCount * DAB_INSTANCE_FLOATS * 4;
+    // The armed ceiling lane uploads a SECOND parallel instance stream (the
+    // cap pass's ceiling carriers), so an armed frame needs 2x the stamp
+    // bytes of ring capacity. Unarmed strokes keep the exact 1x sizing.
+    const capArmed = dab.transferCeiling !== undefined && dab.capInstances !== undefined;
+    const bytes = dab.instanceCount * DAB_INSTANCE_FLOATS * 4 * (capArmed ? 2 : 1);
     this.growRingIfNeeded(ctx.device, bytes);
     const ring = this.ensureRing(ctx.device);
     const slot = ring.writeSlot(dab.instances);
-    this.pending = { instances: slot, instanceCount: dab.instanceCount, dab };
+    const capSlot = capArmed && dab.capInstances ? ring.writeSlot(dab.capInstances) : undefined;
+    this.pending = { instances: slot, instanceCount: dab.instanceCount, dab, capSlot };
+    this.pendingCapSlot = capSlot ?? null;
     void encoder;
   }
 
@@ -554,19 +654,31 @@ export class DabBrushRenderer implements VectorRenderer {
    * re-stamp, live incremental prefix+tail, full-restamp probe — completes
    * its accumulation BEFORE the spine calls this):
    *
-   *   1. PREMULTIPLIED RESTORE (colour-dynamics strokes only),
-   *   2. WET EDGES (shaders/dabWet.ts) — the rim weight is estimated on the
-   *      uncarved alpha, a stroke-SHAPE property,
-   *   3. TEXTURE CARVE (shaders/dabTexture.ts) — the weave rescales the
+   *   1. CAP STAMP (Transfer Opacity armed only) — the parallel ceiling
+   *      stream ratchets the per-gesture rg8unorm cap map (R ceiling / G
+   *      recorded flag) up with the new stamps, so the clamp below reads a
+   *      ceiling for every stamp the transient carries (encoder order
+   *      guarantees the write completes before the read),
+   *   2. PREMULTIPLIED RESTORE (colour-dynamics strokes only) — the clamp
+   *      must run on the STRAIGHT-alpha domain (clamping the premultiplied
+   *      domain would let the un-premultiply blow rgb up bright),
+   *   3. CAP CLAMP (armed only, shaders/dabCap.ts) — alpha lowers to the
+   *      recorded ceiling FIRST, so the wet rim and the weave carve read the
+   *      CAPPED ink: the ceiling-dial stroke keeps its rim/interior
+   *      structure inside the ceiling instead of being flattened onto it,
+   *   4. WET EDGES (shaders/dabWet.ts) — the rim weight is estimated on the
+   *      clamped alpha, a stroke-SHAPE property,
+   *   5. TEXTURE CARVE (shaders/dabTexture.ts) — the weave rescales the
    *      finished stroke's alpha, a MATERIAL property applied last, the
    *      natural ink-into-paper order (pigment settles into the paper grain).
    *
    * Each stage is optional and skips to a byte-identical transient when its
-   * lane is absent; a stroke with none encodes nothing. Every stage runs on
-   * a stroke ROI through pooled filter scratches, then copies its sub-rect
-   * back over the transient. The live texture is NEVER touched — the
-   * modulation is recomputed from the unmodulated accumulation every frame,
-   * so it cannot compound across frames.
+   * lane is absent; a stroke with none encodes nothing (an unarmed stroke's
+   * encoder command sequence is byte-identical to the pre-cap baseline).
+   * Every stage runs on a stroke ROI through pooled filter scratches, then
+   * copies its sub-rect back over the transient. The live texture is NEVER
+   * touched — the modulation is recomputed from the unmodulated accumulation
+   * every frame, so it cannot compound across frames.
    */
   encodePostPass(encoder: GPUCommandEncoder, ctx: VectorRenderContext, args: VectorPostPassArgs): void {
     if (args.params.renderer !== 'dab') {
@@ -576,6 +688,52 @@ export class DabBrushRenderer implements VectorRenderer {
     if (!args.layerId || !ctx.acquireFilterTransient) return;
     const [reqW, reqH] = args.targetExtent;
     const acquire = ctx.acquireFilterTransient;
+
+    // ARMED GATE for both cap stages (the off baseline encodes nothing —
+    // byte-identity). The cap instance slot was uploaded in encodePrepass;
+    // `render` already consumed `pending`, so the slot rides its own field.
+    const capArmed = dab.transferCeiling !== undefined && dab.capInstances !== undefined;
+    const capSlot = this.pendingCapSlot;
+    this.pendingCapSlot = null;
+
+    // 1. CAP STAMP: record the new stamps' ceilings into the gesture's cap
+    // map — each stamp is recorded exactly once (the ceiling depends only on
+    // the stamp's pressure, and the append-only stream fixes its position),
+    // so only the slice after the cursor draws. The entry is normally the
+    // live-path one; on the export/full-restamp path (prepareTransient
+    // returned early and never acquired one) it is acquired here and
+    // reclaimed by the next composite's sweep. A missing tip (bitmap decode
+    // still in flight) skips the pass WITHOUT advancing the cursor — the
+    // ink pass drew nothing this frame either, and the next frame records.
+    if (capArmed && capSlot) {
+      const entry =
+        this.liveCache.get(args.layerId) ??
+        this.acquireLiveEntry(args.layerId, ctx.device, reqW, reqH, ctx.targetFormat, this.dabParamSig(dab));
+      const tip = this.resolveTipBindGroupForDab(ctx.device, ctx.pipelineCache, dab);
+      if (tip && entry.capCursor < dab.instanceCount) {
+        const capMap = this.ensureCapMap(entry, ctx.device, args.layerId);
+        const firstCap = entry.capCursor;
+        const capPass = encoder.beginRenderPass({
+          label: `Dab Cap Stamp (${args.layerId})`,
+          colorAttachments: [
+            {
+              view: capMap.createView(),
+              clearValue: LIVE_CLEAR_COLOR,
+              // The first pass of a fresh cap map owns the clear (the map
+              // starts at zero); later bands ratchet onto the recorded
+              // prefix under the MAX blend.
+              loadOp: firstCap === 0 ? 'clear' : 'load',
+              storeOp: 'store',
+            },
+          ],
+        });
+        capPass.setPipeline(ctx.pipelineCache.getDabCapPipeline());
+        capPass.setViewport(0, 0, entry.width, entry.height, 0, 1);
+        this.drawCapInstances(capPass, ctx, dab, capSlot, dab.instanceCount - firstCap, tip, firstCap);
+        capPass.end();
+        entry.capCursor = dab.instanceCount;
+      }
+    }
 
     // PREMULTIPLIED ACCUMULATOR RESTORE: colour-dynamics strokes accumulate
     // premultiplied (per-stamp tints need coverage-weighted RGB mixing), so
@@ -626,6 +784,32 @@ export class DabBrushRenderer implements VectorRenderer {
           { texture: args.targetTexture, origin: [roi.x, roi.y, 0] },
           [roi.width, roi.height, 1],
         );
+      }
+    }
+
+    // 3. CAP CLAMP (Transfer Opacity armed only, shaders/dabCap.ts): lower
+    // the accumulated alpha to the recorded ceiling — BEFORE wet/carve read
+    // it, so the modulation stages see the capped ink and the stroke keeps
+    // its structure inside the ceiling. ROI is the ink tight box (band 0):
+    // outside it the accumulated alpha is 0 and the clamp is a no-op. The
+    // transient is only ever read by the shared encoder and rewritten once
+    // by its copy-back (the same view->view hop discipline as wet/carve).
+    if (capArmed) {
+      const entry = this.liveCache.get(args.layerId);
+      const capRoi = entry?.capMap
+        ? computeDabWetStrokeRoi(dab.instances, dab.instanceCount, args.density ?? 1, 0, reqW, reqH)
+        : undefined;
+      if (entry?.capMap && capRoi) {
+        const capOut = acquire(args.layerId, 'dab-cap-out', { width: capRoi.width, height: capRoi.height });
+        encodeDabCapClampPass(encoder, ctx.device, ctx.pipelineCache, ctx.bufferRing, {
+          format: args.workingFormat,
+          sourceView: args.targetView,
+          capView: entry.capMap.createView(),
+          outView: capOut.view,
+          outTexture: capOut.texture,
+          targetTexture: args.targetTexture,
+          roi: capRoi,
+        });
       }
     }
 
@@ -686,18 +870,15 @@ export class DabBrushRenderer implements VectorRenderer {
     });
   }
 
-  private drawInstances(
-    pass: GPURenderPassEncoder,
-    ctx: VectorRenderContext,
-    dab: DabParams,
-    instances: BufferSlot,
-    instanceCount: number,
-    tipBindGroup: GPUBindGroup,
-    confinementCoverage?: GPUTextureView,
-    /** Instance index to start from (incremental tail draws skip the committed prefix). */
-    firstInstance = 0,
-  ): void {
-    const { device, pipelineCache, bufferRing } = ctx;
+  /**
+   * Fill the module-level uniform scratch with the shared DabUniforms block
+   * both the ink pass (`drawInstances`) and the cap stamp pass
+   * (`drawCapInstances`) bind. ONE fill = the two passes can never disagree
+   * about the analytic/tip lanes fs_cap's contour guard reads. The lane
+   * layout mirrors the offscreen bake's uniform block (parity pins ride the
+   * `uniformData[N]` expressions below).
+   */
+  private fillDabUniform(dab: DabParams): void {
     uniformData[0] = dab.color[0];
     uniformData[1] = dab.color[1];
     uniformData[2] = dab.color[2];
@@ -734,6 +915,21 @@ export class DabBrushRenderer implements VectorRenderer {
     uniformData[17] = dab.colorDynamics?.hue ?? 0;
     uniformData[18] = dab.colorDynamics?.sat ?? 0;
     uniformData[19] = dab.colorDynamics?.bri ?? 0;
+  }
+
+  private drawInstances(
+    pass: GPURenderPassEncoder,
+    ctx: VectorRenderContext,
+    dab: DabParams,
+    instances: BufferSlot,
+    instanceCount: number,
+    tipBindGroup: GPUBindGroup,
+    confinementCoverage?: GPUTextureView,
+    /** Instance index to start from (incremental tail draws skip the committed prefix). */
+    firstInstance = 0,
+  ): void {
+    const { device, pipelineCache, bufferRing } = ctx;
+    this.fillDabUniform(dab);
 
     const slot = bufferRing.writeSlot(uniformData);
     const bindGroup = device.createBindGroup({
@@ -756,6 +952,57 @@ export class DabBrushRenderer implements VectorRenderer {
     // The former group 3 (the fragment-stage pattern tile) retired with the
     // fragment carve — the weave binds inside the stroke-level carve pass.
     pass.setBindGroup(2, pipelineCache.getStrokeConfinementBindGroup(confinementCoverage));
+    pass.draw(6, instanceCount, 0, firstInstance);
+  }
+
+  /**
+   * The ceiling cap stamp's draw: the SAME instanced quad expansion and
+   * group-0 uniform as the ink pass (`fillDabUniform` — fs_cap's contour
+   * guard reads the analytic flag + tip binding from it), the PARALLEL cap
+   * instance buffer (slot 5 carries the per-stamp ceiling), and group 2
+   * bound to the shared all-white confinement dummy. fs_cap never READS
+   * the selection confinement (the ceiling's reach is the tip footprint;
+   * selection clipping happens in fs_dab's ink pass), but Chrome/Dawn
+   * computes static use at MODULE scope: fs_cap and fs_dab share the dab
+   * module and fs_dab reads the confinement texture, so every pipeline
+   * built from that module requires the group bound at draw time. The
+   * dummy is pure layout formality — the same convention as the analytic
+   * tip's 1x1 white dummy (shaders/dab.ts).
+   */
+  private drawCapInstances(
+    pass: GPURenderPassEncoder,
+    ctx: VectorRenderContext,
+    dab: DabParams,
+    capInstances: BufferSlot,
+    instanceCount: number,
+    tipBindGroup: GPUBindGroup,
+    /** First cap instance to record (the already-recorded prefix is skipped). */
+    firstInstance: number,
+  ): void {
+    const { device, pipelineCache, bufferRing } = ctx;
+    this.fillDabUniform(dab);
+    const slot = bufferRing.writeSlot(uniformData);
+    const bindGroup = device.createBindGroup({
+      layout: pipelineCache.getDabRenderBindGroupLayout(),
+      label: 'Dab Cap Render BindGroup',
+      entries: [
+        {
+          binding: 0,
+          resource: { buffer: bufferRing.getBuffer(), offset: 0, size: DAB_UNIFORM_BUFFER_SIZE },
+        },
+      ],
+    });
+    pass.setVertexBuffer(0, capInstances.buffer, capInstances.offset, capInstances.size);
+    pass.setBindGroup(0, bindGroup, [slot.offset]);
+    pass.setBindGroup(1, tipBindGroup);
+    // Group 2 MUST be bound even though fs_cap never reads it: Chrome/Dawn
+    // computes static use at MODULE scope, and fs_dab (same module) reads the
+    // confinement texture, so every pipeline built from the dab module
+    // requires the group. Bind the shared all-white dummy — the same
+    // layout-formality convention as the analytic tip's 1x1 white dummy
+    // (shaders/dab.ts). NEVER pass real selection coverage here: the ceiling
+    // is not clipped to the selection (that happens in fs_dab's ink pass).
+    pass.setBindGroup(2, pipelineCache.getStrokeConfinementBindGroup());
     pass.draw(6, instanceCount, 0, firstInstance);
   }
 }

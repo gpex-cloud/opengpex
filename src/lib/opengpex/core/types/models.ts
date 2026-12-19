@@ -774,10 +774,16 @@ export interface DabStrokeData {
    */
   readonly transferFlow?: number;
   /**
-   * Pressure-transfer strength for the per-stamp OPACITY lane, 0..1
-   * (absent = 0 = off). Second independent dial beside `transferFlow`; the
-   * final stamp alpha is the trajectory alpha × flow × flow factor × opacity
-   * factor. Same absent-means-off payload convention as `transferFlow`.
+   * Pressure-transfer strength for the stroke's accumulation CEILING, 0..1
+   * (absent = 0 = off). Second independent dial beside `transferFlow` —
+   * Flow's pressure factor scales each stamp's deposit RATE, this dial
+   * scales the per-pixel OPACITY CEILING the finished stroke's accumulated
+   * alpha clamps to: each stamp's ceiling is `1 + (p - 1) × amount` from its
+   * raw pen pressure, so light-pressure strokes build up toward a low
+   * ceiling and never exceed it while their arrival speed stays Flow's
+   * business. It is NOT a per-stamp rate input: the stamp alpha lane carries
+   * no opacity factor (the legacy rate semantics retired with the ceiling
+   * engine). Same absent-means-off payload convention as `transferFlow`.
    */
   readonly transferOpacity?: number;
   /**

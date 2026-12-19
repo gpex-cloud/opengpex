@@ -30,8 +30,17 @@
  *
  * FLOW: allocate a box-sized `rgba16float` texture (`RENDER_ATTACHMENT |
  * TEXTURE_BINDING | COPY_SRC`) → one instanced render pass with the shared
- * `getDabPipeline` → (colour-dynamics strokes only) the premultiplied
- * accumulator restore → (wet strokes only) the same three-pass stroke-level
+ * `getDabPipeline` → (Transfer-Opacity armed strokes only) the ceiling cap
+ * stamp pass recording every stamp's ceiling into a box-sized rg8unorm cap
+ * map (`getDabCapPipeline`, fs_cap under the MAX blend — a bake renders
+ * exactly once, so the WHOLE stream records in one shot under a fresh clear;
+ * the live path's incremental cursor degenerates away) → (colour-dynamics
+ * strokes only) the premultiplied accumulator restore → (Transfer-Opacity
+ * armed strokes only) the ceiling clamp lowering the accumulated alpha to
+ * the recorded ceiling, through `shaders/dabCap.ts`'s shared
+ * `encodeDabCapClampPass` — the SAME encoder function the live spine's
+ * `encodePostPass` calls, over the full box (the bake target IS the ROI) →
+ * (wet strokes only) the same three-pass stroke-level
  * wet-edges modulation the live spine's `encodePostPass` encodes, through
  * `shaders/dabWet.ts`'s shared `encodeDabWetPasses` → (Canvas-Texture strokes
  * only) the same stroke-level texture carve the spine encodes, through
@@ -41,8 +50,10 @@
  * working-gamut floats) → linear ProPhoto → sRGB encode into an 8-bit
  * straight-alpha ImageBitmap → destroy the textures in `finally`. The
  * readback is straight alpha by the pipeline's RGB-passthrough blend
- * contract (and the wet/carve modulations only rescale alpha), so no
- * unpremultiply is needed before the encode.
+ * contract (and the clamp/wet/carve modulations only rescale alpha), so no
+ * unpremultiply is needed before the encode. The cap stages arm on
+ * `transferCeiling`/`capInstances` being present: an unarmed bake encodes
+ * the EXACT same command sequence as before the feature (byte baseline).
  *
  * The bake owns a private `PipelineCache` + buffer rings per device — it runs
  * off the render frame (pointerup), so it must never write into the live
@@ -55,6 +66,7 @@ import { GPUBufferUsage, GPUTextureUsage } from '@opengpex/editor/core/engine/gp
 import { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
 import { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 import { DAB_UNIFORM_BUFFER_SIZE } from '@opengpex/editor/core/engine/gpu/shaders/dab';
+import { encodeDabCapClampPass } from '@opengpex/editor/core/engine/gpu/shaders/dabCap';
 import { DAB_WET_MAX_RADIUS, encodeDabWetPasses } from '@opengpex/editor/core/engine/gpu/shaders/dabWet';
 import { encodeDabTextureCarve } from '@opengpex/editor/core/engine/gpu/shaders/dabTexture';
 import { FACE_UNPREMULTIPLY_WORKGROUP } from '@opengpex/editor/core/engine/gpu/shaders/face';
@@ -156,7 +168,15 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
   }
 
   const res = ensureBakeResources(device);
-  const instanceBytes = dab.instanceCount * 6 * 4;
+  // ARMED GATE for both bake cap stages (the off baseline allocates nothing
+  // and encodes nothing — byte-identity), the same gate expression the live
+  // spine's encodePrepass/encodePostPass use.
+  const capArmed = dab.transferCeiling !== undefined && dab.capInstances !== undefined;
+  // The armed ceiling lane uploads a SECOND parallel instance stream (the
+  // cap pass's ceiling carriers), so an armed bake needs 2x the stamp bytes
+  // of ring capacity — the same sizing rule the live encodePrepass applies.
+  // Unarmed strokes keep the exact 1x sizing.
+  const instanceBytes = dab.instanceCount * 6 * 4 * (capArmed ? 2 : 1);
   if (instanceBytes > res.instanceCapacity) {
     // `writeSlot` wraps silently past capacity — grow the ring before use.
     res.instanceRing.destroy();
@@ -199,6 +219,34 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
       })
     : undefined;
   if (unpremScratch) scratches.push(unpremScratch);
+  // Transfer-Opacity ceiling cap map (armed strokes only): the box-sized
+  // rg8unorm bypass the cap stamp pass ratchets each stamp's ceiling into
+  // (R ceiling / G recorded flag) before the clamp reads it. Same lifecycle
+  // as `unpremScratch` — allocated here so it enters `scratches` and dies in
+  // the same `finally` — but a DIFFERENT format, so it is built standalone
+  // instead of riding the shared rgba16float scratch loop below.
+  const capMap = capArmed && dab.capInstances
+    ? device.createTexture({
+        size: [width, height, 1],
+        format: 'rg8unorm',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        label: 'Dab Bake Cap Map',
+      })
+    : undefined;
+  if (capMap) scratches.push(capMap);
+  // Ceiling clamp output scratch (armed strokes only): the shared
+  // encodeDabCapClampPass writes the clamped box here before copying it back
+  // over the target — the usage shape mirrors `unpremScratch` (storage-write
+  // + copy-out; the pass never samples it).
+  const capClampScratch = capArmed
+    ? device.createTexture({
+        size: [width, height, 1],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+        label: 'Dab Bake Cap Clamp',
+      })
+    : undefined;
+  if (capClampScratch) scratches.push(capClampScratch);
   const wetBase = scratches.length;
   if (wet) {
     const scratchUsage =
@@ -286,6 +334,11 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
     uniformData[19] = dab.colorDynamics?.bri ?? 0;
 
     const instanceSlot = res.instanceRing.writeSlot(dab.instances);
+    // The armed ceiling lane uploads its PARALLEL instance stream next to the
+    // ink stream — the cap instances were packed from the same box-local
+    // stamps (see the bake request site in interactions/dab.ts), so they
+    // target the box grid directly with no re-base.
+    const capSlot = capMap && dab.capInstances ? res.instanceRing.writeSlot(dab.capInstances) : undefined;
     const uniformSlot = res.uniformRing.writeSlot(uniformData);
     const uniformBindGroup = device.createBindGroup({
       layout: res.pipelineCache.getDabRenderBindGroupLayout(),
@@ -322,6 +375,52 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
     pass.draw(6, dab.instanceCount);
     pass.end();
 
+    // CEILING CAP STAMP (Transfer Opacity armed strokes): record every
+    // stamp's ceiling into the box-sized cap map — the same fs_cap pass the
+    // live spine's encodePostPass encodes, but WITHOUT the cursor: a bake
+    // renders exactly once, so the whole stream is "new" and draws in one
+    // shot, and loadOp stays 'clear' for the same reason (a fresh map per
+    // bake, nothing to ratchet onto). Binding shape mirrors the live cap
+    // draw: the SAME group-0 uniform block + dynamic offset the ink pass
+    // bound (fs_cap's contour guard reads the analytic/tip lanes from it)
+    // and the group-1 tip; group 2 binds the shared all-white confinement
+    // dummy — fs_cap never READS it (the ceiling's reach is the tip
+    // footprint, never clipped to the selection), but Chrome/Dawn computes
+    // static use at MODULE scope: fs_cap and fs_dab share the dab module and
+    // fs_dab reads the confinement texture, so every pipeline built from
+    // that module requires the group bound at draw time. The dummy is pure
+    // layout formality — the same convention as the analytic tip's 1x1 white
+    // dummy (shaders/dab.ts). Viewport is the full box (the cap map is
+    // box-sized like the target, unlike the live canvas-sized map).
+    if (capSlot && capMap) {
+      const capPass = encoder.beginRenderPass({
+        label: 'Dab Bake Cap',
+        colorAttachments: [
+          {
+            view: capMap.createView(),
+            clearValue: { r: 0, g: 0, b: 0, a: 0 },
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+      });
+      capPass.setPipeline(res.pipelineCache.getDabCapPipeline());
+      capPass.setViewport(0, 0, width, height, 0, 1);
+      capPass.setVertexBuffer(0, capSlot.buffer, capSlot.offset, capSlot.size);
+      capPass.setBindGroup(0, uniformBindGroup, [uniformSlot.offset]);
+      capPass.setBindGroup(1, tipBindGroup);
+      // Group 2 MUST be bound even though fs_cap never reads it: Chrome/Dawn
+      // computes static use at MODULE scope, and fs_dab (same module) reads
+      // the confinement texture, so every pipeline built from the dab module
+      // requires the group. Bind the shared all-white dummy — the same
+      // layout-formality convention as the analytic tip's 1x1 white dummy
+      // (shaders/dab.ts). NEVER pass the real confinement view here: the
+      // ceiling is not clipped to the selection (that happens in fs_dab).
+      capPass.setBindGroup(2, res.pipelineCache.getStrokeConfinementBindGroup());
+      capPass.draw(6, dab.instanceCount);
+      capPass.end();
+    }
+
     // PREMULTIPLIED ACCUMULATOR RESTORE (colour-dynamics strokes): the stamp
     // pass accumulated premultiplied, so the bake target is un-premultiplied
     // back to the straight-alpha contract before the wet chain and the
@@ -352,6 +451,28 @@ export async function bakeDabToBitmap(dab: DabParams): Promise<{ bitmap: ImageBi
         { texture: target },
         [width, height, 1],
       );
+    }
+
+    // CEILING CLAMP (Transfer Opacity armed strokes, shaders/dabCap.ts):
+    // lower the accumulated alpha to the recorded cap-map ceiling — AFTER
+    // the premultiplied restore (clamping the premultiplied domain would
+    // distort ink colour) and BEFORE the wet chain, the identical link
+    // order the live spine encodes. The bake target IS the ROI (box-tight,
+    // instance positions box-local), so the ROI is the full box at a zero
+    // origin — the same degenerate domain the wet and carve stages below
+    // use. The shared `encodeDabCapClampPass` is THE single dispatch truth:
+    // the live spine encodes through the same function, so preview and
+    // commit cannot drift.
+    if (capClampScratch && capMap) {
+      encodeDabCapClampPass(encoder, device, res.pipelineCache, res.uniformRing, {
+        format: 'rgba16float',
+        sourceView: target.createView(),
+        capView: capMap.createView(),
+        outView: capClampScratch.createView(),
+        outTexture: capClampScratch,
+        targetTexture: target,
+        roi: { x: 0, y: 0, width, height },
+      });
     }
 
     // STROKE-LEVEL WET EDGES — the identical modulation the live spine's

@@ -74,6 +74,16 @@ export interface DabStamp {
   readonly scale: number;
   /** Per-stamp straight-alpha ink multiplier 0..1. */
   readonly alpha: number;
+  /**
+   * 0..1 raw pen pressure at the stamp — the accumulation-CEILING lane's
+   * input. The rate lane does NOT read it: the per-stamp alpha is fully
+   * composed at sampling time from the point alpha × flow × the
+   * flow-transfer factor. Only the ceiling consumers (`transferCeilingOf` /
+   * `packDabCapInstances`) re-read this value to derive the per-stamp
+   * accumulation ceiling, so the ceiling dial can change semantics without
+   * ever touching the packed ink stream.
+   */
+  readonly pressure: number;
   /** Deterministic per-stamp jitter seed (hash of stream seed + index). */
   readonly seed: number;
 }
@@ -116,14 +126,6 @@ export interface DabSamplerOptions {
    * pressure even with pressureOpacity off.
    */
   readonly transferFlow?: number;
-  /**
-   * Pressure-transfer strength for the per-stamp OPACITY lane, 0..1
-   * (0 = off). Same model as `transferFlow` but a second independent dial:
-   * the final stamp alpha is the trajectory alpha × flow × flow factor ×
-   * opacity factor, so both dials at 0 reproduce the legacy stream exactly
-   * (multiplication by 1 is exact).
-   */
-  readonly transferOpacity?: number;
 }
 
 /**
@@ -215,8 +217,8 @@ function smoothedTangentAt(points: readonly DabSamplePoint[], i: number): { x: n
  * AIRBRUSH DWELL: a zero-length segment whose later point is a `dwell` tick
  * with timestamps on BOTH ends derives `floor(dt / AIRBRUSH_DWELL_INTERVAL_MS)`
  * stamps stacked on the anchor position (the pointer is spraying while held
- * still), each at the point alpha × flow × the transfer factors read from the
- * dwell point's own raw pressure. The arc-length carry is untouched by
+ * still), each at the point alpha × flow × the flow-transfer factor read from
+ * the dwell point's own raw pressure. The arc-length carry is untouched by
  * a dwell, so motion after a hold resumes the spacing exactly where it paused.
  * Points without timestamps or without the dwell marker derive zero dwell
  * stamps — legacy streams are byte-identical to the pre-airbrush sampler.
@@ -236,17 +238,28 @@ export function sampleDabStamps(
   const angleJitter = Math.max(opts.angleJitterDeg ?? 0, 0);
   const scatter = Math.max(opts.scatter ?? 0, 0);
   const flow = Math.min(Math.max(opts.flow ?? 1, 0), 1);
-  // Pressure-transfer strengths (0 = off). `mix(1, p, amount)` at amount 0 is
-  // exactly 1 for any finite pressure, so the disabled factors are no-ops and
+  // Pressure-transfer strength (0 = off). `mix(1, p, amount)` at amount 0 is
+  // exactly 1 for any finite pressure, so the disabled factor is a no-op and
   // the legacy stream is reproduced byte-for-byte (multiplication by 1).
+  // NOTE: this is the RATE lane's only pressure dial — the former opacity
+  // transfer moved to the accumulation-ceiling lane and every stamp carries
+  // its raw pressure out of the sampler (`DabStamp.pressure`) for it.
   const transferFlow = Math.min(Math.max(opts.transferFlow ?? 0, 0), 1);
-  const transferOpacity = Math.min(Math.max(opts.transferOpacity ?? 0, 0), 1);
   // The transfer deposition factor for one stamp: raw pressure `p` pulled
   // toward 1 by the dial strength (`1 + (p - 1) * amount`, amount 0 = 1).
   const transferFactor = (p: number, amount: number): number => 1 + (p - 1) * amount;
 
-  // Stamp 0: on the first point, tangent of the first window.
-  const emit = (index: number, x: number, y: number, tangentIdx: number, alpha: number): void => {
+  // Stamp 0: on the first point, tangent of the first window. `pressure` is
+  // the stamp's raw pen pressure — carried through verbatim for the ceiling
+  // lane, never mixed into the rate lane's alpha here.
+  const emit = (
+    index: number,
+    x: number,
+    y: number,
+    tangentIdx: number,
+    alpha: number,
+    pressure: number,
+  ): void => {
     const tangent = smoothedTangentAt(points, tangentIdx);
     const policyAngle = follow ? Math.atan2(tangent.y, tangent.x) + baseAngle : baseAngle;
     // Per-stamp jitter stream: three independent lanes off (seed, index).
@@ -267,7 +280,7 @@ export function sampleDabStamps(
       sx += Math.cos(theta) * mag;
       sy += Math.sin(theta) * mag;
     }
-    out.push({ x: sx, y: sy, angle, scale, alpha, seed: hash2(opts.seed, index * 7 + 5) });
+    out.push({ x: sx, y: sy, angle, scale, alpha, pressure, seed: hash2(opts.seed, index * 7 + 5) });
   };
 
   // Stamp 0 sits on the first point: its pressure is that point's own (a
@@ -278,9 +291,8 @@ export function sampleDabStamps(
     points[0].x,
     points[0].y,
     0,
-    (points[0].alpha ?? 1) * flow
-      * transferFactor(p0Pressure, transferFlow)
-      * transferFactor(p0Pressure, transferOpacity),
+    (points[0].alpha ?? 1) * flow * transferFactor(p0Pressure, transferFlow),
+    p0Pressure,
   );
   if (points.length === 1) return out;
 
@@ -306,10 +318,9 @@ export function sampleDabStamps(
         // interpolate along).
         const dwellPressure = points[i].pressure ?? 1;
         const dwellAlpha = (points[i].alpha ?? 1) * flow
-          * transferFactor(dwellPressure, transferFlow)
-          * transferFactor(dwellPressure, transferOpacity);
+          * transferFactor(dwellPressure, transferFlow);
         for (let k = 0; k < dwellCount; k++) {
-          emit(stampIdx, bx, by, i, dwellAlpha);
+          emit(stampIdx, bx, by, i, dwellAlpha, dwellPressure);
           stampIdx++;
         }
       }
@@ -322,10 +333,13 @@ export function sampleDabStamps(
       const px = ax + (bx - ax) * t;
       const py = ay + (by - ay) * t;
       // Alpha interpolates along the segment like the vector width lane does,
-      // then scales by flow (the per-stamp ink fraction) and by the two
-      // pressure-transfer factors. The transfer pressure interpolates through
+      // then scales by flow (the per-stamp ink fraction) and by the flow
+      // pressure-transfer factor. The transfer pressure interpolates through
       // the SAME lerp the alpha lane uses, but over the RAW pressure lane —
       // fully independent of the pressureOpacity toggle that composes `alpha`.
+      // The interpolated raw pressure ALSO rides the stamp verbatim (`p`) so
+      // the ceiling lane can derive the per-stamp accumulation ceiling from
+      // exactly the pressure this deposit was sampled at.
       const a0 = points[i - 1].alpha ?? 1;
       const a1 = points[i].alpha ?? 1;
       const pr0 = points[i - 1].pressure ?? 1;
@@ -336,9 +350,8 @@ export function sampleDabStamps(
         px,
         py,
         i,
-        (a0 + (a1 - a0) * t) * flow
-          * transferFactor(p, transferFlow)
-          * transferFactor(p, transferOpacity),
+        (a0 + (a1 - a0) * t) * flow * transferFactor(p, transferFlow),
+        p,
       );
       stampIdx++;
       carry = step;
@@ -364,6 +377,67 @@ export function packDabInstances(stamps: readonly DabStamp[], diameter: number):
     buf[base + 3] = Math.sin(s.angle);
     buf[base + 4] = (diameter * s.scale) / 2;
     buf[base + 5] = s.alpha;
+  }
+  return buf;
+}
+
+/**
+ * The per-stamp ACCUMULATION CEILING for one stamp: the raw pen pressure
+ * `pressure` pulled toward 1 by the ceiling dial `amount`
+ * (`1 + (p - 1) * amount`, both inputs clamped into 0..1). This is the whole
+ * ceiling-lane model — the dial no longer scales the per-stamp deposit rate
+ * (that lane reads only `transferFlow`); instead each stamp's ink footprint
+ * records this value into the stroke's cap map and the finished stroke's
+ * accumulated alpha clamps to it, so light-pressure build-up converges to a
+ * low ceiling and never exceeds it.
+ *
+ * BOUNDARIES: `amount` 0 returns exactly 1 for any pressure — the identity
+ * that switches the ceiling path off (the byte baseline: the cap stream is
+ * simply not produced while the dial reads 0). `amount` 1 with pressure 0
+ * returns 0 — that stamp's region records a ZERO ceiling, so nothing can
+ * accumulate there (the same outcome the retired rate-lane factor produced
+ * at zero pressure). Out-of-range inputs clamp first, so a hostile payload
+ * can never push a ceiling above 1 or below 0.
+ */
+export function transferCeilingOf(pressure: number, amount: number): number {
+  const p = Math.min(Math.max(pressure, 0), 1);
+  const a = Math.min(Math.max(amount, 0), 1);
+  return 1 + (p - 1) * a;
+}
+
+/**
+ * Pack the ceiling lane's instance buffer: the SAME 6-float layout as
+ * {@link packDabInstances} — [x, y, cos(angle), sin(angle), halfSize,
+ * ceiling] per instance — with the alpha slot replaced by the per-stamp
+ * accumulation ceiling `transferCeilingOf(s.pressure, amount)`.
+ *
+ * GEOMETRY CONTRACT: the first five slots come from exactly the same
+ * expressions as `packDabInstances` for the same (stamps, diameter), so the
+ * two buffers' geometry/orientation lanes are byte-identical — the cap pass
+ * reuses the ink pass's vertex stage to rasterize the same quads, and its
+ * contour discard only carves the stamp's REAL ink footprint because the
+ * cap quad coincides with it (a half-size or orientation drift would record
+ * ceilings outside the ink or miss ink inside it). Callers re-base slots
+ * 0/1 by the same box-origin shift applied to the ink stream.
+ *
+ * Produced only while the ceiling dial is armed (amount > 0); the off
+ * baseline omits the whole stream (`DabParams.capInstances` absent).
+ */
+export function packDabCapInstances(
+  stamps: readonly DabStamp[],
+  diameter: number,
+  amount: number,
+): Float32Array {
+  const buf = new Float32Array(stamps.length * 6);
+  for (let i = 0; i < stamps.length; i++) {
+    const s = stamps[i];
+    const base = i * 6;
+    buf[base + 0] = s.x;
+    buf[base + 1] = s.y;
+    buf[base + 2] = Math.cos(s.angle);
+    buf[base + 3] = Math.sin(s.angle);
+    buf[base + 4] = (diameter * s.scale) / 2;
+    buf[base + 5] = transferCeilingOf(s.pressure, amount);
   }
   return buf;
 }

@@ -496,4 +496,86 @@ fn fs_dab(in : VSOut) -> @location(0) vec4<f32> {
   let out_rgb = select(ink_rgb, ink_rgb * out_alpha, u.color_dynamics.x > 0.5);
   return vec4<f32>(out_rgb, out_alpha);
 }
+
+// ─── fs_cap — the Transfer-Opacity ceiling recorder (cap-map pass) ──────────
+//
+// A SECOND fragment entry in this module, consumed ONLY by the ceiling cap
+// pass (PipelineCache.getDabCapPipeline — nothing else may bind it). The
+// Transfer Opacity dial clamps the finished stroke's accumulated alpha to a
+// per-pixel ceiling, and because the stamp pass accumulates through fixed
+// hardware blending (no read-modify-write of the same texture), that ceiling
+// is recorded in a SEPARATE rg8unorm side texture (the cap map) while the ink
+// pass runs untouched: R = the per-stamp ceiling value, G = a "recorded"
+// flag. The cap pass reuses vs_dab and the SAME DAB_VERTEX_BUFFERS instanced
+// quad expansion, but rides the PARALLEL cap instance stream (identical
+// geometry lanes; the alpha slot carries the ceiling instead of ink flow).
+// Downstream, a clamp compute pass lowers the accumulated alpha to
+// min(A, ceiling) wherever G says a ceiling was recorded (see
+// shaders/dabCap.ts), under the MAX blend below the R channel ratchets to
+// the highest ceiling ever stamped here and G ratchets to 1.
+//
+// WHY THE CONTOUR DISCARD IS LOAD-BEARING: vs_dab expands a SQUARE quad, so
+// the fragment domain includes the quad's four corners, which sit OUTSIDE
+// the round/elliptical tip footprint. Without the discard below, a stamp
+// would paint its ceiling over its whole square: a heavy-pressure stamp
+// (ceiling 1.0) would flag its square corners as ceiling-1.0 territory, and
+// a light-pressure stroke (ceiling 0.3) crossing that area later would have
+// its accumulation unclamped exactly in a square-shaped halo — a visible
+// square ghost riding the ceiling break. The discard keeps the cap map's
+// recorded region equal to the REAL ink footprint (both fragments resolve
+// the same tip-coverage predicate), so the clamp applies only where the
+// stamp actually deposits ink. This is a pure geometric range test: no
+// fwidth, no AA band, no hardness / anti-aliased lanes (an edge-AA band
+// changes the ink ramp, not the ceiling's reach), and no noise or
+// color-dynamics lanes (noise dissolves deposit RATE, not the ceiling
+// boundary; tint never touches coverage). Group 2 (confinement) is likewise
+// never read here — the ceiling's reach is the tip footprint and the
+// ceiling is not clipped to the selection (that happens in fs_dab). The
+// cap pass still BINDS group 2 (the shared all-white dummy): Chrome/Dawn
+// computes static use at MODULE scope, and fs_dab in this same module
+// reads the confinement texture, so every pipeline built from this module
+// requires the group bound at draw time.
+//
+// The bitmap branch samples with textureSampleLevel (explicit mip 0, no
+// implicit derivatives), which is valid under any control flow, so the
+// uniform-flag branch structure below is legal WGSL. Feathered bitmap tail
+// texels with tiny alpha keep recording (the coverage predicate is
+// alpha > 0): a conservative outer expansion where the clamp can never fire
+// on near-zero accumulated alpha — harmless, and byte-identical to the
+// ink pass's own coverage predicate.
+//
+// UNIFORM CONTRACT: the group-0 block is byte-identical to the ink pass's
+// (same DabUniforms layout); the cap pass fills the same lanes the ink pass
+// fills — analytic flag + tip binding matter here, the modulation lanes are
+// simply never read by this entry.
+@fragment
+fn fs_cap(in : VSOut) -> @location(0) vec4<f32> {
+  // Contour guard, two modes mirroring fs_dab's coverage resolution:
+  //
+  // ANALYTIC: the unsquashed unit corner r = length(corner) is 0 at the
+  // stamp centre and 1 on the circumscribed edge; vs_dab already squashed
+  // the local y axis by tip_roundness, so r <= 1 lands exactly inside the
+  // real ellipse — outside it, discard (the square corner ghost above).
+  //
+  // BITMAP: the tip uv spans the squashed quad exactly like fs_dab's
+  // coverage sample; texels where the tip's alpha (density) is 0 lie outside
+  // the ink footprint — discard. Alpha > 0 feather keeps recording.
+  if (u.analytic > 0.5) {
+    if (length(in.corner) > 1.0) {
+      discard;
+    }
+  } else {
+    let capTipUV = in.corner * 0.5 + vec2<f32>(0.5, 0.5);
+    if (textureSampleLevel(tip_tex, tip_smp, capTipUV, 0.0).a <= 0.0) {
+      discard;
+    }
+  }
+  // R = ceiling (the cap instance stream's slot 5 rides VSOut.alpha),
+  // G = recorded flag: the clamp pass's guard distinguishes "never recorded
+  // here" (G = 0 — passthrough, the tail-drift fringe must not be erased)
+  // from "recorded a zero ceiling" (G = 1, R = 0 — the amount=1 + pressure=0
+  // stamp, clamped to zero exactly like the shipped zero-pressure behavior).
+  // The B/A lanes do not exist on the rg8unorm target and are ignored.
+  return vec4<f32>(in.alpha, 1.0, 0.0, 1.0);
+}
 `;

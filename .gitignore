@@ -90,3 +90,4 @@ cursor-tombstones/
 .tabby/
 mcp-config.json
 *.log
+.vitest-attachments/

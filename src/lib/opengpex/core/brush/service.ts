@@ -44,7 +44,10 @@
  *
  * Persistence flow: the service subscribes to the registry ONCE at module
  * load; every post-hydration mutation (library notify + memory/tuned
- * setters) mirrors ALL THREE ledgers into BrushDriver (fire-and-forget).
+ * setters) mirrors ALL THREE ledgers into BrushDriver through a ~200ms
+ * trailing-debounced write (bursts of per-frame tuned writes collapse into
+ * one), flushed immediately on `visibilitychange→hidden` / `pagehide` so
+ * closing the page never drops the tail of the window.
  * `registry.replaceAll` is silent at the registry on purpose — hydration
  * loads with it (no echo write), and the one legitimate bulk mutation
  * (legacy preset migration) goes through `brushService.replaceAll`, which
@@ -76,6 +79,33 @@ export interface BrushLibraryConfig {
 }
 
 const BRUSH_LIBRARY_KEY = 'brush_library';
+
+/**
+ * Trailing-debounce window collapsing bursts of ledger mutations into ONE
+ * IndexedDB write. Tuned-snapshot writes used to land one full-library IDB
+ * record per slider drag frame; the whole burst now coalesces into the last
+ * state when the window closes.
+ */
+export const BRUSH_PERSIST_DEBOUNCE_MS = 200;
+
+// ─── Page-lifecycle flush wiring ───────────────────────────────────────────────
+// The debounced write must not die with the page: hiding the tab (or tearing
+// it down) flushes any pending record synchronously. The listeners are
+// attached ONCE per module (the app holds exactly one singleton; test-created
+// instances just re-point the active flush target) so repeated
+// createBrushService calls never accumulate duplicate document listeners.
+
+let activeFlushPersist: (() => void) | null = null;
+let flushListenersAttached = false;
+
+function attachPersistFlushListeners(): void {
+  if (flushListenersAttached || typeof document === 'undefined') return;
+  flushListenersAttached = true;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') activeFlushPersist?.();
+  });
+  window.addEventListener('pagehide', () => activeFlushPersist?.());
+}
 
 // ─── Service contract ──────────────────────────────────────────────────────────
 
@@ -177,8 +207,29 @@ export function createBrushService(): BrushService {
     persist();
   }
 
+  let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * Schedule a trailing-debounced persistence write. Reads never wait on
+   * this — every ledger read path (`getTunedParams`, `tunedParams`, the
+   * registry) serves from in-memory state, so the window only defers the
+   * IDB mirror, never the observable values.
+   */
   function persist(): void {
     if (!hydrated) return;
+    if (persistTimer !== null) clearTimeout(persistTimer);
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      writePersistRecord();
+    }, BRUSH_PERSIST_DEBOUNCE_MS);
+  }
+
+  /**
+   * The one place that touches BrushDriver. A pending timer is exactly the
+   * "dirty" flag: every mutation schedules one, so draining it writes the
+   * full current ledgers once.
+   */
+  function writePersistRecord(): void {
     BrushDriver.setItem(BRUSH_LIBRARY_KEY, {
       custom: [...brushRegistry.customs],
       activeBrushId,
@@ -187,6 +238,24 @@ export function createBrushService(): BrushService {
       console.error('[BrushService] Failed to persist brush library:', err);
     });
   }
+
+  /**
+   * Drain a PENDING debounced write immediately (visibilitychange→hidden,
+   * pagehide). A no-op when nothing is pending: a timer being live is the
+   * only way disk can lag memory, so an idle pagehide must not write.
+   */
+  function flushPersist(): void {
+    if (persistTimer === null) return;
+    clearTimeout(persistTimer);
+    persistTimer = null;
+    writePersistRecord();
+  }
+
+  // This instance becomes the flush target for the page-lifecycle listeners.
+  // The module singleton outlives the session, so in the app this assignment
+  // happens exactly once; each created instance simply replaces the pointer.
+  activeFlushPersist = flushPersist;
+  attachPersistFlushListeners();
 
   // One subscription at creation: library mutations (notify) fan out to the
   // service listeners AND persistence. Hydration loads via

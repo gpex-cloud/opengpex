@@ -542,6 +542,16 @@ export const CONTRACT_GROUPS: TranslatorContractGroup[] = [
     ],
   },
   {
+    id: 'SH-BRUSH-CAP',
+    name: 'Transfer-Opacity accumulation ceiling (per-stroke cap-map stamp pass + flag-guarded clamp over the accumulated dab alpha)',
+    domain: 'brush',
+    backend: 'gpu',
+    cache: 'none',
+    sites: [
+      { file: 'core/engine/gpu/shaders/dabCap.ts', symbol: 'encodeDabCapClampPass', role: 'contract-authority' },
+    ],
+  },
+  {
     id: 'SH-BRUSH-STAMP-SESSION',
     name: 'Sampled stamp session accumulation (per-session stamp render + straighten over a registry-adopted accumulator)',
     domain: 'brush',

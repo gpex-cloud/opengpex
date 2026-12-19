@@ -19,7 +19,7 @@
 
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Search, X } from 'lucide-react';
 import DropdownPanel from '@opengpex/editor/widgets/DropdownPanel';
 import { BUILTIN_BRUSHES } from '@opengpex/editor/core/brush/builtins';
@@ -62,16 +62,20 @@ function BrushRow({
   selected,
   onDelete,
   onPick,
+  selectedRef,
 }: {
   def: BrushDefinition;
   selected: boolean;
   onDelete?: () => void;
   onPick: () => void;
+  /** Callback ref capturing the selected row's node for scroll centering. */
+  selectedRef?: (el: HTMLButtonElement | null) => void;
 }) {
   return (
     <div className="flex items-center gap-0.5">
       <button
         type="button"
+        ref={selected ? selectedRef : undefined}
         onClick={onPick}
         className={`flex-1 flex items-center gap-2 px-2 py-1.5 text-left text-[10px] font-bold rounded-md transition-colors cursor-pointer outline-none ${
           selected
@@ -155,6 +159,87 @@ export const BrushPicker = React.memo(function BrushPicker({
   const [naming, setNaming] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
 
+  // Scroll-centering plumbing: the list container plus the currently selected
+  // row (captured via callback ref at both render points — grouped view and
+  // search results; only one selected row exists at any time).
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const selectedRowRef = useRef<HTMLButtonElement | null>(null);
+  // One-shot latch: armed when the dropdown opens, consumed by whichever
+  // trigger centers first — the rAF retry chain or the row-capture ref.
+  // Guarantees each open centers exactly once, regardless of scheduling.
+  const centerPendingRef = useRef(false);
+
+  /**
+   * One centering attempt. Runs only while the latch is armed and both
+   * nodes exist; returns whether it actually centered so retrying callers
+   * know to continue. Positioning is computed manually instead of
+   * scrollIntoView so no ancestor scroller (drawer body, window) is scrolled
+   * as a side effect.
+   */
+  const attemptCenterSelectedRow = useCallback((): boolean => {
+    if (!centerPendingRef.current) return false;
+    const container = listRef.current;
+    const row = selectedRowRef.current;
+    if (!container || !row) return false;
+    centerPendingRef.current = false;
+    const containerRect = container.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    container.scrollTop =
+      rowRect.top -
+      containerRect.top +
+      container.scrollTop -
+      container.clientHeight / 2 +
+      rowRect.height / 2;
+    return true;
+  }, []);
+
+  const captureSelectedRow = useCallback(
+    (el: HTMLButtonElement | null) => {
+      selectedRowRef.current = el;
+      // Rows mount through DropdownPanel's deferred portal pass, which can
+      // land after the open-toggle commit itself — so the moment this ref
+      // attaches, the centering work is runnable right here. Trying it in
+      // the commit (layout is force-resolved by the rect reads) removes the
+      // dependency on any particular frame landing after the mount. The
+      // latch makes this a no-op once a previous attempt already centered.
+      if (el) attemptCenterSelectedRow();
+    },
+    [attemptCenterSelectedRow],
+  );
+
+  // On every dropdown open, vertically center the selected brush row in the
+  // list viewport. DropdownPanel resolves its placement in a layout effect,
+  // and the portal shell itself renders nothing until its own mount effect
+  // flips an internal flag — so the row nodes can come from a LATER render
+  // task than the open-toggle commit. A single frame delay therefore races
+  // that deferred mount and loses on warm reopen (the fast click task ends,
+  // the frame boundary fires, and only afterwards does the portal render
+  // task commit the rows). Instead, arm the latch and retry across frames
+  // (bounded) until the row exists; in practice the capture-ref path above
+  // settles it within the mounting commit itself.
+  useEffect(() => {
+    if (!open) return;
+    centerPendingRef.current = true;
+    const MAX_CENTER_FRAMES = 10;
+    let attempts = 0;
+    let frame = requestAnimationFrame(function retryCenter() {
+      // Latch already consumed by the capture path — nothing left to do.
+      if (!centerPendingRef.current) return;
+      attempts += 1;
+      if (attemptCenterSelectedRow()) return;
+      if (attempts >= MAX_CENTER_FRAMES) {
+        // Row never became ready (mount failure) — give up cleanly.
+        centerPendingRef.current = false;
+        return;
+      }
+      frame = requestAnimationFrame(retryCenter);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      centerPendingRef.current = false;
+    };
+  }, [open, attemptCenterSelectedRow]);
+
   const close = () => {
     setOpen(false);
     setNaming(null);
@@ -227,7 +312,10 @@ export const BrushPicker = React.memo(function BrushPicker({
         </div>
 
         {/* Grouped list (customs last) */}
-        <div className="overflow-y-auto flex-1 max-h-56 overscroll-contain p-1.5 space-y-0.5">
+        <div
+          ref={listRef}
+          className="overflow-y-auto flex-1 max-h-56 overscroll-contain p-1.5 space-y-0.5"
+        >
           {builtinSections.map((section) => (
             <div key={section.label}>
               <SectionLabel>{section.label}</SectionLabel>
@@ -236,6 +324,7 @@ export const BrushPicker = React.memo(function BrushPicker({
                   key={b.id}
                   def={b}
                   selected={b.id === activeDef.id}
+                  selectedRef={b.id === activeDef.id ? captureSelectedRow : undefined}
                   onPick={() => handlePick(b)}
                 />
               ))}
@@ -249,6 +338,7 @@ export const BrushPicker = React.memo(function BrushPicker({
                   key={b.id}
                   def={b}
                   selected={b.id === activeDef.id}
+                  selectedRef={b.id === activeDef.id ? captureSelectedRow : undefined}
                   onPick={() => handlePick(b)}
                   onDelete={() => removeCustom(b.id)}
                 />

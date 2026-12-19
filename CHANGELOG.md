@@ -2,6 +2,13 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.4.2
+
+- Brushes: The Transfer Opacity dial is back — with a pen, light pressure now caps how dark an area can get no matter how long you scrub it, while heavier pressure allows darker buildup (with a mouse, strokes behave as before because mouse input carries no pressure).
+- Brushes: Dragging any slider in the brush panel is smooth again — values keep following the drag and settle into place when the slider is released.
+- Brushes: The brush panel's "Reset all to defaults" action is now shown in red, matching its wipe-every-tuning scope.
+- Brushes: The brush list now opens with the currently selected brush centered in view instead of scrolled to the top.
+
 ## 2.4.1
 
 - Brushes: Scatter brushes (Spatter, Charcoal, Sketching Pencil and others) now spread their dots evenly around the stroke instead of piling them along the centerline.

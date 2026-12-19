@@ -19,7 +19,7 @@
 
 'use client';
 
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { NumberField } from '@opengpex/editor/widgets/NumberField';
 import ColorSwatchRow from '@opengpex/editor/widgets/ColorSwatchRow';
 import FancySvgSlider from '@opengpex/editor/widgets/FancySvgSlider';
@@ -392,6 +392,21 @@ export interface ParamSliderRowProps {
   rowClassName?: string;
   labelClassName?: string;
   valueBoxClassName?: string;
+  /**
+   * Live-drag buffering gate (default true). While true, the row holds
+   * during-drag emissions internally: `onChange(value, true)` moves never
+   * reach the consumer — the slider thumb and the numeric readout track an
+   * internal live value instead — and the consumer receives exactly ONE
+   * `onChange(value, false)` when the gesture releases (or on a typed
+   * numeric-field commit, as before). This keeps controlled displays live
+   * during a drag while global stores / ledgers stay frozen until commit.
+   *
+   * Consumers that implement their own isLive channel (per-move volatile
+   * previews, non-undoable live layer updates) must pass false to keep
+   * receiving every emission verbatim. An unmount mid-drag discards the
+   * buffered value (no trailing commit fires for a dead row).
+   */
+  liveBuffer?: boolean;
 }
 
 /** Generic slider row driven by a resolved numeric spec via FancySvgSlider. */
@@ -410,18 +425,29 @@ export function ParamSliderRow({
   rowClassName,
   labelClassName,
   valueBoxClassName,
+  liveBuffer = true,
 }: ParamSliderRowProps) {
   const isDisabled = spec.disabled || Boolean(disabled);
+  // Live-drag display buffer: while a gesture holds a value here, the row
+  // renders it INSTEAD of the (frozen) prop, so the thumb and the readout
+  // keep moving without any store write. Cleared on release so the commit
+  // round-trip hands display control back to the prop.
+  const [liveValue, setLiveValue] = useState<number | null>(null);
+  const displayValue = liveBuffer ? (liveValue ?? value) : value;
   const hasCurve = spec.curvePower !== undefined;
-  const sliderValue = hasCurve ? valueToSlider(spec, value) : value;
+  const sliderValue = hasCurve ? valueToSlider(spec, displayValue) : displayValue;
   const sliderGhostValue =
     ghostValue !== undefined ? (hasCurve ? valueToSlider(spec, ghostValue) : ghostValue) : undefined;
   const numericMin = spec.valueMin ?? spec.sliderMin;
   const numericMax = spec.valueMax ?? spec.sliderMax;
   const latestValueRef = useRef(value);
   useEffect(() => {
+    // While a gesture holds the buffer, its freshest mapped value owns the
+    // ref — an external prop write racing mid-drag (another panel, a reset)
+    // must not replace the value the release commit forwards.
+    if (liveValue !== null) return;
     latestValueRef.current = value;
-  }, [value]);
+  }, [value, liveValue]);
 
   const resolvedLabelClass =
     labelClassName ??
@@ -449,9 +475,19 @@ export function ParamSliderRow({
         onChange={(rawSlider) => {
           const mapped = sliderToValue(spec, rawSlider);
           latestValueRef.current = mapped;
+          if (liveBuffer) {
+            // Live gate: hold the move locally for display only — the
+            // consumer (and anything it writes) is not touched until release.
+            setLiveValue(mapped);
+            return;
+          }
           onChange(mapped, true);
         }}
         onDragEnd={() => {
+          if (liveBuffer) setLiveValue(null);
+          // Exactly one commit per gesture. The consumer's store write and
+          // this buffer clear land in the same React batch, so the display
+          // hands back to the (now caught-up) prop without a visible jump.
           onChange(latestValueRef.current, false);
           onDragEnd?.();
         }}
@@ -459,7 +495,7 @@ export function ParamSliderRow({
       <div className={valueBoxClassName ?? VALUE_COL_BASE}>
         {spec.numericField ? (
           <NumberField
-            value={value}
+            value={displayValue}
             min={numericMin}
             max={numericMax}
             step={spec.sliderStep}
@@ -475,7 +511,7 @@ export function ParamSliderRow({
             }}
           />
         ) : (
-          <span className={READOUT_BOX_BASE}>{value}</span>
+          <span className={READOUT_BOX_BASE}>{displayValue}</span>
         )}
         <span className={UNIT_BASE}>{spec.unit ?? ''}</span>
       </div>
@@ -667,6 +703,8 @@ export interface ParamRowsProps<K extends string = string> {
   layout?: ParamRowLayout;
   accentColor?: string;
   labelClassName?: string;
+  /** Forwarded to every numeric row's `liveBuffer` gate (see ParamSliderRow). */
+  liveBuffer?: boolean;
 }
 
 /**
@@ -683,6 +721,7 @@ export function ParamRows<K extends string = string>({
   layout = 'inline',
   accentColor,
   labelClassName,
+  liveBuffer,
 }: ParamRowsProps<K>) {
   return (
     <div className="flex flex-col gap-1.5 p-1">
@@ -704,6 +743,7 @@ export function ParamRows<K extends string = string>({
               layout={layout}
               accentColor={accentColor}
               labelClassName={labelClassName}
+              liveBuffer={liveBuffer}
             />
           );
         }

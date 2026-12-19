@@ -70,7 +70,12 @@ import {
   builtinTextureAssetId,
   ensureBuiltinTexturesReady,
 } from '@opengpex/editor/core/brush/texture-assets';
-import { AIRBRUSH_DWELL_INTERVAL_MS, packDabInstances, sampleDabStamps } from '@opengpex/editor/core/brush/dab-sampler';
+import {
+  AIRBRUSH_DWELL_INTERVAL_MS,
+  packDabCapInstances,
+  packDabInstances,
+  sampleDabStamps,
+} from '@opengpex/editor/core/brush/dab-sampler';
 import { bakeDabToBitmap } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/dabRenderers/offscreenDabBake';
 import { dabWetBandPx } from '@opengpex/editor/core/engine/gpu/shaders/dabWet';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
@@ -558,9 +563,11 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             flow: p.flow,
             // Paired with the scene translator's sampling options (same key
             // set, both fed from the same frozen params): the bake must land
-            // the identical transfer-modulated stamps the preview painted.
+            // the identical transferFlow-modulated stamps the preview
+            // painted. The ceiling dial is not a sampler option — it left
+            // the rate lane and travels through the parallel cap instance
+            // stream the bake wires up with the GPU cap path.
             transferFlow: p.transferFlow,
-            transferOpacity: p.transferOpacity,
           });
           const instances = packDabInstances(stamps, p.size);
           // The bake returns BOTH tracks: the 8-bit display bitmap (historical)
@@ -571,6 +578,19 @@ export const createDabStrokeHandler = (): InteractionHandler => {
           const { bitmap: strokeBitmap, highDepthSource } = await bakeDabToBitmap({
             instances,
             instanceCount: stamps.length,
+            // Transfer-Opacity ceiling payload (armed strokes only — the same
+            // absent-means-off convention as the preview payload at the top
+            // of this file): the ceiling dial left the rate lane, so it
+            // travels to the bake as the PARALLEL cap instance stream the
+            // GPU cap path consumes. The stamps were already re-based into
+            // the bake box's local space (above), and `packDabCapInstances`
+            // consumes them directly — so the cap instances come out
+            // box-local TOO and need NO further re-base: the bake box IS the
+            // target domain (unlike the live path's canvas-sized cap map +
+            // canvas coordinates).
+            ...(p.transferOpacity > 0
+              ? { transferCeiling: p.transferOpacity, capInstances: packDabCapInstances(stamps, p.size, p.transferOpacity) }
+              : {}),
             // The dab pipeline consumes working-gamut LINEAR straight-alpha; the
             // frozen ColorValue converts exactly like the scene translator does.
             color: toWorkingLinearRgba(p.color, WORKING_GAMUT) as [number, number, number, number],

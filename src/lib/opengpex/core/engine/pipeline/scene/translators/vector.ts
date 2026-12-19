@@ -55,7 +55,7 @@
 
 import type { Layer, StrokeData, GamutId, DabStrokeData } from '@opengpex/editor/core/types';
 import { toWorkingLinearRgba } from '@opengpex/editor/core/color';
-import { sampleDabStamps, packDabInstances } from '@opengpex/editor/core/brush/dab-sampler';
+import { sampleDabStamps, packDabInstances, packDabCapInstances } from '@opengpex/editor/core/brush/dab-sampler';
 import { dabWetBandPx } from '@opengpex/editor/core/engine/gpu/shaders/dabWet';
 import {
   computeTextLayout,
@@ -460,13 +460,28 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
     scatter: data.scatter,
     flow: data.flow,
     transferFlow: data.transferFlow,
-    transferOpacity: data.transferOpacity,
   });
   // Re-base into layer-local px (box origin shift) while packing.
   const instances = packDabInstances(stamps, data.size);
   for (let i = 0; i < stamps.length; i++) {
     instances[i * 6 + 0] += dx;
     instances[i * 6 + 1] += dy;
+  }
+  // Accumulation-ceiling lane (the re-homed Transfer Opacity): while the
+  // dial is armed the payload additionally packs the parallel cap instance
+  // stream — the same stamps' per-stamp ceilings in the identical 6-float
+  // layout, re-based by the SAME box shift so the cap quads rasterize
+  // exactly over the ink quads. The off baseline leaves both payload fields
+  // absent; the packed ink stream itself never carries the dial (it left
+  // the rate lane).
+  const ceiling = data.transferOpacity;
+  const ceilingArmed = ceiling !== undefined && ceiling > 0;
+  const capInstances = ceilingArmed ? packDabCapInstances(stamps, data.size, ceiling) : undefined;
+  if (capInstances) {
+    for (let i = 0; i < stamps.length; i++) {
+      capInstances[i * 6 + 0] += dx;
+      capInstances[i * 6 + 1] += dy;
+    }
   }
 
   return {
@@ -523,6 +538,10 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
             bri: data.colorJitterBri ?? 0,
           }
         : undefined,
+      // Accumulation-ceiling lane: absent-means-off like the lanes above.
+      // `capInstances` is only ever produced alongside the armed dial, so
+      // one guard keeps the two payload fields in lockstep.
+      ...(ceilingArmed ? { transferCeiling: ceiling, capInstances } : {}),
       tipRoundness: data.roundness,
       width: Math.max(1, layer.bounding?.w ?? 0),
       height: Math.max(1, layer.bounding?.h ?? 0),

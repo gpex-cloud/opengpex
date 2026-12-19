@@ -381,6 +381,33 @@ export interface DabParams {
     /** Brightness jitter amount 0..1 (multiplicative around the stamp's value). */
     readonly bri: number;
   };
+  /**
+   * Per-stamp accumulation-CEILING dial 0..1 (absent = off, the
+   * byte-identity baseline) — the re-homed Transfer Opacity. Each stamp owns
+   * a region ceiling `1 + (p - 1) * amount` derived from its raw pen
+   * pressure (see `transferCeilingOf` in the dab sampler), and the finished
+   * stroke's accumulated alpha clamps to the recorded ceiling per pixel, so
+   * light-pressure build-up converges to a low ceiling and never exceeds it
+   * while the per-stamp RATE (the flow lane) stays untouched. It is NOT a
+   * rate input: the packed `instances` alpha lane carries no ceiling-dial
+   * factor any more. A pure shader-side input — it changes pixel output
+   * without altering the packed instance stream, and the stream stopped
+   * encoding the dial when the rate factor left — so the live-cache
+   * signature carries it explicitly (the `cap:` lane).
+   */
+  readonly transferCeiling?: number;
+  /**
+   * Ceiling instance stream parallel to {@link DabParams.instances} (the
+   * `packDabCapInstances` product, re-based by the same box-origin shift):
+   * [x, y, cos, sin, halfSize, ceiling] per stamp, with
+   * `length === instanceCount * 6`. The geometry/orientation slots are
+   * byte-identical to `instances` — the cap pass reuses the ink pass's
+   * vertex stage to rasterize the same quads, and its contour discard only
+   * carves the real ink footprint while the cap quad coincides with it.
+   * Present only while `transferCeiling` is present; the off baseline omits
+   * the stream entirely (the cap pass consumes it GPU-side).
+   */
+  readonly capInstances?: Float32Array;
   /** Tip minor-to-major axis ratio (1 = circle). */
   readonly tipRoundness: number;
   /**

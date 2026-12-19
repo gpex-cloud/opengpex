@@ -258,7 +258,14 @@ export function useBrushPanel() {
   );
 
   const updateBrushParam = useCallback(
-    (key: string, value: number) => {
+    (key: string, value: number, isLive?: boolean) => {
+      // Live-drag gate: ParamSliderRow holds live moves in its local display
+      // buffer and only calls back once at release, but any path that still
+      // forwards isLive=true must not reach the store — a per-move global
+      // config dispatch plus a tuned-ledger write was the drag-frame budget
+      // this hook exists to keep off the hot path. Release emissions
+      // (isLive falsy) land the whole patch exactly once.
+      if (isLive) return;
       writeBrushKeys({ [key]: value } as Partial<BrushOverlayConfig>);
     },
     [writeBrushKeys],
@@ -302,6 +309,10 @@ export function useBrushPanel() {
   // the config slice carries an EXPLICIT value that differs from the
   // definition's seed: an unset key reads as the seed at stroke time (not a
   // modification), and dialing back to the exact seed value clears the flag.
+  // NOTE: live slider drags no longer write the config per move (the row's
+  // local buffer lands one commit at release), so these amber flags — and
+  // the group-level modified dots — intentionally lag a drag by one gesture
+  // and catch up on commit.
   const modifiedKeys = useMemo(() => {
     const seeded = craftKeysFromDefinition(activeResolvedBrush ?? BUILTIN_BRUSHES[0]);
     const set = new Set<string>();

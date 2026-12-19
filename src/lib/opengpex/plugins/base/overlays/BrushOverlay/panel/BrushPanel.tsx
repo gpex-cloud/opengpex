@@ -179,9 +179,7 @@ export const BrushPanel = React.memo(function BrushPanel() {
     brushTextureScale,
     brushNoise,
     brushTransferFlow,
-    // brushTransferOpacity: dial hidden (P2) — the config field and the
-    // tuned read/write chain stay live; only the panel binding is dropped
-    // while the row is hidden.
+    brushTransferOpacity,
     brushColorJitterHue,
     brushColorJitterSat,
     brushColorJitterBri,
@@ -313,9 +311,13 @@ export const BrushPanel = React.memo(function BrushPanel() {
   // self-consistent at hardness=100. Eraser OFF routes `hard: true` into the
   // BitmapMask — the GPU thresholds the sampled mask alpha at 0.5 ("pencil
   // eraser", idempotent under repeated clicks). AA ON leaves hardness alone so
-  // soft feathered erasing (hardness < 100) stays reachable.
-  const handleHardnessChange = (value: number) => {
-    updateBrushParam("brushHardness", value);
+  // soft feathered erasing (hardness < 100) stays reachable. The AA snap is a
+  // commit-time side effect: live drag moves (isLive=true, only reachable if a
+  // path bypasses the row's local buffer) are dropped by the updateBrushParam
+  // gate and must not trigger it either.
+  const handleHardnessChange = (value: number, isLive?: boolean) => {
+    updateBrushParam("brushHardness", value, isLive);
+    if (isLive) return;
     if (isEraser && value < 100 && !eraserAntiAliased)
       updateEraserAntiAliased(true);
     if (!isEraser && value < 100 && !brushAntiAliased)
@@ -356,14 +358,14 @@ export const BrushPanel = React.memo(function BrushPanel() {
         <ParamSliderRow
           spec={numSpec.brushSize}
           value={brushSize}
-          onChange={(v) => updateBrushParam("brushSize", v)}
+          onChange={(v, isLive) => updateBrushParam("brushSize", v, isLive)}
         />
 
         {/* Opacity */}
         <ParamSliderRow
           spec={numSpec.brushOpacity}
           value={brushOpacity}
-          onChange={(v) => updateBrushParam("brushOpacity", v)}
+          onChange={(v, isLive) => updateBrushParam("brushOpacity", v, isLive)}
         />
 
         {/* Flow — the dab engine's per-stamp ink fraction, sitting beside its
@@ -376,7 +378,7 @@ export const BrushPanel = React.memo(function BrushPanel() {
           <ParamSliderRow
             spec={numSpec.brushFlow}
             value={brushFlow}
-            onChange={(v) => updateBrushParam("brushFlow", v)}
+            onChange={(v, isLive) => updateBrushParam("brushFlow", v, isLive)}
           />
         )}
 
@@ -411,13 +413,13 @@ export const BrushPanel = React.memo(function BrushPanel() {
           spec={numSpec.brushTipRoundness}
           value={brushTipRoundness}
           disabled={tipShapeDisabled}
-          onChange={(v) => updateBrushParam("brushTipRoundness", v)}
+          onChange={(v, isLive) => updateBrushParam("brushTipRoundness", v, isLive)}
         />
         <ParamSliderRow
           spec={numSpec.brushTipAngleDeg}
           value={brushTipAngleDeg}
           disabled={tipShapeDisabled || brushTipRoundness >= 100}
-          onChange={(v) => updateBrushParam("brushTipAngleDeg", v)}
+          onChange={(v, isLive) => updateBrushParam("brushTipAngleDeg", v, isLive)}
           rowClassName={`flex items-center gap-1.5 px-1${tipGroupTone}`}
         />
         {!isEraser && swSpec.brushTipFollow && (
@@ -445,7 +447,7 @@ export const BrushPanel = React.memo(function BrushPanel() {
               <ParamSliderRow
                 spec={numSpec.brushStabilizer}
                 value={brushStabilizer}
-                onChange={(v) => updateBrushParam("brushStabilizer", v)}
+                onChange={(v, isLive) => updateBrushParam("brushStabilizer", v, isLive)}
               />
 
               {/* Taper — per-end calligraphic entry/exit, % of tip diameter.
@@ -454,7 +456,7 @@ export const BrushPanel = React.memo(function BrushPanel() {
               <ParamSliderRow
                 spec={numSpec.brushTaperStart}
                 value={brushTaperStart}
-                onChange={(v) => updateBrushParam("brushTaperStart", v)}
+                onChange={(v, isLive) => updateBrushParam("brushTaperStart", v, isLive)}
                 // Double-click = copy the other end's value (a one-way
                 // "match the opposite end" shortcut, NOT a link: it writes
                 // once and the two sliders stay independent afterwards).
@@ -465,7 +467,7 @@ export const BrushPanel = React.memo(function BrushPanel() {
               <ParamSliderRow
                 spec={numSpec.brushTaperEnd}
                 value={brushTaperEnd}
-                onChange={(v) => updateBrushParam("brushTaperEnd", v)}
+                onChange={(v, isLive) => updateBrushParam("brushTaperEnd", v, isLive)}
                 onDoubleClick={() =>
                   updateBrushParam("brushTaperEnd", brushTaperStart)
                 }
@@ -518,12 +520,15 @@ export const BrushPanel = React.memo(function BrushPanel() {
       )}
 
       {/* Group 5 · Transfer (dab engine only, collapsible; tuned groups
-          auto-expand) — pen-pressure control over per-stamp deposition: both
-          dials read the RAW pressure lane, so they keep responding even with
-          Pressure Opacity off. Same gate as Flow / Wet Edges: the vector
-          extrude has no stamp stream to modulate and the eraser's CPU stamp
-          path never reads the dials, so the rows would be dead controls
-          there. 0 = off (the sampler's byte-identity baseline). */}
+          auto-expand) — pen-pressure control over the ink lanes: Flow scales
+          each stamp's deposition rate, while Opacity lowers the stroke's
+          accumulation ceiling (repeated stamping saturates at the dialed
+          ceiling instead of full alpha). Both dials read the RAW pressure
+          lane, so they keep responding even with Pressure Opacity off. Same
+          gate as Flow / Wet Edges: the vector extrude has no stamp stream to
+          modulate and the eraser's CPU stamp path never reads the dials, so
+          the rows would be dead controls there. 0 = off (the sampler's
+          byte-identity baseline). */}
       {!isEraser && activeBrushEngineMode === "dab" && (
         <>
           {renderGroupHeader("transfer", "Transfer")}
@@ -532,16 +537,13 @@ export const BrushPanel = React.memo(function BrushPanel() {
               <ParamSliderRow
                 spec={numSpec.brushTransferFlow}
                 value={brushTransferFlow}
-                onChange={(v) => updateBrushParam("brushTransferFlow", v)}
+                onChange={(v, isLive) => updateBrushParam("brushTransferFlow", v, isLive)}
               />
-              {/* Transfer Opacity row is deliberately hidden: the sampler
-              applies it as a per-stamp multiplier identical to Transfer
-              Flow, so the dial has no distinct semantics yet — light
-              pressure cannot lower the stroke's accumulation ceiling. The
-              spec entry, the config key, and the tuned read/write chain
-              stay intact — this row returns with the per-dab
-              accumulation-ceiling project (cap-map), which will give the
-              dial its real pressure-lowered ceiling semantics. */}
+              <ParamSliderRow
+                spec={numSpec.brushTransferOpacity}
+                value={brushTransferOpacity}
+                onChange={(v, isLive) => updateBrushParam("brushTransferOpacity", v, isLive)}
+              />
             </div>
           )}
         </>
@@ -561,17 +563,17 @@ export const BrushPanel = React.memo(function BrushPanel() {
               <ParamSliderRow
                 spec={numSpec.brushColorJitterHue}
                 value={brushColorJitterHue}
-                onChange={(v) => updateBrushParam("brushColorJitterHue", v)}
+                onChange={(v, isLive) => updateBrushParam("brushColorJitterHue", v, isLive)}
               />
               <ParamSliderRow
                 spec={numSpec.brushColorJitterSat}
                 value={brushColorJitterSat}
-                onChange={(v) => updateBrushParam("brushColorJitterSat", v)}
+                onChange={(v, isLive) => updateBrushParam("brushColorJitterSat", v, isLive)}
               />
               <ParamSliderRow
                 spec={numSpec.brushColorJitterBri}
                 value={brushColorJitterBri}
-                onChange={(v) => updateBrushParam("brushColorJitterBri", v)}
+                onChange={(v, isLive) => updateBrushParam("brushColorJitterBri", v, isLive)}
               />
             </div>
           )}
@@ -592,17 +594,17 @@ export const BrushPanel = React.memo(function BrushPanel() {
               <ParamSliderRow
                 spec={numSpec.brushSizeJitter}
                 value={brushSizeJitter}
-                onChange={(v) => updateBrushParam("brushSizeJitter", v)}
+                onChange={(v, isLive) => updateBrushParam("brushSizeJitter", v, isLive)}
               />
               <ParamSliderRow
                 spec={numSpec.brushAngleJitter}
                 value={brushAngleJitter}
-                onChange={(v) => updateBrushParam("brushAngleJitter", v)}
+                onChange={(v, isLive) => updateBrushParam("brushAngleJitter", v, isLive)}
               />
               <ParamSliderRow
                 spec={numSpec.brushScatter}
                 value={brushScatter}
-                onChange={(v) => updateBrushParam("brushScatter", v)}
+                onChange={(v, isLive) => updateBrushParam("brushScatter", v, isLive)}
               />
             </div>
           )}
@@ -625,17 +627,17 @@ export const BrushPanel = React.memo(function BrushPanel() {
               <ParamSliderRow
                 spec={numSpec.brushTextureDepth}
                 value={brushTextureDepth}
-                onChange={(v) => updateBrushParam("brushTextureDepth", v)}
+                onChange={(v, isLive) => updateBrushParam("brushTextureDepth", v, isLive)}
               />
               <ParamSliderRow
                 spec={numSpec.brushTextureScale}
                 value={brushTextureScale}
-                onChange={(v) => updateBrushParam("brushTextureScale", v)}
+                onChange={(v, isLive) => updateBrushParam("brushTextureScale", v, isLive)}
               />
               <ParamSliderRow
                 spec={numSpec.brushNoise}
                 value={brushNoise}
-                onChange={(v) => updateBrushParam("brushNoise", v)}
+                onChange={(v, isLive) => updateBrushParam("brushNoise", v, isLive)}
               />
             </div>
           )}

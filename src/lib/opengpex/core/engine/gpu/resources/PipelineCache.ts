@@ -57,6 +57,10 @@ import {
   buildDabTextureCarveWgsl,
   DAB_TEXTURE_CARVE_UNIFORM_SIZE,
 } from '../shaders/dabTexture';
+import {
+  buildDabCapClampWgsl,
+  DAB_CAP_CLAMP_UNIFORM_SIZE,
+} from '../shaders/dabCap';
 import { ADJUST_UNIFORM_BUFFER_SIZE } from '../shaders/adjust';
 import { ADJUST_PRE_WGSL, ADJUST_PRE_UNIFORM_BUFFER_SIZE } from '../shaders/adjustPre';
 import {
@@ -1885,6 +1889,83 @@ export class PipelineCache {
             alpha: { operation: 'add', srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
           },
       buffers: DAB_VERTEX_BUFFERS,
+    });
+  }
+
+  /**
+   * The dab ceiling CAP STAMP pipeline (the Transfer Opacity cap map's
+   * writer): the SAME shader module and vertex entry as the ink pipeline
+   * (vs_dab expands the instanced stamp quads; two entry points in one
+   * module is legal WebGPU), but the fs_cap fragment — which writes the
+   * per-stamp ceiling into R and the recorded flag into G of an rg8unorm
+   * cap map, discarding outside the tip contour (see the fs_cap note in
+   * shaders/dab.ts). MAX_BLEND ratchets both channels: R holds the highest
+   * ceiling ever stamped at the texel, G saturates at 1 once any overlapping
+   * stamp recorded there. The pipeline layout is the ink pipeline's (group 0
+   * uniform + group 1 tip + group 2 confinement) — fs_cap never READS
+   * group 2, but Chrome/Dawn computes static use at MODULE scope: fs_cap
+   * and fs_dab share the dab module and fs_dab reads the confinement
+   * texture, so the cap pass MUST bind group 2 at draw time (the shared
+   * all-white dummy — the same layout-formality convention as the analytic
+   * tip's 1x1 white dummy, shaders/dab.ts). Lazily built: a stroke with
+   * the ceiling dial off never triggers compilation.
+   */
+  getDabCapPipeline(): GPURenderPipeline {
+    return this.getOrCreateRenderPipeline({
+      cacheKey: 'dab-cap:rg8unorm',
+      label: 'Dab Cap Stamp Pipeline (rg8unorm)',
+      layout: this.getDabRenderPipelineLayout(),
+      module: this.getDabPaintShaderModule(),
+      vertexEntry: 'vs_dab',
+      fragmentEntry: 'fs_cap',
+      targetFormat: 'rg8unorm',
+      blend: MAX_BLEND,
+      buffers: DAB_VERTEX_BUFFERS,
+    });
+  }
+
+  // ── Dab ceiling clamp (stroke-level compute, shaders/dabCap.ts) ──────────
+
+  /**
+   * Layout of the Transfer-Opacity ceiling clamp (shaders/dabCap.ts): the
+   * accumulated transient, the rg8unorm cap map (filterable float — the
+   * clamp reads it with point textureLoad, but rg8unorm's filterable rule
+   * keeps the sample type plain 'float'), the storage output, and the
+   * dynamic-offset ring uniform (ROI domain + source read origin). The
+   * transient read uses the working-format sample rule shared with the wet
+   * and carve passes.
+   */
+  getDabCapClampBindGroupLayout(
+    storageFormat: 'rgba16float' | 'rgba32float' = 'rgba16float',
+  ): GPUBindGroupLayout {
+    return this.getOrCreateBindGroupLayout(
+      `dab-cap-clamp:${storageFormat}`,
+      `Dab Cap Clamp Bind Group Layout [${storageFormat}]`,
+      [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: this.dabWetSampleType(storageFormat) } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: 'write-only', format: storageFormat },
+        },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.COMPUTE,
+          buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: DAB_CAP_CLAMP_UNIFORM_SIZE },
+        },
+      ],
+    );
+  }
+
+  getDabCapClampPipeline(storageFormat: 'rgba16float' | 'rgba32float' = 'rgba16float'): GPUComputePipeline {
+    return this.getOrCreateComputePipeline({
+      cacheKey: `dab-cap-clamp:${storageFormat}`,
+      label: `Dab Cap Clamp (${storageFormat})`,
+      moduleKey: `dab-cap-clamp:${storageFormat}`,
+      wgsl: buildDabCapClampWgsl(storageFormat),
+      entryPoint: 'cs_dab_cap_clamp',
+      bindGroupLayout: this.getDabCapClampBindGroupLayout(storageFormat),
     });
   }
 

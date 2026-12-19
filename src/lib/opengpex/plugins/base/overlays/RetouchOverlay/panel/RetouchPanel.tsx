@@ -246,6 +246,10 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
             ghostValue={maskedRowKey === 'maskBlockSize' ? suggestedBlockSize : undefined}
             onChange={filterParamChange}
             onDragEnd={filterParamDragEnd}
+            // This row runs its own guarded channel (one undoable commit per
+            // drag + a per-move volatile GPU preview), so it must keep
+            // receiving every live emission verbatim — no local buffering.
+            liveBuffer={false}
           />
           {/* Action indicator (display-only): the stroke op is switched live
               by HOLDING Alt on the canvas (hold = Restore, release = Paint),

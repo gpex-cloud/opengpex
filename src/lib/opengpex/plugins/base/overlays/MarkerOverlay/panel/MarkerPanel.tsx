@@ -225,6 +225,10 @@ export const MarkerPanel = React.memo(function MarkerPanel() {
         getValue={getParamValue}
         onChange={handleParamChange}
         labelClassName={ROW_LABEL}
+        // The panel routes live emissions itself (live moves update the
+        // marker layer for an on-canvas preview, release lands one undoable
+        // command), so rows must not swallow live moves locally.
+        liveBuffer={false}
       />
 
       {/* ─── Regularize bounding action (disabled until a marker layer is selected) ─── */}
