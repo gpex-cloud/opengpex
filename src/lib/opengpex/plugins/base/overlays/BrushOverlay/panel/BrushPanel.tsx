@@ -189,8 +189,9 @@ export const BrushPanel = React.memo(function BrushPanel() {
   // posture's brush tuned parameters back to factory definition defaults.
   // "Reset all to defaults" (scope: "all") opens a CONFIRM dialog first — it
   // erases every brush's tuning at once, deliberately irreversible without
-  // re-dialing — and on confirmation wipes the entire tuned ledger while the
-  // panel dials backfill the active brush's definition defaults.
+  // re-dialing — and on confirmation wipes the brush + eraser tuned accounts
+  // (this panel's two postures; the retouch account stays untouched) while
+  // the panel dials backfill the active brush's definition defaults.
   const { resetActive, resetAll } = useBrush(activeCraft);
   const [confirmResetAll, setConfirmResetAll] = React.useState(false);
   useEffect(() => {
@@ -644,13 +645,14 @@ export const BrushPanel = React.memo(function BrushPanel() {
         </>
       )}
 
-      {/* Reset-all confirmation: wiping the tuned ledger erases EVERY
-          brush's dialed tuning in one shot, so it must be confirmed
-          explicitly before the destructive write happens. */}
+      {/* Reset-all confirmation: wiping the brush family's tuned accounts
+          erases EVERY brush's dialed tuning in both postures in one shot, so
+          it must be confirmed explicitly before the destructive write
+          happens. */}
       <FancyConfirm
         isVisible={confirmResetAll}
         title="Reset All Brushes"
-        message="Restore EVERY brush's parameters to factory defaults? All dialed tuning across all brushes is erased (saved custom brushes and picks are kept)."
+        message="Restore every brush's parameters to factory defaults across the brush and eraser tools? All dialed tuning in those two tools is erased (saved custom brushes and picks are kept)."
         type="danger"
         variant="square"
         confirmText="Reset All"

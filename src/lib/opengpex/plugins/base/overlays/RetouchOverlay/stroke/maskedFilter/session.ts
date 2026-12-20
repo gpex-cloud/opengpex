@@ -28,6 +28,13 @@
  * RenderGraph's masked-filter stage previews live. Redux is untouched until
  * pointer-up.
  *
+ * SEAM: the coverage-SYNTHESIS machinery (the pre-stroke baseline snapshot,
+ * its origin-shift tracking, the flight→mask-texel patch mapping, the per-op
+ * composite routing, and the parked-landing queue) lives in
+ * `coverage.ts` — this module is the filter ORCHESTRATION: op
+ * channels and feed lifecycle, legacy stamp routing, the volatile dispatch
+ * tail, and the commit flow.
+ *
  * MASK WEIGHT SOURCES (two, per category):
  *  - blur / sharpen (coverage route): the weight field IS the current
  *    stroke's brush-engine coverage (`coverage_tex.a`). A shared
@@ -102,21 +109,15 @@ import { resolveMaskedFilterTarget } from './target';
 import {
   buildStampWeights,
   buildMosaicStampWeights,
-  compositePatchBaselineMax,
-  compositePatchErase,
-  compositePatchLocalMax,
   compositeStampErase,
   compositeStampLocalMax,
   growMaskPixels,
-  isIdentityAffine,
-  resamplePatchAffine,
   transformRingsToMaskSpace,
   unionLogicalRect,
-  type Affine2D,
   type DirtyRect,
-  type MaskPatch,
   type StampWeights,
 } from './algebra';
+import { MaskCoverageCompositor } from './coverage';
 
 // ─── Surface seam ─────────────────────────────────────────────────────────────
 
@@ -324,40 +325,23 @@ export class MaskedFilterSession implements StrokeSession {
   /** One coverage feed per op channel (Alt can flip the op mid-stroke, and
    * each op's point sub-stream is its own coverage stroke). */
   private readonly coverageChannels = new Map<boolean, CoverageFeed>();
-  /** Landings that arrived before the committed-mask gate resolved. */
-  private pendingCoverageLandings: Array<{ landing: CoverageLanding; isRemove: boolean }> = [];
   /** True once the engine reported it cannot serve coverage — the session
    * falls back to the legacy stamps from that point on. */
   private coverageDegraded = false;
-  /** The forward layer pose's linear part + translation, probed once from
-   * the coverage config's `localToCanvas` closure (three pure evaluations). */
-  private readonly forwardPose: { a: number; b: number; c: number; d: number; tx: number; ty: number }
-    | null = null;
+  /**
+   * The coverage-synthesis delegate (`coverage.ts`): owns the
+   * pre-stroke baseline snapshot + its origin-shift tracking, the flight→
+   * mask-texel patch mapping, the per-op composite routing, and the
+   * parked-landing queue. This session keeps the mask canvas state
+   * (bounds/surface/growth/confinement — shared with the legacy stamp
+   * route) and hands it to the compositor through the canvas host.
+   */
+  private readonly composite: MaskCoverageCompositor;
 
   private surface: MaskedFilterSurface | null = null;
   private bounds: { x: number; y: number; w: number; h: number } | null = null;
   private coverage: Uint8Array | null = null;
   private coverageDirty = true;
-
-  /**
-   * PRE-STROKE mask snapshot (every add flight's re-composite floor): the
-   * surface pixels copied when the scratch canvas materialized — i.e. the
-   * committed mask's seed for a warm stroke, all-zero for a cold one — in
-   * that moment's texel grid. `baselineShiftX/Y` accumulate the texel
-   * offsets every bounds growth moved the surface origin by, so surface
-   * texel (mx, my) floors against baseline texel (mx − shiftX, my − shiftY)
-   * (outside the captured grid the floor is 0 — nothing painted there
-   * before this stroke). Flooring EVERY flight's whole-stroke rewrite at
-   * this snapshot is what keeps the re-composite cross-stroke safe: the
-   * stroke's own mid-stroke weights are fully overwritten (down as well as
-   * up), while weights painted by EARLIER strokes (the committed mask) can
-   * never be cleared — the multi-stroke max on the mask canvas survives
-   * intact, and the preview state at any instant is exactly the pen-up
-   * formula applied to the arc so far.
-   */
-  private baseline: { pixels: Uint8ClampedArray; width: number; height: number } | null = null;
-  private baselineShiftX = 0;
-  private baselineShiftY = 0;
 
   private state: SessionState = 'loading';
   private pendingPoints: Array<{ point: Point2D; weight: number; isRemove: boolean }> = [];
@@ -412,18 +396,25 @@ export class MaskedFilterSession implements StrokeSession {
     // square stamp and golden face are frozen). Without a producer (mosaic,
     // no GPU session gate, unit tests) the legacy parametric stamps run.
     this.coverageSource = config.coverage && config.category !== 'mosaic' ? config.coverage : null;
-    if (this.coverageSource) {
-      const o = this.coverageSource.localToCanvas({ x: 0, y: 0 });
-      const ex = this.coverageSource.localToCanvas({ x: 1, y: 0 });
-      const ey = this.coverageSource.localToCanvas({ x: 0, y: 1 });
-      this.forwardPose = {
-        a: ex.x - o.x, b: ex.y - o.y,
-        c: ey.x - o.x, d: ey.y - o.y,
-        tx: o.x, ty: o.y,
-      };
-    } else {
-      this.forwardPose = null;
-    }
+    // The coverage-synthesis delegate (see coverage.ts). Built for
+    // every session — legacy-stamp sessions capture their (never read)
+    // baseline through it too — with the forward-pose probe wired only when
+    // a coverage producer exists. The closures below hand this session's
+    // mask canvas state to the compositor.
+    this.composite = new MaskCoverageCompositor({
+      texelsPerLogical: config.texelsPerLogical,
+      canvasToLocal: config.canvasToLocal,
+      localToCanvas: this.coverageSource ? this.coverageSource.localToCanvas : null,
+      canApply: () => this.state === 'ready' && !this.coverageDegraded,
+      getBounds: () => this.bounds,
+      setBounds: (value) => {
+        this.bounds = value;
+      },
+      getSurface: () => this.surface,
+      ensureSurface: () => this.ensureSurface(),
+      ensureBoundsCover: (rect) => this.ensureBoundsCover(rect),
+      ensureCoverage: () => this.ensureCoverage(),
+    });
     this.stamp = this.coverageSource
       ? null
       : config.category === 'mosaic'
@@ -471,7 +462,7 @@ export class MaskedFilterSession implements StrokeSession {
         // Freeze the pre-stroke state BEFORE any queued landing replays —
         // every add flight's re-composite floors against exactly this
         // snapshot.
-        this.captureBaseline();
+        this.composite.captureBaseline(this.surface);
         this.coverageDirty = true;
         this.state = 'ready';
         this.replayPendingPoints();
@@ -661,17 +652,14 @@ export class MaskedFilterSession implements StrokeSession {
     if (this.state !== 'ready') {
       // The committed-mask gate is still open: queue the delta so the
       // replay applies landings in flight order once the seed is loaded.
-      this.pendingCoverageLandings.push({ landing, isRemove });
+      this.composite.queueLanding(landing, isRemove);
       return;
     }
     this.applyCoverageLanding(landing, isRemove);
   }
 
   private drainCoverageLandings(): void {
-    if (this.pendingCoverageLandings.length === 0) return;
-    const queued = this.pendingCoverageLandings;
-    this.pendingCoverageLandings = [];
-    for (const { landing, isRemove } of queued) {
+    for (const { landing, isRemove } of this.composite.takePendingLandings()) {
       this.applyCoverageLanding(landing, isRemove);
     }
   }
@@ -702,133 +690,17 @@ export class MaskedFilterSession implements StrokeSession {
   }
 
   /**
-   * Applies one coverage flight's delta into the mask surface. The flight
-   * rect (canvas space) maps into the mask's layer-local texel space through
-   * the session's pose basis: the destination AABB comes from transforming
-   * the rect corners into local logical px and scaling by texels-per-logical;
-   * the source affine is the forward layer pose composed with the same
-   * scale/translation, so a rotated/scaled layer resamples the canvas-space
-   * coverage into mask space exactly (and the identity pose skips the
-   * resample entirely — the common case composites 1:1).
+   * Applies one coverage flight's delta into the mask surface: the
+   * synthesis (flight-rect → mask-texel patch mapping + per-op composite
+   * routing) lives in the compositor; this wrapper runs the mutation tail
+   * (medium flush, preview dispatch, dirty-rect publication, version bump)
+   * exactly as the legacy stamp route does.
    */
   private applyCoverageLanding(landing: CoverageLanding, isRemove: boolean): void {
-    if (this.state !== 'ready' || this.coverageDegraded) return;
-    const tPL = this.config.texelsPerLogical;
-    const { rect } = landing;
-
-    // Destination extent in local logical px (the rect corners' AABB under
-    // the inverse pose), then grow the mask canvas to contain it.
-    const corners = [
-      { x: rect.x, y: rect.y },
-      { x: rect.x + rect.w, y: rect.y },
-      { x: rect.x, y: rect.y + rect.h },
-      { x: rect.x + rect.w, y: rect.y + rect.h },
-    ].map((p) => this.config.canvasToLocal(p));
-    const minX = Math.min(...corners.map((p) => p.x));
-    const minY = Math.min(...corners.map((p) => p.y));
-    const maxX = Math.max(...corners.map((p) => p.x));
-    const maxY = Math.max(...corners.map((p) => p.y));
-    const localRect = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
-    if (!this.bounds) {
-      this.bounds = {
-        x: Math.floor(localRect.x),
-        y: Math.floor(localRect.y),
-        w: Math.ceil(localRect.x + localRect.w) - Math.floor(localRect.x),
-        h: Math.ceil(localRect.y + localRect.h) - Math.floor(localRect.y),
-      };
-      this.ensureSurface();
-    } else {
-      this.ensureBoundsCover(localRect);
-    }
-    if (!this.surface) return;
-
-    // Destination patch AABB in mask-texel coordinates.
-    const b = this.bounds;
-    const dstX = Math.floor((localRect.x - b.x) * tPL);
-    const dstY = Math.floor((localRect.y - b.y) * tPL);
-    const dstW = Math.ceil((localRect.x + localRect.w - b.x) * tPL) - dstX;
-    const dstH = Math.ceil((localRect.y + localRect.h - b.y) * tPL) - dstY;
-    if (dstW <= 0 || dstH <= 0) return;
-
-    // Source affine: dst mask texel → landing-patch-local texel. Identity
-    // affine (untransformed layer, aligned bounds) composites the patch
-    // verbatim; anything else takes the nearest resample.
-    const toSrc = this.coverageToSrcAffine(rect, b, tPL);
-
-    // Per-op patch data (the ops consume DIFFERENT projections of the same
-    // landing):
-    //  - Paint (`add`) RE-COMPOSITES the whole stroke every flight: the
-    //    landing carries the stroke's CURRENT full-stroke coverage, and the
-    //    patch lands at `max(pre-stroke snapshot, weights)` — the stroke's
-    //    own earlier flights' weights are fully overwritten (down as well as
-    //    up), never maxed against themselves. This is what keeps the live
-    //    preview identical to the pen-up state: under the arc-fraction taper
-    //    clamp a stretching zone RE-SHAPES already-rendered texels, so an
-    //    early flight's entry-ramp weights can sit ABOVE the current ones —
-    //    a per-flight local-max ratchet would hold that overshoot until
-    //    pen-up and show a visible jump (the mid-stroke fat head snapping to
-    //    the final cone). Overwriting per flight makes each flight's
-    //    composite formula the pen-up formula over a shorter arc — nothing
-    //    snaps. A delta projection would not do: where the mask already sits
-    //    between its old weight and the new total, dst ≥ delta yet
-    //    dst < weights drops the increment (the blotchy-holes bug), and a
-    //    pure overwrite without the snapshot floor would clear weights
-    //    painted by EARLIER strokes — the snapshot is the floor that keeps
-    //    the mask canvas's cross-stroke max semantics intact.
-    //  - Alt-erase (`remove`) keeps the per-flight delta: the restore must
-    //    subtract only the coverage THIS erase stroke has not already
-    //    removed (previous flights of the same channel erased their deltas),
-    //    so weight the stroke itself never newly covered — e.g. a committed
-    //    mask painted by earlier gestures — stays untouched by re-reads of
-    //    the same region.
-    const patchData = isRemove ? landing.delta : landing.weights;
-    const srcPatch = { width: rect.w, height: rect.h, data: patchData };
-    const patch: MaskPatch = isIdentityAffine(toSrc)
-      ? { x: dstX, y: dstY, width: dstW, height: dstH, data: patchData }
-      : resamplePatchAffine(srcPatch, dstX, dstY, dstW, dstH, toSrc);
-
-    // Selection coverage: the confinement multiplies on top of the pure
-    // stroke product (the same decomposition the clone composite uses).
-    const confinement = this.ensureCoverage();
-    const baseline = !isRemove && this.baseline
-      ? {
-        pixels: this.baseline.pixels,
-        width: this.baseline.width,
-        height: this.baseline.height,
-        shiftX: this.baselineShiftX,
-        shiftY: this.baselineShiftY,
-      }
-      : null;
-    const dirty = isRemove
-      ? compositePatchErase(this.surface.pixels, this.surface.width, this.surface.height, patch, confinement, this.surface.width)
-      : baseline
-        ? compositePatchBaselineMax(this.surface.pixels, this.surface.width, this.surface.height, baseline, patch, confinement, this.surface.width)
-        : compositePatchLocalMax(this.surface.pixels, this.surface.width, this.surface.height, patch, confinement, this.surface.width);
-
+    const dirty = this.composite.applyLanding(landing, isRemove);
     if (!dirty) return;
-    this.painted = true;
-    this.surface.sync(dirty);
-    const issued = this.dispatchPreview();
-    this.recordStrokeDirtyRect(dirty, issued);
-    this._version++;
-  }
-
-  /** The dst-texel → src-patch-texel affine for one landing: canvas = forward
-   * pose(local = bounds origin + dstTexel/tPL), then minus the patch origin. */
-  private coverageToSrcAffine(
-    rect: CoverageLanding['rect'],
-    bounds: { x: number; y: number },
-    tPL: number,
-  ): Affine2D {
-    const fwd = this.forwardPose!;
-    return {
-      a: fwd.a / tPL,
-      b: fwd.b / tPL,
-      c: fwd.c / tPL,
-      d: fwd.d / tPL,
-      e: fwd.a * bounds.x + fwd.c * bounds.y + fwd.tx - rect.x,
-      f: fwd.b * bounds.x + fwd.d * bounds.y + fwd.ty - rect.y,
-    };
+    // The compositor only returns a dirty rect when the canvas exists.
+    this.finishMutation(this.surface!, dirty);
   }
 
   // ─── Legacy stamp internals (mosaic + no-GPU fallback) ──────────────────────
@@ -910,8 +782,18 @@ export class MaskedFilterSession implements StrokeSession {
       : compositeStampLocalMax(this.surface.pixels, this.surface.width, this.surface.height, scaled, cx, cy, coverage, this.surface.width);
 
     if (!dirty) return;
+    this.finishMutation(this.surface, dirty);
+  }
+
+  /**
+   * The post-composite mutation tail shared by both paint routes: flushes
+   * the dirty rect into the medium, dispatches the volatile preview, unions
+   * the touched region into the stroke dirty-rect window, and bumps the
+   * version. Callers have already set-aside no-op composites (null dirty).
+   */
+  private finishMutation(surface: MaskedFilterSurface, dirty: DirtyRect): void {
     this.painted = true;
-    this.surface.sync(dirty);
+    surface.sync(dirty);
     const issued = this.dispatchPreview();
     this.recordStrokeDirtyRect(dirty, issued);
     this._version++;
@@ -938,27 +820,8 @@ export class MaskedFilterSession implements StrokeSession {
     this.surface = this.makeSurface(w, h);
     // Cold stroke: the pre-stroke state is the empty canvas — freeze it (the
     // per-flight re-composite floors at 0 outside a committed seed).
-    this.captureBaseline();
+    this.composite.captureBaseline(this.surface);
     this.coverageDirty = true;
-  }
-
-  /**
-   * Copies the freshly materialized surface's pixels into the pre-stroke
-   * snapshot (every add flight's re-composite floor). Called exactly once
-   * per session, at the moment the scratch canvas first exists (warm: right
-   * after the committed seed lands, before any buffered point or queued
-   * coverage landing replays; cold: on the first stamp/landing's bounds
-   * init).
-   */
-  private captureBaseline(): void {
-    if (!this.surface || this.baseline) return;
-    this.baseline = {
-      pixels: new Uint8ClampedArray(this.surface.pixels),
-      width: this.surface.width,
-      height: this.surface.height,
-    };
-    this.baselineShiftX = 0;
-    this.baselineShiftY = 0;
   }
 
   /**
@@ -989,11 +852,11 @@ export class MaskedFilterSession implements StrokeSession {
       shiftX,
       shiftY,
     );
-    // The pre-stroke snapshot stays in its captured grid; track the origin
-    // shift so the final rewrite can address baseline texels from current
-    // surface coordinates (outside the captured grid the floor reads 0).
-    this.baselineShiftX += shiftX;
-    this.baselineShiftY += shiftY;
+    // The pre-stroke snapshot (held by the compositor) stays in its captured
+    // grid; report the origin shift so the compositor can address baseline
+    // texels from current surface coordinates (outside the captured grid the
+    // floor reads 0).
+    this.composite.noteOriginShift(shiftX, shiftY);
     this.surface.destroy();
     this.bounds = next;
     this.surface = this.makeSurface(w, h);

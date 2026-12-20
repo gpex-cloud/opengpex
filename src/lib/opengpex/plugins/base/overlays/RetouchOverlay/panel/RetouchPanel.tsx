@@ -22,6 +22,7 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronRight, X } from 'lucide-react';
 import ActionButton from '@opengpex/editor/widgets/ActionButton';
+import FancyConfirm from '@opengpex/editor/widgets/FancyConfirm';
 import { useEditorServices, useEditorState, useVolatileInteraction } from '@opengpex/editor/core/context';
 import { ParamSliderRow } from '@opengpex/editor/core/helpers/param-engine';
 import { resolveBrushSpecs } from '@opengpex/editor/core/brush/paramSpecs';
@@ -116,7 +117,9 @@ const MODIFIED_ACCENT = '#facc15';
  * Mounted into `CraftContainerAPI.slots.panel` via `contributions.ui` under
  * `group: 'craft.mosaic'`. Reads and writes its own scoped config slice
  * (`RetouchOverlayAPI.configKey`) and listens to `CraftContainerAPI.events.resetPanel`
- * to restore current-mode parameters to defaults.
+ * to restore current-mode parameters to defaults; the destructive `scope:
+ * "all"` variant opens the reset-all confirm instead (the header SplitButton's
+ * "Reset all to defaults" row).
  */
 export const RetouchPanel = React.memo(function RetouchPanel() {
   const {
@@ -134,6 +137,7 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
     isCustomDiameter,
     setStampDiameter,
     resetCurrentModeParams,
+    resetAllToDefaults,
     tipEngineMode,
     tipIsBitmap,
     tipSizeJitter,
@@ -162,12 +166,27 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
   const [tipSectionOverride, setTipSectionOverride] = useState<boolean | undefined>(undefined);
   const tipSectionOpen = tipSectionOverride ?? tipSectionModified;
 
-  // Header SplitButton "Reset to defaults" listener: restores the current
-  // retouch mode's parameters and shared size preset back to factory defaults.
+  // The destructive reset-all gate: the header SplitButton's "Reset all to
+  // defaults" row (scope: "all") wipes the ENTIRE retouch tuned account
+  // (every definition's dialed snapshot in this posture) AND restores every
+  // retouch mode's panel parameters to factory defaults — irreversible
+  // without re-dialing — so the write is CONFIRM-gated (the brush panel's
+  // reset-all convention). Scoped to the retouch posture only: the
+  // brush/eraser accounts, the custom library, and the slot's pick are
+  // untouched.
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
+
+  // Header SplitButton reset listener: "Reset to defaults" restores the
+  // current retouch mode's parameters and shared size preset back to factory
+  // defaults. "Reset all to defaults" (scope: "all") opens the confirm dialog
+  // above; the wipe itself runs only from the dialog's onConfirm.
   useEffect(() => {
     const handleReset = (e: Event) => {
-      const craft = (e as CustomEvent<{ craft?: string }>).detail?.craft;
-      if (craft === 'retouch') {
+      const detail = (e as CustomEvent<{ craft?: string; scope?: string }>).detail;
+      if (detail?.craft !== 'retouch') return;
+      if (detail.scope === 'all') {
+        setConfirmResetAll(true);
+      } else {
         resetCurrentModeParams();
       }
     };
@@ -496,6 +515,26 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
           />
         </div>
       )}
+
+      {/* Reset-all confirmation: one shot erases EVERY definition's dialed
+          tuning AND restores EVERY retouch mode's panel parameters, so it
+          must be confirmed explicitly before the destructive write happens
+          (the header SplitButton's "Reset all to defaults" menu row is the
+          only trigger; the brush panel's reset-all convention, scoped to
+          this posture). */}
+      <FancyConfirm
+        isVisible={confirmResetAll}
+        title="Reset All Retouch Parameters"
+        message="Reset every retouch mode (Heal, Clone, Mosaic, Blur, Sharpen) and every brush to factory defaults? All panel dials and dialed brush tuning across the retouch tools are erased (saved custom brushes and picks are kept)."
+        type="danger"
+        variant="square"
+        confirmText="Reset All"
+        onConfirm={() => {
+          setConfirmResetAll(false);
+          resetAllToDefaults();
+        }}
+        onCancel={() => setConfirmResetAll(false)}
+      />
     </div>
   );
 });

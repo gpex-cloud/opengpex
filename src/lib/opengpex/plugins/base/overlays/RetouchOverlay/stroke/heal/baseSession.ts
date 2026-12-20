@@ -18,19 +18,24 @@
  */
 
 /**
- * BaseTiledStrokeSession — shared tiled linear-float accumulation, preview
- * projection, selection confinement, and bake commit shell for CPU retouch tools.
+ * BaseTiledStrokeSession — the heal-side tiled linear-float accumulation,
+ * preview projection, selection confinement, and bake commit shell for CPU
+ * retouch tools.
  *
- * Contains zero tool-specific branching; each sub-tool subclasses this base and
- * owns its own kernel invocation, spacing follower, and source requirements.
+ * Contains zero tool-specific branching. Its sole production subclass is the
+ * heal stroke session beside it, which owns its kernel invocation, spacing
+ * follower, and source requirements; the other retouch modes (clone, the
+ * masked-filter family) run GPU-accumulator sessions that never touch this
+ * base.
  *
  * PIXEL DOMAIN LEDGER (one buffer domain, explicit encodes at every seam):
  * - The tile buffer is STRAIGHT LINEAR-LIGHT pixels in the ENGINE WORKING
  *   gamut. Every producer lands patches here through its exit decode:
  *   perceptual-encoded kernel output goes through
  *   `decodePerceptualPatch` (clamp01 → source-proxy TRC decode →
- *   proxy→working matrix); linear-passthrough kernels (clone) copy already
- *   working-linear values and blend with no decode at all.
+ *   proxy→working matrix). A linear-passthrough kernel would copy
+ *   already-working-linear values and blend with no decode at all; no
+ *   current producer takes that route.
  * - The preview canvas is an sRGB-tagged 8-bit raster and the stroke bitmap
  *   committed from it must stay in that SAME encoding, because the overwrite
  *   composite drawImages the bitmap into a document-proxy-tagged context
@@ -53,9 +58,10 @@ import { decodeTrcForGamut, encodeTrcForGamut } from '@opengpex/editor/core/colo
 import type { ArcLengthFollower } from './follow';
 import { TiledFloatBuffer, TILE_SIZE, type FloatPatch } from './tiledBuffer';
 import type { BakeRequest, PaintBakeRequest, Point2D, PreviewEncoding, PreviewFlush, PreviewFlushRect, RetouchMode, StrokeSession } from '../types';
-import { findOrCreateRetouchPaintLayer } from './paintLayer';
+import { findOrCreateRetouchPaintLayer } from '../shared/paintLayer';
 
-export interface BaseTiledSessionConfig {
+/** Module-local: subclasses satisfy this structurally; nothing imports it. */
+interface BaseTiledSessionConfig {
   readonly mode: RetouchMode;
   readonly canvasSize: { w: number; h: number };
   readonly layers: LayerService;
@@ -120,7 +126,7 @@ const PREVIEW_GAMUT: GamutId = 'srgb';
 const PREVIEW_ENCODING: PreviewEncoding = { trc: 'srgb-trc', gamut: PREVIEW_GAMUT };
 
 /**
- * Shared CPU retouch stroke session base backed by a lazy 256x256 straight
+ * CPU retouch stroke session base backed by a lazy 256x256 straight
  * linear-light `TiledFloatBuffer` and an sRGB `OffscreenCanvas` preview.
  */
 export abstract class BaseTiledStrokeSession implements StrokeSession {
@@ -151,9 +157,10 @@ export abstract class BaseTiledStrokeSession implements StrokeSession {
   /**
    * Union dirty rect of the preview flushes that have not been consumed by
    * the GPU preview seam yet (canvas pixels). Accumulated by `flushPreview`,
-   * consumed (and cleared) by `consumePreviewFlush` — so a clone's deferred
-   * draw landing outside the begin/move call stack still reaches the next
-   * published payload instead of silently lagging behind.
+   * consumed (and cleared) by `consumePreviewFlush` — so a deferred draw
+   * landing outside the begin/move call stack (heal's chapter atlas flights)
+   * still reaches the next published payload instead of silently lagging
+   * behind.
    */
   private pendingFlushRect: PreviewFlushRect | null = null;
 
@@ -177,9 +184,9 @@ export abstract class BaseTiledStrokeSession implements StrokeSession {
   /**
    * Bumps the dirty-version counter and repaints the preview from the tile
    * buffer's dirty set — the deferred-draw seam for subclasses whose stamps
-   * land OUTSIDE the begin/move call stack (clone's ordered queue drains
-   * asynchronously when ROI captures land; without this the deferred pixels
-   * would sit in the buffer until the next pointer move).
+   * land OUTSIDE the begin/move call stack (heal's chapter atlas flights
+   * drain asynchronously when a coverage flight lands; without this the
+   * deferred pixels would sit in the buffer until the next pointer move).
    */
   protected refreshAfterDeferredDraw(): void {
     this.flushPreview();
@@ -188,10 +195,9 @@ export abstract class BaseTiledStrokeSession implements StrokeSession {
 
   constructor(
     baseConfig: BaseTiledSessionConfig,
-    compositePromise: Promise<RetouchSourceWindow | ImageData | null>,
+    compositePromise: Promise<RetouchSourceWindow | ImageData>,
     confinement: LocalPolygon | null = null,
     follower: ArcLengthFollower | null = null,
-    extraSourceReady?: Promise<void>,
   ) {
     this.baseConfig = baseConfig;
     this.confinement = confinement;
@@ -204,21 +210,14 @@ export abstract class BaseTiledStrokeSession implements StrokeSession {
     if (!ctx) throw new Error('[RetouchStrokeSession] Failed to get 2D context');
     this.ctx = ctx;
 
-    this.sourceReady = Promise.all([
-      compositePromise,
-      extraSourceReady ?? Promise.resolve(),
-    ]).then(([captured]) => {
-      // A null capture means the session owns its source readiness some other
-      // way (clone's per-rect ROI surface) — no global window, no replay.
-      if (captured) {
-        this.sourceWindow = normalizeSourceWindow(captured);
-        this.sourceGamut = this.sourceWindow.sourceGamut;
-        if (this.baseConfig.canvasSize.w > 0) {
-          this.baseConfig.sampleScale = this.sourceWindow.width / this.baseConfig.canvasSize.w;
-        }
+    this.sourceReady = compositePromise.then((captured) => {
+      this.sourceWindow = normalizeSourceWindow(captured);
+      this.sourceGamut = this.sourceWindow.sourceGamut;
+      if (this.baseConfig.canvasSize.w > 0) {
+        this.baseConfig.sampleScale = this.sourceWindow.width / this.baseConfig.canvasSize.w;
       }
 
-      if (this.sourceWindow && this.bufferedPoints.length > 0) {
+      if (this.bufferedPoints.length > 0) {
         const [origin, ...rest] = this.bufferedPoints;
         this.stampAt(origin.x, origin.y);
         for (const pt of rest) {
@@ -241,15 +240,11 @@ export abstract class BaseTiledStrokeSession implements StrokeSession {
     return this.baseConfig.canvasSize;
   }
 
-  protected onBeforeBegin(_point: Point2D): void {
-    // Optional hook for tool-specific gesture-start state (e.g. clone anchor).
-  }
-
   /**
-   * Whether stamps can run NOW. The default is the global source-window gate
-   * (buffer early stamps, replay them in order once the capture lands).
-   * Sessions that manage source readiness per stamp (clone's ROI surface)
-   * override this to `true` and keep their own ordered queue.
+   * Whether stamps can run NOW: the global source-window gate. Stamps that
+   * land before the capture resolves are buffered and replayed in order once
+   * it lands; a rejected capture leaves the gate closed for the gesture and
+   * the bake commits nothing.
    */
   protected isSourceReady(): boolean {
     return this.sourceWindow !== null;
@@ -264,7 +259,6 @@ export abstract class BaseTiledStrokeSession implements StrokeSession {
   protected abstract stampAt(cx: number, cy: number, arc?: number): void;
 
   begin(point: Point2D, _pressure: number): void {
-    this.onBeforeBegin(point);
     this.follower?.reset(point);
     if (this.isSourceReady()) {
       this.stampAt(point.x, point.y);
@@ -378,46 +372,6 @@ export abstract class BaseTiledStrokeSession implements StrokeSession {
   }
 
   /**
-   * Bilinearly upscales a sample-space square patch back to canvas-space
-   * `targetSize` when `sampleScale < 1`, keeping the stamp centered on `(cx, cy)`
-   * at its full brush diameter.
-   */
-  protected static upscalePatchBilinear(patch: FloatPatch, targetSize: number): FloatPatch {
-    const srcSize = patch.size;
-    if (srcSize === targetSize || srcSize <= 0 || targetSize <= 0) return patch;
-    const src = patch.data;
-    const out = new Float32Array(targetSize * targetSize * 4);
-    const scale = srcSize / targetSize;
-    const maxCoord = srcSize - 1;
-    for (let y = 0; y < targetSize; y++) {
-      const sy = Math.min(maxCoord, Math.max(0, (y + 0.5) * scale - 0.5));
-      const y0 = Math.floor(sy);
-      const y1 = Math.min(maxCoord, y0 + 1);
-      const fy = sy - y0;
-      for (let x = 0; x < targetSize; x++) {
-        const sx = Math.min(maxCoord, Math.max(0, (x + 0.5) * scale - 0.5));
-        const x0 = Math.floor(sx);
-        const x1 = Math.min(maxCoord, x0 + 1);
-        const fx = sx - x0;
-        const w00 = (1 - fx) * (1 - fy);
-        const w10 = fx * (1 - fy);
-        const w01 = (1 - fx) * fy;
-        const w11 = fx * fy;
-        const i00 = (y0 * srcSize + x0) * 4;
-        const i10 = (y0 * srcSize + x1) * 4;
-        const i01 = (y1 * srcSize + x0) * 4;
-        const i11 = (y1 * srcSize + x1) * 4;
-        const di = (y * targetSize + x) * 4;
-        out[di] = src[i00] * w00 + src[i10] * w10 + src[i01] * w01 + src[i11] * w11;
-        out[di + 1] = src[i00 + 1] * w00 + src[i10 + 1] * w10 + src[i01 + 1] * w01 + src[i11 + 1] * w11;
-        out[di + 2] = src[i00 + 2] * w00 + src[i10 + 2] * w10 + src[i01 + 2] * w01 + src[i11 + 2] * w11;
-        out[di + 3] = src[i00 + 3] * w00 + src[i10 + 3] * w10 + src[i01 + 3] * w01 + src[i11 + 3] * w11;
-      }
-    }
-    return { data: out, size: targetSize };
-  }
-
-  /**
    * The exit decode for PERCEPTUAL-domain kernel output (the heal sandwich's
    * exit leg): straight transfer-encoded 0..255-scale pixels in
    * `sourceGamut` become straight linear-light pixels in the working gamut:
@@ -528,13 +482,12 @@ function clamp01(x: number): number {
 
 /**
  * Shared per-pixel exit ledger for transfer-encoded RGBA buffers (any length
- * that is a multiple of 4): `clamp01(v/255) → proxy TRC decode →
- * proxy→working matrix`. RGB always arrives in the perceptual 0..255 scale;
+ * that is a multiple of 4): `clamp01(v/255) → source TRC decode →
+ * source→working matrix`. RGB always arrives in the perceptual 0..255 scale;
  * `alphaScale` converts the incoming alpha to coverage (1 for kernel patches,
  * which emit 0..1 directly; 1/255 for captured u8 source windows). Pure and
- * allocation-light; both the per-patch heal exit and the whole-window clone
- * producer run this so there is exactly ONE definition of the
- * perceptual→working conversion.
+ * allocation-light; the heal exit runs this so there is exactly ONE
+ * definition of the perceptual→working conversion.
  */
 function decodePerceptualRgba(data: Float32Array, sourceGamut: GamutId, alphaScale: number): Float32Array {
   const decode = decodeTrcForGamut(sourceGamut);
@@ -542,9 +495,6 @@ function decodePerceptualRgba(data: Float32Array, sourceGamut: GamutId, alphaSca
   // derive at f64 precision for that one gamut, everything else hits the registry.
   const matrix = getConversionMatrix(sourceGamut, WORKING_GAMUT)
     ?? new Float32Array(deriveMatrix64(sourceGamut, WORKING_GAMUT));
-  if (!matrix) {
-    throw new Error(`[RetouchStrokeSession] No conversion matrix ${sourceGamut}→${WORKING_GAMUT}`);
-  }
   const out = new Float32Array(data.length);
   for (let i = 0; i < out.length; i += 4) {
     const lr = decode(clamp01(data[i] / 255));

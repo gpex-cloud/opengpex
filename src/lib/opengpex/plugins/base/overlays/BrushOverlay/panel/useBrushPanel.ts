@@ -571,14 +571,18 @@ export function useBrush(activeCraft: string | null) {
     setOwnConfig(craftKeysFromDefinition(activeDef));
   }, [setOwnConfig, tool, activeDef, brushes]);
 
-  /** Wipe the ENTIRE tuned ledger — every brush's dialed snapshot in EVERY
-   *  tool's account (builtin AND custom) — and backfill the ACTIVE brush's
-   *  definition defaults (the same backfill the single-brush reset
-   *  performs). Definitions (the custom-brush library) and the per-tool slot
-   *  selections are untouched: resetting parameters is not deleting brushes
-   *  or re-picking. */
+  /** Wipe the BRUSH FAMILY's tuned accounts — every brush's dialed snapshot
+   *  in the BRUSH and ERASER accounts (builtin AND custom) — and backfill
+   *  the ACTIVE brush's definition defaults (the same backfill the
+   *  single-brush reset performs). The wipe names exactly the two postures
+   *  this panel's crafts map to (brush / eraser / restore → brush + eraser):
+   *  the retouch account's dialed copies stay theirs — per-tool isolation
+   *  means this panel's reset-all must not reach another posture's ledger.
+   *  Definitions (the custom-brush library) and the per-tool slot selections
+   *  are untouched: resetting parameters is not deleting brushes or
+   *  re-picking. */
   const resetAll = useCallback(() => {
-    brushes.clearAllTunedEntries();
+    brushes.clearAllTunedEntries(['brush', 'eraser']);
     setOwnConfig(craftKeysFromDefinition(activeDef));
   }, [setOwnConfig, activeDef, brushes]);
 

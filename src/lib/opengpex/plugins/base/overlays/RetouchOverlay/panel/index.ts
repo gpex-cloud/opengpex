@@ -27,6 +27,7 @@ export {
   buildRetouchMigrationPatch,
   resolveRetouchConfig,
   buildRetouchModeDefaultsPatch,
+  RETOUCH_RESET_ALL_PARAMS_PATCH,
   type LegacyRetouchFields,
 } from './useRetouchPanel';
 export {

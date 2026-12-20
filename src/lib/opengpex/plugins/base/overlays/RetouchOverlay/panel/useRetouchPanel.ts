@@ -52,7 +52,7 @@ import {
   retouchTipSeedFromTuned,
   type RetouchTipDialKey,
 } from './retouchKeyMap';
-import { normalizeRetouchMode, type RetouchMode } from '../stroke/types';
+import { normalizeRetouchMode, RETOUCH_SESSION_MODES, type RetouchMode } from '../stroke/types';
 import { RETOUCH_MODE_DESCRIPTORS } from '../stroke/modes';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 
@@ -272,6 +272,32 @@ export function buildRetouchModeDefaultsPatch(
   }
 }
 
+/**
+ * The reset-all parameter patch: the union of EVERY retouch mode's
+ * per-mode defaults (the four coverage modes already carry the tip-dial
+ * resets, so no separate tip-dial ingredient is needed — mosaic, which
+ * consumes no tip machinery, contributes none).
+ * `buildRetouchModeDefaultsPatch` plus the four tip dials, so one confirmed
+ * click restores the WHOLE posture's panel surface to factory defaults —
+ * the shared preferences (size preset M, custom diameter cleared, sample
+ * scope Current & Below), the Hardness dial (shared by clone / blur /
+ * sharpen), each masked-filter mode's dial (blur sigma, sharpen sigma +
+ * strength, mosaic block-size override cleared), heal's dust sensitivity,
+ * and the four tip dials. Computed once at module load: every ingredient is
+ * a pure static patch, so the merge is deterministic. Deliberately NOT in
+ * the patch: `retouchToolMode` (resetting parameters never re-picks the
+ * active mode), `retouchCloneSources` (resetting parameters is not clearing
+ * picks), the custom brush library, and the retouch slot's pick —
+ * `clearAllTunedEntries('retouch')` already handles the dialed-brush side
+ * without touching any of those.
+ */
+export const RETOUCH_RESET_ALL_PARAMS_PATCH: Partial<RetouchOverlayConfig> = {
+  ...RETOUCH_SESSION_MODES.reduce<Partial<RetouchOverlayConfig>>(
+    (merged, mode) => ({ ...merged, ...buildRetouchModeDefaultsPatch(mode) }),
+    {},
+  ),
+};
+
 // ─── useRetouchPanel ───────────────────────────────────────────────────────────
 
 /**
@@ -423,6 +449,25 @@ export function useRetouchPanel() {
       if (slotId) brushes.setTunedEntry('retouch', slotId, undefined);
     }
   }, [setOwnConfig, toolMode, brushes]);
+
+  // The retouch posture's "Reset all to defaults" (the brush panel's
+  // reset-all twin, per-posture scoped): wipe the ENTIRE retouch tuned
+  // account — EVERY definition's dialed snapshot in this posture, builtin
+  // AND custom — and land the merged factory-defaults patch so EVERY
+  // retouch mode's panel parameters (shared size preset / diameter /
+  // sample scope, Hardness, blur sigma, sharpen strength, mosaic block
+  // size, heal dust sensitivity) AND the four tip dials drop back to
+  // factory values. After the write the sliders, the per-row accents, the
+  // section dot, and the picker's modified dot all re-derive from the
+  // definition seeds. Deliberately narrower than the brush panel's
+  // reset-all in one dimension and wider in another: it does NOT touch the
+  // brush/eraser accounts (per-tool isolation), the custom brush library,
+  // the retouch slot's pick (resetting parameters is not re-picking), the
+  // clone-source picks, or the active mode selection.
+  const resetAllToDefaults = useCallback(() => {
+    brushes.clearAllTunedEntries('retouch');
+    setOwnConfig(RETOUCH_RESET_ALL_PARAMS_PATCH);
+  }, [setOwnConfig, brushes]);
 
   // ─── Clone tip section (retouch slot + its own tuned account) ────────────
 
@@ -702,6 +747,7 @@ export function useRetouchPanel() {
     isCustomDiameter,
     setStampDiameter,
     resetCurrentModeParams,
+    resetAllToDefaults,
     // Clone tip section (retouch slot + its own tuned account)
     tipDef,
     tipEngineMode,

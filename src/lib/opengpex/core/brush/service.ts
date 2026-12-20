@@ -210,15 +210,20 @@ export interface BrushService {
    *  account: each posture dials its own copy of the same brush. */
   setTunedEntry(tool: BrushConsumerTool, brushId: string, tuned: BrushTunedParams | undefined): void;
   /**
-   * Clear EVERY brush's tuned override in EVERY tool's account in one
-   * operation ("Reset all to defaults"): every brush — builtin AND custom —
-   * falls back to its definition defaults in all three postures and every
-   * "modified" dot turns off. ONLY the tuned ledgers are wiped: brush
-   * definitions (the custom library is the user's asset) and the per-tool
-   * slot selections are untouched; panels re-seed the ACTIVE brush's dials
-   * from its definition defaults afterwards.
+   * Clear tuned overrides in one operation ("Reset all to defaults").
+   * WITHOUT an argument the wipe covers EVERY tool's account: every brush —
+   * builtin AND custom — falls back to its definition defaults in all three
+   * postures and every "modified" dot turns off. WITH a `tools` argument
+   * (one tool, or a list) the wipe narrows to the LISTED postures' OWN
+   * accounts (the retouch panel names 'retouch'; the brush family's panel
+   * names ['brush', 'eraser'] — its reset-all must not reach another
+   * posture's dialed copies): unlisted postures keep theirs. ONLY the tuned
+   * ledger is wiped in both forms: brush definitions (the custom library is
+   * the user's asset) and the per-tool slot selections are untouched; panels
+   * re-seed the ACTIVE brush's dials from its definition defaults
+   * afterwards. Notify + persist ride the SAME channel as setTunedEntry.
    */
-  clearAllTunedEntries(): void;
+  clearAllTunedEntries(tools?: BrushConsumerTool | BrushConsumerTool[]): void;
 }
 
 // ─── Implementation ────────────────────────────────────────────────────────────
@@ -458,14 +463,24 @@ export function createBrushService(): BrushService {
       tunedByTool = { ...tunedByTool, [tool]: account };
       tunedChanged();
     },
-    clearAllTunedEntries: () => {
+    clearAllTunedEntries: (tools?: BrushConsumerTool | BrushConsumerTool[]) => {
       // Replace (not mutate) so useSyncExternalStore sees a new snapshot;
-      // notify + persist ride the SAME channel as setTunedEntry. The wipe
-      // covers every tool's account in one call — "reset all" means all
-      // postures, not just the panel it was pressed in.
-      tunedByTool = Object.fromEntries(
-        CONSUMER_TOOLS.map((tool) => [tool, {}]),
-      ) as Record<BrushConsumerTool, Record<string, BrushTunedParams>>;
+      // notify + persist ride the SAME channel as setTunedEntry. The no-tool
+      // wipe covers every tool's account in one call (the full-ledger form;
+      // no panel ships it anymore — both reset-alls are narrowed). A
+      // narrowed wipe (one tool or a list) clears ONLY the listed postures'
+      // own accounts: the brush panel names ['brush', 'eraser'] (the two
+      // postures its crafts map to) so the retouch account's dialed copies
+      // stay theirs, and per-tool isolation survives the reset.
+      const wipeTools = tools
+        ? Array.isArray(tools)
+          ? tools
+          : [tools]
+        : CONSUMER_TOOLS;
+      tunedByTool = {
+        ...tunedByTool,
+        ...Object.fromEntries(wipeTools.map((t) => [t, {}])),
+      } as Record<BrushConsumerTool, Record<string, BrushTunedParams>>;
       tunedChanged();
     },
   };

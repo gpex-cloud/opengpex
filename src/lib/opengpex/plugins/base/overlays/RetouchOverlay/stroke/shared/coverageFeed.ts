@@ -70,22 +70,16 @@ import {
   type DabStrokeCoverageParams,
   type StrokeSampleInput,
 } from '@opengpex/editor/core/brush/strokeSampling';
+import type { CloneCoverageParams } from '../clone/cloneSession';
 import {
   buildCoverageStrokePayload,
   coverageStrokePad,
-  type CloneCoverageParams,
   type CoverageStrokePayload,
-} from '../clone/cloneSession';
+} from './coveragePayload';
 
-// The whole-stroke coverage payload builder and the route's reach pad are
-// SHARED with the clone GPU session. The payload ASSEMBLY itself is the single
-// core producer (`core/brush/strokePayload` — the same function the Brush
-// gesture's preview runs); the builder lives in the clone session module where
-// the coverage contract is anchored and only adapts the coverage params onto
-// the producer's dial domain. Re-exported so the CPU consumers' import surface
-// stays on the feed.
-export { buildCoverageStrokePayload, coverageStrokePad };
-export type { CoverageStrokePayload };
+// The payload contract (the whole-stroke payload type, its single builder,
+// and the route's reach pad) lives in the sibling `coveragePayload` module;
+// this feed is the flight pump on top of it.
 
 /** Integer canvas-space rectangle (a flight's read region). */
 export interface CoverageIntRect {

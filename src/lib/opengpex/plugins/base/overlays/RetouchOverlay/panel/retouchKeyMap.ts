@@ -19,21 +19,31 @@
 
 /**
  * retouchKeyMap.ts — the retouch posture's half of the overlay key-map pair
- * (its counterpart lives in `BrushOverlay/panel/brushKeyMap`): pure key
- * plumbing between the retouch panel's tip dials and the brush value spaces.
+ * (its counterpart lives in `BrushOverlay/panel/brushKeyMap`): thin typed
+ * wrappers between the retouch panel's tip dials and the brush value spaces.
  * The retouch panel keeps its OWN config keys (the `retouch*` namespace) for
  * the four clone tip dials, while the service ledger stores the full
- * `BrushTunedParams` snapshot in the retouch tool's account; every conversion
- * here is a value-verbatim projection of the same slider scales the brush
- * panel's key map uses, so the two panels can never drift apart on what a
- * dial means.
+ * `BrushTunedParams` snapshot in the retouch tool's account.
+ *
+ * The four dials' seed and modified-dot conversions are TABLE-DRIVEN: their
+ * rows live in `RETOUCH_DIAL_TABLE` (`core/brush/dialTable`) and every lambda
+ * is the shared conversion seat also referenced by the brush posture's table,
+ * so the two panels can never drift apart on what a dial means. The pick
+ * patch and the tuned snapshot compose from those seeds plus the brush
+ * posture's key-map conversions (the section writes through the brush key
+ * map), exactly as before.
  *
  * Pure data only — no React, no service access. The hook owns the write
  * choreography; the picker owns the pick choreography; both consume these
  * conversions.
  */
 
-import { effectiveParams, finiteOr } from '@opengpex/editor/core/brush/library';
+import {
+  RETOUCH_DIAL_TABLE,
+  isDialViewModified,
+  seedDialsFromDefinition,
+  seedDialsFromTuned,
+} from '@opengpex/editor/core/brush/dialTable';
 import {
   craftKeysFromDefinition,
   craftKeysFromTuned,
@@ -52,29 +62,13 @@ export type RetouchTipDialKey =
 
 export type RetouchTipDialValues = Record<RetouchTipDialKey, number>;
 
-/** Slider keys are 0..100 integers; fractions round-trip through this scale. */
-function toSlider(fraction: number): number {
-  return Math.round(fraction * 100);
-}
-
-/** The per-stamp ink fraction as a 0..1 library fraction (absent = full ink). */
-function tunedFlowFraction(tuned: BrushTunedParams): number {
-  return Math.min(Math.max(finiteOr(tuned.flow, 1), 0), 1);
-}
-
 /**
  * The four dial values a definition ITSELF seeds (its defaults' dab
  * dynamics + flow), in the same slider scales `craftKeysFromDefinition`
  * writes for the brush panel. This is the never-dialed fallback view.
  */
 export function retouchTipSeedFromDefinition(def: BrushDefinition): RetouchTipDialValues {
-  const { dynamics } = effectiveParams(def);
-  return {
-    retouchSizeJitter: toSlider(dynamics.sizeJitter ?? 0),
-    retouchAngleJitter: Math.round(dynamics.angleJitterDeg ?? 0),
-    retouchScatter: toSlider(dynamics.scatter ?? 0),
-    retouchFlow: toSlider(Math.min(Math.max(def.defaults.flow ?? 1, 0), 1)),
-  };
+  return seedDialsFromDefinition<RetouchTipDialValues>(def, RETOUCH_DIAL_TABLE);
 }
 
 /**
@@ -83,12 +77,7 @@ export function retouchTipSeedFromDefinition(def: BrushDefinition): RetouchTipDi
  * normalize to off / full ink).
  */
 export function retouchTipSeedFromTuned(tuned: BrushTunedParams): RetouchTipDialValues {
-  return {
-    retouchSizeJitter: Math.round(finiteOr(tuned.sizeJitter, 0)),
-    retouchAngleJitter: Math.round(finiteOr(tuned.angleJitterDeg, 0)),
-    retouchScatter: Math.round(finiteOr(tuned.scatter, 0)),
-    retouchFlow: toSlider(tunedFlowFraction(tuned)),
-  };
+  return seedDialsFromTuned<RetouchTipDialValues>(tuned, RETOUCH_DIAL_TABLE);
 }
 
 /**
@@ -104,13 +93,7 @@ export function isRetouchDefinitionModified(
   view: RetouchTipDialValues,
   def: BrushDefinition,
 ): boolean {
-  const baseline = retouchTipSeedFromDefinition(def);
-  return (
-    view.retouchSizeJitter !== baseline.retouchSizeJitter ||
-    view.retouchAngleJitter !== baseline.retouchAngleJitter ||
-    view.retouchScatter !== baseline.retouchScatter ||
-    view.retouchFlow !== baseline.retouchFlow
-  );
+  return isDialViewModified(view, def, RETOUCH_DIAL_TABLE);
 }
 
 /**

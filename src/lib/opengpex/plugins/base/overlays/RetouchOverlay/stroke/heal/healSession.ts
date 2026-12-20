@@ -24,9 +24,10 @@ import {
   type StrokeSampleInput,
   type VectorSamplingParams,
 } from '@opengpex/editor/core/brush/strokeSampling';
-import { ArcLengthFollower } from '../shared/follow';
-import { BaseTiledStrokeSession, type RetouchSourceWindow } from '../shared/baseSession';
+import { ArcLengthFollower } from './follow';
+import { BaseTiledStrokeSession, type RetouchSourceWindow } from './baseSession';
 import type { CoverageGpuSeam } from '../shared/coverageFeed';
+import type { FloatPatch } from './tiledBuffer';
 import type { CloneCoverageParams } from '../clone/cloneSession';
 import { RETOUCH_HARD_SPACING_RATIO, RETOUCH_SPACING_RATIO, type BakeRequest } from '../types';
 import { healStamp } from './healKernel';
@@ -279,7 +280,7 @@ export class HealStrokeSession extends BaseTiledStrokeSession {
     if (patch.size <= 0) return;
 
     const targetSize = Math.max(1, Math.ceil(radius) * 2);
-    const linearPatch = BaseTiledStrokeSession.upscalePatchBilinear(
+    const linearPatch = upscalePatchBilinear(
       BaseTiledStrokeSession.decodePerceptualPatch(patch.data, patch.size, this.sourceGamut),
       targetSize,
     );
@@ -328,4 +329,44 @@ export class HealStrokeSession extends BaseTiledStrokeSession {
   private applyDiskFallback(chapters: readonly PendingChapter[]): void {
     for (const p of chapters) this.applyHealStamp(p.x, p.y, p.radius, undefined);
   }
+}
+
+/**
+ * Bilinearly upscales a sample-space square patch back to canvas-space
+ * `targetSize` when `sampleScale < 1`, keeping the stamp centered on `(cx, cy)`
+ * at its full brush diameter.
+ */
+function upscalePatchBilinear(patch: FloatPatch, targetSize: number): FloatPatch {
+  const srcSize = patch.size;
+  if (srcSize === targetSize || srcSize <= 0 || targetSize <= 0) return patch;
+  const src = patch.data;
+  const out = new Float32Array(targetSize * targetSize * 4);
+  const scale = srcSize / targetSize;
+  const maxCoord = srcSize - 1;
+  for (let y = 0; y < targetSize; y++) {
+    const sy = Math.min(maxCoord, Math.max(0, (y + 0.5) * scale - 0.5));
+    const y0 = Math.floor(sy);
+    const y1 = Math.min(maxCoord, y0 + 1);
+    const fy = sy - y0;
+    for (let x = 0; x < targetSize; x++) {
+      const sx = Math.min(maxCoord, Math.max(0, (x + 0.5) * scale - 0.5));
+      const x0 = Math.floor(sx);
+      const x1 = Math.min(maxCoord, x0 + 1);
+      const fx = sx - x0;
+      const w00 = (1 - fx) * (1 - fy);
+      const w10 = fx * (1 - fy);
+      const w01 = (1 - fx) * fy;
+      const w11 = fx * fy;
+      const i00 = (y0 * srcSize + x0) * 4;
+      const i10 = (y0 * srcSize + x1) * 4;
+      const i01 = (y1 * srcSize + x0) * 4;
+      const i11 = (y1 * srcSize + x1) * 4;
+      const di = (y * targetSize + x) * 4;
+      out[di] = src[i00] * w00 + src[i10] * w10 + src[i01] * w01 + src[i11] * w11;
+      out[di + 1] = src[i00 + 1] * w00 + src[i10 + 1] * w10 + src[i01 + 1] * w01 + src[i11 + 1] * w11;
+      out[di + 2] = src[i00 + 2] * w00 + src[i10 + 2] * w10 + src[i01 + 2] * w01 + src[i11 + 2] * w11;
+      out[di + 3] = src[i00 + 3] * w00 + src[i10 + 3] * w10 + src[i01 + 3] * w01 + src[i11 + 3] * w11;
+    }
+  }
+  return { data: out, size: targetSize };
 }

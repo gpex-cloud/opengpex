@@ -28,7 +28,7 @@
  *   • `vector`  — the payload is a GEOMETRIC description (strokes / pen /
  *                 marker / text): rendered analytically on the GPU, zero
  *                 bytes. Dispatched through the contributor REGISTRY
- *                 (`vector.ts`) so plugin tools plug in without touching the
+ *                 (`vector/`) so plugin tools plug in without touching the
  *                 engine core.
  *   • `solid`   — the payload is a COLOR description (fillColor): the
  *                 declarative `{kind:'solid'}` source, working-LINEAR uniform
@@ -56,18 +56,20 @@ import { buildRasterSource } from './raster';
 import { layerToVectorSource } from './vector';
 import { layerToSolidSource } from './solid';
 
-// Re-exported: the plugin contributor contract travels with the seam.
+// Re-exported: the plugin contributor contract travels with the seam. The
+// registry/dispatcher symbols live in `vector/index.ts`; the per-strategy
+// translators and fingerprints live in the strategy modules and are wired
+// here directly (never through the vector index, which is not a re-export
+// bucket).
 export {
   layerToVectorSource,
   registerVectorSourceContributor,
   resetVectorSourceContributorsForTest,
-  strokeToVectorSource,
-  textToVectorSource,
-  dabToVectorSource,
-  strokeSourceFingerprint,
-  dabSourceFingerprint,
-  sdfSourceFingerprint,
 } from './vector';
+export { strokeToVectorSource, strokeSourceFingerprint } from './vector/stroke';
+export { textToVectorSource } from './vector/text';
+export { dabToVectorSource, dabSourceFingerprint } from './vector/dab';
+export { sdfSourceFingerprint } from './vector/sdf';
 export type {
   VectorSourceContributor,
   VectorSourceContext,

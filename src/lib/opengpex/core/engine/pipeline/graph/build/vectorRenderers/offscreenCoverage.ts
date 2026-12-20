@@ -77,7 +77,8 @@ import { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRin
 import { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import type { DabStrokeData, StrokeData } from '@opengpex/editor/core/types';
-import { dabDataToDabParams, strokeDataToStrokeParams } from '../../../scene/translators/vector';
+import { dabDataToDabParams } from '../../../scene/translators/vector/dab';
+import { strokeDataToStrokeParams } from '../../../scene/translators/vector/stroke';
 import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
 import type { VectorPostPassArgs, VectorRenderContext } from './VectorRenderer';
 import { strokeRenderer } from './StrokeRenderer';

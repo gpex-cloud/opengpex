@@ -87,10 +87,8 @@ import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTe
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import { FACE_UNPREMULTIPLY_WORKGROUP } from '@opengpex/editor/core/engine/gpu/shaders/face';
 import { acquireFilterTransient } from '../support/filterDispatch';
-import {
-  strokeSourceFingerprint,
-  sdfSourceFingerprint,
-} from '@opengpex/editor/core/engine/pipeline/scene/translators/vector';
+import { strokeSourceFingerprint } from '@opengpex/editor/core/engine/pipeline/scene/translators/vector/stroke';
+import { sdfSourceFingerprint } from '@opengpex/editor/core/engine/pipeline/scene/translators/vector/sdf';
 import type { SdfShapeParams } from '@opengpex/editor/core/engine/pipeline/scene/Scene';
 import { hasMaskedFilters } from '../composite/MaskedFilterPass';
 import { EdgeFeatherPass, resolveFeatherWindow } from '../composite/EdgeFeatherPass';

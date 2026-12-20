@@ -66,12 +66,11 @@
 
 import type { StrokePoint } from '@opengpex/editor/core/types';
 import type { CloneCoverageParams } from '../clone/cloneSession';
+import { coverageStrokePad, type CoverageStrokePayload } from '../shared/coveragePayload';
 import {
-  coverageStrokePad,
   type CoverageGpuSeam,
   type CoverageIntRect,
   type CoverageSlotPayload,
-  type CoverageStrokePayload,
 } from '../shared/coverageFeed';
 
 /** One chapter waiting for its isolated coverage: a heal stamp's canvas
