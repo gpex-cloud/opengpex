@@ -168,8 +168,8 @@ export interface HealSessionConfig {
 }
 
 /**
- * Spot-heal stroke session: harmonic fill + ring-band texture residual
- * transfer. With a coverage producer wired, every stamp solves over its own
+ * Spot-heal stroke session: harmonic fill + band-measured texture grain.
+ * With a coverage producer wired, every stamp solves over its own
  * isolated brush-tip impression (rendered per chapter into an atlas slot —
  * the kernel is a per-chapter solver and must never see a neighbor's
  * coverage inside its window); without one, the parametric disk.
@@ -201,7 +201,24 @@ export class HealStrokeSession implements StrokeSession {
   private readonly follower: StrokeFollower | null;
   private readonly confinement: LocalPolygon | null;
 
+  /**
+   * The FROZEN gesture-start capture this session samples from (straight
+   * alpha, transfer-encoded pixels in `sourceGamut`). Never mutated: it may
+   * alias producer/cache-owned memory, and it stays the stroke's fixed
+   * reference for the whole gesture.
+   */
   private sourceWindow: RetouchSourceWindow | null = null;
+  /**
+   * The session-PRIVATE working copy of the source window: the frozen
+   * capture cloned lazily on the first chapter write-back. Every stamp
+   * solves from it, and each solved chapter's patch is composited
+   * source-over back into it (CHAINED SOLVE) so a dragged stroke's later
+   * chapters see the pixels earlier chapters already healed — without the
+   * write-back every chapter re-samples the original's untouched
+   * high-contrast edges and prints a row of repeated crescent ghosts along
+   * the drag. The frozen capture itself is never written.
+   */
+  private workingSource: RetouchSourceWindow | null = null;
   /**
    * Gamut the captured source window is TRC-encoded in. Exit decodes convert
    * FROM this gamut into the working space; set once the source lands,
@@ -515,12 +532,15 @@ export class HealStrokeSession implements StrokeSession {
     return this.radiusProfile.radiusAt(arc);
   }
 
-  /** Runs one stamp's kernel + composite (split out so a coverage landing
-   * can flush queued stamps through the same body). `radius` is the
-   * chapter's effective radius: it sizes the kernel window AND the blended
-   * stamp. */
+  /** Runs one stamp's kernel + composite + chained-solve write-back (split
+   * out so a coverage landing can flush queued stamps through the same
+   * body). `radius` is the chapter's effective radius: it sizes the kernel
+   * window AND the blended stamp. */
   private applyHealStamp(cx: number, cy: number, radius: number, coveragePatch?: Float32Array): void {
-    const sourceData = this.sourceWindow!;
+    // CHAINED SOLVE: the kernel reads the working window, which carries
+    // every earlier chapter's healed pixels; the frozen capture only seeds
+    // it (identical content until the first write-back clones it).
+    const sourceData = this.workingSource ?? this.sourceWindow!;
     // Perceptual sandwich: the kernel runs its calibrated math on the
     // transfer-encoded source (8-bit bytes feed verbatim — they are already
     // encoded), and this exit leg decodes the patch into the buffer's
@@ -540,6 +560,92 @@ export class HealStrokeSession implements StrokeSession {
       targetSize,
     );
     this.blendPatch(cx - targetSize / 2, cy - targetSize / 2, linearPatch);
+    // Feed the chapter's own result back so the NEXT chapter's solve sees
+    // these pixels healed (the repeated-crescent fix). Runs strictly after
+    // blendPatch, in stroke order — the chapters land and solve in queue
+    // order, so the chain is coherent.
+    this.writeBackPatch(cx, cy, radius, patch);
+  }
+
+  /**
+   * The lazily cloned session-private working window. The frozen capture
+   * may alias producer/cache-owned memory, so the FIRST write-back clones
+   * its buffer once and every later write lands on the private copy; the
+   * capture itself stays pristine for the whole gesture.
+   */
+  private ensureWorkingSource(): RetouchSourceWindow {
+    if (!this.workingSource) {
+      const frozen = this.sourceWindow!;
+      this.workingSource = {
+        // Typed-array slice: a same-type deep copy for every storage class
+        // (u8 stores and f32 producer encodes alike).
+        data: frozen.data.slice() as RetouchSourceWindow['data'],
+        width: frozen.width,
+        height: frozen.height,
+        sourceGamut: frozen.sourceGamut,
+      };
+    }
+    return this.workingSource;
+  }
+
+  /**
+   * CHAINED SOLVE write-back: composites one solved chapter's RAW kernel
+   * patch (source-over) into the session-private working source window, so
+   * the next chapter's solve — boundary ring and residual band alike —
+   * reads the pixels this chapter already healed instead of the original's
+   * untouched high-contrast edges (the repeated-crescent artifact a drag
+   * printed along the stroke).
+   *
+   * The patch is in the window's OWN domain — straight alpha, transfer-
+   * encoded 0..255-scale RGB, the kernel's raw output BEFORE the exit
+   * decode into working-linear — so this is a pure same-domain composite
+   * with no colorimetry involved; the buffer keeps its own decoded copy.
+   * Patch alpha is multiplied by the confinement mask (mapped window to
+   * canvas through sampleScale) exactly like the buffer composite, so
+   * unconfined pixels never enter the chain either. Pixels outside the
+   * window bounds are skipped (the kernel only clamps its reads).
+   */
+  private writeBackPatch(cx: number, cy: number, radius: number, patch: { data: Float32Array; size: number }): void {
+    if (patch.size <= 0) return;
+    const target = this.ensureWorkingSource();
+    const scale = this.sampleScale;
+    const half = patch.size / 2;
+    const cxS = cx * scale;
+    const cyS = cy * scale;
+    const mask = this.ensureConfinementMask();
+    for (let y = 0; y < patch.size; y++) {
+      const wy = Math.round(cyS - half + y);
+      if (wy < 0 || wy >= target.height) continue;
+      // Window pixel -> canvas pixel for the confinement mask (round-trip
+      // through sampleScale; exact at scale 1, sub-pixel-accurate otherwise).
+      // Clamped: the capture's rounded dims can drift one pixel from the
+      // canvas dims, and an unclamped index would read past the mask.
+      const canvasY = Math.min(this.canvasSize.h - 1, Math.max(0, Math.round(wy / scale)));
+      for (let x = 0; x < patch.size; x++) {
+        const pi = (y * patch.size + x) * 4;
+        const pa = patch.data[pi + 3];
+        if (pa <= 0) continue;
+        const wx = Math.round(cxS - half + x);
+        if (wx < 0 || wx >= target.width) continue;
+        const effPa = mask
+          ? pa * (mask[canvasY * this.canvasSize.w + Math.min(this.canvasSize.w - 1, Math.max(0, Math.round(wx / scale)))] / 255)
+          : pa;
+        if (effPa <= 0) continue;
+        const si = (wy * target.width + wx) * 4;
+        // Straight-alpha source-over, the same operator the tile buffer
+        // applies: oa = pa + sa*(1-pa); out = (p.rgb*pa + s.rgb*sa*(1-pa))/oa.
+        // oa > 0 whenever effPa > 0, so the divide is always safe.
+        const sa = target.data[si + 3] / 255;
+        const oa = effPa + sa * (1 - effPa);
+        const wSrc = (sa * (1 - effPa)) / oa;
+        const wPatch = effPa / oa;
+        target.data[si] = patch.data[pi] * wPatch + target.data[si] * wSrc;
+        target.data[si + 1] = patch.data[pi + 1] * wPatch + target.data[si + 1] * wSrc;
+        target.data[si + 2] = patch.data[pi + 2] * wPatch + target.data[si + 2] * wSrc;
+        // Window alpha storage is 0..255 for both u8 bytes and f32 encodes.
+        target.data[si + 3] = oa * 255;
+      }
+    }
   }
 
   /** The gesture's single chapter atlas feed (heal has no Alt op split). */

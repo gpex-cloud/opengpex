@@ -33,13 +33,30 @@
  *    iterations converge on slowly, while staying well under a millisecond
  *    per channel for stamp radii up to ~32 px.
  *
- * 2. Texture residual transfer. A purely harmonic fill looks plasticky
- *    smooth (zero high-frequency energy), so the high-pass residual of the
- *    surrounding band (band minus its own 3x3 box blur, sampled on the
- *    annulus r..1.4r) is added back inside the disk at a radially mirrored
- *    sample point, scaled by a radial weight that fades to zero at the
- *    center and at the rim. This restores skin-like grain without
- *    re-introducing any lattice.
+ * 2. Texture micro-grain return (statistical residual re-injection). A
+ *    purely harmonic fill looks plasticky smooth (zero high-frequency
+ *    energy), so the fill's grain is rebuilt from the surrounding band
+ *    STATISTICALLY, never geometrically: the band's high-pass residual
+ *    (band minus its own 3x3 box blur, on the annulus r..1.4r) is
+ *    summarized into one robust per-channel spread sigma (a median ± k·MAD
+ *    outlier trim, plus a tail quantile cut and a hard sigma ceiling, so
+ *    neither a single extreme edge — an eyelash crossing the band — nor a
+ *    genuinely BIMODAL band — the ring half over dark eyebrow hair, half
+ *    over bright skin — can set the level), and the interior receives a
+ *    deterministic
+ *    per-pixel white-noise grain field scaled by sigma, a radial falloff
+ *    that fades to zero at the rim, and TEXTURE_STRENGTH. The noise field
+ *    is an integer hash of the patch pixel mixed with the stamp's own
+ *    geometry (the chapter's center/radius identity): identical inputs
+ *    produce identical patches (undo replay and tests stay stable) while
+ *    neighboring chapters in a drag get uncorrelated grain instead of a
+ *    repeated stamp pattern. Because no interior pixel READS any band
+ *    pixel, no band structure — however high-contrast — can be imaged,
+ *    stretched, or mirrored into the disk: the radial star streaks of every
+ *    historical sampling map (the clamped mirror and the later monotonic
+ *    antipodal map, both projecting opposite-side band content through the
+ *    center) are impossible by construction, and per-pixel white noise
+ *    carries no directional lattice that could stand in for them.
  *
  * The outer-rim smoothstep feather (opaque inside 0.6r, ramping to exactly 0
  * at r) is unchanged from V1 so the session's source-over composite keeps
@@ -52,10 +69,22 @@
  * coverage. Omitting the param keeps the exact historical disk behavior
  * byte for byte (the no-GPU degraded posture and every existing contract).
  *
- * Future direction: if band texture quality ever needs to improve further,
- * the documented upgrade path is "Option B" — overlapping candidate patches
- * composited with tent-weight voting — which keeps seams soft while
- * preserving more structured band texture than the mirrored residual.
+ * Future direction: if band texture quality ever needs to improve further
+ * (structured grain — fibers, weave — that a scalar-spread noise field
+ * cannot represent), the documented upgrade path is "Option B" — overlapping
+ * candidate patches composited with tent-weight voting — which keeps seams
+ * soft while preserving actual band texture. Its seam risk is exactly why
+ * the statistical grain route ships first.
+ *
+ * KNOWN BOUNDARY (accepted, not addressed here): dragging the brush across a
+ * WIDE high-contrast region (a broad brow, a jawline) grays the healed
+ * trail. Each chapter solves its own Laplace equation against the band it
+ * happens to sit in, so chapters whose ring is majority-dark settle toward
+ * dark and majority-bright ones toward bright, and consecutive chapters
+ * melt together into a washed mix. Fixing that needs cross-chapter
+ * coordination (a stroke-wide solve or tone hand-off between chapters), not
+ * a better per-chapter sigma — the sigma ceiling below only keeps the GRAIN
+ * amplitude sane in that regime; it cannot and does not rebalance the base.
  *
  * PIXEL DOMAIN CONTRACT (the source-sampling upgrade — kernel-internal math is
  * calibrated in the PERCEPTUAL (transfer-encoded) domain, so the domain book
@@ -67,7 +96,7 @@
  *   precision producer encode). The kernel only does numeric loads, so it is
  *   storage-type agnostic.
  * - INTERNAL MATH: unchanged perceptual-domain linear combinations (ambient
- *   mean, Gauss-Seidel solve, residual transfer). Every constant is either a
+ *   mean, Gauss-Seidel solve, grain return). Every constant is either a
  *   dimensionless ratio (TEXTURE_STRENGTH self-scales with the 0..255 range)
  *   or a geometric fraction of the radius, so nothing binds to a specific
  *   dynamic range and the math below needs no edits when the source is f32.
@@ -93,9 +122,10 @@
 // ─── Tuning constants ──────────────────────────────────────────────────────────
 
 /**
- * How much of the band's high-pass residual is added back inside the disk.
- * 0 would give a perfectly smooth (plastic) harmonic fill; ~0.6 keeps a
- * believable skin grain while avoiding double-exposing the noise.
+ * How much of the band-measured grain energy is re-injected inside the disk.
+ * The interior's high-pass RMS lands at sigma * TEXTURE_STRENGTH * radial
+ * weight; 0 would give a perfectly smooth (plastic) harmonic fill; ~0.6
+ * keeps a believable skin grain while avoiding double-exposing the noise.
  */
 const TEXTURE_STRENGTH = 0.6;
 
@@ -117,20 +147,70 @@ const COARSE_GS_ITERATIONS = 25;
 const FINE_GS_ITERATIONS = 10;
 
 /**
- * Outer radius of the texture-residual band, as a multiple of r. Mirrored
- * residual samples are clamped to stay inside this annulus, so the defect's
- * own pixels never leak into the fill.
+ * Outer radius of the texture-statistics band, as a multiple of r. The grain
+ * amplitude is measured from this annulus' high-pass residual, so the
+ * defect's own pixels (strictly inside r) never leak into the fill.
  */
 const RESIDUAL_BAND_OUTER = 1.4;
 
 /**
- * Radial mirror factor for residual sampling: an interior pixel at distance
- * d samples its residual at 1.15*d on the opposite side of the center
- * (clamped into the band). The slight over-mirror (>1) keeps sample points
- * clear of the rim where the residual fades, reducing correlation between
- * the added grain and the feather.
+ * Outlier cut for the band's robust spread, in MAD units: band residual
+ * values farther than SIGMA_TRIM_MAD * MAD from the median are excluded
+ * from the sigma estimate. This is what keeps a single high-contrast edge
+ * (an eyelash crossing the band, spanning a few percent of its pixels)
+ * from inflating the grain everywhere; for an approximately normal residual
+ * distribution a 3-MAD cut trims only ~0.7% of samples.
  */
-const RESIDUAL_MIRROR_SCALE = 1.15;
+const SIGMA_TRIM_MAD = 3;
+
+/**
+ * Tail cut for the band's robust spread, as a quantile of the |residual −
+ * median| distribution: band samples whose absolute deviation exceeds the
+ * SIGMA_TRIM_QUANTILE quantile of ALL band deviations are excluded from the
+ * sigma estimate, on top of the MAD cut above. The quantile is chosen high
+ * enough to be provably inert on an ordinary band: for an approximately
+ * normal residual distribution the 98th percentile of |deviation| sits at
+ * ~2.33σ while the 3·MAD cut already sits at ~2.02σ, so the MAD cut binds
+ * first and plain bands estimate exactly as before. It only shaves samples
+ * in skewed configurations where a near-half minority mode inflates the MAD
+ * itself and pushes the MAD cut beyond the true texture tail.
+ */
+const SIGMA_TRIM_QUANTILE = 0.98;
+
+/**
+ * Hard ceiling for the band spread sigma, in the kernel's perceptual 0..255
+ * levels (the pixel-domain contract keeps RGB on that scale for u8 and f32
+ * sources alike, so the value is storage-agnostic). A band whose residual
+ * distribution is genuinely BIMODAL — the ring half over dark eyebrow hair,
+ * half over bright skin — defeats every median-anchored trim: both modes
+ * survive any median-centered cut, the survivors' plain std grows linearly
+ * with the texture contrast, and the patch used to receive visibly coarse
+ * speckle. Only this bound stops that. Rationale for 10: it is roughly twice
+ * the strongest ordinary facial-skin pore grain (3x3 high-pass sigma of real
+ * 8-bit perceptual skin stays around 3-6 levels, so real skin texture is
+ * never clamped) and roughly 4-10x below an eyebrow/skin bimodal sigma
+ * (40-100 levels), so the failure mode is compressed hard while genuinely
+ * grainy areas keep breathing. Worst case the injected interior RMS lands
+ * at SIGMA_MAX * TEXTURE_STRENGTH = 6 levels — visible fine grain, not the
+ * coarse speckle a hard edge used to paint.
+ */
+const SIGMA_MAX = 10;
+
+/**
+ * Minimum band sample count below which no sigma is estimated (and the fill
+ * stays a pure harmonic solve). Tiny bands (sub-pixel radii, clipped corner
+ * wedges at the patch corners) carry too few pixels for a meaningful spread.
+ */
+const SIGMA_MIN_BAND_SAMPLES = 16;
+
+/**
+ * RMS normalization of the grain field: the integer hash is mapped to a
+ * uniform value in [-1, 1), whose RMS is 1/sqrt(3); scaling by sqrt(3)
+ * makes the field unit-RMS, so the injected high-pass RMS is exactly
+ * sigma * TEXTURE_STRENGTH * radial weight — sigma keeps its statistical
+ * meaning instead of an arbitrary tuning scale.
+ */
+const GRAIN_RMS = Math.sqrt(3);
 
 /** Alpha stays fully opaque inside this fraction of r, then smoothsteps to 0 at r. */
 const FEATHER_INNER = 0.6;
@@ -216,30 +296,110 @@ function relaxLaplace(values: Float32Array, fixed: Uint8Array, side: number, ite
 }
 
 /**
- * Bilinear sample of a 3-channel field on a `side`x`side` grid at floating
- * point coordinates. Out-of-range coordinates are clamped to the edge, so
- * sampling near the patch rim never reads unallocated memory.
+ * Deterministic 2D integer hash of one patch pixel, mixed with a
+ * stamp-derived seed, mapped to a uniform value in [-1, 1). Integer
+ * avalanche mixing (murmur3-style xor-shift/multiply finalizer) gives
+ * adjacent pixels completely uncorrelated outputs: the grain is per-pixel
+ * white noise with no lattice, no angular sectors, and no directional
+ * structure of any kind. Pure integer math (imul + xor-shift) — fully
+ * deterministic, no RNG, identical inputs produce identical patches.
  */
-function bilinearSample3(field: Float32Array, side: number, fx: number, fy: number, out: Float32Array): void {
-  const cx = Math.min(side - 1, Math.max(0, fx));
-  const cy = Math.min(side - 1, Math.max(0, fy));
-  const x0 = Math.floor(cx);
-  const y0 = Math.floor(cy);
-  const x1 = Math.min(side - 1, x0 + 1);
-  const y1 = Math.min(side - 1, y0 + 1);
-  const tx = cx - x0;
-  const ty = cy - y0;
-  const w00 = (1 - tx) * (1 - ty);
-  const w10 = tx * (1 - ty);
-  const w01 = (1 - tx) * ty;
-  const w11 = tx * ty;
-  for (let ch = 0; ch < 3; ch++) {
-    out[ch] =
-      w00 * field[(y0 * side + x0) * 3 + ch] +
-      w10 * field[(y0 * side + x1) * 3 + ch] +
-      w01 * field[(y1 * side + x0) * 3 + ch] +
-      w11 * field[(y1 * side + x1) * 3 + ch];
+function grainNoise(px: number, py: number, seed: number): number {
+  let h = (seed ^ Math.imul(px, 0x27d4eb2d) ^ Math.imul(py, 0x165667b1)) | 0;
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return ((h >>> 0) / 4294967296) * 2 - 1;
+}
+
+/**
+ * The grain seed a stamp derives from its own geometry — the quantized
+ * chapter center and radius (the chapter identity a stroke session places
+ * stamps with). Two purposes: determinism (the same stamp parameters always
+ * produce the same grain, so undo replay and tests are stable) and
+ * decorrelation (neighboring chapters in a drag sit a spacing step apart,
+ * so their quantized identities — and thus their grain fields — differ,
+ * avoiding a repeated identical grain tile printed along the stroke).
+ */
+function grainSeedForStamp(cx: number, cy: number, radius: number): number {
+  let s =
+    Math.imul(Math.round(cx * 4) | 0, 0x27d4eb2d) ^
+    Math.imul(Math.round(cy * 4) | 0, 0x165667b1) ^
+    Math.imul(Math.round(radius * 4) | 0, 0x2545f491);
+  s ^= s >>> 15;
+  s = Math.imul(s, 0x85ebca6b);
+  s ^= s >>> 13;
+  return s | 0;
+}
+
+/** Median of a numerically sorted (ascending) array of samples. */
+function medianOfSorted(sorted: Float32Array): number {
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/** Linear-interpolated q-quantile (q in 0..1) of a numerically sorted
+ * (ascending) array of samples. */
+function quantileOfSorted(sorted: Float32Array, q: number): number {
+  const pos = q * (sorted.length - 1);
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+}
+
+/**
+ * Robust standard deviation of the band's high-pass residual for one
+ * channel — the sigma the interior grain is scaled by. Three guards stack:
+ *
+ * 1. MAD trim. Residual samples whose deviation from the median exceeds
+ *    SIGMA_TRIM_MAD * MAD are excluded, so a high-contrast edge crossing
+ *    the band (an eyelash: a handful of extreme samples) cannot inflate the
+ *    grain, while a genuinely textured band (skin pores, fabric) keeps its
+ *    measured spread.
+ * 2. Quantile trim. Samples beyond the SIGMA_TRIM_QUANTILE quantile of all
+ *    |deviation| values are excluded as well; inert on an ordinary
+ *    near-normal band (its quantile sits beyond the MAD cut) but shaves the
+ *    extreme tail when a near-half minority mode has inflated the MAD cut
+ *    itself.
+ * 3. Hard ceiling. A genuinely bimodal band — the ring half over dark
+ *    eyebrow hair, half over bright skin — keeps BOTH modes under any
+ *    median-anchored trim (each mode carries ~half the mass, so the median
+ *    lands between them and every median-centered cut passes both), and the
+ *    survivors' plain std grows linearly with the texture contrast. Only
+ *    the SIGMA_MAX ceiling stops that from scaling the injected grain.
+ *
+ * A flat band (MAD = 0 — more than half the samples share one value)
+ * returns 0: there is nothing to return, and this is exactly the state that
+ * previously let rim-edge content mirror into the disk.
+ */
+function robustResidualSigma(samples: Float32Array, count: number): number {
+  if (count < SIGMA_MIN_BAND_SAMPLES) return 0;
+  const values = samples.slice(0, count);
+  values.sort();
+  const median = medianOfSorted(values);
+  const absDev = new Float32Array(count);
+  for (let i = 0; i < count; i++) absDev[i] = Math.abs(values[i] - median);
+  absDev.sort();
+  const mad = medianOfSorted(absDev);
+  if (!(mad > 0)) return 0;
+  const trim = Math.min(SIGMA_TRIM_MAD * mad, quantileOfSorted(absDev, SIGMA_TRIM_QUANTILE));
+  let sum = 0;
+  let sumSq = 0;
+  let kept = 0;
+  for (let i = 0; i < count; i++) {
+    const v = values[i];
+    if (Math.abs(v - median) <= trim) {
+      sum += v;
+      sumSq += v * v;
+      kept++;
+    }
   }
+  if (kept < SIGMA_MIN_BAND_SAMPLES) return 0;
+  const mean = sum / kept;
+  const sigma = Math.sqrt(Math.max(0, sumSq / kept - mean * mean));
+  return Math.min(sigma, SIGMA_MAX);
 }
 
 // ─── healStamp ─────────────────────────────────────────────────────────────────
@@ -393,14 +553,20 @@ export function healStamp(params: HealStampParams): HealStampResult {
   }
   relaxLaplace(values, fixed, size, FINE_GS_ITERATIONS);
 
-  // ── 3. Texture residual transfer ──
-  // High-pass residual of the source over the patch square: H = src - blur3.
-  // H is zeroed strictly outside the band so that bilinear sampling near the
-  // band edges fades in instead of bleeding the defect's own (removed)
-  // pixels back into the fill. The legacy band is the radial annulus
-  // r..1.4r; the coverage band is the UNCOVERED zone within the same outer
-  // radial bound (the shape's own surroundings supply the grain).
-  const residual = new Float32Array(n * 3);
+  // ── 3. Band texture statistics (the grain amplitude source) ──
+  // High-pass residual of the source over the band: H = src - blur3, the
+  // same 3x3 box blur the historical field used. The residual is not stored
+  // or sampled anywhere — it is collected per channel and summarized into
+  // one robust spread sigma per channel (see `robustResidualSigma`). The
+  // legacy band is the radial annulus r..1.4r (only the patch square's
+  // corner wedges carry it); the coverage band is the UNCOVERED zone within
+  // the same outer radial bound (the shape's own surroundings supply the
+  // grain level). No interior pixel ever reads a band pixel, so band
+  // structure cannot be imaged into the disk — only its AMPLITUDE travels.
+  const bandR = new Float32Array(n);
+  const bandG = new Float32Array(n);
+  const bandB = new Float32Array(n);
+  let bandCount = 0;
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const i = y * size + x;
@@ -422,43 +588,45 @@ export function healStamp(params: HealStampParams): HealStampResult {
           sumB += srcRGB[nb + 2];
         }
       }
-      residual[b] = srcRGB[b] - sumR / 9;
-      residual[b + 1] = srcRGB[b + 1] - sumG / 9;
-      residual[b + 2] = srcRGB[b + 2] - sumB / 9;
+      bandR[bandCount] = srcRGB[b] - sumR / 9;
+      bandG[bandCount] = srcRGB[b + 1] - sumG / 9;
+      bandB[bandCount] = srcRGB[b + 2] - sumB / 9;
+      bandCount++;
     }
   }
+  const sigmaR = robustResidualSigma(bandR, bandCount);
+  const sigmaG = robustResidualSigma(bandG, bandCount);
+  const sigmaB = robustResidualSigma(bandB, bandCount);
 
-  // Add the mirrored residual inside the covered region. Sample point:
-  // center minus 1.15x the offset (radially mirrored, slightly
-  // over-mirrored), with the sample radius clamped into [r, 1.4r] so it
-  // always lands on valid band residual; degenerate center pixels use the
-  // +x direction as direction is undefined at d = 0. The interior weight is
-  // the same radial falloff both routes — the coverage alpha at the emit
-  // stage is what carries the shape.
-  const sample = new Float32Array(3);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const i = y * size + x;
-      const d = dist[i];
-      if (cov ? covAt(i) <= 0 : d >= radius) continue;
-      const ox = x + 0.5 - c;
-      const oy = y + 0.5 - c;
-      let mx: number, my: number;
-      if (d < 0.5) {
-        mx = c + radius;
-        my = c;
-      } else {
-        const target = Math.min(radius * RESIDUAL_BAND_OUTER, Math.max(radius, d * RESIDUAL_MIRROR_SCALE));
-        const k = -target / d;
-        mx = c + ox * k;
-        my = c + oy * k;
+  // ── 3b. Deterministic micro-grain return (Plan A) ──
+  // Interior pixels receive per-pixel white noise — a hash of the patch
+  // pixel mixed with this stamp's own geometry seed — scaled by the band's
+  // robust per-channel sigma, the shared TEXTURE_STRENGTH, and a radial
+  // falloff `w = 1 - (d/r)^2` that fades the grain to zero at the rim (the
+  // same curve the historical transfer used, so the feathered rim blend is
+  // untouched). The field is unit-RMS (GRAIN_RMS renormalizes the uniform
+  // hash), so the injected high-pass RMS is sigma * TEXTURE_STRENGTH * w
+  // per channel. One shared spatial field drives all three channels: skin
+  // grain is largely achromatic, and a shared field lets the per-channel
+  // sigmas carry the band's actual color balance instead of confetti RGB
+  // speckle. Flat-band stamps (sigma 0 in every channel — including the
+  // eyelash-on-flat-band case the robust trim produces) skip the pass
+  // entirely and emit the pure harmonic solve.
+  if (sigmaR !== 0 || sigmaG !== 0 || sigmaB !== 0) {
+    const grainSeed = grainSeedForStamp(cx, cy, radius);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const i = y * size + x;
+        const d = dist[i];
+        if (cov ? covAt(i) <= 0 : d >= radius) continue;
+        const g = grainNoise(x, y, grainSeed) * GRAIN_RMS;
+        const w = 1 - (d / radius) * (d / radius);
+        const amp = g * w * TEXTURE_STRENGTH;
+        const b = i * 3;
+        values[b] += sigmaR * amp;
+        values[b + 1] += sigmaG * amp;
+        values[b + 2] += sigmaB * amp;
       }
-      bilinearSample3(residual, size, mx - 0.5, my - 0.5, sample);
-      const w = 1 - (d / radius) * (d / radius);
-      const b = i * 3;
-      values[b] += sample[0] * w * TEXTURE_STRENGTH;
-      values[b + 1] += sample[1] * w * TEXTURE_STRENGTH;
-      values[b + 2] += sample[2] * w * TEXTURE_STRENGTH;
     }
   }
 

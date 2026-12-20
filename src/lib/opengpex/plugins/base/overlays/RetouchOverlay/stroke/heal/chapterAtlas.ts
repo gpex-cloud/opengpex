@@ -22,13 +22,14 @@
  *
  * WHY NOT THE WHOLE-STROKE COVERAGE: `healStamp` is a per-chapter solver.
  * Each invocation treats `cov > 0` as its unknowns and the uncovered ring
- * around that shape as the Dirichlet boundary, then mirrors the texture
- * residual around the chapter's own center. Feeding it the whole stroke's
- * accumulated coverage merges every neighbor stamp into the solve —
- * earlier chapters' trails truncate the boundary ring mid-window and the
- * mirrored residual samples cross into already-solved regions, which reads
- * on the device as radial star artifacts and repeated smearing. The solve
- * math is not the problem; the SHAPE it is fed is.
+ * around that shape as the Dirichlet boundary, then re-injects the
+ * surrounding band's texture as a sigma-scaled grain field measured from
+ * that band. Feeding it the whole stroke's accumulated coverage merges
+ * every neighbor stamp into the solve — earlier chapters' trails truncate
+ * the boundary ring mid-window and corrupt the band statistics one
+ * chapter's grain is measured from, which reads on the device as smeared,
+ * wrongly-scaled texture along the drag. The solve math is not the
+ * problem; the SHAPE it is fed is.
  *
  * THE SUPPLY SHAPE: every heal stamp (a chapter) gets its OWN isolated
  * impression — one single-stamp payload of the retouch slot's brush,
