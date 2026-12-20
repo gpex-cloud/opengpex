@@ -164,6 +164,15 @@ export const SIGNAL_CLIP_FEATHER = 'signal.clip_feather.value';
  */
 export const SIGNAL_CLIP_TOOL_AA = 'signal.clip_tool_aa.map';
 
+/**
+ * Magic-wand tolerance (integer 0..255): color-similarity threshold of the
+ * flood fill — 0 = exact pixel match, 255 = match everything (the Worker
+ * compares RGB Manhattan distance `dR + dG + dB <= tolerance * 3`). Session
+ * mirror of the persisted wand-tolerance pluginConfig entry; consumed at
+ * gesture time by the wand interaction handler.
+ */
+export const SIGNAL_WAND_TOLERANCE = 'signal.wand_tolerance.value';
+
 // ─── Types ──────────────────────────────────────────────────────────────────────
 
 /**
@@ -276,6 +285,23 @@ export const CLIP_TOOL_STRATEGIES: Record<ClipTool, ClipToolStrategy> = {
 export const isRegularTool   = (t: ClipTool): boolean => CLIP_TOOL_STRATEGIES[t]?.family === 'regular';
 export const isIrregularTool = (t: ClipTool): boolean => CLIP_TOOL_STRATEGIES[t]?.family === 'irregular';
 
+/**
+ * Magic-wand tolerance factory default (dimensionless 0..255 threshold).
+ */
+export const WAND_TOLERANCE_DEFAULT = 32;
+
+/**
+ * Clamp an arbitrary persisted/signal value into the wand tolerance domain,
+ * falling back to the factory default when the value is not a finite number.
+ * Shared by the options-bar writer (hooks.ts persistence mirror) and the
+ * gesture-time reader (wand.ts), so a corrupted record can never reach the
+ * Worker and both sides observe identical clamp/fallback semantics.
+ */
+export const resolveWandTolerance = (value: unknown): number =>
+  typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(255, Math.max(0, Math.round(value)))
+    : WAND_TOLERANCE_DEFAULT;
+
 // ─── Cross-Plugin Typed Facade ──────────────────────────────────────────────────
 
 /**
@@ -294,6 +320,8 @@ export const ClipOptionsAPI = {
     clipFeather: `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${SIGNAL_CLIP_FEATHER}` as const,
     /** Per-tool selection anti-alias preset map */
     clipToolAA: `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${SIGNAL_CLIP_TOOL_AA}` as const,
+    /** Magic-wand tolerance (0..255) applied to the next wand click */
+    wandTolerance: `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${SIGNAL_WAND_TOLERANCE}` as const,
   },
   commands: {
     /** Clear the active selection (double-click reset) */

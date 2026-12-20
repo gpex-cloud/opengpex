@@ -22,6 +22,27 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { ChevronDown } from 'lucide-react';
 import EditorPortal from './Portal';
+import {
+  clampInt,
+  DEFAULT_HOLD_STEP_TIERS,
+  resolveHoldStep,
+  type HoldStepTier,
+} from './arrowStepping';
+
+/**
+ * Bookkeeping for one arrow-key hold gesture: the value the gesture started
+ * from (no-op guard), the running clamped value, the acceleration clock, the
+ * last direction (a flip restarts acceleration but keeps the value), and the
+ * pending flag (true once the value diverged from the start — a commit is
+ * owed at gesture end, exactly once).
+ */
+interface ArrowStepSession {
+  startValue: number;
+  current: number;
+  holdStart: number;
+  direction: -1 | 0 | 1;
+  pending: boolean;
+}
 
 interface ComboInputProps<T extends string | number> {
   label?: string;
@@ -68,6 +89,23 @@ interface ComboInputProps<T extends string | number> {
   liveDraft?: boolean;
   /** Opt-in stable test id stamped on the inner <input> (automation/a11y). */
   inputTestId?: string;
+  /**
+   * Opt-in arrow-key stepping for numeric fields: while ArrowUp / ArrowDown
+   * is held, each keydown (including OS auto-repeat) walks a LOCAL value
+   * draft — zero external notifications, zero store writes. The result
+   * commits ONCE at gesture end (keyup, with blur as the backstop), so a
+   * whole hold lands as a single change. Absent → behavior is unchanged for
+   * every existing consumer.
+   */
+  arrowStep?: {
+    min: number;
+    max: number;
+    /** Multiplier applied while Shift is held (PS-style jump). Default 10. */
+    shiftMultiplier?: number;
+    tiers?: readonly HoldStepTier[];
+    /** Fired ONCE at gesture end (keyup / blur backstop) with the final value. */
+    onArrowCommit?: (val: number) => void;
+  };
   /** Live mode focus hooks — for callers that manage a local editing draft. */
   onFocus?: () => void;
   onBlur?: () => void;
@@ -93,6 +131,7 @@ export default function ComboInput<T extends string | number>({
   suffix,
   bare = false,
   inputTestId,
+  arrowStep,
   liveDraft = false,
   onFocus: onFocusProp,
   onBlur: onBlurProp,
@@ -110,6 +149,131 @@ export default function ComboInput<T extends string | number>({
   const isDraftMode = isCommitMode || liveDraft;
   const [draft, setDraft] = useState(String(value ?? ''));
   const [isFocused, setIsFocused] = useState(false);
+
+  // ─── Arrow-key stepping session (opt-in via `arrowStep`) ────────────────
+  // While an arrow key is held, every keydown (including OS auto-repeat)
+  // walks a LOCAL value draft — nothing is notified, nothing is written to
+  // the store. The single commit fires at gesture end (keyup), with blur as
+  // the backstop for a hold cut short by window/focus loss; the pending
+  // flag guarantees keyup + blur can never double-commit. Acceleration is
+  // tiered on hold DURATION (see arrowStepping.ts for why duration, not
+  // repeat count); Shift multiplies the step.
+  const stepCfg = arrowStep;
+  const stepEnabled = !!stepCfg && type === 'number' && !disabled && !readOnly;
+  const stepTiers = stepCfg?.tiers ?? DEFAULT_HOLD_STEP_TIERS;
+  const stepShiftMultiplier = stepCfg?.shiftMultiplier ?? 10;
+  const [stepDisplay, setStepDisplay] = useState<number | null>(null);
+  const stepSessionRef = useRef<ArrowStepSession | null>(null);
+
+  // Session base for a fresh gesture: seed from the current DRAFT when one
+  // is live (typed text first, arrows continue it — seeding from the
+  // external value would make the display jump), falling back to the
+  // external value when the draft is unparseable / not focused / plain mode.
+  const resolveArrowBase = (): number => {
+    if (isDraftMode && isFocused) {
+      const parsed = parseInt(draft, 10);
+      if (!Number.isNaN(parsed)) return parsed;
+    }
+    return Number(value) || 0;
+  };
+
+  const applyArrowStep = (dir: 1 | -1, shiftHeld: boolean) => {
+    const cfg = stepCfg;
+    if (!cfg) return;
+    const now = performance.now();
+    let session = stepSessionRef.current;
+    if (!session) {
+      const base = resolveArrowBase();
+      session = stepSessionRef.current = {
+        startValue: base,
+        current: base,
+        holdStart: now,
+        direction: 0,
+        pending: false,
+      };
+    }
+    // Flipping direction restarts the acceleration clock but KEEPS the
+    // accumulated value; repeating the same direction does not reset it.
+    if (session.direction !== dir) {
+      session.holdStart = now;
+      session.direction = dir;
+    }
+    const delta =
+      resolveHoldStep(now - session.holdStart, stepTiers) *
+      (shiftHeld ? stepShiftMultiplier : 1) *
+      dir;
+    session.current = clampInt(session.current + delta, cfg.min, cfg.max);
+    // A step that lands back on the start value (clamped against a bound)
+    // owes no commit — that is the "value did not change" no-op guard.
+    session.pending = session.current !== session.startValue;
+    if (isDraftMode) {
+      // Draft modes echo through the exact pipeline typed characters use.
+      setDraft(String(session.current));
+    } else {
+      // Plain mode: local display override. It stays the display authority
+      // after the gesture ends until the external value catches up with it
+      // (see the catch-up effect below) — clearing it at commit time would
+      // expose the stale prop in between.
+      setStepDisplay(session.current);
+    }
+  };
+
+  // End the session. `commit` true means gesture end: fire the single
+  // commit when (and only when) the value actually moved. Commit mode never
+  // fires here — its updated draft is committed once by the existing
+  // blur/Enter path, and a keyup commit would double it.
+  const finishArrowSession = (commit: boolean) => {
+    const session = stepSessionRef.current;
+    if (!session) return;
+    stepSessionRef.current = null;
+    if (commit && session.pending) {
+      if (isCommitMode) {
+        // Deferred to the existing blur/Enter commit on the final draft.
+      } else if (stepCfg?.onArrowCommit) {
+        // Gesture-end single commit, deliberately bypassing caller-side
+        // per-keystroke debounces (one hold = one write).
+        stepCfg.onArrowCommit(session.current);
+      } else {
+        // Fallback: plain onChange so `onArrowCommit` stays optional.
+        onChange(session.current as T);
+      }
+      // Committed: KEEP the plain-mode display override. The commit lands
+      // synchronously in the caller's store, but a signal-mirrored prop
+      // (written by a mirror effect after render) only catches up one render
+      // later — clearing the override here would flash the stale value
+      // before the new one lands. The catch-up effect below clears it once
+      // the external value reaches the number the user settled on.
+    } else {
+      // No owed commit: the value never diverged from where the gesture
+      // started, so the override holds nothing the external value will not
+      // show anyway — and no external update will ever arrive to trigger
+      // the catch-up effect. Drop it immediately; visually a no-op.
+      setStepDisplay(null);
+    }
+  };
+
+  // Escape = abandon: clear the session and the display override, commit
+  // nothing. Draft modes additionally revert the draft via the existing
+  // Escape logic below.
+  const abortArrowSession = () => {
+    if (!stepSessionRef.current) return;
+    stepSessionRef.current = null;
+    setStepDisplay(null);
+  };
+
+  // The plain-mode display override is the display authority until the store
+  // agrees: an arrow commit lands synchronously in the caller's store, but a
+  // signal-mirrored prop (the session mirror effect writes it after render)
+  // only catches up one render later — clearing the override at commit time
+  // would flash the stale value before the new one lands. Clear instead when
+  // the external value has reached the number the user settled on. In draft
+  // mode the override is never set, so this effect is an idle no-op there.
+  useEffect(() => {
+    if (stepDisplay === null) return;
+    const external = Number(value);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional one-shot reset once the mirrored external value catches up with the local override
+    if (Number.isFinite(external) && external === stepDisplay) setStepDisplay(null);
+  }, [value, stepDisplay]);
 
 
   useEffect(() => {
@@ -178,10 +342,16 @@ export default function ComboInput<T extends string | number>({
         </span>
       )}
       
-      <input 
+      <input
         data-testid={inputTestId}
-        type="text" 
-        value={isDraftMode ? (isFocused ? draft : String(value ?? '')) : (value ?? '')}
+        type="text"
+        value={
+          isDraftMode
+            ? (isFocused ? draft : String(value ?? ''))
+            : stepDisplay !== null
+              ? String(stepDisplay)
+              : (value ?? '')
+        }
         readOnly={readOnly}
         onClick={handleInputClick}
         inputMode={type === 'number' ? 'numeric' : 'text'}
@@ -190,6 +360,10 @@ export default function ComboInput<T extends string | number>({
           onFocusProp?.();
         }}
         onBlur={() => {
+          // Backstop BEFORE the mode-specific blur logic: a hold cut short
+          // by window blur / focus steal never sees its keyup, so the
+          // session settles here (no-op when keyup already ended it).
+          finishArrowSession(true);
           if (isCommitMode) {
             setIsFocused(false);
             // Commit on blur: parse and submit the draft value
@@ -226,8 +400,18 @@ export default function ComboInput<T extends string | number>({
           }
         }}
         onKeyDown={(e) => {
+          if (stepEnabled && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+            // IME composition: the arrows walk the candidate list — hands off.
+            if (e.nativeEvent.isComposing) return;
+            // Stepping is local-draft only; preventDefault keeps the caret
+            // parked while the key auto-repeats.
+            e.preventDefault();
+            applyArrowStep(e.key === 'ArrowUp' ? 1 : -1, e.shiftKey);
+            return;
+          }
           if (e.key === 'Escape') {
             setIsOpen(false);
+            abortArrowSession();
             if (isDraftMode) {
               // Revert draft to external value on Escape
               setDraft(String(value ?? ''));
@@ -237,6 +421,12 @@ export default function ComboInput<T extends string | number>({
           if (e.key === 'Enter') {
             setIsOpen(false);
             e.currentTarget.blur(); // triggers onBlur → commit
+          }
+        }}
+        onKeyUp={(e) => {
+          if (stepEnabled && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+            // Gesture end: settle the session with its single commit.
+            finishArrowSession(true);
           }
         }}
         className={`bg-transparent ${label ? 'text-right' : 'text-center pl-1'} text-[10px] w-full outline-none font-bold tabular-nums text-zinc-900 dark:text-zinc-200 placeholder-zinc-400 dark:placeholder-zinc-700 ${readOnly ? 'cursor-pointer' : ''}`}

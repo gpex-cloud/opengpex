@@ -436,7 +436,7 @@ function SidebarItem({
         });
       }}
       onPointerDown={(e) => e.stopPropagation()}
-      className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-indigo-500 dark:hover:text-indigo-400 hover:bg-[var(--bg-stage)] cursor-pointer transition-colors"
+      className="w-6 h-6 shrink-0 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-indigo-500 dark:hover:text-indigo-400 hover:bg-[var(--bg-stage)] cursor-pointer transition-colors"
       title="Collapse panel"
     >
       <CircleMinus size={13} strokeWidth={2.5} />
@@ -447,6 +447,7 @@ function SidebarItem({
     <Reorder.Item
       key={plugin.uid}
       value={plugin}
+      layout="position"
       dragControls={dragControls}
       dragListener={false}
       onDragStart={() => {
@@ -593,12 +594,14 @@ function SidebarItem({
                     pointer is anywhere over the panel (or the pill itself),
                     so no corner aiming is needed. The pill is a vertical stack
                     hugging the panel's outer edge (flush against it, entirely
-                    outside the panel), nudged up by a quarter of its own
-                    height so its top clears the panel's top edge. */}
+                    outside the panel), with its top edge level with the
+                    panel's top edge. Rounded corners (same 12px radius as the
+                    panel shell) instead of a stadium shape, so the straight
+                    junction edge against the panel reads clean. */}
                 <div
                   onMouseEnter={showCorner}
                   onMouseLeave={scheduleHideCorner}
-                  className={`absolute top-0 -translate-y-1/4 flex flex-col items-center rounded-full bg-[var(--bg-panel)] border border-[var(--border-subtle)] shadow-md transition-opacity duration-200 ${
+                  className={`absolute top-0 flex flex-col items-center rounded-xl bg-[var(--bg-panel)] border border-[var(--border-subtle)] shadow-md transition-opacity duration-200 ${
                     cornerHot
                       ? "opacity-100"
                       : "opacity-0 pointer-events-none"
@@ -615,7 +618,7 @@ function SidebarItem({
                   <div
                     onClick={switchSide}
                     onPointerDown={(e) => e.stopPropagation()}
-                    className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-indigo-500 dark:hover:text-indigo-400 hover:bg-[var(--bg-stage)] cursor-pointer transition-colors"
+                    className="w-6 h-6 shrink-0 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-indigo-500 dark:hover:text-indigo-400 hover:bg-[var(--bg-stage)] cursor-pointer transition-colors"
                     title={`Dock to ${side === "left" ? "Right" : "Left"}`}
                   >
                     {side === "left" ? (
@@ -625,7 +628,7 @@ function SidebarItem({
                     )}
                   </div>
 
-                  <div className="h-px w-3.5 bg-[var(--border-subtle)]" />
+                  <div className="h-px w-3.5 shrink-0 bg-[var(--border-subtle)]" />
 
                   {/* Collapse panel */}
                   {collapseButton}

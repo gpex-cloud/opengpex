@@ -26,7 +26,7 @@ import { asLocalRect } from '@opengpex/editor/core/types';
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
 import { getActiveTarget } from './commands';
 import { ClipEntryAPI } from '@opengpex/editor/plugins/base/overlays/ClipOverlay/protocols';
-import { isRegularTool as isRegularToolFn, isIrregularTool as isIrregularToolFn, CLIP_TOOL_STRATEGIES, DEFAULT_CLIP_TOOL_AA } from './protocols';
+import { isRegularTool as isRegularToolFn, isIrregularTool as isIrregularToolFn, CLIP_TOOL_STRATEGIES, DEFAULT_CLIP_TOOL_AA, resolveWandTolerance, WAND_TOLERANCE_DEFAULT } from './protocols';
 import type { ClipTool, ClipToolAAMap } from './protocols';
 import type { ClipOptionsCommandsMap, ClipOptionsSignalsMap } from './commands.d';
 
@@ -58,11 +58,12 @@ export const useClipOptionsCommands = () => {
     deselectCmd, // ← derived from CMD_DESELECT = 'cmd.deselect'
   } = usePluginCommands<ClipOptionsCommandsMap>();
 
-  const { reCanvasActiveSignal, clipFeatherValueSignal, clipToolAaMapSignal } = usePluginSignals<ClipOptionsSignalsMap>();
+  const { reCanvasActiveSignal, clipFeatherValueSignal, clipToolAaMapSignal, wandToleranceValueSignal } = usePluginSignals<ClipOptionsSignalsMap>();
 
-  // pluginConfig is the ONLY persistent feather store; the signal below is a
-  // derived session mirror of it (single writer: the linkage effect).
-  const [selfConfig, setSelfConfig] = usePluginSelfConfig<{ feather?: number }>();
+  // pluginConfig is the ONLY persistent store for every tool preference here
+  // (feather + wand tolerance); each signal is a derived session
+  // mirror of it (single writer per signal: the linkage effects below).
+  const [selfConfig, setSelfConfig] = usePluginSelfConfig<{ feather?: number; wandTolerance?: number }>();
 
   // ─── Feather input ↔ selection linkage (feather upgrade §A3.4) ─────────────
   // The input displays ONE derived value: the active selection's feather
@@ -80,6 +81,18 @@ export const useClipOptionsCommands = () => {
   useEffect(() => {
     clipFeatherValueSignal?.set(featherDisplay);
   }, [clipFeatherValueSignal, featherDisplay]);
+
+  // ─── Wand tool preferences (tolerance mirror) ──────────────────────────────
+  // Same architecture as the feather linkage above: pluginConfig is the ONLY
+  // persistent store and the signal is a derived session mirror of it — the
+  // effect is the signal's SINGLE WRITER, re-deriving the mirror from the
+  // persisted value. Illegal values go through the resolve helper, which
+  // clamps / falls back to the documented default, so the mirror can never
+  // carry garbage into the worker invocation (the gesture-time reader in
+  // wand.ts re-applies the same resolve helper defensively).
+  useEffect(() => {
+    wandToleranceValueSignal?.set(resolveWandTolerance(selfConfig.wandTolerance));
+  }, [wandToleranceValueSignal, selfConfig]);
 
   // ─── Per-tool AA presets (reactive signal only, no persistence) ────────────
   // The per-tool AA map is a session-scoped tool preference: the signal starts
@@ -230,6 +243,14 @@ export const useClipOptionsCommands = () => {
       // the ONLY persistent store (pluginConfig, IndexedDB).
       featherValue: (clipFeatherValueSignal?.value as number) || 0,
       persistFeather: (val: number) => setSelfConfig({ feather: val }),
+
+      // Wand creation default — same derived-session-mirror pattern as
+      // featherValue above: read the mirror (cast: the generator types the
+      // tolerance value as unknown because its defaultValue is a constant
+      // identifier), fall back to the factory default; the persist helper
+      // writes pluginConfig only and clamps through the resolve helper.
+      wandTolerance: (wandToleranceValueSignal?.value as number | undefined) ?? WAND_TOLERANCE_DEFAULT,
+      persistWandTolerance: (val: number) => setSelfConfig({ wandTolerance: resolveWandTolerance(val) }),
     };
   }, [
     actions,
@@ -238,6 +259,7 @@ export const useClipOptionsCommands = () => {
     reCanvasActiveSignal,
     clipFeatherValueSignal,
     clipToolAaMapSignal,
+    wandToleranceValueSignal,
     setSelfConfig,
     toggleModeCmd,
     exitClipModeCmd,

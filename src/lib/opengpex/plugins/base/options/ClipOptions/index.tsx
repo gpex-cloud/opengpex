@@ -66,6 +66,12 @@ export const plugin: EditorPlugin = {
       defaultValue: P.DEFAULT_CLIP_TOOL_AA,
       scope: "public",
     },
+    {
+      id: P.SIGNAL_WAND_TOLERANCE,
+      name: "Wand Tolerance (0-255)",
+      defaultValue: P.WAND_TOLERANCE_DEFAULT,
+      scope: "public",
+    },
   ],
   interceptors: {
     command: {

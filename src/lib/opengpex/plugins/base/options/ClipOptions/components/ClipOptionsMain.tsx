@@ -33,6 +33,7 @@ import {
   Feather,
   Expand,
   SplinePointer,
+  Contrast,
 } from "lucide-react";
 import {
   useEditorState,
@@ -62,8 +63,9 @@ export const ClipOptionsMain = React.memo(function ClipOptionsMain() {
   // the undoable selection update AND the pluginConfig persistence. The
   // draft echo covers the display, so nothing needs to happen per keystroke;
   // blur flushes the pending call (otherwise the field would flash the old
-  // store value and jump 350ms later).
-  const { schedule: scheduleFeatherWrite, flush: flushFeatherWrite } = useDebouncedCallback((value: number) => {
+  // store value and jump 350ms later). The body is a plain named function so
+  // the arrow-key commit path can run the same write synchronously.
+  const applyFeatherWrite = (value: number) => {
     persistFeather(value);
     if (!activeFrame) return;
     const frame = actions.fast?.latestFrame?.(activeFrame.id);
@@ -72,7 +74,12 @@ export const ClipOptionsMain = React.memo(function ClipOptionsMain() {
     actions.updateFrame(activeFrame.id, {
       confinement: asLocalPolygon(sel.rings, sel.rect, { ...sel, feather: value }),
     });
-  }, 350);
+  };
+  const {
+    schedule: scheduleFeatherWrite,
+    flush: flushFeatherWrite,
+    cancel: cancelFeatherWrite,
+  } = useDebouncedCallback(applyFeatherWrite, 350);
   const {
     toggleModeCmd,
     exitClipModeCmd,
@@ -96,6 +103,8 @@ export const ClipOptionsMain = React.memo(function ClipOptionsMain() {
     isAntiAliased,
     featherValue,
     persistFeather,
+    wandTolerance,
+    persistWandTolerance,
   } = useClipOptionsCommands();
 
   const { reCanvasActiveSignal } = usePluginSignals<ClipOptionsSignalsMap>();
@@ -746,6 +755,18 @@ export const ClipOptionsMain = React.memo(function ClipOptionsMain() {
               // settles the creation default.
               scheduleFeatherWrite(clamped);
             };
+            // Arrow-key hold commit: the whole gesture lands as ONE
+            // synchronous write at keyup, bypassing the 350ms debounce (the
+            // widget already collapsed the hold into a single value, so the
+            // debounce's per-keystroke coalescing job is done). The pending
+            // typing write MUST be cancelled first — otherwise it would land
+            // 350ms later with stale args on top of the committed value and
+            // add one empty undo step.
+            const commitFeatherNow = (val: number) => {
+              const clamped = Math.min(250, Math.max(0, Math.round(val) || 0));
+              cancelFeatherWrite();
+              applyFeatherWrite(clamped);
+            };
             return (
               <Tooltip
                 content="Feather Radius (0–250px)"
@@ -768,10 +789,13 @@ export const ClipOptionsMain = React.memo(function ClipOptionsMain() {
                     liveDraft
                     value={featherValue}
                     onChange={(val) => commitFeather(Number(val))}
+                    arrowStep={{ min: 0, max: 250, onArrowCommit: commitFeatherNow }}
                     onBlur={() => {
                       // Flush the pending write BEFORE the field reverts to
                       // the store value — otherwise it shows stale and jumps
-                      // when the debounce lands.
+                      // when the debounce lands. After an arrow-key commit
+                      // this is a natural no-op: the pending write was
+                      // cancelled and the widget commits before onBlur runs.
                       flushFeatherWrite();
                     }}
                     disabled={featherDisabled}
@@ -781,6 +805,53 @@ export const ClipOptionsMain = React.memo(function ClipOptionsMain() {
                   />
                 </div>
               </Tooltip>
+            );
+          })()}
+
+          {/*
+           * Segment 4b: Wand tolerance — rendered only while the wand tool is
+           * active (tool-specific creation default, Photoshop tool-options
+           * model). Unlike Feather there is no live-draft / debounce dance:
+           * the value takes effect on the NEXT wand click (the wand handler
+           * reads the signal at gesture time and never re-computes an existing
+           * selection), so each change is a plain pluginConfig write and the
+           * session mirror in hooks.ts follows on its own.
+           */}
+          {clipTool === "wand" && (() => {
+            const wandDisabled = isPanMode || isReCanvas;
+            return (
+              <>
+                <div className="w-[1px] h-2.5 self-center bg-zinc-300 dark:bg-white/20" />
+                <Tooltip
+                  content="Wand Tolerance (0–255)"
+                  position="bottom"
+                  display="inline-flex"
+                >
+                  <div
+                    className={`flex items-center gap-1 pl-1.5 pr-0.5 h-6 ${wandDisabled ? disabledClasses : ""}`}
+                  >
+                    <Contrast
+                      size={12}
+                      className={`shrink-0 transition-colors ${
+                        wandDisabled ? "text-[var(--text-muted)]" : toolVisual.textClass
+                      }`}
+                    />
+                    <ComboInput
+                      type="number"
+                      value={wandTolerance}
+                      onChange={(val) => persistWandTolerance(Number(val))}
+                      arrowStep={{ min: 0, max: 255 }}
+                      disabled={wandDisabled}
+                      bare
+                      // Narrower than the Feather field: tolerance is unitless
+                      // (no "px" suffix fills the frame), so 44px reads as dead
+                      // space around the centered number. 32px still fits the
+                      // 3-digit maximum "255" at the 10px bold input font.
+                      className="w-[32px]"
+                    />
+                  </div>
+                </Tooltip>
+              </>
             );
           })()}
 

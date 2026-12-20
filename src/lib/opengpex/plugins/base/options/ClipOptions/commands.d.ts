@@ -53,4 +53,8 @@ export interface ClipOptionsSignalsMap {
     value: unknown;
     set: (val: unknown) => void;
   };
+  wandToleranceValueSignal: {
+    value: unknown;
+    set: (val: unknown) => void;
+  };
 }

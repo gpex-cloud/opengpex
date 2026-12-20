@@ -26,14 +26,12 @@ import {
 import { createAsyncHandler } from '../../../../../../stage/interaction/handlers/AsyncHandler';
 import { magicWandClient } from '../../workers/client';
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
-import { ClipOptionsAPI } from '../../../../options/ClipOptions/protocols';
+import { ClipOptionsAPI, resolveWandTolerance } from '../../../../options/ClipOptions/protocols';
 import { makeClipToolGuard, commitPeelOnFreshDraw } from '../guard';
 import { booleanOpFromModifiers, combineWithSelection } from '../boolean';
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
 
-/** Phase 1 hard-codes tolerance. Phase 2 will surface a ComboInput signal. */
-const WAND_TOLERANCE_DEFAULT = 32;
 const WAND_TIMEOUT_MS = 5_000;
 
 /**
@@ -178,6 +176,17 @@ export const createWandHandler = (): InteractionHandler => {
       const scale = e.geometry.getScale(e.activeFrame);
       const simplifyEpsilon = Math.max(WAND_SIMPLIFY_FLOOR, WAND_SIMPLIFY_COEF / scale);
 
+      // Tolerance comes from the ClipOptions options bar (persisted
+      // pluginConfig mirrored into a session signal by that plugin's hooks) and
+      // passes through the shared resolve helper on every read, so a corrupted
+      // record can never reach the Worker. It takes effect on the NEXT wand
+      // click only — an already-committed selection is never re-computed live
+      // when the parameter changes (Photoshop behaviour: edits apply to the
+      // following gesture).
+      const tolerance = resolveWandTolerance(
+        e.state.getStateSignal<unknown>(ClipOptionsAPI.signals.wandTolerance),
+      );
+
       let resp;
       try {
         resp = await magicWandClient.run({
@@ -187,8 +196,12 @@ export const createWandHandler = (): InteractionHandler => {
             height: imageData.height,
           },
           seed,
-          tolerance: WAND_TOLERANCE_DEFAULT,
+          tolerance,
           simplifyEpsilon,
+          // Contiguity is pinned to the connected-region flood fill (the
+          // protocol's Photoshop-default semantics); no options-bar control
+          // exposes it. The `contiguous` protocol field stays reserved so a
+          // UI toggle can be re-added later without a wire change.
           contiguous: true,
         }, { timeoutMs: WAND_TIMEOUT_MS });
       } catch (err) {
