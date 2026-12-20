@@ -22,12 +22,16 @@ import { unpremultiplyEncodeGamutF32 } from '@opengpex/editor/core/engine/utils/
 import {
   derivePoolBudget, POOL_BUDGET_DISCRETE,
 } from '@opengpex/editor/core/engine/gpu/resources/poolBudget';
+import { createRasterPreviewId } from '@opengpex/editor/core/state/volatile';
+import { ensureBuiltinTipsReady } from '@opengpex/editor/core/brush/tip-assets';
 import { tellDisplayProxyGamut, tellIsHighDepth } from '@opengpex/editor/core/color/policy';
 import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
 import type { SampledPixels } from '@opengpex/editor/core/engine/types';
 import type { RetouchToolContext } from '../shared/context';
 import type { StrokeSession } from '../types';
 import type { RetouchSourceWindow } from '../shared/baseSession';
+import { buildCloneCoverageParams } from '../clone';
+import { buildCoverageGpuSeam } from '../shared/coverageFeed';
 import { HealStrokeSession } from './healSession';
 
 /**
@@ -78,7 +82,7 @@ function encodeHighDepthSourceWindow(snap: SampledPixels): RetouchSourceWindow {
 }
 
 export function createHealSession(ctx: RetouchToolContext): StrokeSession | null {
-  const { e, frame, brushDiameter, hardness, captureLayers, confinement } = ctx;
+  const { e, frame, brushDiameter, hardness, captureLayers, confinement, retouchBrush } = ctx;
   const maxDim = Math.max(frame.canvas.w, frame.canvas.h);
   const targetDim = resolveHealSampleTargetDim(e.pixels.system?.gpuInfo?.());
   let sampleScale = 1;
@@ -108,6 +112,34 @@ export function createHealSession(ctx: RetouchToolContext): StrokeSession | null
           sourceGamut: tellDisplayProxyGamut(snap.gamut),
         };
       });
+    // COVERAGE STROKE SHAPE: wired when the factory resolved the retouch
+    // slot's brush and the pixel facade hosts the generic GPU-session gate.
+    // The stamp's solve region and blend weights then follow the current
+    // stroke's brush-engine coverage; without either, the session keeps the
+    // historical parametric-disk behavior (the no-GPU degraded posture).
+    const coverage = retouchBrush && e.pixels.session
+      ? (() => {
+        const coverageParams = buildCloneCoverageParams(
+          retouchBrush.def,
+          { size: brushDiameter, hardness: hardness / 100 },
+          retouchBrush.dials,
+          retouchBrush.seed,
+        );
+        const tipsReady = coverageParams.kind === 'dab' && coverageParams.params.tipAssetId
+          ? ensureBuiltinTipsReady(e.assets)
+          : undefined;
+        return {
+          previewId: createRasterPreviewId(),
+          seam: buildCoverageGpuSeam(e),
+          params: coverageParams,
+          // The radius lane's pressure tracker keys its pen/mouse posture off
+          // the gesture-start identity (the same input the coverage feed's
+          // begin carries).
+          gesture: { pointerType: e.pointer.pointerType },
+          ...(tipsReady ? { tipsReady } : {}),
+        };
+      })()
+      : undefined;
     return new HealStrokeSession(
       {
         brushDiameter,
@@ -115,6 +147,7 @@ export function createHealSession(ctx: RetouchToolContext): StrokeSession | null
         canvasSize: { w: frame.canvas.w, h: frame.canvas.h },
         layers: e.layers,
         sampleScale,
+        ...(coverage ? { coverage } : {}),
       },
       compositePromise,
       confinement,

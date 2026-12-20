@@ -18,17 +18,18 @@
  */
 
 /**
- * Pure brush <-> slider-key mapping helpers owned by BrushOverlay.
+ * Overlay-posture brush <-> slider-key mapping helpers owned by BrushOverlay.
  *
- * This is pure data plumbing with no React dependency. It lives plugin-side
- * (not in `core/brush/library.ts`) because the slider keys belong to
- * `BrushOverlayConfig`, and core must never import plugin types.
+ * This is pure data plumbing with no React dependency. Every function here
+ * speaks the `BrushOverlayConfig` slider-key vocabulary (the craft panel's
+ * dial language), which is why the family lives plugin-side: core must never
+ * import plugin types. Pure library-unit helpers whose signatures only touch
+ * BrushDefinition / BrushTunedParams / basic shapes (resolveBrush,
+ * effectiveParams, libraryToolForCraft, finiteOr, toSlider, effectiveTip)
+ * live in `core/brush/library.ts`.
  */
-import {
-  effectiveParams,
-} from '@opengpex/editor/core/brush/library';
+import { effectiveParams, finiteOr, toSlider } from '@opengpex/editor/core/brush/library';
 import type {
-  BrushConsumerTool,
   BrushDefinition,
   BrushDynamics,
   BrushTip,
@@ -36,20 +37,7 @@ import type {
 } from '@opengpex/editor/core/types/brush';
 import type { BrushOverlayConfig } from '../protocols';
 
-export type BrushCraft = string | null | undefined;
-
 // ─── Pure mapping helpers (exported for golden tests) ─────────────────────────
-
-/**
- * Library consumer tool for the craft panel posture. `restore` is the
- * eraser's undo variant and shares the eraser's brush memory; unknown or
- * null crafts fall back to the brush slot.
- */
-export function libraryToolForCraft(craft: BrushCraft): BrushConsumerTool {
-  if (craft === 'eraser' || craft === 'restore') return 'eraser';
-  if (craft === 'mosaic') return 'retouch';
-  return 'brush';
-}
 
 /** Tip slider keys from normalized tip shape (shared by both backfills). */
 function tipKeys(roundness: number, angleDeg: number, follow: boolean): Partial<BrushOverlayConfig> {
@@ -60,11 +48,6 @@ function tipKeys(roundness: number, angleDeg: number, follow: boolean): Partial<
   };
 }
 
-/** Slider keys are 0..100 integers; fractions round-trip through this scale. */
-function toSlider(fraction: number): number {
-  return Math.round(fraction * 100);
-}
-
 /**
  * The definition's flow seed as a 0..1 library fraction (absent = 1, the same
  * "absent means full ink" rule the engine and sampler apply). Kept beside the
@@ -72,19 +55,6 @@ function toSlider(fraction: number): number {
  */
 function effectiveFlow(def: BrushDefinition): number {
   return Math.min(Math.max(def.defaults.flow ?? 1, 0), 1);
-}
-
-/**
- * Finite-checked config read: falls back unless the value is an actual finite
- * number. `?? fallback` cannot catch NaN, and a NaN that slipped into the
- * persisted config (e.g. entries written by releases predating the tip-shape
- * fields, backfilled through Math.round(undefined)) propagates silently
- * through clamping chains like Math.min(Math.max(NaN, lo), hi) — into stroke
- * payloads and from there into the GPU, where any NaN poisons the whole
- * fragment expression (smoothstep over NaN collapses coverage to full).
- */
-export function finiteOr(value: number | undefined, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
 /** The analytic view of a tip; bitmap tips fall back to a round AA'd tip. */
@@ -378,25 +348,4 @@ export function tipShapeFromCraftKeys(
   const roundness = Math.min(Math.max(finiteOr(config.brushTipRoundness, 100) / 100, 0.05), 1);
   const angleDeg = Math.min(Math.max(finiteOr(config.brushTipAngleDeg, 0), 0), 180);
   return roundness === 1 && angleDeg === 0 ? undefined : { roundness, angleDeg, followDirection: false };
-}
-
-/**
- * The definition's tip with any dialed tip values riding on top — the
- * "what will this brush actually draw right now" shape for live previews
- * (the picker card thumbnail). Non-analytic (bitmap) definitions keep the
- * round placeholder.
- */
-export function effectiveTip(
-  def: BrushDefinition,
-  tuned?: BrushTunedParams,
-): { roundness: number; angleDeg: number; followDirection: boolean } {
-  const base = def.tip.kind === 'analytic'
-    ? { roundness: def.tip.roundness, angleDeg: def.tip.angleDeg, followDirection: def.tip.followDirection }
-    : { roundness: 1, angleDeg: 0, followDirection: false };
-  if (!tuned) return base;
-  return {
-    roundness: finiteOr(tuned.roundness, base.roundness),
-    angleDeg: finiteOr(tuned.angleDeg, base.angleDeg),
-    followDirection: tuned.followDirection,
-  };
 }

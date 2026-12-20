@@ -19,7 +19,6 @@
 
 export { BrushPanel } from './BrushPanel';
 export { BrushPicker } from './BrushPicker';
-export { paintBrushThumb } from './brushThumb';
 export {
   useBrushPanel,
   useBrush,
@@ -30,15 +29,14 @@ export {
   resolveBrushConfig,
   type LegacyBrushFields,
 } from './useBrushPanel';
+// Overlay-posture slider-key projections (the BrushOverlayConfig vocabulary).
+// Pure library-unit helpers (libraryToolForCraft / finiteOr / effectiveTip)
+// moved to `core/brush/library` — consumers import them from there directly.
 export {
-  libraryToolForCraft,
-  finiteOr,
   craftKeysFromDefinition,
   buildDefinitionFromCraftKeys,
   isDefinitionModified,
   tunedFromCraftKeys,
   craftKeysFromTuned,
   tipShapeFromCraftKeys,
-  effectiveTip,
-  type BrushCraft,
 } from './brushKeyMap';

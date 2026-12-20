@@ -24,16 +24,32 @@
  * for the frozen source window (`pixels.render.compositeOffscreen` over the
  * SAME `captureLayers` subset the retired per-ROI capture used — the "same
  * composite semantics" parity anchor) and the generic GPU-session gate
- * (`pixels.session` with the 'sampled-stamp' kind — all clone business
+ * (`pixels.session` with the 'clone-composite' kind — all clone business
  * vocabulary lives HERE, the engine side stays tool-agnostic). No CPU
- * readback anywhere: the source window stays on the GPU and stamps sample it
- * in the shader, and the session only ever transits opaque string ids —
- * never a raw GPUTexture, never the engine singleton.
+ * readback anywhere: the source window stays on the GPU and the composite
+ * samples it in the shader, and the session only ever transits opaque string
+ * ids and plain stroke payloads — never a raw GPUTexture, never the engine
+ * singleton.
+ *
+ * COVERAGE PARAMS: the stroke shape is the RETOUCH tool slot's own brush
+ * (definition + retouch panel overrides + retouch tuned dials), resolved by
+ * the stroke factory and mapped here through the shared session builders —
+ * the same builders the Brush gesture's engine routes through, so the clone
+ * stroke's silhouette is the brush engine's stroke, never a Retouch-side
+ * re-implementation.
  */
 
 import { asWorldShape } from '@opengpex/editor/core/types';
 import type { WorldShape } from '@opengpex/editor/core/types';
 import { createRasterPreviewId } from '@opengpex/editor/core/state/volatile';
+import {
+  dabStrokeParamsFromDefinition,
+  nextCoverageStrokeSeed,
+  vectorStrokeParamsFromDefinition,
+  type RetouchTipDials,
+} from '@opengpex/editor/core/brush/strokeSampling';
+import { ensureBuiltinTipsReady } from '@opengpex/editor/core/brush/tip-assets';
+import type { BrushDefinition } from '@opengpex/editor/core/types/brush';
 import type { RetouchToolContext } from '../shared/context';
 import type { StrokeSession } from '../types';
 import { getCloneSourceFor } from './cloneSource';
@@ -44,19 +60,54 @@ import {
 } from './sourcePlan';
 import {
   CloneStrokeSession,
+  type CloneCoverageParams as SessionCoverageParams,
   type CloneGpuSeam,
   type CloneIntRect,
   type CloneSourceBinding,
 } from './cloneSession';
 
 /**
+ * Maps the retouch slot's definition + panel overrides + retouch-tuned dials
+ * to the coverage session's frozen sampling params, following the
+ * definition's engine route. The Retouch panel owns exactly two overrides —
+ * the Diameter (size) and the Hardness (analytic tips only); everything else
+ * rides the definition, with the four retouch tip dials (flow + jitter trio)
+ * carrying the retouch account's tuned values.
+ */
+export function buildCloneCoverageParams(
+  def: BrushDefinition,
+  overrides: { readonly size: number; readonly hardness: number },
+  dials: RetouchTipDials,
+  seed = nextCoverageStrokeSeed(),
+): SessionCoverageParams {
+  const params: SessionCoverageParams = def.engineMode === 'dab'
+    ? {
+      kind: 'dab',
+      params: dabStrokeParamsFromDefinition(
+        def,
+        { size: overrides.size, hardness: overrides.hardness },
+        dials,
+        seed,
+      ),
+    }
+    : {
+      kind: 'vector',
+      params: vectorStrokeParamsFromDefinition(def, {
+        size: overrides.size,
+        hardness: overrides.hardness,
+      }),
+    };
+  return params;
+}
+
+/**
  * Builds the facade seam behind the session's narrow {@link CloneGpuSeam}
  * contract: frozen-source renders go through `pixels.render.compositeOffscreen`
  * (the same ONE-PIPELINE composite path every other subset consumer uses),
  * and the accumulation side goes through `pixels.session` (the engine's
- * generic session dispatcher behind the facade, 'sampled-stamp' kind). The
+ * generic session dispatcher behind the facade, 'clone-composite' kind). The
  * session itself stays GPU-object-free (it only transits opaque string ids
- * back into the seam).
+ * and plain payloads back into the seam).
  */
 function buildCloneGpuSeam(ctx: RetouchToolContext): CloneGpuSeam {
   const { e, frame, captureLayers } = ctx;
@@ -94,15 +145,14 @@ function buildCloneGpuSeam(ctx: RetouchToolContext): CloneGpuSeam {
     freeze,
     begin: (previewId, setup) =>
       pixels.session.begin(previewId, {
-        kind: 'sampled-stamp',
+        kind: 'clone-composite',
         width: setup.width,
         height: setup.height,
-        ...(setup.tipFootprint ? { tipFootprint: setup.tipFootprint } : {}),
         ...(setup.confinementMask ? { confinementMask: setup.confinementMask } : {}),
       }),
     attach: (previewId, binding) =>
       pixels.session.attach(previewId, binding.sourceId, binding.region),
-    append: (previewId, stamps) => pixels.session.submit(previewId, stamps),
+    append: (previewId, dispatch) => pixels.session.submit(previewId, dispatch),
     read: async (previewId, rect) => {
       const read = await pixels.session.read(previewId, rect);
       return read ? { data: read.data, width: read.width, height: read.height } : null;
@@ -113,10 +163,17 @@ function buildCloneGpuSeam(ctx: RetouchToolContext): CloneGpuSeam {
 }
 
 export function createCloneSession(ctx: RetouchToolContext): StrokeSession | null {
-  const { e, frame, brushDiameter, hardness, confinement } = ctx;
+  const { e, frame, brushDiameter, hardness, confinement, retouchBrush } = ctx;
   const cloneSource = getCloneSourceFor(frame.id)?.anchor ?? null;
   if (!cloneSource) {
     e.actions.notifyHUD('Clone needs a source: Alt+Click to pick one', 'error');
+    return null;
+  }
+  if (!retouchBrush) {
+    // Unreachable through the factory (it always resolves the retouch slot);
+    // a missing plan means no coverage producer — refuse the gesture rather
+    // than silently falling back to a foreign stroke shape.
+    e.actions.notifyHUD('Clone needs a brush tip: pick one in the Retouch panel', 'error');
     return null;
   }
 
@@ -138,9 +195,18 @@ export function createCloneSession(ctx: RetouchToolContext): StrokeSession | nul
       ? rasterizeCloneConfinement(confinement, frame.canvas.w, frame.canvas.h)
       : null;
     const previewId = createRasterPreviewId();
+    // Bitmap-tip dab strokes: kick off the best-effort tip decode now (the
+    // same idempotent prewarm the Brush gesture runs); the session awaits it
+    // at pen-up so the committed coverage can never miss its tip.
+    const coverage = buildCloneCoverageParams(retouchBrush.def, {
+      size: brushDiameter,
+      hardness: hardness / 100,
+    }, retouchBrush.dials, retouchBrush.seed);
+    const tipsReady = coverage.kind === 'dab' && coverage.params.tipAssetId
+      ? ensureBuiltinTipsReady(e.assets)
+      : undefined;
     return new CloneStrokeSession({
-      brushDiameter,
-      hardness,
+      coverage,
       cloneSource,
       cloneFrameId: frame.id,
       canvasSize: { w: frame.canvas.w, h: frame.canvas.h },
@@ -149,7 +215,9 @@ export function createCloneSession(ctx: RetouchToolContext): StrokeSession | nul
       seam: buildCloneGpuSeam(ctx),
       sourcePlan: plan,
       confinement,
+      gesture: { pointerType: e.pointer.pointerType },
       ...(confinementMask ? { confinementMask } : {}),
+      ...(tipsReady ? { tipsReady } : {}),
     });
   } catch (err) {
     console.warn('[RetouchOverlay] CloneStrokeSession creation failed:', err);

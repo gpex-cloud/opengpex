@@ -72,6 +72,21 @@ export function builtinTextureAssetId(name: string): string {
 }
 
 /**
+ * The exact inverse of {@link builtinTextureAssetId}: strips the fixed id
+ * prefix from an id the same helper minted, recovering the pattern name.
+ * The stroke-payload producer takes pattern NAMES (the caller-facing dial
+ * domain) and resolves ids itself, so a params bundle that already carries
+ * a resolved id (the coverage params' texture lane) feeds the producer
+ * through this round trip — `builtinTextureAssetId(builtinTexturePatternName(id))`
+ * is the identity for every id the convention minted.
+ */
+export function builtinTexturePatternName(assetId: string): string {
+  return assetId.startsWith('brush.texture.')
+    ? assetId.slice('brush.texture.'.length)
+    : assetId;
+}
+
+/**
  * Builtin pattern names (S2-2b ships exactly one — the combine is a fixed
  * pattern until the S2-4 custom-brush generation adds a picker).
  */

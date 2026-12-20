@@ -182,6 +182,16 @@ export interface BrushDefinition {
        *  with; absent = the default canvas weave. */
       readonly pattern?: string;
     };
+    /**
+     * Dab-engine noise-dissolve fraction 0..1 seed (absent = off): the same
+     * dial the panel exposes as a 0..100 percent slider, stored here as the
+     * deposition fraction like `texture.depth`. Like `flow` / `wetEdges` it is
+     * an unconditional deposition semantic on `defaults`, not an input
+     * dynamic. No builtin ships it today — the field exists so a definition
+     * CAN carry the salt-and-pepper dissolve as its factory look (the coverage
+     * producer arms it verbatim, keeping every tool's stroke shape identical).
+     */
+    readonly noise?: number;
     readonly dynamics: BrushDynamics;
   };
 }

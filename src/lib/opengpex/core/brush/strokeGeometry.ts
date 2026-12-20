@@ -18,30 +18,44 @@
  */
 
 /**
- * geometry.ts — Pure geometry for the logic brush's commit-time box tightening.
+ * strokeGeometry.ts — pure geometry for the pointer-driven brush engines
+ * (shared by the Brush overlay gestures and every retouch tool that produces
+ * stroke coverage through the same sampling session).
  *
- * WHY IT EXISTS: while the pointer is down the stroke layer wears a
+ * WHY IT LIVES IN CORE: the vector stroke pipeline (commit-time box
+ * tightening, taper envelopes, rope stabilizer, incremental trajectory) is
+ * the ONE definition of what a pointer trajectory becomes as pixels. Both
+ * painting gestures and retouch coverage sessions must consume the same
+ * math, so the module stays overlay-free (no React, no editor services) and
+ * depends only on the shared `StrokePoint` type.
+ *
+ * COMMIT BOX TIGHTENING: while the pointer is down the stroke layer wears a
  * CANVAS-SIZED box (`cx = cy = 0`, trajectory in plain canvas coordinates) so
  * every new sample can just be appended — no box recomputation, no re-basing,
  * no visual jump mid-drag. On pointerup the layer is tightened to a snug box,
- * matching the legacy raster brush's persisted geometry (its bake step crops to
- * the dirty rect + 1px, clamped to the canvas), so a stroke layer behaves like
- * any other layer in the layers panel, in transforms and in export.
+ * matching the legacy raster brush's persisted geometry (its bake step crops
+ * to the dirty rect + 1px, clamped to the canvas), so a stroke layer behaves
+ * like any other layer in the layers panel, in transforms and in export.
  *
- * INVARIANCE (the load-bearing property, unit-tested): re-basing the trajectory
- * into the tightened box must not move a single pixel on screen. A local point
- * `p` sits at world `cx - w/2 + p.x`; before tightening that is `p.x - W/2`,
- * and after it is `(x0 + w/2 - W/2) - w/2 + (p.x - x0)` = `p.x - W/2`. Identical
- * for any box, including a clamped one.
+ * INVARIANCE (the load-bearing property, unit-tested): re-basing the
+ * trajectory into the tightened box must not move a single pixel on screen.
+ * A local point `p` sits at world `cx - w/2 + p.x`; before tightening that is
+ * `p.x - W/2`, and after it is
+ * `(x0 + w/2 - W/2) - w/2 + (p.x - x0)` = `p.x - W/2`. Identical for any box,
+ * including a clamped one.
  *
- * Kept free of React / editor services on purpose: it is the one part of the
- * overlay worth a golden test.
- *
- * @module plugins/base/overlays/BrushOverlay/geometry
+ * @module core/brush/strokeGeometry
  */
 
 import type { StrokePoint } from '@opengpex/editor/core/types';
-import { TAPER_ARC_FRACTION } from './protocols';
+
+/**
+ * Fraction of the stroke's total arc length any single taper zone may claim.
+ * Shared by the commit path (`taperZones`) and the live preview
+ * (`IncrementalStrokeTrajectory`) — the two must clamp identically or the tip
+ * reshapes at pointer-up.
+ */
+export const TAPER_ARC_FRACTION = 0.4;
 
 /** An axis-aligned box in canvas coordinates. */
 export interface StrokeBox {
@@ -224,8 +238,8 @@ export function tightenStroke(
  * grow long calligraphic tips while a fixed cap can never swallow a short
  * stroke. Head and tail are INDEPENDENT — either may be 0 (that end keeps
  * its round cap). Both the densifier and the envelope must be handed THESE
- * same clamped values — they locate the zones by arc distance and have to
- * agree on where each one ends.
+ * same values — they locate the zones by arc distance and have to agree on
+ * where each one ends.
  */
 export function taperZones(
   points: readonly StrokePoint[],
@@ -239,8 +253,11 @@ export function taperZones(
     total += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
   }
   if (total <= 0) return { head: 0, tail: 0 };
-  const clamp = (frac: number) =>
-    frac > 0 ? Math.min(maxZonePerEnd * Math.min(1, frac), total * TAPER_ARC_FRACTION) : 0;
+  const clamp = (frac: number) => {
+    if (frac <= 0) return 0;
+    const requested = maxZonePerEnd * Math.min(1, frac);
+    return Math.min(requested, total * TAPER_ARC_FRACTION);
+  };
   return { head: clamp(headFrac), tail: clamp(tailFrac) };
 }
 
@@ -277,9 +294,11 @@ export function densifyTaperZones(
   if (total <= 0) return points as StrokePoint[];
 
   // Same capping as the envelope itself: a very short stroke tapers from both
-  // ends into the middle, so each zone can never exceed half the arc.
-  const head = Math.min(Math.max(0, headZone), total / 2);
-  const tail = Math.min(Math.max(0, tailZone), total / 2);
+  // ends into the middle, so each zone can never exceed half the arc (the
+  // physical bound that keeps a short stroke's mid-section at full width).
+  const cap = (zone: number) => Math.min(Math.max(0, zone), total / 2);
+  const head = cap(headZone);
+  const tail = cap(tailZone);
   const segmentTouchesZone = (d0: number, d1: number) =>
     (head > 0 && (d0 < head || d1 < head)) ||
     (tail > 0 && (total - d0 < tail || total - d1 < tail));
@@ -374,16 +393,17 @@ export function applyTaper(
   const total = cum[points.length - 1];
   if (total <= 0) return points as StrokePoint[];
 
-  const head = Math.min(Math.max(0, headZone), total / 2);
-  const tail = Math.min(Math.max(0, tailZone), total / 2);
+  // Belt-and-braces bound: the zones arrive from `taperZones` already clamped
+  // to TAPER_ARC_FRACTION of the arc; the half-arc ceiling keeps the envelope
+  // physically bounded even if a caller hands raw requested lengths in.
+  const cap = (zone: number) => Math.min(Math.max(0, zone), total / 2);
+  const head = cap(headZone);
+  const tail = cap(tailZone);
 
   return points.map((p, i) => {
     const fromStart = cum[i];
     const fromEnd = total - cum[i];
-    const f = Math.min(
-      taperEnvelope(fromStart, head, TAPER_HEAD_POWER, minTipRatio),
-      taperEnvelope(fromEnd, tail, TAPER_TAIL_POWER, minTipRatio),
-    );
+    const f = taperPointFactor(fromStart, fromEnd, head, tail, minTipRatio);
     if (fadeAlpha && p.alpha !== undefined) {
       return { ...p, pressure: p.pressure * f, alpha: p.alpha * f };
     }
@@ -426,9 +446,28 @@ function taperFactors(
   tail: number,
   minTipRatio: number,
 ): number {
+  return taperPointFactor(arc, totalArc - arc, head, tail, minTipRatio);
+}
+
+/**
+ * The ONE arc-position taper evaluator: combines the entry ramp at `arc`
+ * (distance from the stroke start) with the exit ramp at `fromEnd` (distance
+ * to the stroke end) using the shared envelope curve and the canonical
+ * head/tail exponents. Every consumer that must evaluate the taper at a
+ * single arc position — the commit envelope (`applyTaper`), the incremental
+ * preview, and the retouch chapter radius profile — goes through here, so
+ * the per-arc-width semantics cannot drift between them.
+ */
+export function taperPointFactor(
+  arc: number,
+  fromEnd: number,
+  headZone: number,
+  tailZone: number,
+  minTipRatio: number,
+): number {
   return Math.min(
-    taperEnvelope(arc, head, TAPER_HEAD_POWER, minTipRatio),
-    taperEnvelope(totalArc - arc, tail, TAPER_TAIL_POWER, minTipRatio),
+    taperEnvelope(arc, headZone, TAPER_HEAD_POWER, minTipRatio),
+    taperEnvelope(fromEnd, tailZone, TAPER_TAIL_POWER, minTipRatio),
   );
 }
 

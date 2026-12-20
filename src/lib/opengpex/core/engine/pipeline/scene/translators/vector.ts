@@ -61,7 +61,7 @@ import {
   computeTextLayout,
   type TextMeasureContext,
 } from '@opengpex/editor/core/engine/text/textLayout';
-import type { LayerSource, StrokeParams, SdfShapeParams } from '../Scene';
+import type { DabParams, LayerSource, StrokeParams, SdfShapeParams } from '../Scene';
 
 // Re-exported: the contributor contract's input/output types travel with it.
 export type { LayerSource };
@@ -196,58 +196,92 @@ export function strokeToVectorSource(
 
   const w = Math.max(1, layer.bounding?.w ?? 0);
   const h = Math.max(1, layer.bounding?.h ?? 0);
-  const params = strokesData.map((data) => {
-    // Straight-alpha working-gamut linear rgba (never premultiplied here — the
-    // StrokeRenderer emits STRAIGHT alpha and the shared drawLayer tail applies
-    // layer.opacity / blend downstream).
-    const color = toWorkingLinearRgba(data.color, workingSpace);
-    // Legacy strokes carry no box (points were layer-local).
-    const { dx, dy } = data.box
-      ? strokeBoxToLayerOffset(data.box)
-      : { dx: 0, dy: 0 };
-    const { points, pointCount } = packStrokePoints(layer.id, data, dx, dy);
-
-    return {
-      points,
-      pointCount,
-      color: [color[0], color[1], color[2], color[3]] as [number, number, number, number],
-      size: data.size,
-      hardness: data.hardness,
-      // Normalize: undefined = AA on (zero-regression default for legacy strokes).
-      antiAliased: data.antiAliased !== false,
-      width: w,
-      height: h,
-      // Frozen selection snapshot (box-local, travels with the stroke, re-based
-      // into layer space by the same box shift as the trajectory). The vector
-      // spine bakes it into a coverage texture and the paint fragment
-      // multiplies by it — the stroke only paints inside its selection.
-      confinement: data.confinement
-        ? {
-            rings: data.confinement.rings.map((ring) =>
-              ring.map((p) => [p.x + dx, p.y + dy] as [number, number]),
-            ),
-            antiAliased: data.confinement.antiAliased !== false,
-            feather: data.confinement.feather,
-          }
-        : undefined,
-      solidifiedCount: data.solidifiedCount,
-      // Frozen tip shape (calligraphic flat), tip-level and constant for the
-      // whole stroke. Undefined = round tip (legacy strokes).
-      tip: data.tip
-        ? {
-            roundness: data.tip.roundness,
-            angleDeg: data.tip.angleDeg,
-            followDirection: data.tip.followDirection,
-          }
-        : undefined,
-    } satisfies StrokeParams;
-  });
-
   return {
     kind: 'vector',
     renderer: 'stroke',
-    strokes: params,
+    strokes: strokesData.map((data) =>
+      strokeDataToStrokeParams(data, w, h, workingSpace, layer.id),
+    ),
   };
+}
+
+/**
+ * Map ONE stroke payload to its engine {@link StrokeParams}, at the data
+ * level (no Layer wrapper) — the shared mapping the layer translator and the
+ * offscreen coverage sessions both consume, so a coverage stroke renders with
+ * byte-identical params the layer path would produce.
+ *
+ * `width`/`height` are the payload's bounding extent in logical px (the
+ * renderer's NDC basis). `layerId` keys the incremental live-preview pack
+ * cache; omit it for one-shot mappings (coverage sessions, bakes) which pack
+ * the full stream fresh every call.
+ */
+export function strokeDataToStrokeParams(
+  data: StrokeData,
+  width: number,
+  height: number,
+  workingSpace: GamutId,
+  layerId?: string,
+): StrokeParams {
+  // Straight-alpha working-gamut linear rgba (never premultiplied here — the
+  // StrokeRenderer emits STRAIGHT alpha and the shared drawLayer tail applies
+  // layer.opacity / blend downstream).
+  const color = toWorkingLinearRgba(data.color, workingSpace);
+  // Legacy strokes carry no box (points were layer-local).
+  const { dx, dy } = data.box
+    ? strokeBoxToLayerOffset(data.box)
+    : { dx: 0, dy: 0 };
+  const { points, pointCount } = layerId
+    ? packStrokePoints(layerId, data, dx, dy)
+    : packStrokePointsFresh(data, dx, dy);
+
+  return {
+    points,
+    pointCount,
+    color: [color[0], color[1], color[2], color[3]] as [number, number, number, number],
+    size: data.size,
+    hardness: data.hardness,
+    // Normalize: undefined = AA on (zero-regression default for legacy strokes).
+    antiAliased: data.antiAliased !== false,
+    width,
+    height,
+    // Frozen selection snapshot (box-local, travels with the stroke, re-based
+    // into layer space by the same box shift as the trajectory). The vector
+    // spine bakes it into a coverage texture and the paint fragment
+    // multiplies by it — the stroke only paints inside its selection.
+    confinement: data.confinement
+      ? {
+          rings: data.confinement.rings.map((ring) =>
+            ring.map((p) => [p.x + dx, p.y + dy] as [number, number]),
+          ),
+          antiAliased: data.confinement.antiAliased !== false,
+          feather: data.confinement.feather,
+        }
+      : undefined,
+    solidifiedCount: data.solidifiedCount,
+    // Frozen tip shape (calligraphic flat), tip-level and constant for the
+    // whole stroke. Undefined = round tip (legacy strokes).
+    tip: data.tip
+      ? {
+          roundness: data.tip.roundness,
+          angleDeg: data.tip.angleDeg,
+          followDirection: data.tip.followDirection,
+        }
+      : undefined,
+  };
+}
+
+/** Packs one stroke's full trajectory fresh (no incremental cache) — the
+ * one-shot path for coverage sessions and bakes. */
+function packStrokePointsFresh(
+  data: StrokeData,
+  dx: number,
+  dy: number,
+): { readonly points: Float32Array; readonly pointCount: number } {
+  const pointCount = data.points.length;
+  const points = new Float32Array(pointCount * FLOATS_PER_POINT);
+  packPointRange(points, data.points, 0, pointCount, data.size, dx, dy);
+  return { points, pointCount };
 }
 
 /**
@@ -445,7 +479,31 @@ export function textToVectorSource(
 export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSource | undefined {
   const data: DabStrokeData | undefined = layer.crafts?.dabData;
   if (!data) return undefined;
+  return {
+    kind: 'vector',
+    renderer: 'dab',
+    dab: dabDataToDabParams(
+      data,
+      Math.max(1, layer.bounding?.w ?? 0),
+      Math.max(1, layer.bounding?.h ?? 0),
+      workingSpace,
+    ),
+  };
+}
 
+/**
+ * Map one dab payload to its engine {@link DabParams}, at the data level (no
+ * Layer wrapper) — the shared mapping the layer translator and the offscreen
+ * coverage sessions both consume, so a coverage stroke renders with
+ * byte-identical instances the layer path would produce. `width`/`height`
+ * are the payload's bounding extent in logical px.
+ */
+export function dabDataToDabParams(
+  data: DabStrokeData,
+  width: number,
+  height: number,
+  workingSpace: GamutId,
+): DabParams {
   const color = toWorkingLinearRgba(data.color, workingSpace);
   const dx = data.box.x;
   const dy = data.box.y;
@@ -485,12 +543,9 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
   }
 
   return {
-    kind: 'vector',
-    renderer: 'dab',
-    dab: {
-      instances,
-      instanceCount: stamps.length,
-      color: [color[0], color[1], color[2], color[3]] as [number, number, number, number],
+    instances,
+    instanceCount: stamps.length,
+    color: [color[0], color[1], color[2], color[3]] as [number, number, number, number],
       // Payload convention: an absent tipAssetId means the analytic soft-round
       // tip mode (the fragment branches on it), with the hardness / AA lanes
       // riding along; bitmap strokes omit them.
@@ -543,8 +598,8 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
       // one guard keeps the two payload fields in lockstep.
       ...(ceilingArmed ? { transferCeiling: ceiling, capInstances } : {}),
       tipRoundness: data.roundness,
-      width: Math.max(1, layer.bounding?.w ?? 0),
-      height: Math.max(1, layer.bounding?.h ?? 0),
+      width,
+      height,
       // Frozen selection snapshot (box-local, travels with the stroke, re-based
       // into layer space by the same box shift as the instances). The vector
       // spine bakes it into a coverage texture and the dab fragment multiplies
@@ -559,7 +614,6 @@ export function dabToVectorSource(layer: Layer, workingSpace: GamutId): LayerSou
             feather: data.confinement.feather,
           }
         : undefined,
-    },
   };
 }
 

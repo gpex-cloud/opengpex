@@ -55,6 +55,14 @@ export interface RetouchModeDescriptor {
   readonly usesPickSource: boolean;
   /** Exposes the brush-edge hardness dial. */
   readonly usesHardness: boolean;
+  /**
+   * Consumes the RETOUCH tool slot's brush tip: the stroke shape comes from
+   * the brush engine's coverage, so the panel shows the tip picker (and the
+   * retouch tip-dial section when the slot resolves to a dab definition).
+   * Clone, heal, blur and sharpen consume coverage; mosaic keeps its frozen
+   * square stamp and never shows tip machinery.
+   */
+  readonly usesBrushTip: boolean;
   /** The paint-layer stamp the mode bakes into its layer's metadata. */
   readonly sourceTool: LayerSourceTool;
   /** Layer-family base name the mode owns for smart layer naming. */
@@ -74,6 +82,7 @@ export const RETOUCH_MODE_DESCRIPTORS: Record<RetouchMode, RetouchModeDescriptor
     hasFullFrameAutomation: true,
     usesPickSource: false,
     usesHardness: false,
+    usesBrushTip: true,
     sourceTool: 'heal',
     layerName: 'Heal',
   },
@@ -84,6 +93,7 @@ export const RETOUCH_MODE_DESCRIPTORS: Record<RetouchMode, RetouchModeDescriptor
     hasFullFrameAutomation: false,
     usesPickSource: true,
     usesHardness: true,
+    usesBrushTip: true,
     sourceTool: 'clone',
     layerName: 'Clone',
   },
@@ -94,6 +104,7 @@ export const RETOUCH_MODE_DESCRIPTORS: Record<RetouchMode, RetouchModeDescriptor
     hasFullFrameAutomation: false,
     usesPickSource: false,
     usesHardness: true,
+    usesBrushTip: false,
     sourceTool: 'mosaic',
     layerName: 'Mosaic',
   },
@@ -104,6 +115,7 @@ export const RETOUCH_MODE_DESCRIPTORS: Record<RetouchMode, RetouchModeDescriptor
     hasFullFrameAutomation: false,
     usesPickSource: false,
     usesHardness: true,
+    usesBrushTip: true,
     sourceTool: 'blur',
     layerName: 'Blur',
   },
@@ -114,6 +126,7 @@ export const RETOUCH_MODE_DESCRIPTORS: Record<RetouchMode, RetouchModeDescriptor
     hasFullFrameAutomation: false,
     usesPickSource: false,
     usesHardness: true,
+    usesBrushTip: true,
     sourceTool: 'sharpen',
     layerName: 'Sharpen',
   },

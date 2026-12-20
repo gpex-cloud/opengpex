@@ -87,16 +87,20 @@ export interface BrushSwitchParamSpec {
 }
 
 /**
- * The double-posture spec table, rows in the panel's display order.
+ * The triple-posture spec table, rows in the panel's display order.
  *
  * Brush posture carries the full set (16 numeric + 5 switches, including the
  * stroke/taper/dynamics/texture groups); eraser posture is the rendered subset
  * (8 numeric + 2 switches — no stroke-shape group, no dynamics group, and
- * the edge-AA key is the eraser's own). Shared keys keep IDENTICAL specs
+ * the edge-AA key is the eraser's own); retouch posture is the tip-shape
+ * consumption subset (4 numeric — the dab dynamics the retouch coverage
+ * producer reads — keyed by the retouch panel's own config keys, with every
+ * spec value lifted VERBATIM from the brush posture so the two panels can
+ * never drift apart on slider feel). Shared keys keep IDENTICAL specs
  * across postures (guard-tested).
  */
 export const BRUSH_PARAM_SPECS: Readonly<
-  Record<'brush' | 'eraser', {
+  Record<'brush' | 'eraser' | 'retouch', {
     numeric: readonly BrushNumericParamSpec[];
     switches: readonly BrushSwitchParamSpec[];
   }>
@@ -204,6 +208,26 @@ export const BRUSH_PARAM_SPECS: Readonly<
       { key: 'brushTipFollow', label: 'Follow', ariaLabel: 'Follow' },
     ],
   },
+  // Retouch posture — the coverage consumer's dial surface (the retouch
+  // panel's "Brush Tip Parameters" section). Four rows only, keyed by the
+  // retouch panel's OWN config keys (the `retouch*` namespace) so the two
+  // panels' dial surfaces stay separate; every slider spec is copied
+  // VERBATIM from the brush posture row driving the same engine field, so
+  // the values a retouch stroke will draw are exactly the values the brush
+  // panel would show for the same dial. No Spacing/Airbrush rows here on
+  // purpose: neither has an existing value chain on this panel yet.
+  retouch: {
+    numeric: [
+      { key: 'retouchSizeJitter', label: 'Size Jitter', ariaLabel: 'Size Jitter', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
+      { key: 'retouchAngleJitter', label: 'Angle Jitter', ariaLabel: 'Angle Jitter', sliderMin: 0, sliderMax: 90, sliderStep: 1, unit: '°', numericField: false },
+      // Scatter's value domain + curve are REQUIRED (same reasoning as the
+      // brush rows above): the display curve is skipped entirely when either
+      // bound is missing and the dial degrades to a cramped linear 0..400.
+      { key: 'retouchScatter', label: 'Scatter', ariaLabel: 'Scatter', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 0, valueMax: 400, unit: '%', numericField: false, curvePower: 2 },
+      { key: 'retouchFlow', label: 'Flow', ariaLabel: 'Flow', sliderMin: 1, sliderMax: 100, sliderStep: 1, valueMin: 1, valueMax: 100, unit: '%', numericField: true },
+    ],
+    switches: [],
+  },
 };
 
 import {
@@ -217,13 +241,16 @@ import {
 
 export { sliderToValue, valueToSlider };
 
+/** Every craft posture the spec table serves. */
+export type BrushParamPosture = 'brush' | 'eraser' | 'retouch';
+
 /** The numeric specs of one posture, keyed by config field (panel lookups). */
-export function brushNumericSpecs(posture: 'brush' | 'eraser'): Readonly<Record<string, BrushNumericParamSpec>> {
+export function brushNumericSpecs(posture: BrushParamPosture): Readonly<Record<string, BrushNumericParamSpec>> {
   return Object.fromEntries(BRUSH_PARAM_SPECS[posture].numeric.map((s) => [s.key, s]));
 }
 
 /** Resolves a posture's numeric and switch specs into `param-engine` UI specs. */
-export function resolveBrushSpecs(posture: 'brush' | 'eraser'): {
+export function resolveBrushSpecs(posture: BrushParamPosture): {
   numeric: Readonly<Record<string, ResolvedNumericParamSpec>>;
   switches: Readonly<Record<string, ResolvedSwitchParamSpec>>;
 } {

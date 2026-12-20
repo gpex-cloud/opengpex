@@ -26,14 +26,21 @@
  * definition's engineMode is 'dab'; this handler takes over. Same priority
  * rung, mutually exclusive through the engineMode gate.
  *
+ * SAMPLING: the trajectory state machine (rope stabilizer, pen-pressure
+ * tracking, stroke-relative timestamps, airbrush dwell anchors) is the
+ * shared core session (`core/brush/strokeSampling`) — the same sampler the
+ * retouch coverage session consumes. This handler owns only the DOM-facing
+ * halves: coalesced input expansion, the dwell rAF loop, the ephemeral
+ * preview stream, and the commit.
+ *
  * ONE STROKE = ONE LAYER: the committed form of a dab stroke is a plain
  * BITMAP layer — there is no persistent dab vector layer anywhere. The drag
  * previews through the same ephemeral vector-transient channel the vector
  * stroke uses (a vector layer carrying `dabData`, rendered by the engine's
  * `DabBrushRenderer` from the same deterministic stamp stream); pointerup
- * rasterizes the SAME stream on the CPU (Canvas2D stamps of the tip bitmap —
- * same sampler, same seed, same straight source-over semantics) and bakes it
- * through the paint-commit service, so the committed layer is structurally
+ * rasterizes the SAME stream on the GPU offscreen bake (the committed stroke
+ * comes out of the same `fs_dab` pipeline the drag preview used) and bakes
+ * it through the paint-commit service, so the committed layer is structurally
  * identical to a Retouch bake product and downstream (merge/rasterize/export)
  * needs zero special cases.
  *
@@ -44,17 +51,18 @@
  *
  * AIRBRUSH DWELL (`dynamics.airbrush` brushes): a requestAnimationFrame loop
  * watches for a stationary pointer while the button is held — when no rope
- * sample has landed for {@link AIRBRUSH_DWELL_INTERVAL_MS}, it appends a
- * timestamped `dwell` point at the last landed position. The deterministic
- * sampler derives the stacked dwell stamps from those timestamps, so the
- * preview and the bake spray identically (same frozen point stream, same
- * property). The loop is torn down in `reset` (owned by onEnd/onCancel), and
- * every appended point rides the same `MAX_STROKE_POINTS` cap as moves.
+ * sample has landed for the dwell interval, it asks the core session to
+ * append a timestamped `dwell` point at the last landed position and
+ * re-streams the preview. The deterministic sampler derives the stacked
+ * dwell stamps from those timestamps, so the preview and the bake spray
+ * identically (same frozen point stream, same property). The loop is torn
+ * down in `reset` (owned by onEnd/onCancel), and every appended point rides
+ * the same point cap as moves.
  *
  * @module plugins/base/overlays/BrushOverlay/interactions/dab
  */
 
-import { InteractionHandler, InteractionEvent, Layer, StrokePoint, asLocalShape } from '@opengpex/editor/core/types';
+import { InteractionEvent, InteractionHandler, Layer, StrokePoint, asLocalShape } from '@opengpex/editor/core/types';
 import type { DabStrokeData } from '@opengpex/editor/core/types';
 import { LayerFactory } from '@opengpex/editor/core/layer';
 import { AA_MARGIN } from '@opengpex/editor/core/geometry/margins';
@@ -76,14 +84,18 @@ import {
   packDabInstances,
   sampleDabStamps,
 } from '@opengpex/editor/core/brush/dab-sampler';
+import {
+  DabStrokeSampler,
+  type StrokeSampleInput,
+} from '@opengpex/editor/core/brush/strokeSampling';
+import { buildDabStrokePayload } from '@opengpex/editor/core/brush/strokePayload';
+import { publishProbeStroke } from '@opengpex/editor/core/brush/strokeProbe';
 import { bakeDabToBitmap } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/dabRenderers/offscreenDabBake';
 import { dabWetBandPx } from '@opengpex/editor/core/engine/gpu/shaders/dabWet';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { resolveAutoGroupPlacement } from '../../../drawers/CraftContainer/protocols';
 import * as P from '../protocols';
-import { makeSamplePressure } from './shared/pressure';
 import { collectPointerSamples } from './shared/input';
-import { createRopeSampler } from './shared/gesture';
 import { readDabPaintParams, type DabPaintParams } from './paintParams';
 import {
   clipBoxToRect,
@@ -128,6 +140,21 @@ function ensurePatternBitmapReady(assets: InteractionEvent['assets']): Promise<v
   return ensureBuiltinTexturesReady(assets);
 }
 
+/** Projects one interaction event into the core session's plain sample input. */
+const sampleInput = (
+  e: InteractionEvent,
+  x: number,
+  y: number,
+  rawPressure: number,
+): StrokeSampleInput => ({
+  x,
+  y,
+  rawPressure,
+  pointerType: e.pointer.pointerType,
+  cameraK: e.activeFrame.camera.k,
+  nowMs: performance.now(),
+});
+
 /**
  * DabStrokeHandler: drag on the canvas to paint a textured stamp stroke.
  *
@@ -140,29 +167,23 @@ export const createDabStrokeHandler = (): InteractionHandler => {
   let lastPreviewLayer: Layer | null = null;
   let insertAfterLayerId: string | undefined;
   let params: DabPaintParams | null = null;
-  let points: StrokePoint[] = [];
+  let sampler: DabStrokeSampler | null = null;
   let drawing = false;
-  let samplePressure = makeSamplePressure();
-  // Stroke clock origin (performance.now() at pointerdown): every point's `t`
-  // is ms since this instant. Timestamps ride the frozen point stream into the
-  // sampler, so preview and bake derive identical dwell stamps.
-  let strokeStartMs = 0;
-  // Airbrush dwell state. `airbrushDwell` freezes the ACTIVE definition's
-  // dynamics flag at pointerdown (mid-stroke definition swaps must not split a
-  // stroke); `dwellRaf` is the pending frame callback handle (null = stopped);
-  // `lastInk` mirrors the newest landed point (position + pressure + alpha)
-  // for the stationary anchor; `lastInkAtMs` timestamps the newest landed or
-  // dwell point so the loop can judge "held still long enough".
+  // The gesture's brush definition id, frozen at pointerdown with the rest of
+  // the paint params (the probe sink's snapshot carries it; nothing re-reads
+  // the slot mid-gesture).
+  let activeDefId: string | null = null;
+  // Airbrush dwell state: `airbrushDwell` freezes the ACTIVE definition's
+  // dynamics flag at pointerdown (mid-stroke definition swaps must not split
+  // a stroke); `dwellRaf` is the pending frame callback handle (null =
+  // stopped). The dwell DECISION (interval judgement + anchor append) lives
+  // in the core session; this loop only schedules it and re-streams the
+  // preview when an anchor landed.
   let airbrushDwell = false;
   let dwellRaf: number | null = null;
-  let lastInk: { x: number; y: number; pressure: number; alpha: number } | null = null;
-  let lastInkAtMs = 0;
   // Latest event snapshot — the rAF tick runs between pointer events and needs
   // an event handle to re-stream the preview layer.
   let lastEvent: InteractionEvent | null = null;
-  // Rope-model stabilizer state (canvas px) + sampling anchor, shared with the
-  // vector engine (same skeleton, no velocity dynamics on this side).
-  const rope = createRopeSampler();
   // Selection confinement, captured at GESTURE START (frozen semantics, same
   // contract as the vector engine): the live selection object is held by
   // reference — it is never mutated in place (the reducer replaces it), so
@@ -188,61 +209,29 @@ export const createDabStrokeHandler = (): InteractionHandler => {
     lastPreviewLayer = null;
     insertAfterLayerId = undefined;
     params = null;
-    points = [];
+    sampler = null;
     drawing = false;
+    activeDefId = null;
     confinement = undefined;
     airbrushDwell = false;
-    lastInk = null;
-    lastInkAtMs = 0;
     lastEvent = null;
-    samplePressure = makeSamplePressure();
     e.actions.setStateSignal(DRAWING_STROKE_KEY, false);
   };
 
-  /** One landed sample: pressure + pressure-opacity alpha (velocity dynamics join in Batch 3b). */
-  const sampleAt = (e: InteractionEvent, x: number, y: number, isStart: boolean): StrokePoint => {
-    if (!params) return { x, y, pressure: 1 };
-    const pressure = samplePressure(e.pointer.pressure, e.pointer.pointerType, isStart);
-    // Every point carries its stroke-relative timestamp; only airbrush dwell
-    // ticks add the `dwell` marker, so non-airbrush streams stay behaviorally
-    // identical (timestamps without the marker derive zero dwell stamps).
-    return {
-      x,
-      y,
-      pressure,
-      alpha: params.pressureOpacity ? pressure : 1,
-      t: performance.now() - strokeStartMs,
-    };
-  };
-
   /**
-   * One airbrush dwell tick: the pointer held still for the dwell interval,
-   * so re-anchor the last landed position with a timestamped `dwell` point.
-   * The sampler derives the stacked stamps from the timestamp delta; here one
-   * tick appends exactly one point (late frames catch up sampler-side via
-   * floor(dt / interval)). The stream freezes once the point cap is hit.
+   * One airbrush dwell tick: ask the core session whether the pointer held
+   * still long enough for a new anchor (`dwell: true` marker); when one
+   * landed, re-stream the preview. The session's own guards mirror the
+   * gesture caps — the append refuses once `points.length >= P.MAX_STROKE_POINTS`
+   * would be exceeded, exactly like every move append.
    */
   const dwellTick = (): void => {
     dwellRaf = null;
-    if (!drawing || !params) return;
-    const e = lastEvent;
-    if (!e || !lastInk || points.length >= P.MAX_STROKE_POINTS) {
-      dwellRaf = requestAnimationFrame(dwellTick);
-      return;
-    }
-    const now = performance.now();
-    if (now - lastInkAtMs >= AIRBRUSH_DWELL_INTERVAL_MS) {
-      points.push({
-        x: lastInk.x,
-        y: lastInk.y,
-        pressure: lastInk.pressure,
-        alpha: lastInk.alpha,
-        t: now - strokeStartMs,
-        dwell: true,
-      });
-      lastInkAtMs = now;
-      streamPreview(e);
-    }
+    if (!drawing || !params || !sampler) return;
+    // The dwell cadence rides the call explicitly: the interval constant stays
+    // the gesture module's tunable, the session only judges against it.
+    const appended = sampler.dwellTick(performance.now(), AIRBRUSH_DWELL_INTERVAL_MS);
+    if (lastEvent && appended) streamPreview(lastEvent);
     dwellRaf = requestAnimationFrame(dwellTick);
   };
 
@@ -254,7 +243,8 @@ export const createDabStrokeHandler = (): InteractionHandler => {
 
   /** Stream the ephemeral preview layer (a vector layer carrying `dabData`). */
   const streamPreview = (e: InteractionEvent) => {
-    if (!params || !previewLayerId) return;
+    if (!params || !previewLayerId || !sampler) return;
+    const points = sampler.points;
     const { w, h } = e.activeFrame.canvas;
     const previewLayer: Layer = {
       ...LayerFactory.createLayer('vector', {
@@ -267,62 +257,16 @@ export const createDabStrokeHandler = (): InteractionHandler => {
         opacity: params.opacity,
         blendMode: 'source-over',
         crafts: {
-          dabData: {
-            points,
-            box: { x: 0, y: 0, w, h },
-            color: params.color,
-            size: params.size,
-            spacing: params.spacing,
-            // Tip-mode payload convention: an absent `tipAssetId` IS the
-            // analytic soft-round mode (carrying `tipHardness`/`tipAntiAliased`
-            // instead); bitmap strokes carry the asset id and omit the
-            // analytic lanes. Both modes carry `flow`.
-            ...(params.tipAssetId
-              ? { tipAssetId: params.tipAssetId }
-              : {
-                  tipHardness: params.tipHardness,
-                  tipAntiAliased: params.tipAntiAliased,
-                }),
-            flow: params.flow,
-            // Wet edges rides the absent-means-off payload convention (same
-            // shape as the jitter fields): off strokes omit the field so
-            // payloads stay minimal and legacy readers see no change.
-            ...(params.wetEdges ? { wetEdges: true } : {}),
-            // Texture combine rides the same absent-means-off convention:
-            // depth 0 omits the whole field (the off baseline output is
-            // byte-identical); depth > 0 carries the three lanes together.
-            ...(params.textureDepth > 0
-              ? { texture: { assetId: builtinTextureAssetId(params.texturePattern), depth: params.textureDepth, scale: params.textureScale } }
-              : {}),
-            // Noise dissolve rides the same convention: amount 0 omits the
-            // whole field (purely programmatic — no asset, no prewarm).
-            ...(params.noise > 0 ? { noise: { amount: params.noise } } : {}),
-            // Pressure transfer rides the same convention: both dials at 0
-            // omit their fields (the sampler's byte-identity baseline — the
-            // transfer factors multiply by exactly 1 when unarmed).
-            ...(params.transferFlow > 0 ? { transferFlow: params.transferFlow } : {}),
-            ...(params.transferOpacity > 0 ? { transferOpacity: params.transferOpacity } : {}),
-            // Color dynamics rides the same convention: all three dials at 0
-            // omit their fields (the shader's byte-identity baseline — the
-            // gate skips the whole re-tint block when unarmed). Purely
-            // programmatic shader lanes, like noise — no asset, no prewarm.
-            ...(params.colorJitterHue > 0 ? { colorJitterHue: params.colorJitterHue } : {}),
-            ...(params.colorJitterSat > 0 ? { colorJitterSat: params.colorJitterSat } : {}),
-            ...(params.colorJitterBri > 0 ? { colorJitterBri: params.colorJitterBri } : {}),
-            roundness: params.roundness,
-            angleDeg: params.angleDeg,
-            followDirection: params.followDirection,
-            seed: params.seed,
-            sizeJitter: params.sizeJitter > 0 ? params.sizeJitter : undefined,
-            angleJitterDeg: params.angleJitterDeg > 0 ? params.angleJitterDeg : undefined,
-            scatter: params.scatter > 0 ? params.scatter : undefined,
-            // Preview/commit parity: the drag-time preview MUST carry the same
-            // frozen selection snapshot the bake will multiply by — otherwise a
-            // confined stroke paints unclipped while dragging and snaps clipped
-            // on pointerup. The preview box origin is (0,0), so the canvas-space
-            // snapshot attaches verbatim.
-            confinement,
-          },
+          // The SINGLE payload producer (core/brush/strokePayload) assembles
+          // the dab payload from the frozen params — the same function the
+          // retouch coverage producers run, so a coverage stroke and this
+          // preview are the same payload by construction. The preview's own
+          // contributions are exactly the two gesture-owned inputs: the live
+          // point stream and the canvas-space confinement snapshot (the
+          // preview/commit parity lane — the bake multiplies the same frozen
+          // selection, so a confined stroke paints clipped mid-drag instead
+          // of snapping clipped on pointerup).
+          dabData: buildDabStrokePayload(params, points, { w, h }, { confinement }),
         },
       }),
       id: previewLayerId,
@@ -342,13 +286,13 @@ export const createDabStrokeHandler = (): InteractionHandler => {
 
   /** Tight canvas-space box around the trajectory, padded by max stamp radius + scatter. */
   const dabBox = (): { x: number; y: number; w: number; h: number } => {
-    if (!params) return { x: 0, y: 0, w: 1, h: 1 };
+    if (!params || !sampler) return { x: 0, y: 0, w: 1, h: 1 };
     const pad = (params.size * (1 + params.sizeJitter)) / 2 + params.scatter * params.size + 2;
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
-    for (const p of points) {
+    for (const p of sampler.points) {
       if (p.x < minX) minX = p.x;
       if (p.y < minY) minY = p.y;
       if (p.x > maxX) maxX = p.x;
@@ -389,6 +333,7 @@ export const createDabStrokeHandler = (): InteractionHandler => {
       void ensureTipBitmapReady(e.assets);
       void ensurePatternBitmapReady(e.assets);
 
+      activeDefId = def.id;
       params = readDabPaintParams(e, def);
       confinement = e.activeFrame.confinement ?? undefined;
       // The preview layer pre-allocates its FINAL id (implicit handover — the
@@ -396,21 +341,17 @@ export const createDabStrokeHandler = (): InteractionHandler => {
       // guard `byId[preview.layer.id]` needs no explicit handover field).
       previewLayerId = e.layers.factory.newLayerId();
       insertAfterLayerId = e.activeFrame.activeLayerId ?? undefined;
-      samplePressure = makeSamplePressure();
-      points = [];
       // Freeze the gesture clock + the airbrush capability: the dwell loop is
       // a property of the definition at pointerdown, not a live re-read.
-      strokeStartMs = performance.now();
       airbrushDwell = def.defaults.dynamics.airbrush === true;
-      lastInk = null;
-      lastInkAtMs = strokeStartMs;
-      lastEvent = e;
-
+      sampler = new DabStrokeSampler({
+        stabilizer: params.stabilizer,
+        pressureOpacity: params.pressureOpacity,
+        airbrushDwell,
+      });
       const p = e.point.canvas;
-      const first = sampleAt(e, p.x, p.y, true);
-      points.push(first);
-      lastInk = { x: first.x, y: first.y, pressure: first.pressure, alpha: first.alpha ?? 1 };
-      rope.reset(p.x, p.y);
+      sampler.begin(sampleInput(e, p.x, p.y, e.pointer.pressure));
+      lastEvent = e;
       drawing = true;
 
       // Silent transaction: the gesture takes NO undo checkpoint here — the
@@ -427,54 +368,27 @@ export const createDabStrokeHandler = (): InteractionHandler => {
     },
 
     onMove: (e) => {
-      if (!drawing || !params) return;
+      if (!drawing || !params || !sampler) return;
       lastEvent = e;
-      const stepSample = (canvasX: number, canvasY: number, pressureOverride?: number) => {
-        if (!params) return;
-        if (points.length >= P.MAX_STROKE_POINTS) return;
-        const slack = params.stabilizer > 0 ? params.stabilizer / (e.activeFrame.camera.k || 1) : 0;
-        const s = rope.advance({ x: canvasX, y: canvasY }, slack, P.MIN_SAMPLE_DISTANCE_PX);
-        if (!s.landed) return;
-        const pressure = samplePressure(pressureOverride ?? e.pointer.pressure, e.pointer.pointerType, false);
-        const alpha = params.pressureOpacity ? pressure : 1;
-        const landedAt = performance.now();
-        points.push({ x: s.x, y: s.y, pressure, alpha, t: landedAt - strokeStartMs });
-        // A newly landed point IS the airbrush's stationary anchor candidate:
-        // the dwell loop sprays from the newest landed geometry.
-        lastInk = { x: s.x, y: s.y, pressure, alpha };
-        lastInkAtMs = landedAt;
-      };
-
       // High-frequency input: a 240Hz+ digitizer batches several historical
       // events into one pointermove. Feeding them all keeps the rope sampling
       // at true input rate instead of the batch rate (each sub-event's
       // pressure is fed through individually).
       for (const sample of collectPointerSamples(e)) {
-        stepSample(sample.x, sample.y, sample.pressure);
+        sampler.advance(sampleInput(e, sample.x, sample.y, sample.pressure ?? e.pointer.pressure));
       }
       streamPreview(e);
     },
 
     onEnd: (e) => {
-      if (!drawing || !params) {
+      if (!drawing || !params || !sampler) {
         clearPreview(e);
         reset(e);
         return;
       }
       // Snap the end to the rope (stabilizer semantics match the vector flow:
       // ending at the last painted point avoids a hard straight-line snap).
-      const last = points[points.length - 1];
-      const rp = rope.rope;
-      if (last && Math.hypot(rp.x - last.x, rp.y - last.y) > 0.5) {
-        const pressure = samplePressure(e.pointer.pressure, e.pointer.pointerType, false);
-        points.push({
-          x: rp.x,
-          y: rp.y,
-          pressure,
-          alpha: params.pressureOpacity ? pressure : 1,
-          t: performance.now() - strokeStartMs,
-        });
-      }
+      sampler.settleEnd(sampleInput(e, e.point.canvas.x, e.point.canvas.y, e.pointer.pressure));
 
       const frame = e.activeFrame;
       // Confined stroke: clip the bake box to the selection's feather-expanded
@@ -504,7 +418,7 @@ export const createDabStrokeHandler = (): InteractionHandler => {
         reset(e);
         return;
       }
-      const strokePoints = points.slice();
+      const strokePoints: StrokePoint[] = [...sampler.points];
       const p = params;
       // The bake target is box-local: re-base the frozen snapshot by the same
       // (x, y) shift the trajectory re-basing below uses, so the coverage
@@ -522,6 +436,9 @@ export const createDabStrokeHandler = (): InteractionHandler => {
       // brighten-then-restore flicker on release) until the deferred rAF
       // cleanup clears the transient.
       const localPreviewId = previewLayerId;
+      // The probe sink's snapshot carries the gesture's definition id; capture
+      // it BEFORE reset() nulls the handler state (finalize runs after reset).
+      const probeDefId = activeDefId;
       // Release gesture state immediately so a quick follow-up stroke does not
       // collide with this async bake, while keeping VECTOR_TRANSIENT_KEY alive
       // until the baked bitmap layer lands.
@@ -543,6 +460,19 @@ export const createDabStrokeHandler = (): InteractionHandler => {
             await ensurePatternBitmapReady(e.assets);
           }
           if (strokePoints.length === 0) return;
+          // Probe seam (harness GPU parity gate): publish the frozen
+          // CANVAS-space stream + params exactly as this bake consumes them
+          // (the bake re-bases the stream into the box below; the committed
+          // image asset never retains the trajectory). The jitter `seed` rides
+          // the params, so the offscreen coverage producer can replay the
+          // identical stamp stream. Read-only bookkeeping — no rendering
+          // behavior.
+          publishProbeStroke({
+            mode: 'dab',
+            defId: probeDefId,
+            points: strokePoints.map((pt) => ({ ...pt })),
+            params: { ...p },
+          });
           // Re-base the trajectory into the bake box's local space, then sample —
           // the SAME sampler call the GPU preview consumed (same seed, same flow,
           // same frozen points including any airbrush dwell ticks), so the bake

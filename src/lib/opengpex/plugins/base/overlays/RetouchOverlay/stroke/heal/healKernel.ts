@@ -45,6 +45,13 @@
  * at r) is unchanged from V1 so the session's source-over composite keeps
  * melting the stamp into its backdrop without a hard seam.
  *
+ * COVERAGE ROUTE (optional `coverage` param): when the session drives the
+ * stamp from the brush engine's stroke coverage, the optional weights
+ * replace the radial disk as the SOLVE SHAPE (unknowns = cov > 0, boundary
+ * = the shape's own surroundings) and the emitted blend alpha IS the
+ * coverage. Omitting the param keeps the exact historical disk behavior
+ * byte for byte (the no-GPU degraded posture and every existing contract).
+ *
  * Future direction: if band texture quality ever needs to improve further,
  * the documented upgrade path is "Option B" — overlapping candidate patches
  * composited with tent-weight voting — which keeps seams soft while
@@ -147,6 +154,18 @@ export interface HealStampParams {
   cy: number;
   /** Stamp radius in source-buffer pixels. */
   radius: number;
+  /**
+   * COVERAGE WEIGHTS (the brush-engine stroke coverage, when the session is
+   * coverage-driven): `size * size` weights in 0..1 aligned with the patch
+   * grid (patch pixel (x,y) ↔ the same source pixel the patch samples).
+   * When present the solve region is `cov > 0` (the boundary is the covered
+   * shape's own edge, not a circle), and the emitted blend alpha is `cov`
+   * itself. When absent the kernel keeps its exact parametric-disk behavior
+   * (the no-GPU degraded posture and the historical contract).
+   */
+  coverage?: {
+    readonly data: Float32Array;
+  };
 }
 
 export interface HealStampResult {
@@ -242,6 +261,10 @@ export function healStamp(params: HealStampParams): HealStampResult {
     return { data: out, size };
   }
 
+  // COVERAGE ROUTE: the weights replace the radial disk as the solve shape.
+  const cov = params.coverage?.data;
+  const covAt = (i: number): number => (cov ? (cov[i] ?? 0) : 1);
+
   const sW = source.width;
   const sH = source.height;
   const c = size / 2; // patch-space center; patch pixel (x,y) maps to source (cx - half + x, cy - half + y)
@@ -315,15 +338,17 @@ export function healStamp(params: HealStampParams): HealStampResult {
   }
 
   // ── 2. Harmonic base solve (2-level pyramid Gauss-Seidel) ──
-  // Fine grid: pixels at d >= r are Dirichlet (fixed) boundary values read
-  // from the source; pixels inside the disk are the unknowns, seeded with
-  // the ambient mean. The interior's neighbors reach at most d < r + 1, so
-  // only the thin [r, r+2] ring actually influences the solution.
+  // Fine grid: boundary pixels are Dirichlet (fixed) values read from the
+  // source; covered pixels are the unknowns, seeded with the ambient mean.
+  // The legacy radial boundary is `d >= r`; the coverage boundary is the
+  // covered shape's own edge (`cov <= 0`). The interior's neighbors reach at
+  // most one texel outside the region, so only a thin ring around the shape
+  // influences the solution either way.
   const values = new Float32Array(n * 3);
   const fixed = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
     const b = i * 3;
-    if (dist[i] >= radius) {
+    if (cov ? covAt(i) <= 0 : dist[i] >= radius) {
       fixed[i] = 1;
       values[b] = srcRGB[b];
       values[b + 1] = srcRGB[b + 1];
@@ -370,15 +395,20 @@ export function healStamp(params: HealStampParams): HealStampResult {
 
   // ── 3. Texture residual transfer ──
   // High-pass residual of the source over the patch square: H = src - blur3.
-  // H is zeroed strictly outside the band r..1.4r so that bilinear sampling
-  // near the band edges fades in instead of bleeding the defect's own
-  // (removed) pixels back into the fill.
+  // H is zeroed strictly outside the band so that bilinear sampling near the
+  // band edges fades in instead of bleeding the defect's own (removed)
+  // pixels back into the fill. The legacy band is the radial annulus
+  // r..1.4r; the coverage band is the UNCOVERED zone within the same outer
+  // radial bound (the shape's own surroundings supply the grain).
   const residual = new Float32Array(n * 3);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const i = y * size + x;
       const d = dist[i];
-      if (d < radius || d > radius * RESIDUAL_BAND_OUTER) continue;
+      const inBand = cov
+        ? covAt(i) <= 0 && d <= radius * RESIDUAL_BAND_OUTER
+        : d >= radius && d <= radius * RESIDUAL_BAND_OUTER;
+      if (!inBand) continue;
       const b = i * 3;
       // 3x3 box blur of the sampled source colors, clamped at patch edges.
       let sumR = 0, sumG = 0, sumB = 0;
@@ -398,17 +428,19 @@ export function healStamp(params: HealStampParams): HealStampResult {
     }
   }
 
-  // Add the mirrored residual inside the disk. Sample point: center minus
-  // 1.15x the offset (radially mirrored, slightly over-mirrored), with the
-  // sample radius clamped into [r, 1.4r] so it always lands on valid band
-  // residual; degenerate center pixels use the +x direction as direction is
-  // undefined at d = 0.
+  // Add the mirrored residual inside the covered region. Sample point:
+  // center minus 1.15x the offset (radially mirrored, slightly
+  // over-mirrored), with the sample radius clamped into [r, 1.4r] so it
+  // always lands on valid band residual; degenerate center pixels use the
+  // +x direction as direction is undefined at d = 0. The interior weight is
+  // the same radial falloff both routes — the coverage alpha at the emit
+  // stage is what carries the shape.
   const sample = new Float32Array(3);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const i = y * size + x;
       const d = dist[i];
-      if (d >= radius) continue;
+      if (cov ? covAt(i) <= 0 : d >= radius) continue;
       const ox = x + 0.5 - c;
       const oy = y + 0.5 - c;
       let mx: number, my: number;
@@ -430,17 +462,18 @@ export function healStamp(params: HealStampParams): HealStampResult {
     }
   }
 
-  // ── 4. Emit patch with the unchanged outer-rim smoothstep feather ──
-  // alpha = 1 inside 0.6r, smoothsteps to exactly 0 at r; pixels at and
-  // beyond r stay fully transparent so the caller's source-over composite
-  // melts the stamp into the backdrop without a hard seam. RGB keeps the
-  // input's perceptual 0..255 scale verbatim — no clamp, no byte round; both
-  // are the exit decode's job (clamp01 there preserves the value clamp, and
-  // dropping the round removes the 8-bit precision floor).
+  // ── 4. Emit patch with the route's blend alpha ──
+  // The coverage route blends with the coverage itself (cov IS the melt
+  // weight); the legacy route keeps the unchanged outer-rim smoothstep
+  // feather (1 inside 0.6r, exactly 0 at r). RGB keeps the input's
+  // perceptual 0..255 scale verbatim — no clamp, no byte round; both are the
+  // exit decode's job (clamp01 there preserves the value clamp, and dropping
+  // the round removes the 8-bit precision floor).
   const inner = radius * FEATHER_INNER;
   for (let i = 0; i < n; i++) {
-    const d = dist[i];
-    const a = d >= radius ? 0 : 1 - smoothstep(inner, radius, d);
+    const a = cov
+      ? covAt(i)
+      : (dist[i] >= radius ? 0 : 1 - smoothstep(inner, radius, dist[i]));
     const oi = i * 4;
     if (a <= 0) continue; // leave RGB at 0 where alpha is 0
     out[oi] = values[i * 3];

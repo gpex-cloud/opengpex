@@ -20,7 +20,9 @@
 /**
  * Filter-mask paint session barrel: brush painting of the non-destructive
  * pixel filter coverage mask (`Layer.filters[].mask`) for the blur /
- * sharpen / mosaic retouch modes.
+ * sharpen / mosaic retouch modes. Blur / sharpen consume the current
+ * stroke's brush-engine coverage as the weight field; mosaic keeps its
+ * frozen square-stamp route.
  */
 
 export {
@@ -35,12 +37,18 @@ export { resolveMaskedFilterTarget, type MaskedFilterTarget } from './target';
 export {
   buildStampWeights,
   buildMosaicStampWeights,
+  compositePatchLocalMax,
+  compositePatchErase,
   compositeStampLocalMax,
   compositeStampErase,
   growMaskPixels,
   transformRingsToMaskSpace,
   pointInRings,
   unionLogicalRect,
+  resamplePatchAffine,
+  isIdentityAffine,
   type StampWeights,
   type DirtyRect,
+  type MaskPatch,
+  type Affine2D,
 } from './algebra';

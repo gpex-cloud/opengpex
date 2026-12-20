@@ -42,14 +42,38 @@
 
 import type { Point2D } from '../types';
 
+/**
+ * One stamp emission: its position plus the CUMULATIVE PATH ARC LENGTH it
+ * sits at. The arc is the stamp's address along the stroke — consumers that
+ * need the arc-position properties of the stroke at that stamp (the heal
+ * chapters' effective radius) read it instead of re-measuring the path.
+ */
+export interface PathStamp extends Point2D {
+  /** Cumulative path arc length (px) from the stroke's first path point. */
+  readonly arc: number;
+}
+
 export class ArcLengthFollower {
-  private readonly spacing: number;
+  private spacing: number;
   /** Previous PATH point (the per-segment distance reference). */
   private prev: Point2D | null = null;
   /** Distance traveled since the last emission (carried across feeds). */
   private pending = 0;
+  /** Cumulative arc length of the path up to `prev`. */
+  private arcAtPrev = 0;
 
   constructor(spacing: number) {
+    this.spacing = Math.max(0.0001, spacing);
+  }
+
+  /**
+   * Re-arms the emission step for the NEXT feed. Photoshop's spacing semantic
+   * is a fraction of the CURRENT diameter, so a stroke whose effective radius
+   * varies along its arc (taper / velocity dynamics) re-derives the step per
+   * move from its local radius; a constant-radius flow passes the constructor
+   * spacing forever and the emission stream is unchanged.
+   */
+  setSpacing(spacing: number): void {
     this.spacing = Math.max(0.0001, spacing);
   }
 
@@ -57,12 +81,13 @@ export class ArcLengthFollower {
   reset(origin: Point2D): void {
     this.prev = { x: origin.x, y: origin.y };
     this.pending = 0;
+    this.arcAtPrev = 0;
   }
 
   /**
    * Feeds one path point; returns the evenly spaced stamp positions between
    * the previous path point and this one (possibly none for sub-spacing
-   * moves).
+   * moves), each tagged with its cumulative path arc.
    *
    * `pending` accumulates the distance traveled since the last emission —
    * it is NEVER reset by a no-emit feed (dropping it would let pointer event
@@ -71,8 +96,8 @@ export class ArcLengthFollower {
    * emission): the two coincide only right after an emission, and conflating
    * them silently re-measures no-emit segments from stale anchors.
    */
-  feed(point: Point2D): Point2D[] {
-    const out: Point2D[] = [];
+  feed(point: Point2D): PathStamp[] {
+    const out: PathStamp[] = [];
     if (!this.prev) {
       this.prev = { x: point.x, y: point.y };
       return out;
@@ -83,15 +108,22 @@ export class ArcLengthFollower {
     if (dist === 0) return out;
     const ux = dx / dist;
     const uy = dy / dist;
+    const arcAtPoint = this.arcAtPrev + dist;
     this.pending += dist;
     while (this.pending >= this.spacing) {
       // Each emission sits exactly `spacing` back along the path direction
-      // from the current point; the overshoot carries to the next feed.
+      // from the current point; the overshoot carries to the next feed. Its
+      // arc is the current point's arc minus that same overshoot.
       const overshoot = this.pending - this.spacing;
-      out.push({ x: point.x - ux * overshoot, y: point.y - uy * overshoot });
+      out.push({
+        x: point.x - ux * overshoot,
+        y: point.y - uy * overshoot,
+        arc: arcAtPoint - overshoot,
+      });
       this.pending = overshoot;
     }
     this.prev = { x: point.x, y: point.y };
+    this.arcAtPrev = arcAtPoint;
     return out;
   }
 }

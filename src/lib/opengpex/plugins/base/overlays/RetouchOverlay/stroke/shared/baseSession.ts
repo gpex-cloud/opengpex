@@ -255,7 +255,13 @@ export abstract class BaseTiledStrokeSession implements StrokeSession {
     return this.sourceWindow !== null;
   }
 
-  protected abstract stampAt(cx: number, cy: number): void;
+  /**
+   * One stamp landing. `arc` is the stamp's cumulative path arc length when
+   * the follower placed it (undefined for the gesture's origin stamp and for
+   * follower-less sessions) — consumers that need arc-position stroke
+   * properties (the heal chapters' effective radius) read it.
+   */
+  protected abstract stampAt(cx: number, cy: number, arc?: number): void;
 
   begin(point: Point2D, _pressure: number): void {
     this.onBeforeBegin(point);
@@ -282,7 +288,7 @@ export abstract class BaseTiledStrokeSession implements StrokeSession {
   private feedStamp(point: Point2D): void {
     if (this.follower) {
       for (const p of this.follower.feed(point)) {
-        this.stampAt(p.x, p.y);
+        this.stampAt(p.x, p.y, p.arc);
       }
     } else {
       this.stampAt(point.x, point.y);

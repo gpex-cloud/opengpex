@@ -45,6 +45,66 @@ export interface StampWeights {
   readonly data: Uint8Array;
 }
 
+/**
+ * An absolutely-positioned rectangular weight patch in mask-texel space —
+ * the composite unit for the coverage-mask route: a flight's coverage delta
+ * read back from the brush engine's stroke coverage texture. `data` is
+ * row-major `width * height` weights in 0..255 anchored at texel `(x, y)`.
+ */
+export interface MaskPatch {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint8Array;
+}
+
+/** An affine map as six coefficients: `srcX = a*mx + c*my + e`,
+ * `srcY = b*mx + d*my + f`. */
+export interface Affine2D {
+  readonly a: number;
+  readonly b: number;
+  readonly c: number;
+  readonly d: number;
+  readonly e: number;
+  readonly f: number;
+}
+
+/** True when the affine is the exact axis-aligned unit map (no rotation, no
+ * scale, no translation) — the common case that lets a coverage delta composite
+ * 1:1 without a resample pass. */
+export function isIdentityAffine(m: Affine2D): boolean {
+  return m.a === 1 && m.b === 0 && m.c === 0 && m.d === 1 && m.e === 0 && m.f === 0;
+}
+
+/**
+ * Resamples a weight patch from its source grid into mask-texel space through
+ * a DST→SRC affine (nearest texel), returning a patch whose rect is exactly
+ * `dstX, dstY, dstW, dstH`. Texels mapping outside the source grid weigh 0
+ * (the patch footprint simply does not reach them). Pure.
+ */
+export function resamplePatchAffine(
+  src: { readonly width: number; readonly height: number; readonly data: Uint8Array },
+  dstX: number,
+  dstY: number,
+  dstW: number,
+  dstH: number,
+  toSrc: Affine2D,
+): MaskPatch {
+  const data = new Uint8Array(dstW * dstH);
+  for (let y = 0; y < dstH; y++) {
+    const my = dstY + y;
+    for (let x = 0; x < dstW; x++) {
+      const mx = dstX + x;
+      const sx = Math.floor(toSrc.a * mx + toSrc.c * my + toSrc.e);
+      const sy = Math.floor(toSrc.b * mx + toSrc.d * my + toSrc.f);
+      if (sx < 0 || sy < 0 || sx >= src.width || sy >= src.height) continue;
+      data[y * dstW + x] = src.data[sy * src.width + sx];
+    }
+  }
+  return { x: dstX, y: dstY, width: dstW, height: dstH, data };
+}
+
 /** A closed dirty-rect bookkeeping result in mask-texel coordinates. */
 export interface DirtyRect {
   minX: number;
@@ -174,6 +234,194 @@ export function compositeStampLocalMax(
       dst[di + 1] = 255;
       dst[di + 2] = 255;
       dst[di + 3] = w;
+      if (mx < minX) minX = mx;
+      if (my < minY) minY = my;
+      if (mx > maxX) maxX = mx;
+      if (my > maxY) maxY = my;
+    }
+  }
+
+  if (minX > maxX) return null;
+  return { minX, minY, maxX, maxY };
+}
+
+/**
+ * Paint Mask compositing for an absolutely-positioned coverage patch:
+ * LOCAL MAX into the alpha channel (the same ratchet-proof semantics as
+ * {@link compositeStampLocalMax}, with the weight field arriving as a rect
+ * patch in mask-texel coordinates instead of a square center-placed stamp).
+ * `coverage`, when present, multiplies the patch down 1:1 so painted weight
+ * never leaks outside the selection polygon. Returns the dirty rect actually
+ * touched, or null when the patch landed nowhere.
+ */
+export function compositePatchLocalMax(
+  dst: Uint8ClampedArray,
+  dstW: number,
+  dstH: number,
+  patch: MaskPatch,
+  coverage: Uint8Array | null,
+  coverageW: number,
+): DirtyRect | null {
+  return compositePatch(dst, dstW, dstH, patch, coverage, coverageW, false);
+}
+
+/**
+ * Erase Mask compositing for an absolutely-positioned coverage patch:
+ * destination-out (the same multiplicative de-weighting as
+ * {@link compositeStampErase}). Returns the dirty rect actually touched, or
+ * null when nothing changed.
+ */
+export function compositePatchErase(
+  dst: Uint8ClampedArray,
+  dstW: number,
+  dstH: number,
+  patch: MaskPatch,
+  coverage: Uint8Array | null,
+  coverageW: number,
+): DirtyRect | null {
+  return compositePatch(dst, dstW, dstH, patch, coverage, coverageW, true);
+}
+
+/**
+ * The pre-stroke mask snapshot every add flight's whole-stroke re-composite
+ * floors to: the mask surface's straight-RGBA pixels as they stood when the
+ * stroke session opened, in the texel space of that moment. `shiftX/shiftY`
+ * are the accumulated texel offsets the surface's origin moved by through
+ * bounds growth (surface texel (mx, my) samples the baseline at
+ * `(mx − shiftX, my − shiftY)`; outside the captured grid the baseline reads
+ * 0 — nothing had been painted there before this stroke).
+ */
+export interface MaskBaseline {
+  readonly pixels: Uint8ClampedArray;
+  readonly width: number;
+  readonly height: number;
+  readonly shiftX: number;
+  readonly shiftY: number;
+}
+
+/**
+ * Whole-stroke re-composite of one coverage flight over the stroke's own
+ * region: every texel of the patch rect lands at
+ * `max(baseline, patch weight)` — the stroke's CURRENT full-stroke coverage
+ * REPLACES everything this stroke painted on earlier flights (under the
+ * arc-fraction taper clamp a stretching zone re-shapes already-rendered
+ * texels, so an early flight's weights can sit above the current ones and a
+ * local-max accumulation would hold that overshoot forever), floored at the
+ * pre-stroke snapshot so weights painted by EARLIER strokes (the committed
+ * mask) survive untouched. Unlike the local-max composite this visits every
+ * texel including zero-weight ones — the current coverage of a reshaped
+ * ramp can sit below what an earlier flight of this same stroke left, and
+ * exactly those texels must come DOWN. Running this on every flight (not
+ * just at pen-up) is what makes the live preview identical to the pen-up
+ * state: each flight applies the same formula over a longer arc.
+ * `coverage`, when present, multiplies the patch down 1:1 (selection
+ * clipping, same as the other compositors). Returns the dirty rect actually
+ * touched, or null when nothing changed.
+ */
+export function compositePatchBaselineMax(
+  dst: Uint8ClampedArray,
+  dstW: number,
+  dstH: number,
+  baseline: MaskBaseline,
+  patch: MaskPatch,
+  coverage: Uint8Array | null,
+  coverageW: number,
+): DirtyRect | null {
+  if (patch.x >= dstW || patch.y >= dstH) return null;
+  if (patch.x + patch.width <= 0 || patch.y + patch.height <= 0) return null;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  const y0 = Math.max(0, patch.y);
+  const y1 = Math.min(dstH, patch.y + patch.height);
+  const x0 = Math.max(0, patch.x);
+  const x1 = Math.min(dstW, patch.x + patch.width);
+
+  for (let my = y0; my < y1; my++) {
+    for (let mx = x0; mx < x1; mx++) {
+      let w = patch.data[(my - patch.y) * patch.width + (mx - patch.x)];
+      if (coverage) {
+        const cv = coverage[my * coverageW + mx] ?? 0;
+        w = Math.round((w * cv) / 255);
+      }
+      // Baseline floor: the pre-stroke state wins wherever it already sat
+      // higher (earlier strokes' painted weights are never lowered). Outside
+      // the captured grid nothing was painted before this stroke — floor 0.
+      const bx = mx - baseline.shiftX;
+      const by = my - baseline.shiftY;
+      const inBaseline =
+        bx >= 0 && bx < baseline.width && by >= 0 && by < baseline.height;
+      if (inBaseline) {
+        const baseA = baseline.pixels[(by * baseline.width + bx) * 4 + 3];
+        if (baseA > w) w = baseA;
+      }
+      const di = (my * dstW + mx) * 4;
+      const next = w;
+      if (dst[di + 3] === next) continue;
+      dst[di] = 255;
+      dst[di + 1] = 255;
+      dst[di + 2] = 255;
+      dst[di + 3] = next;
+      if (mx < minX) minX = mx;
+      if (my < minY) minY = my;
+      if (mx > maxX) maxX = mx;
+      if (my > maxY) maxY = my;
+    }
+  }
+
+  if (minX > maxX) return null;
+  return { minX, minY, maxX, maxY };
+}
+
+/** Shared body of the two patch compositor ops. */
+function compositePatch(
+  dst: Uint8ClampedArray,
+  dstW: number,
+  dstH: number,
+  patch: MaskPatch,
+  coverage: Uint8Array | null,
+  coverageW: number,
+  erase: boolean,
+): DirtyRect | null {
+  if (patch.x >= dstW || patch.y >= dstH) return null;
+  if (patch.x + patch.width <= 0 || patch.y + patch.height <= 0) return null;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  const y0 = Math.max(0, patch.y);
+  const y1 = Math.min(dstH, patch.y + patch.height);
+  const x0 = Math.max(0, patch.x);
+  const x1 = Math.min(dstW, patch.x + patch.width);
+
+  for (let my = y0; my < y1; my++) {
+    for (let mx = x0; mx < x1; mx++) {
+      let w = patch.data[(my - patch.y) * patch.width + (mx - patch.x)];
+      if (w <= 0) continue;
+      if (coverage) {
+        const cv = coverage[my * coverageW + mx] ?? 0;
+        w = Math.round((w * cv) / 255);
+        if (w <= 0) continue;
+      }
+      const di = (my * dstW + mx) * 4;
+      const dstA = dst[di + 3];
+      if (!erase) {
+        if (dstA >= w) continue; // local max: the existing weight already wins
+        dst[di] = 255;
+        dst[di + 1] = 255;
+        dst[di + 2] = 255;
+        dst[di + 3] = w;
+      } else {
+        if (dstA <= 0) continue; // nothing painted here — no change, no dirty
+        const nextA = Math.min(dstA, Math.round(dstA * (1 - w / 255)));
+        if (nextA === dstA) continue;
+        dst[di + 3] = nextA;
+      }
       if (mx < minX) minX = mx;
       if (my < minY) minY = my;
       if (mx > maxX) maxX = mx;

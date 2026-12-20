@@ -18,6 +18,8 @@
  */
 
 import type { Frame, InteractionEvent, Layer, LocalPolygon } from '@opengpex/editor/core/types';
+import type { BrushDefinition } from '@opengpex/editor/core/types/brush';
+import type { RetouchTipDials } from '@opengpex/editor/core/brush/strokeSampling';
 import type { RetouchMode } from '../types';
 
 /** Shared read-only gesture context passed by factory.ts to each retouch tool module. */
@@ -41,4 +43,17 @@ export interface RetouchToolContext {
   readonly maskAction?: 'add' | 'remove';
   readonly captureLayers: Layer[];
   readonly confinement: LocalPolygon | null;
+  /**
+   * The RETOUCH tool slot's own brush plan (definition + retouch-tuned dials
+   * + a fresh stroke seed), resolved by the factory for the COVERAGE
+   * consumers — clone, heal, blur and sharpen all render their stroke
+   * through the brush engine (clone composites it on the GPU; heal and the
+   * blur/sharpen mask painting read it back ROI-bounded as a CPU weight
+   * field). Mosaic ignores it (its square stamp route is frozen).
+   */
+  readonly retouchBrush?: {
+    readonly def: BrushDefinition;
+    readonly dials: RetouchTipDials;
+    readonly seed: number;
+  };
 }

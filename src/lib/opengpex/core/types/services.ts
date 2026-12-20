@@ -753,7 +753,7 @@ export interface PixelService {
    * a frozen input window arrives as the `render.compositeOffscreen` string id
    * and is resolved (and adopted) engine-side on `attach`. The batch
    * payload type is named after the CURRENT registered kind's member
-   * ('sampled-stamp'); a new kind extends `GpuSessionSetup` + registers its own
+   * ('clone-composite'); a new kind extends `GpuSessionSetup` + registers its own
    * runner, and this submit signature widens with it.
    */
   session: {

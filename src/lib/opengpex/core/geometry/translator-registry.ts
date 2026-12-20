@@ -552,13 +552,13 @@ export const CONTRACT_GROUPS: TranslatorContractGroup[] = [
     ],
   },
   {
-    id: 'SH-BRUSH-STAMP-SESSION',
-    name: 'Sampled stamp session accumulation (per-session stamp render + straighten over a registry-adopted accumulator)',
-    domain: 'brush',
+    id: 'SH-CLONE-COMPOSITE',
+    name: 'Clone stamp offset-sampling composite (whole-stroke coverage alpha x frozen-source texel copy into the volatile accumulator)',
+    domain: 'retouch',
     backend: 'gpu',
     cache: 'none',
     sites: [
-      { file: 'core/engine/gpu/shaders/sampledStamp.ts', symbol: 'buildSampledStampWgsl', role: 'contract-authority' },
+      { file: 'core/engine/gpu/shaders/cloneComposite.ts', symbol: 'buildCloneCompositeWgsl', role: 'contract-authority' },
     ],
   },
   {

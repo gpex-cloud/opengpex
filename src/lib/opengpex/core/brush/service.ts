@@ -19,13 +19,22 @@
 
 /**
  * service.ts — BrushService: lifecycle + persistence facade over the brush
- * registry, PLUS the global per-tool memory slots (last picked brush per
- * tool) and the per-brush tuned snapshots (dialed values remembered per
- * definition). All three ledgers are GLOBAL user assets — PS brush-preset
- * semantics — persisted in the service's own IndexedDB instance
- * (`BrushDriver`), deliberately NOT pluginConfig (document-level state: a
- * document-scoped channel would make brushes/memory authored in one
- * document invisible in another).
+ * registry, PLUS the per-tool memory slots (last picked brush per consuming
+ * tool: brush / eraser / retouch) and the per-tool tuned accounts (dialed
+ * values remembered per definition PER TOOL). All ledgers are GLOBAL user
+ * assets — PS brush-preset semantics — persisted in the service's own
+ * IndexedDB instance (`BrushDriver`), deliberately NOT pluginConfig
+ * (document-level state: a document-scoped channel would make brushes/memory
+ * authored in one document invisible in another).
+ *
+ * Per-tool isolation covers BOTH layers: which brush a tool has picked
+ * (`activeBrushIdByTool` slots) and which values the user dialed for it
+ * (`tunedByTool` accounts). Dialing Flow for charcoal while painting moves
+ * neither the eraser's nor the retouch clone's charcoal — the two isolation
+ * layers are what make one shared brush library serve three independent
+ * postures. An empty/absent tool account means "never dialed in this
+ * posture": readers fall back to the definition's factory defaults (a fresh
+ * start), never to another tool's values.
  *
  * Fonts-pattern sibling (`core/fonts/index.ts`): the service owns HOW the
  * library persists and notifies; the Provider only wires one lifecycle call
@@ -43,19 +52,21 @@
  * mechanism.
  *
  * Persistence flow: the service subscribes to the registry ONCE at module
- * load; every post-hydration mutation (library notify + memory/tuned
- * setters) mirrors ALL THREE ledgers into BrushDriver through a ~200ms
- * trailing-debounced write (bursts of per-frame tuned writes collapse into
- * one), flushed immediately on `visibilitychange→hidden` / `pagehide` so
- * closing the page never drops the tail of the window.
- * `registry.replaceAll` is silent at the registry on purpose — hydration
- * loads with it (no echo write), and the one legitimate bulk mutation
- * (legacy preset migration) goes through `brushService.replaceAll`, which
- * persists explicitly.
+ * load. Two mutation channels feed the same BrushDriver record with
+ * different urgency: slot/library mutations (a discrete user action — a
+ * pick, a custom-brush edit) write through IMMEDIATELY, while tuned-snapshot
+ * writes (one per slider-drag release, but burstable) ride a ~200ms
+ * trailing-debounced write so per-frame bursts collapse into one. Both are
+ * flushed on `visibilitychange→hidden` / `pagehide` so closing the page
+ * never drops the tail of the window. `registry.replaceAll` is silent at the
+ * registry on purpose — hydration loads with it (no echo write), and the one
+ * legitimate bulk mutation (legacy preset migration) goes through
+ * `brushService.replaceAll`, which persists explicitly.
  */
 
 import { BrushDriver } from '@opengpex/editor/core/storage/Driver';
 import { brushRegistry } from './registry';
+import { DEFAULT_BRUSH_ID } from './builtins';
 import type {
   BrushConsumerTool,
   BrushDefinition,
@@ -64,15 +75,25 @@ import type {
 
 // ─── Persistence record ────────────────────────────────────────────────────────
 
+/** Every consuming tool, in one canonical order (spread/iteration stability). */
+const CONSUMER_TOOLS: readonly BrushConsumerTool[] = ['brush', 'eraser', 'retouch'];
+
 /** Shape persisted under the BrushDriver `brush_library` key. */
 export interface BrushLibraryConfig {
   custom?: BrushDefinition[];
-  /** The ONE active brush id, locked across tools. `activeBrushIdByTool`
-   *  (the pre-lock per-tool map) is only read at hydration for migration. */
-  activeBrushId?: string;
-  /** Pre-lock persisted shape, read at hydration for the id migration. */
+  /** Per-tool slot ids — the memory ledger's persisted shape. The legacy
+   *  cross-tool lock keys below are read at hydration for migration only. */
   activeBrushIdByTool?: Partial<Record<BrushConsumerTool, string>>;
-  /** Per-definition dialed snapshots ("params live on the instance"). */
+  /** Per-tool tuned accounts — the tuned ledger's persisted shape. */
+  tunedByTool?: Partial<Record<BrushConsumerTool, Record<string, BrushTunedParams>>>;
+  /** @deprecated Pre-per-tool cross-tool lock id. Read at hydration to seed
+   *  the brush + eraser slots (the retouch slot never inherits it); never
+   *  written. Kept one version for the slot migration. */
+  activeBrushId?: string;
+  /** @deprecated Pre-per-tool tuned ledger (one account shared by every
+   *  tool). Read at hydration into the BRUSH account; written back as a
+   *  one-version mirror of the brush account so older builds keep reading
+   *  their tuning across an upgrade/downgrade window. */
   tunedParams?: Record<string, BrushTunedParams>;
   /** Structural index signature: persisted as a plain JSON object in BrushDriver. */
   [key: string]: unknown;
@@ -111,10 +132,12 @@ function attachPersistFlushListeners(): void {
 
 export interface BrushService {
   /**
-   * Boot-time hydration: load ALL THREE ledgers (library / memory / tuned)
-   * from BrushDriver. Call once at editor boot (fire-and-forget is fine —
-   * mutations cannot happen before hydration completes anyway, the only
-   * writers are user panel actions).
+   * Boot-time hydration: load ALL ledgers (library / per-tool memory /
+   * per-tool tuned) from BrushDriver and run the legacy-shape migrations
+   * (cross-tool lock id → slots, shared tuned ledger → brush account). Call
+   * once at editor boot (fire-and-forget is fine — mutations cannot happen
+   * before hydration completes anyway, the only writers are user panel
+   * actions).
    */
   hydrate(): Promise<void>;
   /**
@@ -129,7 +152,7 @@ export interface BrushService {
   resolve(brushId: string | undefined): BrushDefinition | null;
   /** Resolve a tool slot's ACTIVE brush (empty slot backfills the factory default). */
   resolveActiveBrush(brushId: string | undefined): BrushDefinition | null;
-  /** Resolve a tool's ACTIVE brush straight from the global memory slot. */
+  /** Resolve a tool's ACTIVE brush straight from its memory slot. */
   resolveActiveBrushForTool(tool: BrushConsumerTool): BrushDefinition | null;
   /** The shipped definitions (immutable registry). */
   readonly builtins: readonly BrushDefinition[];
@@ -152,36 +175,48 @@ export interface BrushService {
    */
   mintCustomId(): string;
 
-  // ── memory ledger (ONE active brush, locked across tools) ──
+  // ── memory ledger (one active brush id PER tool) ──
   /**
-   * The current active brush id — SHARED by every consuming tool. The
-   * per-tool memory maps were removed (20261130): the craft slider keys the
-   * pick backfills were already global, so a per-tool id only meant the
-   * panel and the engine disagreed about which brush was active. The `tool`
-   * parameter survives in the API for call-site stability and is ignored.
+   * The BRUSH slot's active id — the legacy-compatibility read surface from
+   * the era when one id was locked across tools. Per-tool reads go through
+   * `getActiveBrushId(tool)`; this getter deliberately does NOT move when
+   * another tool picks.
    */
   readonly activeBrushId: string | undefined;
-  /** The active brush id (shared across tools). */
+  /** A tool slot's active brush id (undefined = never picked / forgotten). */
   getActiveBrushId(tool: BrushConsumerTool): string | undefined;
-  /** Set the active brush id for ALL tools (`undefined` = forget). */
+  /** Set one tool slot's active brush id (`undefined` = forget that slot). */
   setActiveBrushId(tool: BrushConsumerTool, brushId: string | undefined): void;
 
-  // ── tuned ledger (per-definition dialed snapshots) ──
-  /** The current tuned snapshot record (stable ref between writes). */
-  readonly tunedParams: Record<string, BrushTunedParams>;
-  /** Read one definition's tuned snapshot. */
-  getTunedParams(brushId: string): BrushTunedParams | undefined;
-  /** Write/DELETE one definition's tuned snapshot (`undefined` = drop the entry). */
-  setTunedEntry(brushId: string, tuned: BrushTunedParams | undefined): void;
+  // ── tuned ledger (per-tool, per-definition dialed snapshots) ──
   /**
-   * Clear ALL brushes' tuned overrides in one operation ("Reset all to
-   * defaults"): every brush — builtin AND custom — falls back to its
-   * definition defaults and every "modified" dot turns off. ONLY the tuned
-   * ledger is wiped: brush definitions (the custom library is the user's
-   * asset) and the per-tool slot selection are untouched; panels re-seed the
-   * ACTIVE brush's dials from its definition defaults afterwards. When the
-   * per-tool slot ledger lands later, this method stays the whole-ledger
-   * wipe and naturally covers every slot.
+   * The BRUSH account's tuned snapshot record — the legacy-compatibility
+   * read surface from the era when one ledger was shared by every tool.
+   * Stable ref between writes; per-tool reads go through `getTunedParams`.
+   */
+  readonly tunedParams: Record<string, BrushTunedParams>;
+  /** Read one definition's tuned snapshot from the BRUSH account (legacy surface). */
+  getTunedParams(brushId: string): BrushTunedParams | undefined;
+  /** Read one definition's tuned snapshot from a tool's own account. An
+   *  absent account entry means "never dialed in this tool" — readers fall
+   *  back to the definition's factory defaults; there is NO cross-tool
+   *  fallback (a brush tool dial must not bleed into eraser/retouch). */
+  getTunedParams(tool: BrushConsumerTool, brushId: string): BrushTunedParams | undefined;
+  /** Write/DELETE one definition's snapshot in the BRUSH account
+   *  (`undefined` = drop the entry) — the legacy two-argument surface. */
+  setTunedEntry(brushId: string, tuned: BrushTunedParams | undefined): void;
+  /** Write/DELETE one definition's snapshot in a tool's own account
+   *  (`undefined` = drop the entry). Writes never touch another tool's
+   *  account: each posture dials its own copy of the same brush. */
+  setTunedEntry(tool: BrushConsumerTool, brushId: string, tuned: BrushTunedParams | undefined): void;
+  /**
+   * Clear EVERY brush's tuned override in EVERY tool's account in one
+   * operation ("Reset all to defaults"): every brush — builtin AND custom —
+   * falls back to its definition defaults in all three postures and every
+   * "modified" dot turns off. ONLY the tuned ledgers are wiped: brush
+   * definitions (the custom library is the user's asset) and the per-tool
+   * slot selections are untouched; panels re-seed the ACTIVE brush's dials
+   * from its definition defaults afterwards.
    */
   clearAllTunedEntries(): void;
 }
@@ -191,18 +226,42 @@ export interface BrushService {
 export function createBrushService(): BrushService {
   let hydrated = false;
 
-  // Memory + tuned ledgers live HERE (no gesture-level consumer). Replace
-  // on write so the object references stay stable between changes
+  // Per-tool memory + tuned ledgers live HERE (no gesture-level consumer).
+  // Replace on write so the object references stay stable between changes
   // (useSyncExternalStore snapshot contract).
-  let activeBrushId: string | undefined;
-  let tunedByBrush: Record<string, BrushTunedParams> = {};
+  let activeSlotIds: Record<BrushConsumerTool, string | undefined> = {
+    brush: undefined,
+    eraser: undefined,
+    retouch: undefined,
+  };
+  let tunedByTool: Record<BrushConsumerTool, Record<string, BrushTunedParams>> = {
+    brush: {},
+    eraser: {},
+    retouch: {},
+  };
 
   const listeners = new Set<() => void>();
   function notifyListeners(): void {
     for (const listener of listeners) listener();
   }
 
+  /**
+   * Discrete-action mutation channel (slot picks, custom-brush edits):
+   * notify once and write the full record through immediately. A pick is a
+   * single decisive user action — deferring it behind the debounce window
+   * risks losing it to a fast tab close for no coalescing benefit.
+   */
   function changed(): void {
+    notifyListeners();
+    if (!hydrated) return;
+    writePersistRecord();
+  }
+
+  /**
+   * Burstable mutation channel (tuned snapshots): notify immediately but
+   * defer the IDB mirror into the trailing-debounce window.
+   */
+  function tunedChanged(): void {
     notifyListeners();
     persist();
   }
@@ -226,14 +285,27 @@ export function createBrushService(): BrushService {
 
   /**
    * The one place that touches BrushDriver. A pending timer is exactly the
-   * "dirty" flag: every mutation schedules one, so draining it writes the
-   * full current ledgers once.
+   * "dirty" flag for the tuned lane; slot/library lanes land here directly.
+   * Every write mirrors ALL ledgers (full record), so an immediate write
+   * also covers whatever the pending window would have carried — the timer
+   * is drained to keep an idle follow-up write from duplicating it.
    */
   function writePersistRecord(): void {
+    if (persistTimer !== null) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
     BrushDriver.setItem(BRUSH_LIBRARY_KEY, {
       custom: [...brushRegistry.customs],
-      activeBrushId,
-      tunedParams: { ...tunedByBrush },
+      activeBrushIdByTool: { ...activeSlotIds },
+      tunedByTool: {
+        brush: { ...tunedByTool.brush },
+        eraser: { ...tunedByTool.eraser },
+        retouch: { ...tunedByTool.retouch },
+      },
+      // One-version write-compat mirror of the BRUSH account under the
+      // legacy key (see BrushLibraryConfig.tunedParams).
+      tunedParams: { ...tunedByTool.brush },
     } satisfies BrushLibraryConfig).catch((err) => {
       console.error('[BrushService] Failed to persist brush library:', err);
     });
@@ -262,15 +334,56 @@ export function createBrushService(): BrushService {
   // registry.replaceAll, which is silent — no echo write at boot.
   brushRegistry.subscribe(() => changed());
 
+  /**
+   * Migrate the persisted memory ledger into the per-tool slots. One rule
+   * covers every historical shape: a NON-EMPTY per-tool map is the current
+   * shape and each slot adopts its own entry (a missing retouch entry seeds
+   * the factory default — the retouch posture postdates the map, so absence
+   * means "never picked", not "inherit"); anything else (empty map, or the
+   * legacy cross-tool lock) falls back to the shared id for brush + eraser,
+   * while retouch ALWAYS seeds the parametric default — the legacy lock was
+   * authored by painting postures, and a textured/ink legacy pick must never
+   * silently become the clone stamp.
+   */
+  function migrateSlots(saved: BrushLibraryConfig | null | undefined): void {
+    const savedMap = saved?.activeBrushIdByTool;
+    if (savedMap && Object.keys(savedMap).length > 0) {
+      activeSlotIds = {
+        brush: savedMap.brush,
+        eraser: savedMap.eraser,
+        retouch: savedMap.retouch ?? DEFAULT_BRUSH_ID,
+      };
+      return;
+    }
+    const shared = saved?.activeBrushId;
+    activeSlotIds = {
+      brush: shared ?? DEFAULT_BRUSH_ID,
+      eraser: shared ?? DEFAULT_BRUSH_ID,
+      retouch: DEFAULT_BRUSH_ID,
+    };
+  }
+
+  /**
+   * Migrate the persisted tuned ledger into the per-tool accounts. The
+   * pre-per-tool ledger was authored by the painting posture, so it lands in
+   * the BRUSH account wholesale; the eraser/retouch accounts start EMPTY
+   * (reads fall back to definition defaults — a fresh start per posture).
+   */
+  function migrateTuned(saved: BrushLibraryConfig | null | undefined): void {
+    tunedByTool = {
+      brush: saved?.tunedByTool?.brush ?? saved?.tunedParams ?? {},
+      eraser: saved?.tunedByTool?.eraser ?? {},
+      retouch: saved?.tunedByTool?.retouch ?? {},
+    };
+  }
+
   return {
     async hydrate(): Promise<void> {
       try {
         const saved = await BrushDriver.getItem<BrushLibraryConfig>(BRUSH_LIBRARY_KEY);
         brushRegistry.replaceAll(saved?.custom ?? []);
-        // One shared id since the cross-tool lock; a pre-lock ledger migrates
-        // its brush slot (the posture the library UI defaulted to).
-        activeBrushId = saved?.activeBrushId ?? saved?.activeBrushIdByTool?.brush;
-        tunedByBrush = saved?.tunedParams ?? {};
+        migrateSlots(saved);
+        migrateTuned(saved);
       } catch (err) {
         console.warn('[BrushService] Brush library hydration failed (non-fatal):', err);
       } finally {
@@ -288,9 +401,7 @@ export function createBrushService(): BrushService {
     // ── library ledger ──
     resolve: (brushId) => brushRegistry.resolve(brushId),
     resolveActiveBrush: (brushId) => brushRegistry.resolveActiveBrush(brushId),
-    // The tool parameter is vestigial since the cross-tool lock: every
-    // tool resolves the SAME active brush.
-    resolveActiveBrushForTool: () => brushRegistry.resolveActiveBrush(activeBrushId),
+    resolveActiveBrushForTool: (tool) => brushRegistry.resolveActiveBrush(activeSlotIds[tool]),
     get builtins() {
       return brushRegistry.builtins;
     },
@@ -308,34 +419,54 @@ export function createBrushService(): BrushService {
       return `brush.user_${Date.now().toString(36)}_${rand}`;
     },
 
-    // ── memory ledger (one id, locked across tools) ──
+    // ── memory ledger (one id PER tool) ──
     get activeBrushId() {
-      return activeBrushId;
+      return activeSlotIds.brush;
     },
-    getActiveBrushId: () => activeBrushId,
-    setActiveBrushId: (_tool, brushId) => {
-      void _tool;
-      activeBrushId = brushId;
+    getActiveBrushId: (tool) => activeSlotIds[tool],
+    setActiveBrushId: (tool, brushId) => {
+      activeSlotIds = { ...activeSlotIds, [tool]: brushId };
       changed();
     },
 
-    // ── tuned ledger ──
+    // ── tuned ledger (per-tool accounts) ──
     get tunedParams() {
-      return tunedByBrush;
+      return tunedByTool.brush;
     },
-    getTunedParams: (brushId) => tunedByBrush[brushId],
-    setTunedEntry: (brushId, tuned) => {
-      const next = { ...tunedByBrush };
-      if (tuned === undefined) delete next[brushId];
-      else next[brushId] = tuned;
-      tunedByBrush = next;
-      changed();
+    // Legacy two-argument surface → the BRUSH account; the tool-first form
+    // addresses the tool's own account. Argument-shape discrimination: the
+    // per-tool form always carries the brush id as the SECOND string.
+    getTunedParams: (toolOrBrushId: string, brushId?: string) => {
+      const tool = brushId !== undefined ? (toolOrBrushId as BrushConsumerTool) : 'brush';
+      const id = brushId ?? toolOrBrushId;
+      return tunedByTool[tool][id];
+    },
+    setTunedEntry: (
+      toolOrBrushId: string,
+      brushIdOrTuned: string | BrushTunedParams | undefined,
+      tunedArg?: BrushTunedParams | undefined,
+    ) => {
+      // Legacy form: (brushId, tuned?) — the second argument is the snapshot
+      // (or undefined for a delete). Per-tool form: (tool, brushId, tuned?).
+      const legacy = typeof brushIdOrTuned !== 'string';
+      const tool = legacy ? 'brush' : (toolOrBrushId as BrushConsumerTool);
+      const brushId = legacy ? toolOrBrushId : brushIdOrTuned;
+      const tuned = legacy ? brushIdOrTuned : tunedArg;
+      const account = { ...tunedByTool[tool] };
+      if (tuned === undefined) delete account[brushId];
+      else account[brushId] = tuned;
+      tunedByTool = { ...tunedByTool, [tool]: account };
+      tunedChanged();
     },
     clearAllTunedEntries: () => {
       // Replace (not mutate) so useSyncExternalStore sees a new snapshot;
-      // notify + persist ride the SAME `changed()` channel as setTunedEntry.
-      tunedByBrush = {};
-      changed();
+      // notify + persist ride the SAME channel as setTunedEntry. The wipe
+      // covers every tool's account in one call — "reset all" means all
+      // postures, not just the panel it was pressed in.
+      tunedByTool = Object.fromEntries(
+        CONSUMER_TOOLS.map((tool) => [tool, {}]),
+      ) as Record<BrushConsumerTool, Record<string, BrushTunedParams>>;
+      tunedChanged();
     },
   };
 }

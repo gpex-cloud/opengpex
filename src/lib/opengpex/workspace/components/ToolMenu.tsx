@@ -174,6 +174,7 @@ export default function ToolMenu() {
 
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const closeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const { updateInfo, isChecking, checkNow, skipVersion } = useUpdateChecker();
   const [showReleaseGuide, setShowReleaseGuide] = useState(false);
@@ -222,6 +223,26 @@ export default function ToolMenu() {
     setIsOpen(true);
   }, [isToolMenuPinned, actions]);
 
+  const cancelCloseTimer = useCallback(() => {
+    if (closeTimeoutRef.current) {
+      clearTimeout(closeTimeoutRef.current);
+      closeTimeoutRef.current = null;
+    }
+  }, []);
+
+  const handleMouseLeave = useCallback(() => {
+    if (!isOpen || isToolMenuPinned) return;
+    cancelCloseTimer();
+    closeTimeoutRef.current = setTimeout(() => {
+      closeTimeoutRef.current = null;
+      setIsOpen(false);
+    }, 150);
+  }, [isOpen, isToolMenuPinned, cancelCloseTimer]);
+
+  useEffect(() => {
+    return () => cancelCloseTimer();
+  }, [cancelCloseTimer]);
+
   const getAppThemeInfo = () => {
     if (appTheme === "light")
       return { icon: <Sun size={14} />, label: "Appearance: Light" };
@@ -233,7 +254,12 @@ export default function ToolMenu() {
   const { icon: appThemeIcon, label: appThemeLabel } = getAppThemeInfo();
 
   return (
-    <div ref={containerRef} className={styles.container.className}>
+    <div
+      ref={containerRef}
+      className={styles.container.className}
+      onMouseEnter={cancelCloseTimer}
+      onMouseLeave={handleMouseLeave}
+    >
       {/* --- Header Row --- */}
       <div className={styles.header.className}>
         <button

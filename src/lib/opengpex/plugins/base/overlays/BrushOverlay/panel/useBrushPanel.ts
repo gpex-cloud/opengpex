@@ -33,11 +33,10 @@ import {
   type ColorValue,
 } from '@opengpex/editor/core/color';
 import { BUILTIN_BRUSHES } from '@opengpex/editor/core/brush/builtins';
+import { effectiveTip, libraryToolForCraft } from '@opengpex/editor/core/brush/library';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { BrushOverlayAPI, type BrushOverlayConfig } from '../protocols';
 import {
-  effectiveTip,
-  libraryToolForCraft,
   tunedFromCraftKeys,
   craftKeysFromDefinition,
   craftKeysFromTuned,
@@ -242,13 +241,15 @@ export function useBrushPanel() {
 
   // Every slider/flag write flows through this single channel: it applies the
   // patch to BrushOverlay's scoped slice and upserts the tuned entry for the
-  // active brush in the service ledger.
+  // active brush in the CURRENT posture's own service account — the eraser
+  // and the brush dial the same brush into separate ledgers.
   const writeBrushKeys = useCallback(
     (patch: Partial<BrushOverlayConfig>) => {
-      const activeId = brushes.getActiveBrushId(libraryToolForCraft(activeCraft));
+      const tool = libraryToolForCraft(activeCraft);
+      const activeId = brushes.getActiveBrushId(tool);
       setOwnConfig(patch);
       if (activeId) {
-        brushes.setTunedEntry(activeId, tunedFromCraftKeys({
+        brushes.setTunedEntry(tool, activeId, tunedFromCraftKeys({
           ...effectiveConfig,
           ...patch,
         }));
@@ -473,32 +474,44 @@ export function useBrush(activeCraft: string | null) {
   );
   const customs = useSyncExternalStore(subscribeBrushes, () => brushes.customs);
   const memoryId = useSyncExternalStore(subscribeBrushes, () => brushes.getActiveBrushId(tool));
-  const tunedParams = useSyncExternalStore(subscribeBrushes, () => brushes.tunedParams);
+  // The CURRENT tool's own tuned entry for the active definition — the
+  // per-tool account view, never another posture's dials (an absent entry
+  // means "this tool never dialed this brush": callers fall back to the
+  // definition defaults).
+  const activeTuned = useSyncExternalStore(
+    subscribeBrushes,
+    () => brushes.getTunedParams(tool, memoryId ?? ''),
+  );
   // Resolve with a hard fallback so a stale/deleted id can never blank the card.
   const activeDef = useMemo(
     () => brushes.resolveActiveBrush(memoryId) ?? BUILTIN_BRUSHES[0],
     [memoryId, brushes],
   );
+  // The card's modified dot compares the CURRENT TOOL's effective dial state
+  // (its own tuned account entry, falling back to the definition defaults)
+  // against the definition — not the shared slider keys, which only mirror
+  // whichever posture wrote them last.
   const isModified = useMemo(
-    () => isDefinitionModified(effectiveConfig, activeDef),
-    [effectiveConfig, activeDef],
+    () => isDefinitionModified(activeTuned ? craftKeysFromTuned(activeTuned) : craftKeysFromDefinition(activeDef), activeDef),
+    [activeTuned, activeDef],
   );
   // The card thumbnail draws the LIVE tip (dialed tip keys ride on the
   // definition's defaults) so it shows what the brush will actually draw
   // right now; the dropdown rows keep their definition defaults.
   const activeDisplayDef = useMemo(() => {
-    const tip = effectiveTip(activeDef, tunedParams[activeDef.id]);
+    const tip = effectiveTip(activeDef, activeTuned);
     if (activeDef.tip.kind !== 'analytic') return activeDef;
     return { ...activeDef, tip: { ...activeDef.tip, ...tip } };
-  }, [activeDef, tunedParams]);
+  }, [activeDef, activeTuned]);
 
   const pick = useCallback(
     (brushId: string) => {
       const def = brushes.resolve(brushId);
       if (!def) return;
-      // Restore THIS brush's own dialed values if the user edited it before;
-      // library defaults only seed a never-edited brush.
-      const tuned = brushes.getTunedParams(def.id);
+      // Restore THIS tool's own dialed values for the brush if the user
+      // dialed it in this posture before; library defaults only seed a
+      // brush this posture has never touched.
+      const tuned = brushes.getTunedParams(tool, def.id);
       brushes.setActiveBrushId(tool, def.id);
       setOwnConfig(tuned ? craftKeysFromTuned(tuned) : craftKeysFromDefinition(def));
     },
@@ -506,8 +519,8 @@ export function useBrush(activeCraft: string | null) {
   );
 
   /** Bake the current dialed values into the active CUSTOM definition and
-   *  drop its tuned entry (defaults now match what is dialed). Builtins stay
-   *  immutable. */
+   *  drop THIS tool's tuned entry (defaults now match what is dialed).
+   *  Builtins stay immutable. */
   const updateActive = useCallback(() => {
     if (activeDef.builtin) return;
     const next = buildDefinitionFromCraftKeys(effectiveConfig, {
@@ -516,8 +529,8 @@ export function useBrush(activeCraft: string | null) {
       category: activeDef.category,
     });
     brushes.upsert(next);
-    brushes.setTunedEntry(next.id, undefined);
-  }, [effectiveConfig, activeDef, brushes]);
+    brushes.setTunedEntry(tool, next.id, undefined);
+  }, [effectiveConfig, activeDef, tool, brushes]);
 
   /** Save the current sliders as a NEW custom brush and pick it. */
   const saveAsNew = useCallback(
@@ -536,8 +549,12 @@ export function useBrush(activeCraft: string | null) {
     (brushId: string) => {
       brushes.remove(brushId);
       // A deleted brush must not leave orphan ledgers behind: drop its tuned
-      // snapshot, and forget the slot when it was a tool's last pick.
-      brushes.setTunedEntry(brushId, undefined);
+      // snapshots from EVERY tool's account (the definition is gone, so each
+      // posture's dialed copy is dead weight), and forget the slot when it
+      // was this tool's last pick.
+      brushes.setTunedEntry('brush', brushId, undefined);
+      brushes.setTunedEntry('eraser', brushId, undefined);
+      brushes.setTunedEntry('retouch', brushId, undefined);
       if (memoryId === brushId) {
         brushes.setActiveBrushId(tool, undefined);
       }
@@ -545,18 +562,21 @@ export function useBrush(activeCraft: string | null) {
     [memoryId, tool, brushes],
   );
 
-  /** Clear the active brush's tuned entry and backfill its definition
-   *  defaults — the explicit way back to factory state (builtins included). */
+  /** Clear the active brush's tuned entry in THIS tool's account and backfill
+   *  its definition defaults — the explicit way back to factory state for the
+   *  current posture (builtins included). Another posture's dials for the
+   *  same brush stay theirs. */
   const resetActive = useCallback(() => {
-    brushes.setTunedEntry(activeDef.id, undefined);
+    brushes.setTunedEntry(tool, activeDef.id, undefined);
     setOwnConfig(craftKeysFromDefinition(activeDef));
-  }, [setOwnConfig, activeDef, brushes]);
+  }, [setOwnConfig, tool, activeDef, brushes]);
 
-  /** Wipe the ENTIRE tuned ledger — every brush's dialed snapshot (builtin
-   *  AND custom) — and backfill the ACTIVE brush's definition defaults (the
-   *  same backfill the single-brush reset performs). Definitions (the
-   *  custom-brush library) and the per-tool slot selection are untouched:
-   *  resetting parameters is not deleting brushes or re-picking. */
+  /** Wipe the ENTIRE tuned ledger — every brush's dialed snapshot in EVERY
+   *  tool's account (builtin AND custom) — and backfill the ACTIVE brush's
+   *  definition defaults (the same backfill the single-brush reset
+   *  performs). Definitions (the custom-brush library) and the per-tool slot
+   *  selections are untouched: resetting parameters is not deleting brushes
+   *  or re-picking. */
   const resetAll = useCallback(() => {
     brushes.clearAllTunedEntries();
     setOwnConfig(craftKeysFromDefinition(activeDef));

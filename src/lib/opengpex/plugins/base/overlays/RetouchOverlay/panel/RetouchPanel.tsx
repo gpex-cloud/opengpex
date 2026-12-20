@@ -19,18 +19,26 @@
 
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import { ChevronDown, ChevronRight, X } from 'lucide-react';
+import ActionButton from '@opengpex/editor/widgets/ActionButton';
 import { useEditorServices, useEditorState, useVolatileInteraction } from '@opengpex/editor/core/context';
 import { ParamSliderRow } from '@opengpex/editor/core/helpers/param-engine';
+import { resolveBrushSpecs } from '@opengpex/editor/core/brush/paramSpecs';
 import FunctionTabs from '@opengpex/editor/widgets/FunctionTabs';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { RETOUCH_MODE_DESCRIPTORS } from '../stroke/modes';
 import { RETOUCH_MODE_ICONS } from '../icons';
 import { RETOUCH_SIZE_PRESETS, resolveRetouchSpecs } from '../paramSpecs';
 import type { RetouchSampleScope } from '../protocols';
-import { clearCloneSourceFor } from '../stroke/clone/cloneSource';
+import {
+  clearCloneSourceFor,
+  hasCloneSourceFor,
+  subscribeCloneSource,
+} from '../stroke/clone/cloneSource';
 import { runFullFrameDustRemoval } from '../stroke/dust/dustRemoval';
 import { useRetouchPanel } from './useRetouchPanel';
+import { RetouchTipPicker } from './RetouchTipPicker';
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
 
@@ -88,6 +96,17 @@ const MASK_ACTION_OPTIONS: { value: 'add' | 'remove'; label: string }[] = [
 
 const RETOUCH_SPECS = resolveRetouchSpecs();
 
+// The clone tip-section rows come from the CORE spec table's retouch
+// posture — every slider spec is the verbatim brush-posture counterpart, so
+// the retouch dials can never drift from the brush panel's slider feel.
+const TIP_NUM_SPECS = resolveBrushSpecs('retouch').numeric;
+
+// Per-row modified indicator: a tip dial sitting away from the definition's
+// own defaults turns its slider accent amber — the brush panel's row-level
+// signal (the section header dot only says "something changed") carried on
+// the same accentColor lane that panel uses.
+const MODIFIED_ACCENT = '#facc15';
+
 // ─── RetouchPanel ──────────────────────────────────────────────────────────────
 
 /**
@@ -115,6 +134,15 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
     isCustomDiameter,
     setStampDiameter,
     resetCurrentModeParams,
+    tipEngineMode,
+    tipIsBitmap,
+    tipSizeJitter,
+    tipAngleJitter,
+    tipScatter,
+    tipFlow,
+    updateTipParam,
+    tipSectionModified,
+    tipRowModified,
     maskedRowKey,
     maskedSpecs,
     suggestedBlockSize,
@@ -127,6 +155,12 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
   // transient Restore). Derived as a plain boolean so only actual channel
   // flips re-render — other spring traffic costs nothing here.
   const altHeld = useVolatileInteraction('springChannels', (c) => c.alt);
+
+  // Clone tip-section collapse state (the brush panel's group model, one
+  // group): default COLLAPSED, auto-expanded while any dial sits away from
+  // the active definition's seed, explicit toggle wins for the session.
+  const [tipSectionOverride, setTipSectionOverride] = useState<boolean | undefined>(undefined);
+  const tipSectionOpen = tipSectionOverride ?? tipSectionModified;
 
   // Header SplitButton "Reset to defaults" listener: restores the current
   // retouch mode's parameters and shared size preset back to factory defaults.
@@ -151,10 +185,25 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
   const isClone = descriptor.usesPickSource;
   const isHeal = descriptor.hasFullFrameAutomation;
   const usesHardness = descriptor.usesHardness;
+  // Clone / heal / blur / sharpen all consume the retouch slot's brush
+  // coverage: the picker row (and the dab tip-dial section) shows for every
+  // one of them; mosaic keeps its frozen square stamp and never shows tip
+  // machinery.
+  const usesBrushTip = descriptor.usesBrushTip;
   const samplesOtherLayers = descriptor.samplesOtherLayers;
   const { activeFrame } = useEditorState();
   const { actions, pixels, layers } = useEditorServices();
   const [dustRunning, setDustRunning] = React.useState(false);
+
+  // Clone source pick state for the ACTIVE frame, subscribed through the
+  // clone-source registry so an Alt+Click pick and every clear path (panel X,
+  // Escape, frame switch) flip the row live. With no active frame nothing can
+  // be picked, so the snapshot pins to false. The boolean primitive needs no
+  // snapshot caching; only the activeFrame closure requires the stable getter.
+  const cloneSourcePicked = useSyncExternalStore(
+    subscribeCloneSource,
+    React.useCallback(() => (activeFrame ? hasCloneSourceFor(activeFrame.id) : false), [activeFrame]),
+  );
 
   const runDustRemoval = React.useCallback(async () => {
     if (!activeFrame || dustRunning) return;
@@ -203,41 +252,149 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
       {/* Middle: Divider */}
       <div className="border-t border-[var(--border-subtle)] dark:border-white/10 my-1" />
 
-      {/* Clone: constant pick-source hint row (explicit-arm affordance) */}
+      {/* Clone: pick-source row — clone's one pre-picker row (the read order
+          is "arm the source, then the brush"). Without a pick the row is a
+          pure amber instruction; once the frame holds a source it becomes a
+          green status line whose X affordance clears THIS frame's registry
+          entry. */}
       {isClone && (
+        <div className="flex items-center gap-1.5 px-1">
+          {cloneSourcePicked ? (
+            <>
+              <span className="text-[9px] font-black uppercase tracking-tight text-emerald-600 dark:text-emerald-400 shrink-0">
+                Source Picked
+              </span>
+              <span className="text-[9px] font-medium text-[var(--text-muted)]">
+                Alt+Click canvas to re-pick
+              </span>
+              <ActionButton
+                size="sm"
+                variant="glass"
+                icon={<X size={12} />}
+                tooltip="Clear the picked source"
+                tooltipAlign="end"
+                onClick={() => {
+                  if (activeFrame) clearCloneSourceFor(activeFrame.id);
+                }}
+                className="ml-auto shrink-0"
+              />
+            </>
+          ) : (
+            <>
+              {/* py-1.5 matches the ActionButton sm padding so both branches
+                  share the same row height. */}
+              <span className="text-[9px] font-black uppercase tracking-tight text-amber-600 dark:text-amber-400 shrink-0 py-1.5">
+                Pick A Source
+              </span>
+              <span className="text-[9px] font-medium text-[var(--text-muted)] py-1.5">
+                Alt+Click canvas to set the copy origin
+              </span>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Brush tip parameters (collapsible, dab-engine definitions only):
+          the coverage producers of ALL four tip-consuming modes (clone /
+          heal / blur / sharpen) run the retouch slot's dab dynamics, so the
+          section exposes exactly the dials with an existing value chain
+          (size/angle jitter, scatter, per-stamp flow) — spec rows come from
+          the core table's retouch posture, verbatim brush-posture values.
+          Placement: ONE shared instance directly ABOVE the picker row — the
+          same spot for all four modes (clone reads pick source -> dials ->
+          picker; the others read dials -> picker). Row paddings mirror the
+          panel's standard rows (header px-1, sliders at the bare row inset)
+          so the section's left/right edges line up with every other row.
+          Vector definitions hide the whole section: their rendering route
+          consumes none of these dials, so the rows would be dead controls. */}
+      {usesBrushTip && tipEngineMode === 'dab' && (
         <>
-          <div className="flex items-center gap-1.5 px-1">
-            <span className="text-[9px] font-black uppercase tracking-tight text-amber-600 dark:text-amber-400 shrink-0">
-              Pick Source
+          <button
+            type="button"
+            onClick={() => setTipSectionOverride(!tipSectionOpen)}
+            className="flex items-center justify-between px-1 py-0.5 outline-none cursor-pointer"
+          >
+            <span className="flex items-center gap-1.5 min-w-0">
+              {tipSectionModified && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+                  aria-label="Modified"
+                />
+              )}
+              <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight whitespace-nowrap">
+                Brush Tip Parameters
+              </span>
             </span>
-            <span className="text-[9px] font-medium text-[var(--text-muted)]">
-              Alt+Click canvas to set the copy origin
-            </span>
-            <button
-              title="Clear this frame's clone source"
-              onClick={() => {
-                if (activeFrame) clearCloneSourceFor(activeFrame.id);
-              }}
-              className="ml-auto shrink-0 w-4 h-4 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-stage)] transition-all outline-none"
-            >
-              ✕
-            </button>
-          </div>
-          {usesHardness && (
-            <ParamSliderRow spec={RETOUCH_SPECS.retouchHardness} value={hardness} onChange={setHardness} />
+            {tipSectionOpen ? (
+              <ChevronDown size={12} className="text-[var(--text-muted)]" />
+            ) : (
+              <ChevronRight size={12} className="text-[var(--text-muted)]" />
+            )}
+          </button>
+          {tipSectionOpen && (
+            <div className="flex flex-col gap-2">
+              {/* Each row's amber accent = its displayed dial sits away from
+                  the definition's own defaults (tipRowModified, the brush
+                  panel's row-level rule); undefined falls back to the core
+                  slider's default accent when the dial matches the seed. */}
+              <ParamSliderRow
+                spec={TIP_NUM_SPECS.retouchSizeJitter}
+                value={tipSizeJitter}
+                accentColor={tipRowModified.retouchSizeJitter ? MODIFIED_ACCENT : undefined}
+                onChange={(v, isLive) => updateTipParam('retouchSizeJitter', v, isLive)}
+              />
+              <ParamSliderRow
+                spec={TIP_NUM_SPECS.retouchAngleJitter}
+                value={tipAngleJitter}
+                accentColor={tipRowModified.retouchAngleJitter ? MODIFIED_ACCENT : undefined}
+                onChange={(v, isLive) => updateTipParam('retouchAngleJitter', v, isLive)}
+              />
+              <ParamSliderRow
+                spec={TIP_NUM_SPECS.retouchScatter}
+                value={tipScatter}
+                accentColor={tipRowModified.retouchScatter ? MODIFIED_ACCENT : undefined}
+                onChange={(v, isLive) => updateTipParam('retouchScatter', v, isLive)}
+              />
+              <ParamSliderRow
+                spec={TIP_NUM_SPECS.retouchFlow}
+                value={tipFlow}
+                accentColor={tipRowModified.retouchFlow ? MODIFIED_ACCENT : undefined}
+                onChange={(v, isLive) => updateTipParam('retouchFlow', v, isLive)}
+              />
+            </div>
           )}
         </>
       )}
 
-      {/* Masked-filter modes (blur / sharpen / mosaic): the category's live
-          tuning dial (Radius σ / Strength / Block Size), followed by the
-          Action indicator. The dial's ownership is resolved by the hook — an
-          existing same-category instance on the host layer is edited live
-          through the volatile draft and committed as ONE undo step per drag;
-          without an instance the dial edits the tool config (a preference, no
-          undo step) and the next stroke materializes it. The legacy blur
-          Strength row is gone on purpose: blur degree is carried entirely by
-          sigma. */}
+      {/* Brush tip picker row (the RETOUCH slot's own library entry) — ONE
+          shared instance for every tip-consuming mode (clone / heal / blur /
+          sharpen); mosaic keeps its frozen square stamp and never mounts it. */}
+      {usesBrushTip && <RetouchTipPicker />}
+
+      {/* Clone's post-picker row: the Hardness dial. A bitmap tip's edge is
+          the texture's own — the dial greys out (same in-place greying
+          policy as the brush panel's tip-shape rows); an analytic tip keeps
+          it authoritative. */}
+      {isClone && usesHardness && (
+        <ParamSliderRow
+          spec={RETOUCH_SPECS.retouchHardness}
+          value={hardness}
+          onChange={setHardness}
+          disabled={tipIsBitmap}
+        />
+      )}
+
+      {/* Masked-filter post-picker rows (blur / sharpen / mosaic): the
+          category's live tuning dial (Radius σ / Block Size), followed by
+          the Action indicator. The picker row and the Brush Tip Parameters
+          section above are the shared tip block; mosaic consumes neither
+          (its frozen square stamp carries no tip machinery). The dial's
+          ownership is resolved by the hook — an existing
+          same-category instance on the host layer is edited live through the
+          volatile draft and committed as ONE undo step per drag; without an
+          instance the dial edits the tool config (a preference, no undo
+          step) and the next stroke materializes it. The legacy blur Strength
+          row is gone on purpose: blur degree is carried entirely by sigma. */}
       {isMasked && maskedSpecs && maskedRowKey && (
         <>
           <ParamSliderRow
@@ -272,7 +429,10 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
         </>
       )}
 
-      {/* Heal: full-frame Remove Dust (automated heal variant landing on the heal layer family) */}
+      {/* Heal post-picker rows: the full-frame Remove Dust automation (heal's
+          own automated heal variant landing on the heal layer family); the
+          coverage-driven stroke shape itself follows the shared picker row
+          above. */}
       {isHeal && (
         <>
           <button
@@ -304,8 +464,18 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
         <div className="mt-0.5">
           <ParamSliderRow spec={RETOUCH_SPECS.retouchStampDiameter} value={stampDiameter} onChange={setStampDiameter} />
         </div>
+        {/* Blur / sharpen route their mask weights through the retouch slot's
+            brush, so a bitmap tip greys the Hardness dial here too (the tip
+            texture owns the edge — the Batch 1 clone-row convention).
+            Mosaic keeps the row untouched: its square stamp never reads
+            hardness, and its block carries no tip machinery. */}
         {isMasked && usesHardness && (
-          <ParamSliderRow spec={RETOUCH_SPECS.retouchHardness} value={hardness} onChange={setHardness} />
+          <ParamSliderRow
+            spec={RETOUCH_SPECS.retouchHardness}
+            value={hardness}
+            onChange={setHardness}
+            disabled={usesBrushTip && tipIsBitmap}
+          />
         )}
       </div>
 

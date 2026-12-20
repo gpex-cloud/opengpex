@@ -25,9 +25,9 @@
  *   - dab.ts                — the texture-stamp (dab) brush's pointer gesture
  *                             (CPU rasterize + paint-commit bake)
  *   - paintParams.ts        — frozen paint-parameter reads for both engines
- *   - shared/pressure.ts    — pen pressure tracker (mouse pinning + fallbacks)
  *   - shared/input.ts       — coalesced pointermove expansion (screen→canvas)
- *   - shared/gesture.ts     — rope stabilizer + sampling-threshold skeleton
+ *   - core/brush/strokeSampling — the shared pointer session (rope, pressure
+ *     tracker, velocity dynamics, airbrush dwell) both handlers drive
  */
 
 export { createBrushStrokeHandler } from './vector';

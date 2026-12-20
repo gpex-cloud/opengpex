@@ -30,7 +30,7 @@ import type { InteractionEvent, Layer, Frame, BitmapMask } from '@opengpex/edito
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { BrushOverlayAPI, type BrushOverlayConfig } from '../../BrushOverlay/protocols';
-import { tipShapeFromCraftKeys } from '../../BrushOverlay/panel/brushKeyMap';
+import { tipShapeFromCraftKeys } from '../../BrushOverlay/panel';
 import { LEGACY_CRAFT_DRAWER_CONFIG_KEY, resolveBrushConfig } from '../../BrushOverlay/panel/useBrushPanel';
 import { LayersDrawerAPI, type MaskEditingSignal } from '../../../drawers/LayersDrawer/protocols';
 import { DEFAULT_BRUSH_SIZE } from '../protocols';

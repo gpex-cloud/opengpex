@@ -19,7 +19,7 @@
 
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import {
   useEditorServices,
@@ -28,6 +28,7 @@ import {
 } from '@opengpex/editor/core/context';
 import { updateFilterParams } from '@opengpex/editor/core/layer/filters';
 import type { LayerFilterParams } from '@opengpex/editor/core/types';
+import { finiteOr } from '@opengpex/editor/core/brush/library';
 import {
   RETOUCH_SIZE_PRESETS,
   resolveMaskedFilterSpecs,
@@ -45,7 +46,14 @@ import {
   readMaskedFilterRowValue,
   resolveMaskedFilterPanelTarget,
 } from './maskedFilterParams';
+import {
+  buildRetouchTunedSnapshot,
+  retouchTipSeedFromDefinition,
+  retouchTipSeedFromTuned,
+  type RetouchTipDialKey,
+} from './retouchKeyMap';
 import { normalizeRetouchMode, type RetouchMode } from '../stroke/types';
+import { RETOUCH_MODE_DESCRIPTORS } from '../stroke/modes';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 
 /**
@@ -205,17 +213,57 @@ export function buildRetouchModeDefaultsPatch(
   };
   switch (mode) {
     case 'clone':
-      return { ...shared, retouchHardness: 75 };
+      // The clone tip-section dials reset to absent too: their display falls
+      // back to the active definition's seed once the retouch tuned entry is
+      // dropped alongside (see resetCurrentModeParams).
+      return {
+        ...shared,
+        retouchHardness: 75,
+        retouchSizeJitter: undefined,
+        retouchAngleJitter: undefined,
+        retouchScatter: undefined,
+        retouchFlow: undefined,
+      };
     case 'blur':
       // Blur's only dial is the Gaussian sigma (4 keeps the historical
       // default's effective blur width); there is no strength dial to reset
       // because blur renders none. Hardness is shared with clone so the
-      // feather plateau resets consistently.
-      return { ...shared, retouchBlurRadius: 4, retouchRadiusUnit: 'sigma', retouchHardness: 75 };
+      // feather plateau resets consistently. The tip dials reset to absent
+      // too: blur's stroke shape is the retouch slot's coverage, so its
+      // dialed dials drop alongside the retouch tuned entry.
+      return {
+        ...shared,
+        retouchBlurRadius: 4,
+        retouchRadiusUnit: 'sigma',
+        retouchHardness: 75,
+        retouchSizeJitter: undefined,
+        retouchAngleJitter: undefined,
+        retouchScatter: undefined,
+        retouchFlow: undefined,
+      };
     case 'sharpen':
-      return { ...shared, retouchBlurRadius: 4, retouchRadiusUnit: 'sigma', retouchBlurStrength: 60, retouchHardness: 75 };
+      return {
+        ...shared,
+        retouchBlurRadius: 4,
+        retouchRadiusUnit: 'sigma',
+        retouchBlurStrength: 60,
+        retouchHardness: 75,
+        retouchSizeJitter: undefined,
+        retouchAngleJitter: undefined,
+        retouchScatter: undefined,
+        retouchFlow: undefined,
+      };
     case 'heal':
-      return { ...shared, retouchDustSensitivity: 25 };
+      // Heal's stroke shape is also the retouch slot's coverage: same tip
+      // dial reset discipline as the other coverage modes.
+      return {
+        ...shared,
+        retouchDustSensitivity: 25,
+        retouchSizeJitter: undefined,
+        retouchAngleJitter: undefined,
+        retouchScatter: undefined,
+        retouchFlow: undefined,
+      };
     case 'mosaic':
     default:
       // Clearing the explicit block-size override re-derives it from the
@@ -239,7 +287,7 @@ export function buildRetouchModeDefaultsPatch(
  */
 export function useRetouchPanel() {
   const { state, activeFrame } = useEditorState();
-  const { actions } = useEditorServices();
+  const { actions, brushes } = useEditorServices();
 
   const [rawOwnSlice] = usePluginConfig<RetouchOverlayConfig>(RetouchOverlayAPI.configKey);
   const [legacyCraftSlice] = usePluginConfig<LegacyRetouchFields>(LEGACY_CRAFT_DRAWER_CONFIG_KEY);
@@ -366,7 +414,128 @@ export function useRetouchPanel() {
 
   const resetCurrentModeParams = useCallback(() => {
     setOwnConfig(buildRetouchModeDefaultsPatch(toolMode));
-  }, [setOwnConfig, toolMode]);
+    // Every coverage mode's (clone / heal / blur / sharpen) tip dials live in
+    // BOTH the config slice and the retouch tool's own tuned account;
+    // resetting the dials must drop the account entry too, or the next
+    // stroke would draw the dialed values the sliders no longer show.
+    if (RETOUCH_MODE_DESCRIPTORS[toolMode].usesBrushTip) {
+      const slotId = brushes.getActiveBrushId('retouch');
+      if (slotId) brushes.setTunedEntry('retouch', slotId, undefined);
+    }
+  }, [setOwnConfig, toolMode, brushes]);
+
+  // ─── Clone tip section (retouch slot + its own tuned account) ────────────
+
+  // The RETOUCH tool slot: its own memory, never the brush/eraser picks.
+  // Subscribed so boot hydration and picks re-derive the section gating
+  // (engine mode / tip kind) immediately.
+  const subscribeBrushes = useCallback(
+    (listener: () => void) => brushes.subscribe(listener),
+    [brushes],
+  );
+  const tipSlotId = useSyncExternalStore(subscribeBrushes, () => brushes.getActiveBrushId('retouch'));
+  const tipTuned = useSyncExternalStore(
+    subscribeBrushes,
+    () => brushes.getTunedParams('retouch', tipSlotId ?? ''),
+  );
+  // The slot's resolved definition; an empty slot still resolves to the
+  // factory default so gating and display never blank.
+  const tipDef = useSyncExternalStore(
+    subscribeBrushes,
+    () => brushes.resolveActiveBrushForTool('retouch'),
+  );
+
+  // Dial display values: the persisted config key wins; an absent key reads
+  // as what the next stroke will draw — the active definition's retouch
+  // account entry, falling back to its defaults (the same unset-key rule
+  // the brush panel applies). Finite-checked: a NaN that slipped into the
+  // persisted config must never reach a range input.
+  const tipSeed = useMemo(
+    () => (tipDef ? (tipTuned ? retouchTipSeedFromTuned(tipTuned) : retouchTipSeedFromDefinition(tipDef)) : null),
+    [tipDef, tipTuned],
+  );
+  const tipSizeJitter = finiteOr(rawOwnSlice?.retouchSizeJitter, tipSeed?.retouchSizeJitter ?? 0);
+  const tipAngleJitter = finiteOr(rawOwnSlice?.retouchAngleJitter, tipSeed?.retouchAngleJitter ?? 0);
+  const tipScatter = finiteOr(rawOwnSlice?.retouchScatter, tipSeed?.retouchScatter ?? 0);
+  const tipFlow = finiteOr(rawOwnSlice?.retouchFlow, tipSeed?.retouchFlow ?? 100);
+
+  // The four dials' single write channel (the brush panel's writeBrushKeys
+  // twin): the dial lands in RetouchOverlay's own slice, and the whole set
+  // snapshots into the retouch tool's OWN tuned account for the active
+  // brush — dials the section does not show keep their posture-local
+  // baseline instead of resetting on every write. Live-drag gate matches
+  // the brush panel: release emissions land the patch exactly once.
+  const updateTipParam = useCallback(
+    (key: RetouchTipDialKey, value: number, isLive?: boolean) => {
+      if (isLive || !tipDef) return;
+      const safe = finiteOr(value, key === 'retouchFlow' ? 100 : 0);
+      setOwnConfig({ [key]: safe } as Partial<RetouchOverlayConfig>);
+      const slotId = brushes.getActiveBrushId('retouch');
+      if (!slotId) return;
+      brushes.setTunedEntry(
+        'retouch',
+        slotId,
+        buildRetouchTunedSnapshot({
+          def: tipDef,
+          existingTuned: brushes.getTunedParams('retouch', slotId),
+          sizeJitter: key === 'retouchSizeJitter' ? safe : tipSizeJitter,
+          angleJitter: key === 'retouchAngleJitter' ? safe : tipAngleJitter,
+          scatter: key === 'retouchScatter' ? safe : tipScatter,
+          flow: key === 'retouchFlow' ? safe : tipFlow,
+        }),
+      );
+    },
+    [setOwnConfig, tipDef, brushes, tipSizeJitter, tipAngleJitter, tipScatter, tipFlow],
+  );
+
+  // Section gating inputs: the ACTIVE definition's rendering route decides
+  // whether the coverage producer consumes these dials at all (vector
+  // definitions hide the whole section), and a bitmap tip's edge is the
+  // texture's own (the Hardness dial greys out).
+  const tipEngineMode = tipDef?.engineMode ?? 'vector';
+  const tipIsBitmap = tipDef?.tip.kind === 'bitmap';
+  // Any dial sitting away from the active definition's seed — the
+  // section's auto-expand rule (a manually collapsed section stays shut
+  // until the next explicit toggle, matching the brush panel's override
+  // precedence handled panel-side).
+  const tipSectionModified = useMemo(() => {
+    if (!tipSeed) return false;
+    return (
+      rawOwnSlice?.retouchSizeJitter !== undefined && rawOwnSlice.retouchSizeJitter !== tipSeed.retouchSizeJitter
+    ) || (
+      rawOwnSlice?.retouchAngleJitter !== undefined && rawOwnSlice.retouchAngleJitter !== tipSeed.retouchAngleJitter
+    ) || (
+      rawOwnSlice?.retouchScatter !== undefined && rawOwnSlice.retouchScatter !== tipSeed.retouchScatter
+    ) || (
+      rawOwnSlice?.retouchFlow !== undefined && rawOwnSlice.retouchFlow !== tipSeed.retouchFlow
+    );
+  }, [rawOwnSlice, tipSeed]);
+
+  // Per-row amber accents — the brush panel's row-level twin of its modified
+  // dot, at single-row precision. A row lights when its DISPLAYED value
+  // differs from the definition's own defaults run through the same
+  // conversion (`retouchTipSeedFromDefinition`): an unset dial displays the
+  // tuned/definition seed, so only a dial sitting away from what the
+  // definition itself seeds reads as modified, and dialing back to the exact
+  // default clears the flag. The section header dot keeps its own (explicit
+  // config key vs seed view) semantics above — only the rows follow the
+  // displayed-value rule.
+  const tipRowModified = useMemo(() => {
+    const defaultsSeed = tipDef ? retouchTipSeedFromDefinition(tipDef) : null;
+    const pristine: Record<RetouchTipDialKey, boolean> = {
+      retouchSizeJitter: false,
+      retouchAngleJitter: false,
+      retouchScatter: false,
+      retouchFlow: false,
+    };
+    if (!defaultsSeed) return pristine;
+    return {
+      retouchSizeJitter: tipSizeJitter !== defaultsSeed.retouchSizeJitter,
+      retouchAngleJitter: tipAngleJitter !== defaultsSeed.retouchAngleJitter,
+      retouchScatter: tipScatter !== defaultsSeed.retouchScatter,
+      retouchFlow: tipFlow !== defaultsSeed.retouchFlow,
+    };
+  }, [tipDef, tipSizeJitter, tipAngleJitter, tipScatter, tipFlow]);
 
   // ─── Masked-filter dial ownership (blur / sharpen / mosaic) ──────────────
 
@@ -533,6 +702,17 @@ export function useRetouchPanel() {
     isCustomDiameter,
     setStampDiameter,
     resetCurrentModeParams,
+    // Clone tip section (retouch slot + its own tuned account)
+    tipDef,
+    tipEngineMode,
+    tipIsBitmap,
+    tipSizeJitter,
+    tipAngleJitter,
+    tipScatter,
+    tipFlow,
+    updateTipParam,
+    tipSectionModified,
+    tipRowModified,
     // Masked-filter tool rows (blur / sharpen / mosaic)
     maskedCategory,
     maskedRowKey,

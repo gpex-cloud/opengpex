@@ -111,6 +111,21 @@ export interface RetouchOverlayConfig {
   retouchCloneSources?: Record<string, RetouchCloneSourceEntry>;
   /** Layer sampling range for retouch capture ('up-to' = Current & Below, 'only' = Current Layer). */
   retouchSampleScope?: RetouchSampleScope;
+  /**
+   * Clone tip-section dials — the retouch slot's dab dynamics (mirror of the
+   * brush panel's Texture Jitter + Flow dials; percent / degree slider
+   * scale, finite-checked on read). A pick backfills them from the picked
+   * brush's retouch tuned account entry (falling back to its definition
+   * defaults); each dial write also snapshots into the retouch tuned
+   * account. Absent keys read as the active definition's seed.
+   */
+  retouchSizeJitter?: number;
+  /** Clone tip angle-jitter dial in degrees (0..90). */
+  retouchAngleJitter?: number;
+  /** Clone tip scatter dial (slider travel 0..100, percent-of-diameter domain 0..400). */
+  retouchScatter?: number;
+  /** Clone per-stamp ink flow dial (1..100 percent; the tuned snapshot is a 0..1 fraction). */
+  retouchFlow?: number;
 }
 
 // ─── Cross-Plugin Constants ────────────────────────────────────────────────────

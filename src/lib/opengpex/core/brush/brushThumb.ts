@@ -23,11 +23,11 @@ import type { BrushDefinition } from '@opengpex/editor/core/types/brush';
 
 /**
  * brushThumb.ts — Canvas2D brush thumbnail painter, rendered with the SAME per-pixel semantics as the
- * GPU stroke pipeline so the five factory brushes actually read differently:
+ * GPU stroke pipeline so the brush library reads true to what a stroke draws:
  *
  * - The S-curve is sampled into a polyline whose radius follows the real
  *   taper envelope (sin^1.6 head / sin^2.2 tail, 0.06 tip floor — the same
- *   curve family as `BrushOverlay/geometry.ts applyTaper`).
+ *   curve family the GPU stroke pipeline applies as its taper envelope).
  * - Every pixel computes the minimum normalized tip distance `dn` across the
  *   polyline, in the local tip frame (flat tips: rotate to the segment
  *   tangent + tip angle, divide the minor axis by roundness). Coverage is

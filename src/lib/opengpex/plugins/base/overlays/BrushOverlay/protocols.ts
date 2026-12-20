@@ -48,110 +48,14 @@ export const CMD_PLACE = 'cmd.place';
 /** Internal command UID: place a stroke layer. */
 export const _CMD_PLACE_UID = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_PLACE}`;
 
-// ─── Tunables ──────────────────────────────────────────────────────────────────
+// ─── Gesture-transient keys ─────────────────────────────────────────────────────
 
 /**
- * Minimum canvas-pixel distance between two RECORDED trajectory samples.
- *
- * Performance guard, not a smoothing filter: `computeCompositeSignature`
- * serializes the whole packed point stream every frame, so an unfiltered
- * pointer feed (which can emit coalesced sub-pixel moves at 240Hz+) makes the
- * signature cost grow without adding a single visible pixel. On pointerup the
- * end-point contract depends on the stabilizer: with the stabilizer OFF the
- * raw release point is appended verbatim so the stroke ends exactly under the
- * cursor; with the stabilizer ON the stroke instead ends at the rope position
- * `(ropeX, ropeY)` — the last point the drag preview actually painted — so no
- * hard straight line snaps to the raw release.
+ * The gesture tunables (sampling thresholds, velocity dynamics, taper
+ * constants, the initial pen-pressure fallback) moved to
+ * `core/brush/strokeSampling` when the sampling vocabulary became the shared
+ * core session behind both brush engines; import them from there.
  */
-export const MIN_SAMPLE_DISTANCE_PX = 2;
-
-/**
- * Hard cap on trajectory point count for a single continuous (unlifted) drag.
- *
- * Crash-prevention guard, not a UX feature: `StrokeRenderer`'s `vertsRing` is a
- * fixed 8 MiB storage ring (`STROKE_RING_CAPACITY`), holding at most ~43,690
- * segments (~43,691 points) before `BufferRing.allocate` returns an
- * out-of-bounds slot and WebGPU raises a validation error instead of degrading
- * gracefully. `onMove` stops appending new samples once this cap is hit — the
- * stroke drawn so far stays put (it does not disappear), releasing the pointer
- * commits it normally via `tightenStroke`, and the next stroke is unaffected.
- * At `MIN_SAMPLE_DISTANCE_PX`, this is a ≥80,000 logical-px cumulative path
- * budget per drag — normal brush usage will not reach it.
- */
-export const MAX_STROKE_POINTS = 40_000;
-
-// ─── Input-dynamics tunables ────────────────────────────────────────────────────
-
-/**
- * Reference pointer speed for velocity dynamics, in SCREEN px per millisecond
- * (canvas distances are multiplied by camera zoom before comparison — the
- * hand moves the screen, and the dynamic must feel identical at any zoom).
- * The width factor is the reciprocal of the speed normalized by this value:
- * exactly 1 at reference speed, decaying smoothly and continuously above it
- * down to {@link VELOCITY_MIN_FACTOR}. There is NO threshold step — ~1.2
- * screen px/ms is a normal deliberate hand, so ordinary strokes ride the
- * visible part of the curve instead of sitting in a dead zone below it.
- */
-export const VELOCITY_REFERENCE_PXMS = 1.2;
-
-/** Floor for the velocity width factor — fast flicks never vanish entirely. */
-export const VELOCITY_MIN_FACTOR = 0.35;
-
-/**
- * Floor for the adaptive EMA factor in the velocity estimator, 0..1. The
- * GIMP-style factor is min(SMOOTHING, normalized speed); without this floor a
- * near-stationary sample would freeze the estimator (factor ~0 = no update),
- * leaving the width stuck at whatever the previous gesture's speed implied.
- */
-export const VELOCITY_MIN_NORM = 0.05;
-
-/**
- * Taper zone cap as a multiple of the tip diameter: the slider's 100% maps to
- * this many diameters. One diameter (the pre-20261028 mapping) is same scale
- * as the round end cap it replaces, so the taper was invisible on small tips;
- * five diameters gives a clearly readable calligraphic tip at any size.
- */
-export const TAPER_LENGTH_PER_SIZE = 5;
-
-/**
- * Taper zone cap as a fraction of the stroke's total arc length, per end.
- * The arc clamp keeps the diameter multiple from swallowing short strokes:
- * without it, a slider near 100% would taper most of a short stroke's body
- * away and make the slider feel nonlinear. 0.4 is the tuned compromise —
- * long enough that a calligraphic tail does not demand an exaggeratedly long
- * stroke, while every stroke still keeps over half its body untapered.
- * Both the preview trajectory and the commit envelope clamp with THIS value,
- * so the tip never reshapes at pointer-up.
- */
-export const TAPER_ARC_FRACTION = 0.4;
-
-/**
- * EMA factor for the velocity-dynamics signal, 0..1 (higher = less smoothing).
- * Pointer-event timestamps and trackpad/pointer-acceleration speeds are noisy,
- * so the per-sample speed is smoothed twice before it drives width: the time
- * delta is blended with the previous delta, then the resulting speed with the
- * previous speed. Without this the width pulses with input noise on every
- * fast gesture (the 'string of beads' artifact).
- */
-export const VELOCITY_SMOOTHING = 0.3;
-
-/**
- * Minimum tip width ratio at taper endpoints so the tip stays visible under
- * the cursor: without a floor the `sin^p` envelope drives the radius to 0
- * exactly at `d = 0`, putting an invisible hair of stroke directly beneath
- * the pointer. 0.06 keeps a thin but findable filament while still reading
- * as a taper to zero ink.
- */
-export const TAPER_MIN_TIP_RATIO = 0.06;
-
-/**
- * Fallback pen pressure on pointerdown when hardware reports 0 at initial
- * contact: many tablets emit `pressure = 0` for the very first sample before
- * the digitizer settles, and 0 would collapse the first tip segment to zero
- * width. Later zero-pressure samples (hover artifacts, grip loss) reuse the
- * last known good pressure instead of snapping back to a fixed value.
- */
-export const PEN_INITIAL_FALLBACK_PRESSURE = 0.1;
 
 /**
  * Transient key carrying live stabilizer pull-string coordinates for the

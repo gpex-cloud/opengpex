@@ -41,7 +41,8 @@ import { ImageDispatcher } from './dispatch/ImageDispatcher';
 import { CompositeDispatcher } from './dispatch/CompositeDispatcher';
 import { ExportDispatcher } from './dispatch/ExportDispatcher';
 import { SessionedDispatcher } from './dispatch/SessionedDispatcher';
-import { SampledStampRunner } from './gpu/passes/SampledStampRunner';
+import { CloneCompositeRunner } from './gpu/passes/CloneCompositeRunner';
+import { CoverageSourceRunner } from './gpu/passes/CoverageSourceRunner';
 import type { ExportRequest } from './dispatch/ExportDispatcher';
 import { imageBitmapCache } from './sources/ImageBitmapCache';
 import { highDepthCache } from './sources/HighDepthCache';
@@ -110,7 +111,8 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
   // GPU session kinds; a new kind = its contract+runner pair under
   // gpu/passes/ plus one registration line here.
   const sessionDispatcher = new SessionedDispatcher();
-  sessionDispatcher.registerPassRunner('sampled-stamp', new SampledStampRunner());
+  sessionDispatcher.registerPassRunner('clone-composite', new CloneCompositeRunner());
+  sessionDispatcher.registerPassRunner('coverage-source', new CoverageSourceRunner());
   // Wire the engine's offscreen-source id resolution to the dispatcher
   // that mints the ids: `render.compositeOffscreen` parks a retained GPU
   // texture under an opaque string id here, and the engine resolves

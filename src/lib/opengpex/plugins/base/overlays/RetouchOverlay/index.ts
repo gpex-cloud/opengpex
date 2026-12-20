@@ -36,7 +36,7 @@ import * as P from './protocols';
  * - Clone source marker and aligned ghost ring (in clone mode)
  * - Real-time stroke preview canvas
  *
- * Activated when `CraftContainerAPI.signals.activeCraft === 'mosaic'`.
+ * Activated when `CraftContainerAPI.signals.activeCraft === 'retouch'`.
  * Contributes the self-sufficient `RetouchPanel` to `CraftContainerAPI.slots.panel`.
  *
  * Interaction priority:
