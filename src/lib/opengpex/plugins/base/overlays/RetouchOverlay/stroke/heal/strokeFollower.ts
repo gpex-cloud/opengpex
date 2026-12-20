@@ -18,7 +18,7 @@
  */
 
 /**
- * ArcLengthFollower — even-spacing stamp placement along the pointer path.
+ * StrokeFollower — even-spacing stamp placement along the pointer path.
  *
  * The professional (Photoshop Spacing) model: stamps are placed at EXACT arc
  * length intervals along the gesture path, carrying the leftover distance of
@@ -53,7 +53,7 @@ export interface PathStamp extends Point2D {
   readonly arc: number;
 }
 
-export class ArcLengthFollower {
+export class StrokeFollower {
   private spacing: number;
   /** Previous PATH point (the per-segment distance reference). */
   private prev: Point2D | null = null;

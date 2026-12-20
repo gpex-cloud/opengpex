@@ -877,7 +877,7 @@ export const DISPLAY_ONLY_EXEMPTIONS: DisplayOnlyExemption[] = [
       '(and the lasso drag preview); presentation only.',
   },
   {
-    file: 'plugins/base/overlays/RetouchOverlay/stroke/heal/baseSession.ts',
+    file: 'plugins/base/overlays/RetouchOverlay/stroke/heal/healSession.ts',
     symbol: 'ensureConfinementMask',
     why:
       'Stroke-session confinement: selection rings → OffscreenCanvas evenodd fill read ' +

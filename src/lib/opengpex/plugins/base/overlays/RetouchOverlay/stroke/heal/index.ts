@@ -29,7 +29,7 @@ import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
 import type { SampledPixels } from '@opengpex/editor/core/engine/types';
 import type { RetouchToolContext } from '../shared/context';
 import type { StrokeSession } from '../types';
-import type { RetouchSourceWindow } from './baseSession';
+import type { RetouchSourceWindow } from './healSession';
 import { buildCloneCoverageParams } from '../clone';
 import { buildCoverageGpuSeam } from '../shared/coverageFeed';
 import { HealStrokeSession } from './healSession';
