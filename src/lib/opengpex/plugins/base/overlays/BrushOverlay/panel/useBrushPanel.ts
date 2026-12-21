@@ -34,6 +34,7 @@ import {
 } from '@opengpex/editor/core/color';
 import { BUILTIN_BRUSHES } from '@opengpex/editor/core/brush/builtins';
 import { effectiveTip, libraryToolForCraft } from '@opengpex/editor/core/brush/library';
+import type { BrushDefinition } from '@opengpex/editor/core/types/brush';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { BrushOverlayAPI, type BrushOverlayConfig } from '../protocols';
 import {
@@ -45,6 +46,35 @@ import {
 } from './brushKeyMap';
 
 // ─── Legacy Migration Keys & Helpers ──────────────────────────────────────────
+
+/**
+ * The per-row "dialed away from the definition" set for ONE tool's account
+ * view. `view` is that tool's own effective dial state — its tuned entry
+ * projected through `craftKeysFromTuned`, or the definition defaults
+ * themselves when the tool never dialed the brush — and a key counts only
+ * when its view value is defined and differs from the definition's seed (an
+ * undefined key reads as the seed; dialing back to the exact seed value
+ * clears the flag).
+ *
+ * The input MUST be an account view, never the shared config slice: the
+ * brush and eraser postures write the same slider keys, so the slice only
+ * mirrors whichever posture wrote last. Diffing it would light a posture's
+ * amber rows with another posture's dials. This is the row-level twin of the
+ * picker card's dot rule (`useBrush`), on the same account view. Exported as
+ * a pure function so the rule is unit-testable without the hook.
+ */
+export function modifiedKeysFromAccountView(
+  view: Partial<BrushOverlayConfig>,
+  def: BrushDefinition,
+): ReadonlySet<string> {
+  const seeded = craftKeysFromDefinition(def);
+  const set = new Set<string>();
+  for (const key of Object.keys(seeded) as (keyof BrushOverlayConfig)[]) {
+    const current = view[key];
+    if (current !== undefined && current !== seeded[key]) set.add(key);
+  }
+  return set;
+}
 
 /**
  * Legacy CraftDrawer pluginConfig slice key consulted read-only during the
@@ -238,6 +268,15 @@ export function useBrushPanel() {
   // dial (the vector extrude has no per-stamp ink), INDEPENDENT of the tip
   // kind (a dab brush with an analytic soft-round tip still consumes flow).
   const activeBrushEngineMode = activeResolvedBrush?.engineMode ?? 'vector';
+  // The CURRENT tool's own tuned entry for the active brush — its account
+  // view (never another posture's dials; an absent entry means "this tool
+  // never dialed this brush", and callers fall back to the definition
+  // defaults). Subscribed through the same store contract as the slot reads
+  // above: the service hands back a stable ref between writes.
+  const activeTuned = useSyncExternalStore(
+    subscribeBrushes,
+    () => brushes.getTunedParams(activeTool, activeBrushId ?? ''),
+  );
 
   // Every slider/flag write flows through this single channel: it applies the
   // patch to BrushOverlay's scoped slice and upserts the tuned entry for the
@@ -306,23 +345,25 @@ export function useBrushPanel() {
   );
 
   // Per-row "dialed away from the definition" set — the slider-level twin of
-  // the card's modified dot (isDefinitionModified). A key counts only when
-  // the config slice carries an EXPLICIT value that differs from the
-  // definition's seed: an unset key reads as the seed at stroke time (not a
-  // modification), and dialing back to the exact seed value clears the flag.
+  // the card's modified dot (isDefinitionModified), derived from the SAME
+  // source the dot uses: the CURRENT tool's own account view (its tuned
+  // entry, else the definition defaults). It deliberately ignores the shared
+  // config slice: brush and eraser write the same slider keys, so the slice
+  // mirrors whichever posture wrote last — diffing it lit a posture's amber
+  // rows with another posture's dials. On the account view, a posture that
+  // never dialed the active brush shows no amber rows, and dialing back to
+  // the exact seed value clears the flag — consistent with the card dot.
   // NOTE: live slider drags no longer write the config per move (the row's
   // local buffer lands one commit at release), so these amber flags — and
   // the group-level modified dots — intentionally lag a drag by one gesture
   // and catch up on commit.
   const modifiedKeys = useMemo(() => {
-    const seeded = craftKeysFromDefinition(activeResolvedBrush ?? BUILTIN_BRUSHES[0]);
-    const set = new Set<string>();
-    for (const key of Object.keys(seeded) as (keyof BrushOverlayConfig)[]) {
-      const current = effectiveConfig[key];
-      if (current !== undefined && current !== seeded[key]) set.add(key);
-    }
-    return set;
-  }, [effectiveConfig, activeResolvedBrush]);
+    const def = activeResolvedBrush ?? BUILTIN_BRUSHES[0];
+    return modifiedKeysFromAccountView(
+      activeTuned ? craftKeysFromTuned(activeTuned) : craftKeysFromDefinition(def),
+      def,
+    );
+  }, [activeTuned, activeResolvedBrush]);
 
   return useMemo(() => ({
     brushSize,

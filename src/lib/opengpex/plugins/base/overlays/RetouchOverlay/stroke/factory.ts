@@ -39,14 +39,8 @@ import {
   resolveRetouchConfig,
   type LegacyRetouchFields,
 } from '../panel/useRetouchPanel';
-import {
-  retouchTipSeedFromDefinition,
-  retouchTipSeedFromTuned,
-} from '../panel/retouchKeyMap';
-import {
-  nextCoverageStrokeSeed,
-  type RetouchTipDials,
-} from '@opengpex/editor/core/brush/strokeSampling';
+import { resolveRetouchTipDials } from '../panel/retouchKeyMap';
+import { nextCoverageStrokeSeed } from '@opengpex/editor/core/brush/strokeSampling';
 import { createMaskedFilterSession } from './maskedFilter';
 import { createCloneSession } from './clone';
 import { createHealSession } from './heal';
@@ -140,30 +134,23 @@ export function createRetouchSession(e: InteractionEvent): StrokeSession | null 
   // blur, sharpen) render stroke coverage through the brush engine (the same
   // producers the Brush gesture runs), so the stroke shape is this slot's
   // definition — never the brush/eraser slots', never a Retouch-side
-  // re-implementation. The four tip dials read the same chain the panel
-  // displays: the persisted config key wins, an absent key reads the retouch
-  // tuned account when the posture dialed one before, and otherwise the
-  // definition's own defaults. Mosaic ignores it (frozen square stamp).
+  // re-implementation. The tip dials read the SAME resolver chain the panel
+  // displays (`resolveRetouchTipDials`): the persisted config key wins, an
+  // absent key reads the retouch tuned account when the posture dialed one
+  // before, and otherwise the definition's own defaults; only the rows the
+  // definition shows and leaves enabled reach the stroke. Mosaic ignores it
+  // (frozen square stamp).
   const retouchBrushDef = e.brushes.resolveActiveBrushForTool('retouch');
   const retouchBrush = retouchBrushDef
-    ? (() => {
-      const retouchSlice = ownSlice as Record<string, unknown> | undefined;
-      const tuned = e.brushes.getTunedParams('retouch', retouchBrushDef.id);
-      const seed = tuned
-        ? retouchTipSeedFromTuned(tuned)
-        : retouchTipSeedFromDefinition(retouchBrushDef);
-      const readDial = (key: string, fallback: number): number => {
-        const raw = retouchSlice?.[key];
-        return typeof raw === 'number' && Number.isFinite(raw) ? raw : fallback;
-      };
-      const dials: RetouchTipDials = {
-        flow: readDial('retouchFlow', seed.retouchFlow) / 100,
-        sizeJitter: readDial('retouchSizeJitter', seed.retouchSizeJitter) / 100,
-        angleJitterDeg: readDial('retouchAngleJitter', seed.retouchAngleJitter),
-        scatter: readDial('retouchScatter', seed.retouchScatter) / 100,
-      };
-      return { def: retouchBrushDef, dials, seed: nextCoverageStrokeSeed() };
-    })()
+    ? {
+        def: retouchBrushDef,
+        dials: resolveRetouchTipDials(
+          retouchBrushDef,
+          ownSlice,
+          e.brushes.getTunedParams('retouch', retouchBrushDef.id),
+        ),
+        seed: nextCoverageStrokeSeed(),
+      }
     : undefined;
 
   return MODE_FACTORIES[mode]({

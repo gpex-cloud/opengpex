@@ -127,6 +127,14 @@ export interface VectorPostPassArgs extends VectorRenderArgs {
   readonly targetExtent: readonly [number, number];
   /** Storage/sample format of the transient (the spine's workingFormat). */
   readonly workingFormat: 'rgba16float' | 'rgba32float';
+  /**
+   * EXPORT-only, caller-owned `rg8unorm` ceiling cap map (R ceiling / G
+   * recorded flag) at the transient's extent. When present, the dab post
+   * chain's Transfer-Opacity stages use it instead of the renderer's live
+   * cache and re-record EVERY stamp on each call (whole-stream re-render
+   * semantics). Live-path callers never pass it.
+   */
+  readonly exportCapMap?: GPUTexture;
 }
 
 export interface VectorRenderer {

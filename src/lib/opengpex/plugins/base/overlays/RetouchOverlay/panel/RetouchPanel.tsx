@@ -24,7 +24,7 @@ import { ChevronDown, ChevronRight, X } from 'lucide-react';
 import ActionButton from '@opengpex/editor/widgets/ActionButton';
 import FancyConfirm from '@opengpex/editor/widgets/FancyConfirm';
 import { useEditorServices, useEditorState, useVolatileInteraction } from '@opengpex/editor/core/context';
-import { ParamSliderRow } from '@opengpex/editor/core/helpers/param-engine';
+import { ParamSliderRow, ParamSwitchRow } from '@opengpex/editor/core/helpers/param-engine';
 import { resolveBrushSpecs } from '@opengpex/editor/core/brush/paramSpecs';
 import FunctionTabs from '@opengpex/editor/widgets/FunctionTabs';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
@@ -38,6 +38,7 @@ import {
   subscribeCloneSource,
 } from '../stroke/clone/cloneSource';
 import { runFullFrameDustRemoval } from '../stroke/dust/dustRemoval';
+import type { RetouchTipFlagDialKey, RetouchTipNumericDialKey } from './retouchKeyMap';
 import { useRetouchPanel } from './useRetouchPanel';
 import { RetouchTipPicker } from './RetouchTipPicker';
 
@@ -97,16 +98,26 @@ const MASK_ACTION_OPTIONS: { value: 'add' | 'remove'; label: string }[] = [
 
 const RETOUCH_SPECS = resolveRetouchSpecs();
 
-// The clone tip-section rows come from the CORE spec table's retouch
-// posture — every slider spec is the verbatim brush-posture counterpart, so
+// The Brush Tip Parameters rows come from the CORE spec table's retouch
+// posture — every spec but Spacing's is the verbatim brush-posture
+// counterpart (the two texture rows and the two transfer rows carry their
+// group's label prefix because this flat section has no group header), so
 // the retouch dials can never drift from the brush panel's slider feel.
-const TIP_NUM_SPECS = resolveBrushSpecs('retouch').numeric;
+// Spacing is the one retouch-only row: the brush panel ships no Spacing
+// dial, so the retouch posture owns its spec outright.
+const TIP_SPECS = resolveBrushSpecs('retouch');
+const TIP_NUM_SPECS = TIP_SPECS.numeric;
+const TIP_SWITCH_SPECS = TIP_SPECS.switches;
 
 // Per-row modified indicator: a tip dial sitting away from the definition's
 // own defaults turns its slider accent amber — the brush panel's row-level
 // signal (the section header dot only says "something changed") carried on
 // the same accentColor lane that panel uses.
 const MODIFIED_ACCENT = '#facc15';
+
+// The greyed-row tone (the brush panel's Tip Shape convention): a disabled
+// row dims its label alongside the control the widget dims itself.
+const GREYED_ROW = 'flex items-center gap-1.5 px-1 opacity-40';
 
 // ─── RetouchPanel ──────────────────────────────────────────────────────────────
 
@@ -138,15 +149,14 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
     setStampDiameter,
     resetCurrentModeParams,
     resetAllToDefaults,
-    tipEngineMode,
     tipIsBitmap,
-    tipSizeJitter,
-    tipAngleJitter,
-    tipScatter,
-    tipFlow,
-    updateTipParam,
-    tipSectionModified,
+    tipDials,
     tipRowModified,
+    tipSectionModified,
+    isTipDialShown,
+    isTipDialEnabled,
+    updateTipParam,
+    updateTipFlag,
     maskedRowKey,
     maskedSpecs,
     suggestedBlockSize,
@@ -205,11 +215,58 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
   const isHeal = descriptor.hasFullFrameAutomation;
   const usesHardness = descriptor.usesHardness;
   // Clone / heal / blur / sharpen all consume the retouch slot's brush
-  // coverage: the picker row (and the dab tip-dial section) shows for every
-  // one of them; mosaic keeps its frozen square stamp and never shows tip
-  // machinery.
+  // coverage: the picker row and the Brush Tip Parameters section show for
+  // every one of them; mosaic keeps its frozen square stamp and never shows
+  // tip machinery.
   const usesBrushTip = descriptor.usesBrushTip;
   const samplesOtherLayers = descriptor.samplesOtherLayers;
+
+  // Greyed-in-place rows (the brush panel's Tip Shape policy). A bitmap tip's
+  // registered texture rules its own shape, so Roundness and Angle grey out;
+  // Angle additionally greys at 100% Roundness (a circle has no axis to
+  // rotate). Follow is not one of them: the shown gate renders it only for
+  // bitmap tips (a texture-stamp-only capability), so an analytic tip never
+  // sees the row at all — a permanently dead control is hidden, the panels'
+  // own precedent. The stroke factory skips exactly these dials through the
+  // same predicates, so a greyed row is a true no-op.
+  const tipShapeGreyed = !isTipDialEnabled('retouchTipRoundness');
+  const tipAngleGreyed = !isTipDialEnabled('retouchTipAngleDeg') || tipDials.retouchTipRoundness >= 100;
+
+  // The section's two row renderers. Each row reads the resolver's dial view,
+  // switches its accent lane on its own dialed-away flag (the brush panel's
+  // per-row rule — the slider's thumb/track, the switch's KNOB, since the
+  // switch's ON track stays indigo like every other switch), and writes
+  // through the hook's single channel per row kind.
+  const renderTipSlider = (
+    key: RetouchTipNumericDialKey,
+    disabled = false,
+    rowClassName?: string,
+  ) => (
+    <ParamSliderRow
+      spec={TIP_NUM_SPECS[key]}
+      value={tipDials[key]}
+      accentColor={tipRowModified[key] ? MODIFIED_ACCENT : undefined}
+      disabled={disabled}
+      rowClassName={rowClassName}
+      onChange={(v, isLive) => updateTipParam(key, v, isLive)}
+    />
+  );
+  const renderTipSwitch = (
+    key: RetouchTipFlagDialKey,
+    disabled = false,
+    rowClassName?: string,
+  ) => (
+    <ParamSwitchRow
+      spec={TIP_SWITCH_SPECS[key]}
+      checked={tipDials[key] === true}
+      disabled={disabled}
+      size="default"
+      activeColor="bg-indigo-500"
+      knobColor={tipRowModified[key] ? 'bg-yellow-400' : undefined}
+      rowClassName={rowClassName}
+      onChange={(v) => updateTipFlag(key, v)}
+    />
+  );
   const { activeFrame } = useEditorState();
   const { actions, pixels, layers } = useEditorServices();
   const [dustRunning, setDustRunning] = React.useState(false);
@@ -313,20 +370,31 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
         </div>
       )}
 
-      {/* Brush tip parameters (collapsible, dab-engine definitions only):
-          the coverage producers of ALL four tip-consuming modes (clone /
-          heal / blur / sharpen) run the retouch slot's dab dynamics, so the
-          section exposes exactly the dials with an existing value chain
-          (size/angle jitter, scatter, per-stamp flow) — spec rows come from
-          the core table's retouch posture, verbatim brush-posture values.
-          Placement: ONE shared instance directly ABOVE the picker row — the
-          same spot for all four modes (clone reads pick source -> dials ->
-          picker; the others read dials -> picker). Row paddings mirror the
-          panel's standard rows (header px-1, sliders at the bare row inset)
-          so the section's left/right edges line up with every other row.
-          Vector definitions hide the whole section: their rendering route
-          consumes none of these dials, so the rows would be dead controls. */}
-      {usesBrushTip && tipEngineMode === 'dab' && (
+      {/* Brush tip parameters (collapsible): the coverage producers of ALL
+          four tip-consuming modes (clone / heal / blur / sharpen) render the
+          retouch slot's stroke through the brush engine, so the section
+          shows for EVERY tip-consuming mode whatever the engine route. Each
+          row is gated on what the active definition's route actually
+          consumes, so the section never renders a dead control: the dab
+          dynamics (size/angle jitter, scatter, per-stamp flow), stamp
+          spacing, the pressure-transfer pair (transfer flow, transfer
+          opacity — the stroke's pen-pressure response) and the deposition
+          modulations (wet edges, texture depth/scale, noise) show for
+          dab-engine definitions only; the two taper ends show for vector
+          definitions only; Roundness and Angle show for every definition
+          with a bitmap tip's rows greyed in place (its registered texture
+          rules its shape); Follow — a texture-stamp-only capability — shows
+          for bitmap tips only and is HIDDEN for analytic tips (a permanently
+          dead control is hidden, the panels' own precedent).
+          Spec rows come from the core table's retouch posture, verbatim
+          brush-posture values except Spacing (retouch-only: the brush panel
+          ships no Spacing dial). Placement: ONE shared instance directly
+          ABOVE the picker row — the same spot for all four modes (clone
+          reads pick source -> dials -> picker; the others read dials ->
+          picker). Row paddings mirror the panel's standard rows (header
+          px-1, rows at the bare row inset) so the section's left/right
+          edges line up with every other row. */}
+      {usesBrushTip && (
         <>
           <button
             type="button"
@@ -352,34 +420,33 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
           </button>
           {tipSectionOpen && (
             <div className="flex flex-col gap-2">
-              {/* Each row's amber accent = its displayed dial sits away from
-                  the definition's own defaults (tipRowModified, the brush
-                  panel's row-level rule); undefined falls back to the core
-                  slider's default accent when the dial matches the seed. */}
-              <ParamSliderRow
-                spec={TIP_NUM_SPECS.retouchSizeJitter}
-                value={tipSizeJitter}
-                accentColor={tipRowModified.retouchSizeJitter ? MODIFIED_ACCENT : undefined}
-                onChange={(v, isLive) => updateTipParam('retouchSizeJitter', v, isLive)}
-              />
-              <ParamSliderRow
-                spec={TIP_NUM_SPECS.retouchAngleJitter}
-                value={tipAngleJitter}
-                accentColor={tipRowModified.retouchAngleJitter ? MODIFIED_ACCENT : undefined}
-                onChange={(v, isLive) => updateTipParam('retouchAngleJitter', v, isLive)}
-              />
-              <ParamSliderRow
-                spec={TIP_NUM_SPECS.retouchScatter}
-                value={tipScatter}
-                accentColor={tipRowModified.retouchScatter ? MODIFIED_ACCENT : undefined}
-                onChange={(v, isLive) => updateTipParam('retouchScatter', v, isLive)}
-              />
-              <ParamSliderRow
-                spec={TIP_NUM_SPECS.retouchFlow}
-                value={tipFlow}
-                accentColor={tipRowModified.retouchFlow ? MODIFIED_ACCENT : undefined}
-                onChange={(v, isLive) => updateTipParam('retouchFlow', v, isLive)}
-              />
+              {/* Row order is FIXED — the core spec table's retouch posture
+                  order, with the two switches interleaved between the tip
+                  shape block and the pressure-transfer pair: Size Jitter,
+                  Angle Jitter, Scatter, Flow, Spacing, Taper Start, Taper
+                  End, Roundness, Angle, Follow, Wet Edges, Transfer Flow,
+                  Transfer Opacity, Texture Depth, Texture Scale, Noise.
+                  Every row sits behind its shown-predicate. */}
+              {isTipDialShown('retouchSizeJitter') && renderTipSlider('retouchSizeJitter')}
+              {isTipDialShown('retouchAngleJitter') && renderTipSlider('retouchAngleJitter')}
+              {isTipDialShown('retouchScatter') && renderTipSlider('retouchScatter')}
+              {isTipDialShown('retouchFlow') && renderTipSlider('retouchFlow')}
+              {isTipDialShown('retouchSpacing') && renderTipSlider('retouchSpacing')}
+              {isTipDialShown('retouchTaperStart') && renderTipSlider('retouchTaperStart')}
+              {isTipDialShown('retouchTaperEnd') && renderTipSlider('retouchTaperEnd')}
+              {isTipDialShown('retouchTipRoundness') && renderTipSlider('retouchTipRoundness', tipShapeGreyed)}
+              {isTipDialShown('retouchTipAngleDeg') && renderTipSlider(
+                'retouchTipAngleDeg',
+                tipAngleGreyed,
+                tipAngleGreyed ? GREYED_ROW : undefined,
+              )}
+              {isTipDialShown('retouchTipFollow') && renderTipSwitch('retouchTipFollow')}
+              {isTipDialShown('retouchWetEdges') && renderTipSwitch('retouchWetEdges')}
+              {isTipDialShown('retouchTransferFlow') && renderTipSlider('retouchTransferFlow')}
+              {isTipDialShown('retouchTransferOpacity') && renderTipSlider('retouchTransferOpacity')}
+              {isTipDialShown('retouchTextureDepth') && renderTipSlider('retouchTextureDepth')}
+              {isTipDialShown('retouchTextureScale') && renderTipSlider('retouchTextureScale')}
+              {isTipDialShown('retouchNoise') && renderTipSlider('retouchNoise')}
             </div>
           )}
         </>

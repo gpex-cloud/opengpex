@@ -25,6 +25,10 @@ import ColorSwatchRow from "@opengpex/editor/widgets/ColorSwatchRow";
 import FancyConfirm from "@opengpex/editor/widgets/FancyConfirm";
 import { resolveBrushSpecs } from "@opengpex/editor/core/brush/paramSpecs";
 import {
+  dialAvailability,
+  type DialAvailabilityDef,
+} from "@opengpex/editor/core/brush/dialTable";
+import {
   ParamSliderRow as BaseParamSliderRow,
   ParamSwitchRow as BaseParamSwitchRow,
 } from "@opengpex/editor/core/helpers/param-engine";
@@ -221,20 +225,33 @@ export const BrushPanel = React.memo(function BrushPanel() {
     isEraser ? "eraser" : "brush",
   );
 
-  // A bitmap (texture-stamp) tip carries its own registered grain — the
-  // geometric shape sliders have no vector surface to distort, so they grey
-  // out IN PLACE (stable layout, same policy as the roundness collapse).
-  // Tangent-follow is the inverted capability: it belongs ONLY to texture
-  // stamps (discrete stamps turn cleanly), while vector flat tips are pinned
-  // to the fixed-angle calligraphy semantics (the extruded outline gears at
-  // sharp turns) — interactive exactly when the active tip is a bitmap. The
-  // eraser's stamp path never consumes the angle policy at all, so the
-  // eraser posture hides the row instead of showing a dead control.
-  const tipShapeDisabled = activeBrushIsBitmapTip;
-  const followEnabled = activeBrushIsBitmapTip && !isEraser;
+  // ─── Row gating ────────────────────────────────────────────────────────────────
+  // Row availability is the shared core seat's answer (`dialAvailability` in
+  // core/brush/dialTable — the same policy the retouch panel and the retouch
+  // stroke resolver read, so the two panels cannot drift apart on which row
+  // shows or greys for which brush). The seat reads only the active
+  // definition's engine route and tip family, which the hook already exposes
+  // as two flags, so the panel projects them into the seat's minimal shape
+  // instead of widening the hook's surface. On top of the seat's answers this
+  // panel adds ONLY the posture filters (`isEraser` hides the eraser's
+  // stroke-shape rows — the eraser's stamp path never reads them) and the
+  // dynamic Angle grey below.
+  const activeDialDef: DialAvailabilityDef = {
+    engineMode: activeBrushEngineMode,
+    tip: { kind: activeBrushIsBitmapTip ? "bitmap" : "analytic" },
+  };
+
+  // A bitmap (texture-stamp) tip's registered texture rules the tip shape,
+  // so the shape sliders grey out IN PLACE (the seat's `greyed`: the lane
+  // exists but the texture owns it). Follow is the texture-stamp-only
+  // capability and is HIDDEN for analytic tips (the seat's answer — a
+  // permanently dead control has no in-place activation path). Angle greys
+  // again while the dialed Roundness sits at 100 — a live-view rule the
+  // definition-only seat cannot see, so the panel keeps it.
+  const tipShapeDisabled =
+    dialAvailability("brushTipRoundness", activeDialDef) === "greyed";
   const tipGroupTone =
     tipShapeDisabled || brushTipRoundness >= 100 ? " opacity-40" : "";
-  const followRowTone = followEnabled ? "" : " opacity-40";
 
   // Collapsible-group model: every group except Basic starts COLLAPSED —
   // Basic carries the always-relevant dials, everything else is refinement a
@@ -370,12 +387,12 @@ export const BrushPanel = React.memo(function BrushPanel() {
         />
 
         {/* Flow — the dab engine's per-stamp ink fraction, sitting beside its
-            sibling Opacity. Gated on the ACTIVE brush's ENGINE MODE (not the
-            tip kind): the vector extrude has no per-stamp ink lane, while a
-            dab brush with an analytic soft-round tip still consumes flow. The
-            eraser posture hides it too — its stamp engine never reads the
-            dial, so the row would be a dead control there. */}
-        {!isEraser && activeBrushEngineMode === "dab" && (
+            sibling Opacity. Seat-gated on the ACTIVE brush's ENGINE ROUTE
+            (not the tip kind): the vector extrude has no per-stamp ink lane,
+            while a dab brush with an analytic soft-round tip still consumes
+            flow. The eraser posture hides it too — its stamp engine never
+            reads the dial, so the row would be a dead control there. */}
+        {!isEraser && dialAvailability("brushFlow", activeDialDef) !== "hidden" && (
           <ParamSliderRow
             spec={numSpec.brushFlow}
             value={brushFlow}
@@ -406,7 +423,10 @@ export const BrushPanel = React.memo(function BrushPanel() {
           tangent-follow). Both postures share the sliders; at 100% roundness
           the angle control is greyed IN PLACE (stable layout, and the
           capability stays discoverable). Follow is the texture-stamp-only
-          capability: interactive for bitmap tips, greyed for analytic ones. */}
+          capability and is HIDDEN for analytic tips — a permanently dead
+          control (the panels hide dead controls) — while Roundness / Angle
+          stay greyed in place for bitmap tips because the texture rules a
+          shape that exists. */}
       {renderGroupHeader("tipShape", "Tip Shape")}
       {isGroupOpen("tipShape") && (
       <div className="flex flex-col gap-2 p-1">
@@ -419,26 +439,30 @@ export const BrushPanel = React.memo(function BrushPanel() {
         <ParamSliderRow
           spec={numSpec.brushTipAngleDeg}
           value={brushTipAngleDeg}
-          disabled={tipShapeDisabled || brushTipRoundness >= 100}
+          disabled={
+            dialAvailability("brushTipAngleDeg", activeDialDef) === "greyed" ||
+            brushTipRoundness >= 100
+          }
           onChange={(v, isLive) => updateBrushParam("brushTipAngleDeg", v, isLive)}
           rowClassName={`flex items-center gap-1.5 px-1${tipGroupTone}`}
         />
-        {!isEraser && swSpec.brushTipFollow && (
+        {!isEraser && dialAvailability("brushTipFollow", activeDialDef) !== "hidden" && swSpec.brushTipFollow && (
           <ParamSwitchRow
             spec={swSpec.brushTipFollow}
             checked={brushTipFollow}
-            disabled={!followEnabled}
             size="default"
             activeColor="bg-indigo-500"
             onChange={(v: boolean) => updateBrushFlag("brushTipFollow", v)}
-            rowClassName={`flex items-center justify-between px-1${followRowTone}`}
           />
         )}
       </div>
       )}
 
       {/* Group 3 · Stroke & Taper (brush only, collapsible) — the calligraphic
-          gesture controls: rope-model smoothing + per-end taper. */}
+          gesture controls: rope-model smoothing + per-end taper. Smoothing
+          stays for every brush (the dab engine consumes the stabilizer);
+          the two taper rows are vector-route lanes (seat-gated) and hide for
+          dab brushes — the dab payload has no taper fields. */}
       {!isEraser && (
         <>
           {renderGroupHeader("strokeTaper", "Stroke & Taper")}
@@ -453,26 +477,30 @@ export const BrushPanel = React.memo(function BrushPanel() {
 
               {/* Taper — per-end calligraphic entry/exit, % of tip diameter.
                   Start = stroke beginning, End = stroke exit; both ends are
-                  edited independently. */}
-              <ParamSliderRow
-                spec={numSpec.brushTaperStart}
-                value={brushTaperStart}
-                onChange={(v, isLive) => updateBrushParam("brushTaperStart", v, isLive)}
-                // Double-click = copy the other end's value (a one-way
-                // "match the opposite end" shortcut, NOT a link: it writes
-                // once and the two sliders stay independent afterwards).
-                onDoubleClick={() =>
-                  updateBrushParam("brushTaperStart", brushTaperEnd)
-                }
-              />
-              <ParamSliderRow
-                spec={numSpec.brushTaperEnd}
-                value={brushTaperEnd}
-                onChange={(v, isLive) => updateBrushParam("brushTaperEnd", v, isLive)}
-                onDoubleClick={() =>
-                  updateBrushParam("brushTaperEnd", brushTaperStart)
-                }
-              />
+                  edited independently. Seat-gated to the vector route. */}
+              {dialAvailability("brushTaperStart", activeDialDef) !== "hidden" && (
+                <ParamSliderRow
+                  spec={numSpec.brushTaperStart}
+                  value={brushTaperStart}
+                  onChange={(v, isLive) => updateBrushParam("brushTaperStart", v, isLive)}
+                  // Double-click = copy the other end's value (a one-way
+                  // "match the opposite end" shortcut, NOT a link: it writes
+                  // once and the two sliders stay independent afterwards).
+                  onDoubleClick={() =>
+                    updateBrushParam("brushTaperStart", brushTaperEnd)
+                  }
+                />
+              )}
+              {dialAvailability("brushTaperEnd", activeDialDef) !== "hidden" && (
+                <ParamSliderRow
+                  spec={numSpec.brushTaperEnd}
+                  value={brushTaperEnd}
+                  onChange={(v, isLive) => updateBrushParam("brushTaperEnd", v, isLive)}
+                  onDoubleClick={() =>
+                    updateBrushParam("brushTaperEnd", brushTaperStart)
+                  }
+                />
+              )}
             </div>
           )}
 
@@ -494,19 +522,24 @@ export const BrushPanel = React.memo(function BrushPanel() {
                 }
                 labelClassName="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight whitespace-nowrap"
               />
-              <ParamSwitchRow
-                spec={swSpec.brushVelocity}
-                checked={brushVelocity}
-                size="default"
-                activeColor="bg-indigo-500"
-                onChange={(v: boolean) => updateBrushFlag("brushVelocity", v)}
-              />
+              {/* Velocity — fast-thin/slow-thick, a vector-route lane
+                  (seat-gated): the dab engine has no velocity field, so the
+                  row hides for dab brushes. */}
+              {dialAvailability("brushVelocity", activeDialDef) !== "hidden" && (
+                <ParamSwitchRow
+                  spec={swSpec.brushVelocity}
+                  checked={brushVelocity}
+                  size="default"
+                  activeColor="bg-indigo-500"
+                  onChange={(v: boolean) => updateBrushFlag("brushVelocity", v)}
+                />
+              )}
               {/* Wet Edges — the dab engine's watercolor rim: per-pixel
-                  coverage remodulation in the shader. Same gate as the Flow
-                  row: the vector extrude has no per-pixel coverage to
-                  remodulate, and the eraser posture never reads the toggle,
+                  coverage remodulation in the shader. Seat-gated like the
+                  Flow row (the vector extrude has no per-pixel coverage to
+                  remodulate), and the eraser posture never reads the toggle,
                   so the row would be a dead control there. */}
-              {!isEraser && activeBrushEngineMode === "dab" && (
+              {!isEraser && dialAvailability("brushWetEdges", activeDialDef) !== "hidden" && (
                 <ParamSwitchRow
                   spec={swSpec.brushWetEdges}
                   checked={brushWetEdges}
@@ -525,12 +558,12 @@ export const BrushPanel = React.memo(function BrushPanel() {
           each stamp's deposition rate, while Opacity lowers the stroke's
           accumulation ceiling (repeated stamping saturates at the dialed
           ceiling instead of full alpha). Both dials read the RAW pressure
-          lane, so they keep responding even with Pressure Opacity off. Same
-          gate as Flow / Wet Edges: the vector extrude has no stamp stream to
-          modulate and the eraser's CPU stamp path never reads the dials, so
-          the rows would be dead controls there. 0 = off (the sampler's
-          byte-identity baseline). */}
-      {!isEraser && activeBrushEngineMode === "dab" && (
+          lane, so they keep responding even with Pressure Opacity off.
+          Seat-gated like Flow / Wet Edges: the vector extrude has no stamp
+          stream to modulate and the eraser's CPU stamp path never reads the
+          dials, so the rows would be dead controls there. 0 = off (the
+          sampler's byte-identity baseline). */}
+      {!isEraser && dialAvailability("brushTransferFlow", activeDialDef) !== "hidden" && (
         <>
           {renderGroupHeader("transfer", "Transfer")}
           {isGroupOpen("transfer") && (
@@ -554,9 +587,9 @@ export const BrushPanel = React.memo(function BrushPanel() {
           groups auto-expand) — per-stamp colour variation: every stamp
           re-tints the brush colour by a hashed random triplet (hue
           circularly, saturation additively, brightness multiplicatively)
-          inside the shader. Same gate as Flow / Wet Edges / Transfer. All
+          inside the shader. Seat-gated like Flow / Wet Edges / Transfer. All
           three at 0 = off (the byte-identity baseline). */}
-      {!isEraser && activeBrushEngineMode === "dab" && (
+      {!isEraser && dialAvailability("brushColorJitterHue", activeDialDef) !== "hidden" && (
         <>
           {renderGroupHeader("colorDynamics", "Color Dynamics")}
           {isGroupOpen("colorDynamics") && (
@@ -581,13 +614,15 @@ export const BrushPanel = React.memo(function BrushPanel() {
         </>
       )}
 
-      {/* Group 7 · Texture Jitter (texture-stamp brushes only, collapsible,
+      {/* Group 7 · Texture Jitter (dab route only, collapsible,
           starts collapsed) — the dab sampler's per-stamp randomness amplitudes
           (size / angle / scatter). Pure display metadata comes from the spec
           table; the values freeze into the stroke at pointerdown like every
-          other dial. Hidden entirely for analytic (vector) tips: their render
-          path consumes no jitter, so the rows would be dead controls. */}
-      {activeBrushIsBitmapTip && (
+          other dial. Seat-gated on the dab ROUTE (engine truth), not the tip
+          kind: hidden for vector brushes, and shown for the two analytic dab
+          brushes too — their render path consumes jitter like any other dab
+          brush (matching the retouch panel). */}
+      {dialAvailability("brushSizeJitter", activeDialDef) !== "hidden" && (
         <>
           {renderGroupHeader("textureJitter", "Texture Jitter")}
           {isGroupOpen("textureJitter") && (
@@ -616,11 +651,11 @@ export const BrushPanel = React.memo(function BrushPanel() {
           the per-stamp pattern modulation: carve Depth + repeat Scale against
           the fixed builtin weave tile, plus the programmatic Noise dissolve
           (per-pixel salt-and-pepper grain hashed from the stamp stream + the
-          pixel coordinates). Same gate as Flow / Wet Edges: the
+          pixel coordinates). Seat-gated like Flow / Wet Edges: the
           vector extrude has no stamp coverage to modulate and the eraser's
           stamp path never reads the dials, so the rows would be dead controls
           there. Depth 0 / Noise 0 = off (the engine's byte-identity baseline). */}
-      {!isEraser && activeBrushEngineMode === "dab" && (
+      {!isEraser && dialAvailability("brushTextureDepth", activeDialDef) !== "hidden" && (
         <>
           {renderGroupHeader("texture", "Texture")}
           {isGroupOpen("texture") && (

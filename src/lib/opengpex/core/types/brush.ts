@@ -214,6 +214,16 @@ export interface BrushTunedParams {
    */
   readonly flow?: number;
   /**
+   * Stamp spacing as a percent of the tip diameter — the engine's
+   * stamp-spacing clamp in percent, 2..200 (slider-scale like the texture
+   * dials). Retouch-posture-owned: the retouch panel's Spacing dial writes
+   * it; the brush posture has no spacing dial and never writes it.
+   * Absent = the definition's own spacing (a bitmap tip's authored value, the
+   * engine default for an analytic dab tip) — an entry that predates the field
+   * never dialed it.
+   */
+  readonly spacing?: number;
+  /**
    * Dab-engine wet edges snapshot (see `BrushDefinition.defaults.wetEdges`).
    * Optional for backward compatibility: entries persisted by releases
    * predating wet edges normalize to false (= the old behavior).

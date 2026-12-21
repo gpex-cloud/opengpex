@@ -71,8 +71,13 @@ import {
  * to the coverage session's frozen sampling params, following the
  * definition's engine route. The Retouch panel owns exactly two overrides —
  * the Diameter (size) and the Hardness (analytic tips only); everything else
- * rides the definition, with the four retouch tip dials (flow + jitter trio)
- * carrying the retouch account's tuned values.
+ * rides the definition unless a tip dial overrides it: the dab route consumes
+ * the flow + jitter trio, stamp spacing, the tip shape, the deposition
+ * modulations and tangent-follow; the vector route consumes the two taper
+ * ends and the tip shape. Both routes receive the same resolved dial set —
+ * each builder reads only the fields its route has a lane for, so a dial the
+ * resolver left absent (hidden or greyed for this definition) rides the
+ * definition (an undialed spacing is the tip's own authored value).
  */
 export function buildCloneCoverageParams(
   def: BrushDefinition,
@@ -92,10 +97,12 @@ export function buildCloneCoverageParams(
     }
     : {
       kind: 'vector',
+      // The full dial set is assignable to the vector subset (the taper /
+      // geometry fields); the builder ignores the dab-only dials.
       params: vectorStrokeParamsFromDefinition(def, {
         size: overrides.size,
         hardness: overrides.hardness,
-      }),
+      }, dials),
     };
   return params;
 }

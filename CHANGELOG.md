@@ -2,6 +2,16 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.4.3
+
+- Retouch: Clone, Heal, Blur and Sharpen strokes now take their shape from the brush picked in the Retouch panel — all 19 brushes render exactly as with the Brush tool, and the Retouch panel remembers its own brush and dials.
+- Retouch: A new "Brush Tip Parameters" section adds 16 dials — Taper, Roundness, Angle, Follow, Wet Edges, Texture, Noise, Transfer, Spacing and more — for shaping retouch strokes.
+- Retouch: A "Reset all to defaults" menu action restores every retouch mode and brush dial in one click (Brush and Eraser settings are untouched).
+- Heal: Fixed ghost shadows along a dragged stroke, streak artifacts inside healed spots, and overly grainy results; heal no longer skips parts of a stroke.
+- Wand: Tolerance is now adjustable in the options bar and remembered.
+- Workspace: Number fields now step with the arrow keys, faster the longer you hold; fixed drawer button placement and section reordering glitches.
+- Brushes: The brush panel shows only the controls each brush can actually use, and its amber highlights follow each tool's own settings.
+
 ## 2.4.2
 
 - Brushes: The Transfer Opacity dial is back — with a pen, light pressure now caps how dark an area can get no matter how long you scrub it, while heavier pressure allows darker buildup (with a mouse, strokes behave as before because mouse input carries no pressure).

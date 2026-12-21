@@ -83,7 +83,12 @@
  * recorded (`shaders/dabCap.ts`). Both passes are armed-only: an unarmed
  * stroke encodes neither, and the packed ink stream is untouched by the
  * dial (the ceiling rode out of the rate lane — see `dabParamSig`'s cap
- * lane, the only invalidation signal an armed-state change has).
+ * lane, the only invalidation signal an armed-state change has). The cap map
+ * has two owners: the live path's per-gesture entry (append-only, ratcheted
+ * behind a cursor), or — when the caller hands one in through
+ * `VectorPostPassArgs.exportCapMap` — a caller-owned map for whole-stream
+ * re-renders (the offscreen coverage session), re-recorded from scratch on
+ * every call without touching the live cache.
  *
  * OUTPUT CONTRACT: straight-alpha, working-gamut linear pixels — identical to
  * the other strategies; `drawLayer` applies opacity/blend downstream.
@@ -655,17 +660,23 @@ export class DabBrushRenderer implements VectorRenderer {
    * its accumulation BEFORE the spine calls this):
    *
    *   1. CAP STAMP (Transfer Opacity armed only) — the parallel ceiling
-   *      stream ratchets the per-gesture rg8unorm cap map (R ceiling / G
-   *      recorded flag) up with the new stamps, so the clamp below reads a
+   *      stream records each stamp's ceiling into the stroke's rg8unorm cap
+   *      map (R ceiling / G recorded flag), so the clamp below reads a
    *      ceiling for every stamp the transient carries (encoder order
-   *      guarantees the write completes before the read),
+   *      guarantees the write completes before the read). Live path: the
+   *      per-gesture map, ratcheted behind a cursor. A caller-supplied
+   *      EXPORT cap map (`args.exportCapMap`) is instead re-recorded in full
+   *      from instance 0 on every call — whole-stream re-render semantics —
+   *      and the live cache is left untouched,
    *   2. PREMULTIPLIED RESTORE (colour-dynamics strokes only) — the clamp
    *      must run on the STRAIGHT-alpha domain (clamping the premultiplied
    *      domain would let the un-premultiply blow rgb up bright),
    *   3. CAP CLAMP (armed only, shaders/dabCap.ts) — alpha lowers to the
    *      recorded ceiling FIRST, so the wet rim and the weave carve read the
    *      CAPPED ink: the ceiling-dial stroke keeps its rim/interior
-   *      structure inside the ceiling instead of being flattened onto it,
+   *      structure inside the ceiling instead of being flattened onto it
+   *      (the map read is the one stage 1 wrote: the export map when
+   *      supplied, else the live entry's),
    *   4. WET EDGES (shaders/dabWet.ts) — the rim weight is estimated on the
    *      clamped alpha, a stroke-SHAPE property,
    *   5. TEXTURE CARVE (shaders/dabTexture.ts) — the weave rescales the
@@ -696,42 +707,94 @@ export class DabBrushRenderer implements VectorRenderer {
     const capSlot = this.pendingCapSlot;
     this.pendingCapSlot = null;
 
-    // 1. CAP STAMP: record the new stamps' ceilings into the gesture's cap
-    // map — each stamp is recorded exactly once (the ceiling depends only on
-    // the stamp's pressure, and the append-only stream fixes its position),
-    // so only the slice after the cursor draws. The entry is normally the
-    // live-path one; on the export/full-restamp path (prepareTransient
-    // returned early and never acquired one) it is acquired here and
-    // reclaimed by the next composite's sweep. A missing tip (bitmap decode
-    // still in flight) skips the pass WITHOUT advancing the cursor — the
-    // ink pass drew nothing this frame either, and the next frame records.
+    // A caller-owned EXPORT cap map must share the transient's exact texel
+    // grid: the cap stamp writes it under the transient's viewport and the
+    // clamp reads it at the transient's pixel coordinates, so a mis-sized map
+    // would record and clamp the wrong texels. Fail loudly instead of
+    // clamping garbage. Only whole-stream re-render callers pass a map; the
+    // live path never does.
+    if (args.exportCapMap && (args.exportCapMap.width !== reqW || args.exportCapMap.height !== reqH)) {
+      throw new Error(
+        `Dab export cap map is ${args.exportCapMap.width}x${args.exportCapMap.height} but the target extent is ${reqW}x${reqH}`,
+      );
+    }
+
+    // 1. CAP STAMP: record the stamps' ceilings into the stroke's cap map.
+    // Two map owners, chosen by the caller:
+    //
+    //   - EXPORT CAP MAP (`args.exportCapMap`): the caller-owned map of a
+    //     whole-stream re-render (the offscreen coverage session). Every
+    //     stamp is re-stamped from scratch on every call, so EVERY stamp is
+    //     "new": the whole stream records from instance 0 under a fresh
+    //     clear. No cursor exists to advance and nothing carries over between
+    //     calls — a previous stroke's ceilings can never survive into the
+    //     next — and the live cache is neither read nor written (no entry is
+    //     acquired for the constant export layer id, so no canvas-sized live
+    //     texture is ever allocated for it).
+    //   - LIVE CAP MAP (no export map): the per-gesture entry's map. Each
+    //     stamp is recorded exactly once (the ceiling depends only on the
+    //     stamp's pressure, and the append-only stream fixes its position),
+    //     so only the slice after the cursor draws. The entry is normally
+    //     the live-path one; on the export/full-restamp path
+    //     (prepareTransient returned early and never acquired one) it is
+    //     acquired here and reclaimed by the next composite's sweep.
+    //
+    // A missing tip (bitmap decode still in flight) skips the pass on both
+    // paths — the ink pass drew nothing this call either. The live path
+    // skips WITHOUT advancing the cursor, so the next frame records.
     if (capArmed && capSlot) {
-      const entry =
-        this.liveCache.get(args.layerId) ??
-        this.acquireLiveEntry(args.layerId, ctx.device, reqW, reqH, ctx.targetFormat, this.dabParamSig(dab));
-      const tip = this.resolveTipBindGroupForDab(ctx.device, ctx.pipelineCache, dab);
-      if (tip && entry.capCursor < dab.instanceCount) {
-        const capMap = this.ensureCapMap(entry, ctx.device, args.layerId);
-        const firstCap = entry.capCursor;
-        const capPass = encoder.beginRenderPass({
-          label: `Dab Cap Stamp (${args.layerId})`,
-          colorAttachments: [
-            {
-              view: capMap.createView(),
-              clearValue: LIVE_CLEAR_COLOR,
-              // The first pass of a fresh cap map owns the clear (the map
-              // starts at zero); later bands ratchet onto the recorded
-              // prefix under the MAX blend.
-              loadOp: firstCap === 0 ? 'clear' : 'load',
-              storeOp: 'store',
-            },
-          ],
-        });
-        capPass.setPipeline(ctx.pipelineCache.getDabCapPipeline());
-        capPass.setViewport(0, 0, entry.width, entry.height, 0, 1);
-        this.drawCapInstances(capPass, ctx, dab, capSlot, dab.instanceCount - firstCap, tip, firstCap);
-        capPass.end();
-        entry.capCursor = dab.instanceCount;
+      if (args.exportCapMap) {
+        const capMap = args.exportCapMap;
+        const tip = this.resolveTipBindGroupForDab(ctx.device, ctx.pipelineCache, dab);
+        if (tip) {
+          const capPass = encoder.beginRenderPass({
+            label: `Dab Export Cap Stamp (${args.layerId})`,
+            colorAttachments: [
+              {
+                view: capMap.createView(),
+                clearValue: LIVE_CLEAR_COLOR,
+                // Whole-stream re-record: every call starts from a zeroed
+                // map, so nothing ratchets and nothing carries over.
+                loadOp: 'clear',
+                storeOp: 'store',
+              },
+            ],
+          });
+          capPass.setPipeline(ctx.pipelineCache.getDabCapPipeline());
+          // The map shares the transient's texel grid (asserted above), so
+          // the viewport is the target extent.
+          capPass.setViewport(0, 0, reqW, reqH, 0, 1);
+          this.drawCapInstances(capPass, ctx, dab, capSlot, dab.instanceCount, tip, 0);
+          capPass.end();
+        }
+      } else {
+        const entry =
+          this.liveCache.get(args.layerId) ??
+          this.acquireLiveEntry(args.layerId, ctx.device, reqW, reqH, ctx.targetFormat, this.dabParamSig(dab));
+        const tip = this.resolveTipBindGroupForDab(ctx.device, ctx.pipelineCache, dab);
+        if (tip && entry.capCursor < dab.instanceCount) {
+          const capMap = this.ensureCapMap(entry, ctx.device, args.layerId);
+          const firstCap = entry.capCursor;
+          const capPass = encoder.beginRenderPass({
+            label: `Dab Cap Stamp (${args.layerId})`,
+            colorAttachments: [
+              {
+                view: capMap.createView(),
+                clearValue: LIVE_CLEAR_COLOR,
+                // The first pass of a fresh cap map owns the clear (the map
+                // starts at zero); later bands ratchet onto the recorded
+                // prefix under the MAX blend.
+                loadOp: firstCap === 0 ? 'clear' : 'load',
+                storeOp: 'store',
+              },
+            ],
+          });
+          capPass.setPipeline(ctx.pipelineCache.getDabCapPipeline());
+          capPass.setViewport(0, 0, entry.width, entry.height, 0, 1);
+          this.drawCapInstances(capPass, ctx, dab, capSlot, dab.instanceCount - firstCap, tip, firstCap);
+          capPass.end();
+          entry.capCursor = dab.instanceCount;
+        }
       }
     }
 
@@ -794,17 +857,22 @@ export class DabBrushRenderer implements VectorRenderer {
     // outside it the accumulated alpha is 0 and the clamp is a no-op. The
     // transient is only ever read by the shared encoder and rewritten once
     // by its copy-back (the same view->view hop discipline as wet/carve).
+    // The map read here is the one the cap stamp wrote: the caller's export
+    // map when supplied, else the live entry's. A skipped EXPORT cap stamp
+    // (missing tip) can leave the export map holding the previous call's
+    // ceilings, but the transient is empty on that call (the ink pass drew
+    // nothing), so the clamp is a no-op there.
     if (capArmed) {
-      const entry = this.liveCache.get(args.layerId);
-      const capRoi = entry?.capMap
+      const capMap = args.exportCapMap ?? this.liveCache.get(args.layerId)?.capMap;
+      const capRoi = capMap
         ? computeDabWetStrokeRoi(dab.instances, dab.instanceCount, args.density ?? 1, 0, reqW, reqH)
         : undefined;
-      if (entry?.capMap && capRoi) {
+      if (capMap && capRoi) {
         const capOut = acquire(args.layerId, 'dab-cap-out', { width: capRoi.width, height: capRoi.height });
         encodeDabCapClampPass(encoder, ctx.device, ctx.pipelineCache, ctx.bufferRing, {
           format: args.workingFormat,
           sourceView: args.targetView,
-          capView: entry.capMap.createView(),
+          capView: capMap.createView(),
           outView: capOut.view,
           outTexture: capOut.texture,
           targetTexture: args.targetTexture,

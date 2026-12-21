@@ -27,8 +27,7 @@ import { RetouchOverlayAPI } from '../protocols';
 import {
   buildRetouchPickPatch,
   isRetouchDefinitionModified,
-  retouchTipSeedFromDefinition,
-  retouchTipSeedFromTuned,
+  resolveRetouchDialView,
 } from './retouchKeyMap';
 
 /**
@@ -42,8 +41,8 @@ import {
  * It is a pure picker by design: no search, no custom-brush management —
  * the retouch posture only consumes what the definitions and its own tuned
  * account carry. The pick backfills the panel's tip dials (Hardness for
- * analytic tips, the four clone tip dials from the retouch account entry or
- * the definition defaults) through `buildRetouchPickPatch`.
+ * analytic tips, the Brush Tip Parameters dials from the retouch account
+ * entry or the definition defaults) through `buildRetouchPickPatch`.
  */
 export const RetouchTipPicker = React.memo(function RetouchTipPicker() {
   const { brushes, actions } = useEditorServices();
@@ -57,7 +56,9 @@ export const RetouchTipPicker = React.memo(function RetouchTipPicker() {
   const customs = useSyncExternalStore(brushes.subscribe, () => brushes.customs);
   // The retouch tool's OWN tuned account entry for the slot's active brush
   // (absent = this posture never dialed it): the modified-dot's effective
-  // dial view reads exactly this, like the panel's seed projection does.
+  // dial view is resolved from exactly this, through the same resolver the
+  // panel's dial display and the stroke factory run (the config slice is
+  // withheld — the dot compares the ACCOUNT view against the definition).
   const tuned = useSyncExternalStore(
     brushes.subscribe,
     () => brushes.getTunedParams('retouch', brushes.getActiveBrushId('retouch') ?? ''),
@@ -87,13 +88,11 @@ export const RetouchTipPicker = React.memo(function RetouchTipPicker() {
   // retouch posture's own key shape: true while the slot's effective dial
   // view (its own tuned account entry, falling back to the definition
   // defaults) sits away from the definition's defaults. A fresh pick whose
-  // account is absent reads pristine by construction.
+  // account is absent reads pristine by construction, and so does a
+  // pre-expansion entry: the resolver's absent-field rule reads every dial
+  // the entry never carried off the definition.
   const isModified = useMemo(
-    () =>
-      isRetouchDefinitionModified(
-        tuned ? retouchTipSeedFromTuned(tuned) : retouchTipSeedFromDefinition(display),
-        display,
-      ),
+    () => isRetouchDefinitionModified(resolveRetouchDialView(display, undefined, tuned), display),
     [tuned, display],
   );
 

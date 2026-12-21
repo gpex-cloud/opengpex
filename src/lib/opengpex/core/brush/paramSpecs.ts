@@ -93,11 +93,14 @@ export interface BrushSwitchParamSpec {
  * stroke/taper/dynamics/texture groups); eraser posture is the rendered subset
  * (8 numeric + 2 switches — no stroke-shape group, no dynamics group, and
  * the edge-AA key is the eraser's own); retouch posture is the tip-shape
- * consumption subset (4 numeric — the dab dynamics the retouch coverage
- * producer reads — keyed by the retouch panel's own config keys, with every
- * spec value lifted VERBATIM from the brush posture so the two panels can
- * never drift apart on slider feel). Shared keys keep IDENTICAL specs
- * across postures (guard-tested).
+ * consumption subset (14 numeric + 2 switches — the dab dynamics, stamp
+ * spacing, the per-end taper, the tip shape, the deposition modulations and
+ * the pressure-transfer pair the retouch coverage producers read, keyed by
+ * the retouch panel's own config keys, with every spec value but Spacing's
+ * lifted VERBATIM from the brush posture so the two panels can never drift
+ * apart on slider feel; Spacing is the one retouch-only row, because the
+ * brush panel ships no Spacing dial to copy). Shared keys keep IDENTICAL
+ * specs across postures (guard-tested).
  */
 export const BRUSH_PARAM_SPECS: Readonly<
   Record<'brush' | 'eraser' | 'retouch', {
@@ -209,13 +212,22 @@ export const BRUSH_PARAM_SPECS: Readonly<
     ],
   },
   // Retouch posture — the coverage consumer's dial surface (the retouch
-  // panel's "Brush Tip Parameters" section). Four rows only, keyed by the
-  // retouch panel's OWN config keys (the `retouch*` namespace) so the two
-  // panels' dial surfaces stay separate; every slider spec is copied
-  // VERBATIM from the brush posture row driving the same engine field, so
-  // the values a retouch stroke will draw are exactly the values the brush
-  // panel would show for the same dial. No Spacing/Airbrush rows here on
-  // purpose: neither has an existing value chain on this panel yet.
+  // panel's "Brush Tip Parameters" section). Sixteen rows (14 numeric + 2
+  // switches), keyed by the retouch panel's OWN config keys (the `retouch*`
+  // namespace) so the two panels' dial surfaces stay separate; every spec is
+  // copied VERBATIM from the brush posture row driving the same engine field,
+  // so the values a retouch stroke will draw are exactly the values the brush
+  // panel would show for the same dial. Four rows carry their brush group's
+  // label prefix: the two texture rows (`Texture Depth` / `Texture Scale`)
+  // and the two transfer rows (`Transfer Flow` / `Transfer Opacity`), because
+  // the brush panel's bare `Depth` / `Scale` / `Flow` / `Opacity` labels lean
+  // on their "Texture" / "Transfer" group headers, which this flat section
+  // does not have.
+  // Spacing is the ONE retouch-only row: the brush panel ships no Spacing
+  // dial, so there is no brush spec to copy and the row defines its own
+  // linear 2..200 percent travel (the dialed value overrides the tip's
+  // authored stamp spacing on the dab route).
+  // No Airbrush row on purpose: it has no value chain on this panel yet.
   retouch: {
     numeric: [
       { key: 'retouchSizeJitter', label: 'Size Jitter', ariaLabel: 'Size Jitter', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
@@ -225,8 +237,41 @@ export const BRUSH_PARAM_SPECS: Readonly<
       // bound is missing and the dial degrades to a cramped linear 0..400.
       { key: 'retouchScatter', label: 'Scatter', ariaLabel: 'Scatter', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 0, valueMax: 400, unit: '%', numericField: false, curvePower: 2 },
       { key: 'retouchFlow', label: 'Flow', ariaLabel: 'Flow', sliderMin: 1, sliderMax: 100, sliderStep: 1, valueMin: 1, valueMax: 100, unit: '%', numericField: true },
+      // Stamp spacing in percent of the tip diameter: linear 2..200 with an
+      // editable numeric field, like Flow. 100 = one stamp per diameter; the
+      // builtins author 8 (bristle flat) .. 50 (spatter), and an analytic
+      // dab tip seeds at the engine's 25.
+      // The 2 floor mirrors the engine's stamp-spacing floor (`DAB_SPACING_MIN`
+      // = 0.02 = 2%): a lower slider position would be clamped away by the
+      // sampler and draw no differently.
+      { key: 'retouchSpacing', label: 'Spacing', ariaLabel: 'Spacing', sliderMin: 2, sliderMax: 200, sliderStep: 1, valueMin: 2, valueMax: 200, unit: '%', numericField: true },
+      // Per-end calligraphic entry/exit, % of the tip diameter's taper reach
+      // (the vector route's stroke-shape lanes).
+      { key: 'retouchTaperStart', label: 'Taper Start', ariaLabel: 'Taper Start', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 0, valueMax: 100, unit: '%', numericField: true },
+      { key: 'retouchTaperEnd', label: 'Taper End', ariaLabel: 'Taper End', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 0, valueMax: 100, unit: '%', numericField: true },
+      // Tip shape (analytic tips: the panel greys both rows in place for a
+      // bitmap tip, whose registered texture rules its own shape).
+      { key: 'retouchTipRoundness', label: 'Roundness', ariaLabel: 'Roundness', sliderMin: 5, sliderMax: 100, sliderStep: 1, valueMin: 5, valueMax: 100, unit: '%', numericField: true },
+      { key: 'retouchTipAngleDeg', label: 'Angle', ariaLabel: 'Angle', sliderMin: 0, sliderMax: 180, sliderStep: 1, valueMin: 0, valueMax: 180, unit: '°', numericField: true },
+      // Pressure-transfer pair (the dab engine's pen-pressure control over
+      // the per-stamp flow rate and the accumulation ceiling): verbatim
+      // brush-posture rows under the "Transfer" group prefix (this flat
+      // section has no group header). They sit after the section's two
+      // switch rows (Follow, Wet Edges — the panel owns that interleave) and
+      // before the remaining deposition modulations.
+      { key: 'retouchTransferFlow', label: 'Transfer Flow', ariaLabel: 'Transfer Flow', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
+      { key: 'retouchTransferOpacity', label: 'Transfer Opacity', ariaLabel: 'Transfer Opacity', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
+      // Texture-combine dials + noise dissolve (the dab route's deposition
+      // modulations). The section's two switch rows render between the tip
+      // shape block and these three rows (the panel owns that interleave).
+      { key: 'retouchTextureDepth', label: 'Texture Depth', ariaLabel: 'Texture Depth', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
+      { key: 'retouchTextureScale', label: 'Texture Scale', ariaLabel: 'Texture Scale', sliderMin: 0, sliderMax: 100, sliderStep: 1, valueMin: 10, valueMax: 400, unit: '%', numericField: false, curvePower: 2 },
+      { key: 'retouchNoise', label: 'Noise', ariaLabel: 'Noise', sliderMin: 0, sliderMax: 100, sliderStep: 1, unit: '%', numericField: false },
     ],
-    switches: [],
+    switches: [
+      { key: 'retouchTipFollow', label: 'Follow', ariaLabel: 'Follow' },
+      { key: 'retouchWetEdges', label: 'Wet Edges', ariaLabel: 'Wet Edges' },
+    ],
   },
 };
 

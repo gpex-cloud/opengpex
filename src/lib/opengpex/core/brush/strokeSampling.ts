@@ -45,7 +45,7 @@
 
 import type { StrokePoint, StrokeTipShape } from '@opengpex/editor/core/types';
 import type { ColorValue } from '@opengpex/editor/core/color';
-import type { BrushDefinition } from '@opengpex/editor/core/types/brush';
+import type { BrushDefinition, BrushDynamics } from '@opengpex/editor/core/types/brush';
 import { fromHex } from '@opengpex/editor/core/color';
 import {
   IncrementalStrokeTrajectory,
@@ -643,10 +643,18 @@ export class DabStrokeSampler {
 // ─── Definition-driven coverage params (the retouch consumer) ────────────────
 
 /**
- * The four retouch-side tip dials (the Retouch panel's Brush Tip Parameters
- * row set), already converted to library units: flow and jitter/scatter as
- * 0..1-ish fractions in the same domains the dab engine consumes, angle
- * jitter in degrees.
+ * The retouch-side tip dials (the Retouch panel's Brush Tip Parameters row
+ * set), already converted to the library units the coverage builders consume:
+ * flow / jitter / scatter / spacing as fractions in the same domains the dab
+ * engine consumes, angles in degrees, texture scale in percent.
+ *
+ * The four original dab dials are always present. Every other field is
+ * OPTIONAL and its absence means "ride the definition's own default": the
+ * retouch resolver sets a field only for a row the panel both SHOWS and
+ * leaves ENABLED for the active definition, so a hidden or greyed dial never
+ * overrides the definition (a bitmap tip keeps its authored shape, a dab
+ * stroke carries no taper). Each optional field is named after the
+ * tuned-ledger field its dial snapshots into.
  */
 export interface RetouchTipDials {
   /** Per-stamp ink fraction 0..1. */
@@ -657,7 +665,44 @@ export interface RetouchTipDials {
   readonly angleJitterDeg: number;
   /** Positional scatter amplitude as a fraction of the diameter. */
   readonly scatter: number;
+  /**
+   * Stamp spacing as a fraction of the tip diameter, within the engine
+   * sampler's own clamp 0.02..2.0 (dab route only; the vector ribbon has no
+   * stamp stream); absent = the tip's authored spacing / the engine's
+   * analytic default.
+   */
+  readonly spacing?: number;
+  /** Head taper fraction 0..1 (the vector route's `taperHead`; absent = definition default). */
+  readonly taperStart?: number;
+  /** Tail taper fraction 0..1 (the vector route's `taperTail`; absent = definition default). */
+  readonly taperEnd?: number;
+  /** Tip minor-to-major axis ratio 0.05..1 (analytic tips; absent = definition default). */
+  readonly roundness?: number;
+  /** Fixed tip rotation in degrees 0..180 (analytic tips; absent = definition default). */
+  readonly angleDeg?: number;
+  /** Rotate a BITMAP tip along the stroke tangent (absent = the tip's authored flag). */
+  readonly followDirection?: boolean;
+  /** Dab wet-edges remodulation (absent = the definition default; `false` = off). */
+  readonly wetEdges?: boolean;
+  /** Texture-carve depth 0..1 (absent = the definition default; the lane arms iff depth > 0). */
+  readonly textureDepth?: number;
+  /** Texture repeat scale in percent 10..400 (absent = the definition default). */
+  readonly textureScale?: number;
+  /** Noise-dissolve fraction 0..1 (absent = the definition default; the lane arms iff > 0). */
+  readonly noise?: number;
+  /** Pressure-transfer strength for the per-stamp FLOW lane 0..1 (absent = the definition default; the lane arms iff > 0). */
+  readonly transferFlow?: number;
+  /** Pressure-transfer strength for the accumulation CEILING 0..1 (absent = the definition default; the lane arms iff > 0). */
+  readonly transferOpacity?: number;
 }
+
+/**
+ * The vector-route subset of {@link RetouchTipDials}: the per-end taper plus
+ * the tip's roundness and angle — the only dial fields the vector sampling
+ * params consume. The full dial set is assignable to it, so callers hand the
+ * resolved dials straight through.
+ */
+export type RetouchVectorTipDials = Pick<RetouchTipDials, 'taperStart' | 'taperEnd' | 'roundness' | 'angleDeg'>;
 
 /** Per-stroke jitter seed source for retouch coverage strokes. */
 let coverageStrokeSeq = 0;
@@ -669,23 +714,33 @@ function coverageColor(): ColorValue {
 
 /**
  * The vector engine's sampling params for a retouch coverage stroke: every
- * stroke feature rides the DEFINITION's own defaults (tip shape, taper,
- * velocity, stabilizer, pressure opacity, AA) with exactly two panel
- * overrides — the Diameter and Hardness the Retouch panel owns. The ink is
- * the opaque white coverage colour (consumers read the alpha channel only).
+ * stroke feature the section does not dial rides the DEFINITION's own
+ * defaults (velocity, stabilizer, pressure opacity, AA — and tangent-follow,
+ * which stays a texture-stamp capability), the Retouch panel owns two
+ * overrides — the Diameter and Hardness — and the section's vector-route
+ * dials override the definition when the resolver supplied them: the two
+ * taper ends, plus the tip's roundness and angle on an analytic tip (an
+ * absent dial rides the definition default, so an undialed stroke is exactly
+ * the stroke the definition describes). The ink is the opaque white coverage
+ * colour (consumers read the alpha channel only).
  */
 export function vectorStrokeParamsFromDefinition(
   def: BrushDefinition,
   overrides: { readonly size: number; readonly hardness: number },
+  dials?: RetouchVectorTipDials,
 ): VectorSamplingParams {
   const dynamics = def.defaults.dynamics;
   const tip = def.tip.kind === 'analytic' ? def.tip : null;
+  // Dialed shape overrides the authored tip; an absent dial rides the tip.
+  const roundness = dials?.roundness ?? tip?.roundness ?? 1;
+  const angleDeg = dials?.angleDeg ?? tip?.angleDeg ?? 0;
+  const followDirection = tip?.followDirection ?? false;
   // Round dialed shapes normalize to `undefined` so round coverage strokes
   // omit the payload field entirely (the same legacy contract the brush
   // gesture applies).
   const shape =
-    tip && (tip.roundness !== 1 || tip.angleDeg !== 0 || tip.followDirection)
-      ? { roundness: tip.roundness, angleDeg: tip.angleDeg, followDirection: tip.followDirection }
+    tip && (roundness !== 1 || angleDeg !== 0 || followDirection)
+      ? { roundness, angleDeg, followDirection }
       : undefined;
   return {
     color: coverageColor(),
@@ -694,8 +749,8 @@ export function vectorStrokeParamsFromDefinition(
     antiAliased: tip ? tip.antiAliased !== false : true,
     stabilizer: dynamics.stabilizer ?? 0,
     pressureOpacity: dynamics.pressureOpacity === true,
-    taperHead: dynamics.taperStart ?? 0,
-    taperTail: dynamics.taperEnd ?? 0,
+    taperHead: dials?.taperStart ?? dynamics.taperStart ?? 0,
+    taperTail: dials?.taperEnd ?? dynamics.taperEnd ?? 0,
     velocity: dynamics.velocity === true,
     ...(shape ? { tip: shape } : {}),
   };
@@ -703,19 +758,32 @@ export function vectorStrokeParamsFromDefinition(
 
 /**
  * The dab engine's payload params for a retouch coverage stroke: the tip
- * identity and spacing ride the definition's own tip; the Retouch panel owns
- * the Diameter (size override) and Hardness (analytic tips only — a bitmap
- * tip's edge is the texture's own); the four retouch dials carry flow and
- * the jitter trio from the retouch tuned account.
+ * identity rides the definition's own tip, and so does the stamp spacing
+ * UNLESS the retouch Spacing dial supplied one (`dials.spacing` overrides a
+ * bitmap tip's authored spacing and the engine's analytic default alike — an
+ * undialed stroke keeps the definition's own); the Retouch panel owns the
+ * Diameter (size override) and Hardness (analytic tips only — a bitmap tip's
+ * edge is the texture's own); the retouch dials carry flow and the jitter
+ * trio, plus every optional dial the resolver supplied.
  *
- * DEPOSITION MODULATIONS ARM FROM THE DEFINITION'S OWN DEFAULTS (the same
- * defaults the Brush gesture seeds its dials with): `wetEdges`, the texture
- * carve and the noise dissolve ride the definition verbatim, so a coverage
- * stroke is the SAME stroke shape the Brush tool paints with that definition
- * — a watercolor clone keeps its wet rim, a canvas-texture clone keeps its
- * weave. The input-RESPONSE lanes (transfer / colour dynamics) stay OFF:
- * coverage consumers read the alpha channel only, so per-stamp RGB re-tints
- * are dead values for every consumer and must never silently arm.
+ * DEPOSITION MODULATIONS ARM FROM THE DEFINITION'S OWN DEFAULTS UNLESS THE
+ * RETOUCH DIAL OVERRIDES THEM (the same defaults the Brush gesture seeds its
+ * dials with): `wetEdges`, the texture carve and the noise dissolve ride the
+ * definition verbatim while undialed, so a coverage stroke is the SAME stroke
+ * shape the Brush tool paints with that definition — a watercolor clone keeps
+ * its wet rim, a canvas-texture clone keeps its weave. The tip SHAPE follows
+ * the same rule on analytic tips (the dialed roundness / angle win); a bitmap
+ * tip's registered texture rules its own shape, so its roundness and angle
+ * always stay tip-authored, and its one dialable shape lane is
+ * tangent-follow. The input-RESPONSE lanes split in two: the pressure-transfer
+ * pair arms exactly like the deposition lanes above (the retouch dial when
+ * the resolver supplied one, else the definition's own dynamic, else off) —
+ * Transfer Flow rides the sampler's per-stamp ink lane and Transfer Opacity
+ * the engine's accumulation ceiling, and both act on the stroke's ALPHA
+ * alone, so a coverage stroke damps under light pressure exactly like a
+ * Brush stroke. Colour dynamics, the third response lane, never arms here:
+ * a per-stamp RGB re-tint is a dead value for consumers that read the alpha
+ * channel only.
  */
 export function dabStrokeParamsFromDefinition(
   def: BrushDefinition,
@@ -726,25 +794,34 @@ export function dabStrokeParamsFromDefinition(
   const dynamics = def.defaults.dynamics;
   const bitmapTip = def.tip.kind === 'bitmap' ? def.tip : null;
   const analyticTip = def.tip.kind === 'analytic' ? def.tip : null;
-  const modulations = coverageModulationsFromDefaults(def);
+  const modulations = coverageModulations(def, dials);
+  const transfer = coverageTransfer(dials, dynamics);
   if (bitmapTip) {
     return {
       color: coverageColor(),
       size: overrides.size,
-      spacing: bitmapTip.spacing,
+      // The dialed spacing wins over the tip's authored value; an absent
+      // dial rides it (an undialed stroke is byte-identical to the authored
+      // stamp stream).
+      spacing: dials.spacing ?? bitmapTip.spacing,
       tipAssetId: bitmapTip.tipAssetId,
       flow: dials.flow,
       sizeJitter: dials.sizeJitter,
       angleJitterDeg: dials.angleJitterDeg,
       scatter: dials.scatter,
+      // The registered texture rules a bitmap tip's shape: its roundness and
+      // angle stay tip-authored (the panel greys both dials in place and the
+      // resolver leaves them absent). Follow is the dialable lane — discrete
+      // stamps turn cleanly along the tangent.
       roundness: bitmapTip.roundness,
       angleDeg: bitmapTip.angleDeg,
-      followDirection: bitmapTip.followDirection,
+      followDirection: dials.followDirection ?? bitmapTip.followDirection,
       stabilizer: dynamics.stabilizer ?? 0,
       pressureOpacity: dynamics.pressureOpacity === true,
       airbrushDwell: dynamics.airbrush === true,
       seed,
       ...modulations,
+      ...transfer,
     };
   }
   if (!analyticTip) {
@@ -755,8 +832,9 @@ export function dabStrokeParamsFromDefinition(
   return {
     color: coverageColor(),
     size: overrides.size,
-    // No authored texture spacing to inherit — the engine's tight analytic default.
-    spacing: DEFAULT_ANALYTIC_DAB_SPACING,
+    // No authored texture spacing to inherit — the engine's tight analytic
+    // default, unless the retouch Spacing dial supplied one.
+    spacing: dials.spacing ?? DEFAULT_ANALYTIC_DAB_SPACING,
     // Payload convention: absent tipAssetId = analytic mode; the Retouch
     // panel's Hardness dial overrides the tip's authored edge fraction.
     tipAssetId: undefined,
@@ -766,42 +844,80 @@ export function dabStrokeParamsFromDefinition(
     sizeJitter: dials.sizeJitter,
     angleJitterDeg: dials.angleJitterDeg,
     scatter: dials.scatter,
-    roundness: analyticTip.roundness,
-    angleDeg: analyticTip.angleDeg,
+    // The dialed shape wins over the authored analytic tip; an absent dial
+    // rides it. Tangent-follow stays the tip's own flag (the panel greys the
+    // switch for analytic tips — a rotating soft round has no axis to follow).
+    roundness: dials.roundness ?? analyticTip.roundness,
+    angleDeg: dials.angleDeg ?? analyticTip.angleDeg,
     followDirection: analyticTip.followDirection,
     stabilizer: dynamics.stabilizer ?? 0,
     pressureOpacity: dynamics.pressureOpacity === true,
     airbrushDwell: dynamics.airbrush === true,
     seed,
     ...modulations,
+    ...transfer,
   };
 }
 
 /**
- * The definition-defaults projection of the three deposition modulations the
- * coverage producer arms (wet edges / texture carve / noise dissolve), in the
- * payload's own shape and absent-means-off convention — exactly the lanes the
- * Brush gesture's payload carries for the same definition at its factory
- * defaults, so a coverage stroke and a brush stroke of one definition are the
- * same stroke.
- *
- * Each lane is finite-checked and clamped like the Brush panel's read chain:
- * a malformed definition default must never reach the GPU uniform block or
- * the post-pass inputs. `wetEdges` normalizes through `=== true` (a malformed
- * truthy payload can never arm the shader lane), texture depth clamps to
- * 0..1 (0 omits the whole field — the multiply-identity baseline) and scale
- * clamps to the 10..400 percent domain, noise clamps to 0..1 (0 omits the
- * field — the byte-identity baseline).
+ * The pressure-transfer pair in the payload's absent-means-off shape, for
+ * both tip modes. Precedence per lane: the retouch dial when the resolver
+ * supplied one, else the definition's own dynamic — the same fallback the
+ * Brush gesture's read chain applies to an absent transfer key — so an
+ * undialed coverage stroke and a brush stroke of one definition respond to
+ * pressure identically. A lane is finite-checked and clamped into 0..1 (a
+ * malformed value must never reach the sampler's alpha lane or the engine's
+ * cap stream), and it is PRESENT ONLY WHEN ARMED: at 0 both keys stay absent,
+ * so an unarmed coverage params object keeps exactly the key set it carried
+ * before the transfer lanes existed. A dialed 0 is a real value that rides
+ * `??` ahead of the definition's default — dialing a transfer brush down to
+ * zero disarms it on coverage, exactly as an explicit 0 does in the Brush
+ * tool.
  */
-function coverageModulationsFromDefaults(def: BrushDefinition): Pick<
-  DabStrokeCoverageParams,
-  'wetEdges' | 'texture' | 'noise'
-> {
+function coverageTransfer(
+  dials: Pick<RetouchTipDials, 'transferFlow' | 'transferOpacity'>,
+  dynamics: BrushDynamics,
+): Pick<DabStrokeCoverageParams, 'transferFlow' | 'transferOpacity'> {
+  const rawFlow = dials.transferFlow ?? dynamics.transferFlow ?? 0;
+  const transferFlow = Number.isFinite(rawFlow) ? Math.min(Math.max(rawFlow, 0), 1) : 0;
+  const rawCeiling = dials.transferOpacity ?? dynamics.transferOpacity ?? 0;
+  const transferOpacity = Number.isFinite(rawCeiling) ? Math.min(Math.max(rawCeiling, 0), 1) : 0;
+  return {
+    ...(transferFlow > 0 ? { transferFlow } : {}),
+    ...(transferOpacity > 0 ? { transferOpacity } : {}),
+  };
+}
+
+/**
+ * The projection of the three deposition modulations the coverage producer
+ * arms (wet edges / texture carve / noise dissolve), in the payload's own
+ * shape and absent-means-off convention. Precedence per lane: the retouch
+ * dial when the resolver supplied one, else the definition default — exactly
+ * the lanes the Brush gesture's payload carries for the same definition at
+ * its factory defaults, so an undialed coverage stroke and a brush stroke of
+ * one definition are the same stroke, and a dialed stroke matches what the
+ * same dial does in the Brush tool.
+ *
+ * Each lane is finite-checked and clamped like the Brush panel's read chain
+ * (a malformed definition default OR dial value must never reach the GPU
+ * uniform block or the post-pass inputs). `wetEdges` normalizes through
+ * `=== true` (a malformed truthy payload can never arm the shader lane),
+ * texture depth clamps to 0..1 (0 omits the whole field — the
+ * multiply-identity baseline) and scale clamps to the 10..400 percent
+ * domain, noise clamps to 0..1 (0 omits the field — the byte-identity
+ * baseline). The texture asset id always comes from the definition's pattern
+ * name: the dial carries no pattern of its own.
+ */
+function coverageModulations(
+  def: BrushDefinition,
+  dials: Pick<RetouchTipDials, 'wetEdges' | 'textureDepth' | 'textureScale' | 'noise'>,
+): Pick<DabStrokeCoverageParams, 'wetEdges' | 'texture' | 'noise'> {
   const defaults = def.defaults;
-  const wetEdges = defaults.wetEdges === true ? ({ wetEdges: true } as const) : {};
-  const rawDepth = defaults.texture?.depth ?? 0;
+  const wetEdges = dials.wetEdges ?? (defaults.wetEdges === true);
+  const wetEdgesLane = wetEdges === true ? ({ wetEdges: true } as const) : {};
+  const rawDepth = dials.textureDepth ?? defaults.texture?.depth ?? 0;
   const depth = Number.isFinite(rawDepth) ? Math.min(Math.max(rawDepth, 0), 1) : 0;
-  const rawScale = defaults.texture?.scale ?? 100;
+  const rawScale = dials.textureScale ?? defaults.texture?.scale ?? 100;
   const scale = Number.isFinite(rawScale) ? Math.min(Math.max(Math.round(rawScale), 10), 400) : 100;
   const texture =
     depth > 0
@@ -813,10 +929,10 @@ function coverageModulationsFromDefaults(def: BrushDefinition): Pick<
         },
       }
       : {};
-  const rawNoise = defaults.noise ?? 0;
+  const rawNoise = dials.noise ?? defaults.noise ?? 0;
   const noiseAmount = Number.isFinite(rawNoise) ? Math.min(Math.max(rawNoise, 0), 1) : 0;
   const noise = noiseAmount > 0 ? ({ noise: { amount: noiseAmount } } as const) : {};
-  return { ...wetEdges, ...texture, ...noise };
+  return { ...wetEdgesLane, ...texture, ...noise };
 }
 
 /**
@@ -831,12 +947,14 @@ export const DEFAULT_ANALYTIC_DAB_SPACING = 0.25;
 /**
  * The dab coverage stroke's frozen payload params — the subset of the dab
  * engine's paint parameters the coverage producer consumes. The three
- * DEPOSITION modulations (wet edges / texture carve / noise dissolve) arm
- * from the definition's own defaults (see
- * {@link dabStrokeParamsFromDefinition}); the input-RESPONSE lanes (transfer
- * / colour dynamics) are deliberately absent from the interface — coverage
- * consumers read the alpha channel only, so per-stamp RGB re-tints and
- * pressure-response dials must never arm here.
+ * DEPOSITION modulations (wet edges / texture carve / noise dissolve) and the
+ * two input-RESPONSE lanes coverage may arm (the pressure-transfer pair,
+ * `transferFlow` / `transferOpacity` below) ride the definition's own
+ * defaults unless the retouch dial overrides them (see
+ * {@link dabStrokeParamsFromDefinition}). The third response lane, colour
+ * dynamics, is deliberately absent from the interface: coverage consumers
+ * read the alpha channel only, so per-stamp RGB re-tints must never arm
+ * here.
  */
 export interface DabStrokeCoverageParams {
   color: ColorValue;
@@ -847,12 +965,13 @@ export interface DabStrokeCoverageParams {
   tipHardness?: number;
   tipAntiAliased?: boolean;
   flow: number;
-  /** Dab wet edges (absent = off; armed verbatim from the definition default). */
+  /** Dab wet edges (absent = off; the definition default unless the retouch dial overrides it). */
   wetEdges?: boolean;
   /**
-   * Texture-carve dials (absent = off; armed from the definition default, the
-   * asset id resolved through the builtin pattern-name convention). Same
-   * shape the `DabStrokeData.texture` payload field carries.
+   * Texture-carve dials (absent = off; the definition default unless the
+   * retouch dial overrides it, the asset id resolved through the builtin
+   * pattern-name convention). Same shape the `DabStrokeData.texture` payload
+   * field carries.
    */
   texture?: {
     /** Registered pattern asset id (`brush.texture.<name>` convention). */
@@ -862,11 +981,25 @@ export interface DabStrokeCoverageParams {
     /** Pattern repeat scale in percent (10..400; 100 = one tile per 64 canvas px). */
     readonly scale: number;
   };
-  /** Noise-dissolve fraction (absent = off; armed from the definition default). */
+  /** Noise-dissolve fraction (absent = off; the definition default unless the retouch dial overrides it). */
   noise?: {
     /** Dissolve fraction 0..1: the pixel share below the threshold hash. */
     readonly amount: number;
   };
+  /**
+   * Pressure-transfer strength for the per-stamp FLOW lane, 0..1. PRESENT
+   * ONLY WHEN ARMED (> 0): the retouch dial's value, else the definition's
+   * own dynamic, else absent — so an unarmed coverage params object keeps
+   * exactly the key set it carried before the transfer lanes existed.
+   */
+  transferFlow?: number;
+  /**
+   * Pressure-transfer strength for the accumulation CEILING, 0..1 (the
+   * payload's `transferOpacity` lane, which the scene translator turns into
+   * the engine's `transferCeiling` + parallel cap stream). Same
+   * present-only-when-armed rule as `transferFlow`.
+   */
+  transferOpacity?: number;
   roundness: number;
   angleDeg: number;
   followDirection: boolean;

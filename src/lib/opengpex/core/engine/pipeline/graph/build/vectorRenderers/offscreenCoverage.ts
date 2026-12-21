@@ -42,16 +42,24 @@
  *
  * MODULATION ARMING (the "19 stroke shapes match the Brush tool" contract):
  * the three DEPOSITION modulations — wet edges, the stroke-level texture
- * carve and the in-stamp noise dissolve — arm exactly as the definition's own
- * defaults say (the payload carries them; the scene translator derives the
+ * carve and the in-stamp noise dissolve — arm exactly as the payload says
+ * (the definition's own defaults, or the retouch dial's value when the
+ * posture dialed one; the scene translator derives the
  * engine lanes; the dab renderer's built-in machines execute them), so a
  * watercolor clone keeps its wet rim and a canvas-texture clone keeps its
- * weave. The input-RESPONSE lanes (transfer ceiling / colour dynamics) are
- * never armed: coverage consumers read the alpha channel only, so per-stamp
- * RGB re-tints are dead values here. Because the whole stream is re-rendered
- * into a cleared texture on every update (export mode), the modulation is
- * recomputed from the unmodulated accumulation each time — it can never
- * compound, and the live-path incremental textures are untouched entirely.
+ * weave. Of the input-RESPONSE lanes, the pressure-transfer PAIR arms the
+ * same way (the retouch dial's value, else the definition's own dynamic):
+ * Transfer Flow rides the sampler's per-stamp ink lane, and the Transfer
+ * Opacity CEILING rides the dab post chain's two cap stages over a
+ * SESSION-OWNED cap map (see `ensureCapMap`) — the live spine's per-layer cap
+ * map does not fit here, because every update re-stamps the whole stream and
+ * the constant layer id would let one stroke's ceilings leak into the next.
+ * Colour dynamics is never armed: coverage consumers read the alpha channel
+ * only, so per-stamp RGB re-tints are dead values here. Because the whole
+ * stream is re-rendered into a cleared texture on every update (export
+ * mode), the modulation is recomputed from the unmodulated accumulation each
+ * time — it can never compound, and the live-path incremental textures are
+ * untouched entirely.
  * The wet/carve post passes take their ping-pong scratches from a SESSION-
  * PRIVATE pooled provider (the `acquireFilterTransient` contract shape) —
  * the passes never read and write one texture in the same pass, and every
@@ -142,6 +150,9 @@ export class OffscreenCoverageSession {
   private readonly pipelineCache: PipelineCache;
   private readonly uniformRing: BufferRing;
   private readonly texture: GPUTexture;
+  /** The coverage texture's extent (the session's canvas — every source renders at it). */
+  private readonly width: number;
+  private readonly height: number;
   private readonly ctx: VectorRenderContext;
   /**
    * The session-private post-pass scratch pool, keyed by the strategies' slot
@@ -151,6 +162,14 @@ export class OffscreenCoverageSession {
    * successive submissions' uses of one texture strictly ordered.
    */
   private readonly scratch = new Map<string, LayerTexture>();
+  /**
+   * The session-owned Transfer-Opacity ceiling cap map (rg8unorm, R ceiling
+   * / G recorded flag) at the coverage texture's extent — `null` until the
+   * first update whose dab params arm the ceiling lane, so an unarmed
+   * session allocates nothing. Created through `ensureCapMap` only; it dies
+   * in `dispose`.
+   */
+  private capMap: GPUTexture | null = null;
   /** The render strategies' per-call args scratch (kind-agnostic). */
   private seq = 0;
   /** Zero-byte scratch for atlas slot clears (256-byte row pitch applied at
@@ -159,6 +178,8 @@ export class OffscreenCoverageSession {
 
   constructor(device: GPUDevice, workingFormat: GPUTextureFormat, width: number, height: number) {
     this.device = device;
+    this.width = width;
+    this.height = height;
     this.pipelineCache = new PipelineCache(device);
     this.uniformRing = new BufferRing(
       device,
@@ -227,6 +248,30 @@ export class OffscreenCoverageSession {
     });
     this.scratch.set(slot, wrapped);
     return wrapped;
+  }
+
+  /**
+   * The session-owned ceiling cap map, created on the first update that arms
+   * the Transfer-Opacity lane: rg8unorm at the coverage texture's extent
+   * (the dab post chain asserts that extent against its target — the cap
+   * stamp writes the map under the transient's viewport and the clamp reads
+   * it on the transient's texel grid). RENDER_ATTACHMENT for the renderer's
+   * cap stamp pass, TEXTURE_BINDING for the shared clamp's reads. The session
+   * never clears the map itself: the renderer's EXPORT cap stamp re-records
+   * it in full under a fresh clear on every armed call (whole-stream
+   * re-render semantics), so a previous stroke's ceilings cannot survive
+   * into the next one and nothing compounds across updates.
+   */
+  private ensureCapMap(): GPUTexture {
+    if (!this.capMap) {
+      this.capMap = this.device.createTexture({
+        size: [this.width, this.height, 1],
+        format: 'rg8unorm',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        label: 'Coverage Session Cap Map',
+      });
+    }
+    return this.capMap;
   }
 
   /** The session-held straight-alpha coverage texture (consumers read `.a`). */
@@ -330,6 +375,13 @@ export class OffscreenCoverageSession {
     }
 
     const dab = dabDataToDabParams(source.data, source.width, source.height, WORKING_GAMUT);
+    // ARMED GATE for the Transfer-Opacity ceiling lane — the same expression
+    // the dab renderer's prepass / post chain gate on. An armed update hands
+    // the session-owned cap map to the post chain as its EXPORT cap map; an
+    // unarmed update passes nothing, allocates nothing, and the post chain's
+    // cap stages encode nothing.
+    const capArmed = dab.transferCeiling !== undefined && dab.capInstances !== undefined;
+    const capMap = capArmed ? this.ensureCapMap() : undefined;
     const args = {
       params: { renderer: 'dab' as const, dab },
       density: 1,
@@ -338,8 +390,10 @@ export class OffscreenCoverageSession {
       isExport: true,
       // The post-pass hook's pool-key lane: a stable session-local constant —
       // every session owns its PRIVATE scratch provider, so no cross-session
-      // keying exists (and the cap stage's live-cache lookup can never match
-      // a real layer: the ceiling lane is never armed for coverage).
+      // keying exists. The dab post chain never keys anything on it either:
+      // its scratch slots are session-private, and an armed ceiling lane
+      // reads the EXPORT cap map below instead of the renderer's live cache
+      // (no entry is ever acquired under this id).
       layerId: 'coverage-session',
     };
     // Upload the packed instance stream (the deterministic sampler's product;
@@ -362,17 +416,22 @@ export class OffscreenCoverageSession {
     // texture carve; the noise dissolve already rode the stamp pass's
     // uniforms): the SAME encoder hook the live spine calls after the whole
     // stamp stream has accumulated, so the coverage pixels are the exact
-    // product the layer path paints. Input-RESPONSE lanes (colour dynamics
-    // / ceiling) are never armed on coverage payloads, so the chain's
-    // un-premultiply and cap stages skip on their own gates — the armed
-    // stages recompute from the freshly re-stamped (unmodulated) texture
-    // every update and cannot compound. Same-encoder ordering makes the
-    // modulation visible to the consuming composite pass recorded next.
+    // product the layer path paints. Colour dynamics is never armed on a
+    // coverage payload, so the chain's un-premultiply stage skips on its own
+    // gate. An armed Transfer-Opacity ceiling rides the chain's two cap
+    // stages over the SESSION-OWNED export cap map: every update re-records
+    // it in full (whole stream, fresh clear) before the clamp reads it, so
+    // it can never leak across strokes or compound across updates. Every
+    // armed stage recomputes from the freshly re-stamped (unmodulated)
+    // texture on each update. Same-encoder ordering makes the modulation
+    // visible to the consuming composite pass recorded next.
     const postArgs: VectorPostPassArgs = {
       ...args,
       targetTexture: this.texture,
       targetView: this.texture.createView(),
       workingFormat: this.ctx.targetFormat as 'rgba16float' | 'rgba32float',
+      // Present only when the ceiling lane is armed this call.
+      ...(capMap ? { exportCapMap: capMap } : {}),
     };
     dabBrushRenderer.encodePostPass(encoder, this.ctx, postArgs);
   }
@@ -380,6 +439,8 @@ export class OffscreenCoverageSession {
   /** Destroys the session's private GPU resources (idempotent per instance). */
   dispose(): void {
     this.texture.destroy();
+    this.capMap?.destroy();
+    this.capMap = null;
     for (const slot of this.scratch.values()) slot.destroy();
     this.scratch.clear();
     this.uniformRing.destroy();

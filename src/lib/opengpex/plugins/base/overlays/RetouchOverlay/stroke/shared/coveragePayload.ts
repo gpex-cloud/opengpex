@@ -30,7 +30,8 @@
  * (`core/brush/strokePayload` / `strokeSampling` — the same functions the
  * Brush gesture's preview runs); this module only adapts the coverage
  * params' texture/noise lanes (already resolved to registry ids by the
- * definition-driven derivation) into the producer's name-domain dials — an
+ * coverage builder — the definition default unless the retouch dial
+ * overrides it) into the producer's name-domain dials — an
  * exact `builtinTextureAssetId` round trip — and carries the route
  * selection. The builders previously lived in the clone session module (a
  * C1-era anchoring expedient); they are the SHARED contract, so they live in
@@ -88,15 +89,19 @@ export function coverageStrokePad(params: CloneCoverageParams): number {
  * BOTH routes delegate to the ONE shared core producers
  * (`core/brush/strokePayload` / `strokeSampling`): this wrapper only adapts
  * the coverage params' texture/noise lanes (already resolved to registry ids
- * by the definition-driven derivation) into the producer's name-domain dials
+ * by the coverage builder — the definition default unless the retouch dial
+ * overrides it) into the producer's name-domain dials
  * — an exact `builtinTextureAssetId` round trip — and carries the route
  * selection.
  *
- * The input-RESPONSE lanes (transfer / colour dynamics) are structurally
- * ABSENT from `DabStrokeCoverageParams`, so the producer's optional response
- * fields stay unarmed on every coverage payload: coverage consumers read the
- * alpha channel only, and the asymmetry against the Brush tool is the
- * documented policy (the parity matrix asserts it per definition).
+ * The input-RESPONSE lanes split: the pressure-transfer PAIR may be armed
+ * (the retouch dial's value, else the definition's own dynamic — see
+ * `DabStrokeCoverageParams`), so it passes straight through to the producer
+ * and a coverage stroke damps under light pressure exactly like a Brush
+ * stroke. Colour dynamics is structurally ABSENT from the coverage params
+ * and never reaches this call: coverage consumers read the alpha channel
+ * only, so a per-stamp RGB re-tint is a dead value, and the parity matrix
+ * asserts its absence per definition.
  *
  * VECTOR ROUTE TAPER MODE: the shared Brush-commit contract, verbatim — the
  * arc-fraction clamp (`taperZones` caps every zone at 40% of the current
@@ -128,7 +133,8 @@ export function buildCoverageStrokePayload(
     const p = params.params;
     // The shared producer assembles the payload; the coverage params' recipe
     // maps onto its dial domain verbatim. The texture/noise lanes arrive as
-    // resolved objects (the definition-driven derivation's output shape) and
+    // resolved objects (the coverage builder's output shape — the definition
+    // default unless the retouch dial overrides it) and
     // travel as the producer's name-domain dials — the id↔name helpers are
     // exact inverses, so the producer re-resolves the identical registry id.
     const data = buildDabStrokePayload(
@@ -145,6 +151,11 @@ export function buildCoverageStrokePayload(
         textureScale: p.texture?.scale ?? 100,
         texturePattern: p.texture ? builtinTexturePatternName(p.texture.assetId) : 'canvas_weave',
         noise: p.noise?.amount ?? 0,
+        // Pressure transfer passes through as-is (present only when armed on
+        // the coverage params; the producer omits absent lanes) — never the
+        // colour-dynamics trio, which the coverage params cannot carry.
+        transferFlow: p.transferFlow,
+        transferOpacity: p.transferOpacity,
         roundness: p.roundness,
         angleDeg: p.angleDeg,
         followDirection: p.followDirection,

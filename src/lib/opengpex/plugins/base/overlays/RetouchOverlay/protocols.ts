@@ -112,12 +112,16 @@ export interface RetouchOverlayConfig {
   /** Layer sampling range for retouch capture ('up-to' = Current & Below, 'only' = Current Layer). */
   retouchSampleScope?: RetouchSampleScope;
   /**
-   * Clone tip-section dials — the retouch slot's dab dynamics (mirror of the
-   * brush panel's Texture Jitter + Flow dials; percent / degree slider
-   * scale, finite-checked on read). A pick backfills them from the picked
-   * brush's retouch tuned account entry (falling back to its definition
-   * defaults); each dial write also snapshots into the retouch tuned
-   * account. Absent keys read as the active definition's seed.
+   * Brush Tip Parameters section dials — the retouch slot's tip control
+   * surface (percent / degree slider scale, finite-checked on read; the two
+   * flags are booleans). Every dial mirrors the brush panel row driving the
+   * same engine field. A pick backfills the whole set from the picked brush's
+   * retouch tuned account entry (falling back to its definition defaults);
+   * each dial write also snapshots into the retouch tuned account. An ABSENT
+   * key reads as the seed — the account entry's value, else the definition
+   * default — so the slider shows what the next stroke will draw. Which rows
+   * a definition shows / enables follows its engine route and tip kind (a
+   * hidden or greyed dial never reaches the stroke).
    */
   retouchSizeJitter?: number;
   /** Clone tip angle-jitter dial in degrees (0..90). */
@@ -126,6 +130,46 @@ export interface RetouchOverlayConfig {
   retouchScatter?: number;
   /** Clone per-stamp ink flow dial (1..100 percent; the tuned snapshot is a 0..1 fraction). */
   retouchFlow?: number;
+  /**
+   * Stamp spacing dial in percent of the tip diameter (2..200, the engine's
+   * stamp-spacing clamp in percent; dab-route definitions only): how far
+   * apart consecutive stamps land. The dialed value overrides the tip's
+   * authored spacing (a bitmap tip) or the engine's analytic default (an
+   * analytic dab tip); absent reads the seed — the retouch account entry's
+   * value when it carries one, else the definition's own spacing. The tuned
+   * snapshot stores the same percent.
+   */
+  retouchSpacing?: number;
+  /** Head taper dial in percent (0..100; vector-route definitions only). */
+  retouchTaperStart?: number;
+  /** Tail taper dial in percent (0..100; vector-route definitions only). */
+  retouchTaperEnd?: number;
+  /** Tip roundness dial in percent (5..100; analytic tips only — greyed for bitmap tips). */
+  retouchTipRoundness?: number;
+  /** Tip angle dial in degrees (0..180; analytic tips only — greyed for bitmap tips). */
+  retouchTipAngleDeg?: number;
+  /** Tangent-follow switch (bitmap tips only — hidden for analytic tips). */
+  retouchTipFollow?: boolean;
+  /** Dab wet-edges switch (dab-route definitions only). */
+  retouchWetEdges?: boolean;
+  /**
+   * Transfer Flow dial in percent (0..100; dab-route definitions only): pen
+   * pressure pulls each stamp's ink fraction toward zero by this strength.
+   * The tuned snapshot is a 0..1 fraction.
+   */
+  retouchTransferFlow?: number;
+  /**
+   * Transfer Opacity dial in percent (0..100; dab-route definitions only):
+   * pen pressure caps how far the stroke's accumulated ink may build up. The
+   * tuned snapshot is a 0..1 fraction.
+   */
+  retouchTransferOpacity?: number;
+  /** Texture-carve depth dial in percent (0..100; dab-route definitions only). */
+  retouchTextureDepth?: number;
+  /** Texture repeat-scale dial (slider travel 0..100, percent domain 10..400; dab-route definitions only). */
+  retouchTextureScale?: number;
+  /** Noise-dissolve dial in percent (0..100; dab-route definitions only). */
+  retouchNoise?: number;
 }
 
 // ─── Cross-Plugin Constants ────────────────────────────────────────────────────

@@ -70,10 +70,12 @@ import { builtinTextureAssetId } from '@opengpex/editor/core/brush/texture-asset
  * The three DEPOSITION modulations (`wetEdges` / texture / noise) and the
  * input-RESPONSE lanes (transfer / colour dynamics) are optional: absent or
  * zero means off, and the producer omits their payload fields entirely (the
- * absent-means-off convention). The retouch coverage producer — whose
- * consumers read the alpha channel only — deliberately omits the response
- * lanes at its call site, so a coverage payload structurally cannot carry
- * them; the Brush gesture arms them from its dialed values.
+ * absent-means-off convention). The retouch coverage producer passes the
+ * pressure-transfer pair through — a coverage stroke responds to pen
+ * pressure exactly like a Brush stroke — but never the colour-dynamics trio
+ * (its consumers read the alpha channel only, so a coverage payload
+ * structurally cannot carry a re-tint); the Brush gesture arms all of them
+ * from its dialed values.
  */
 export interface DabStrokePayloadParams {
   /** Author-space colour (the engine converts to working-gamut linear). */
@@ -188,9 +190,9 @@ export function buildDabStrokePayload(
     // field (purely programmatic — no asset, no prewarm).
     ...(params.noise > 0 ? { noise: { amount: params.noise } } : {}),
     // Pressure transfer rides the same convention: both dials at 0 (or
-    // absent — the coverage producer never passes them) omit their fields
-    // (the sampler's byte-identity baseline — the transfer factors multiply
-    // by exactly 1 when unarmed).
+    // absent) omit their fields (the sampler's byte-identity baseline — the
+    // transfer factors multiply by exactly 1 when unarmed). Both the Brush
+    // gesture and the coverage producer feed these lanes.
     ...((params.transferFlow ?? 0) > 0 ? { transferFlow: params.transferFlow } : {}),
     ...((params.transferOpacity ?? 0) > 0 ? { transferOpacity: params.transferOpacity } : {}),
     // Color dynamics rides the same convention: all three dials at 0 (or
