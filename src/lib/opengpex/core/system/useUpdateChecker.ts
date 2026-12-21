@@ -23,7 +23,9 @@
  * useUpdateChecker — client-side driver for the anonymous update check.
  *
  * Exactly two trigger points, by design (no background periodic timer):
- *   1. Auto: 3s after page load, gated by the 12h localStorage throttle;
+ *   1. Auto: 3s after page load, gated by the localStorage throttle (skip
+ *      only when the last check is within 12h AND on the same UTC day, so a
+ *      fresh check fires when 12h elapsed OR the UTC date changed);
  *   2. Manual: user clicks "Check for Updates" (bypasses the throttle).
  *
  * Throttle state lives in localStorage; multiple mounted consumers share one
@@ -89,15 +91,34 @@ export function readCachedUpdateInfo(): UpdateInfo | null {
   }
 }
 
+/** UTC calendar date (YYYY-MM-DD) of a millisecond timestamp. */
+function utcDayOf(ts: number): string {
+  return new Date(ts).toISOString().slice(0, 10);
+}
+
 /**
- * Cached info if the last successful check happened within the 12h throttle
- * window; null otherwise (expired window, never checked, or no cache yet).
+ * Throttle decision for the automatic update check. Skips only when the last
+ * successful check is BOTH within the 12h window AND on the same UTC calendar
+ * day; a fresh check fires when 12h elapsed OR the UTC date changed. The
+ * UTC-day condition guarantees one check per UTC day (so daily-active
+ * telemetry is not under-counted across midnight) while keeping update-prompt
+ * freshness at most 12h.
+ */
+export function isUpdateCheckThrottled(lastCheck: number, now: number): boolean {
+  if (!lastCheck || now - lastCheck >= THROTTLE_MS) return false;
+  return utcDayOf(lastCheck) === utcDayOf(now);
+}
+
+/**
+ * Cached info if the last successful check is throttled (within the 12h
+ * window AND on the same UTC day); null otherwise (expired window, a newer
+ * UTC day despite a fresh window, never checked, or no cache yet).
  */
 export function readThrottledCache(now: number = Date.now()): UpdateInfo | null {
   if (typeof window === 'undefined') return null;
   try {
     const last = Number(localStorage.getItem(STORAGE_KEY_LAST_CHECK) || 0);
-    if (!last || now - last >= THROTTLE_MS) return null;
+    if (!isUpdateCheckThrottled(last, now)) return null;
   } catch {
     return null;
   }
@@ -189,8 +210,9 @@ export function useUpdateChecker() {
     const autoCheckEnabled = presets.get('SYSTEM_UPDATES_AUTO_CHECK') !== false;
     if (!autoCheckEnabled && !force) return null;
 
-    // 12h client-side throttle: inside the window, reuse the cached result so
-    // UI state survives reloads without a network round-trip.
+    // Throttle: within 12h AND on the same UTC day, reuse the cached result
+    // so UI state survives reloads without a network round-trip; a new UTC
+    // day (or an expired window) always triggers a fresh check.
     if (!force) {
       const cached = readThrottledCache();
       if (cached) {

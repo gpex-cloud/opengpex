@@ -2,6 +2,10 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.4.4
+
+- Updates: The app now checks for updates at least once per day (in addition to the existing 12-hour cycle), so a new release surfaces promptly even after skipped days.
+
 ## 2.4.3
 
 - Retouch: Clone, Heal, Blur and Sharpen strokes now take their shape from the brush picked in the Retouch panel — all 19 brushes render exactly as with the Brush tool, and the Retouch panel remembers its own brush and dials.
