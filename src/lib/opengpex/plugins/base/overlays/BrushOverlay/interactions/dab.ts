@@ -90,8 +90,8 @@ import {
 } from '@opengpex/editor/core/brush/strokeSampling';
 import { buildDabStrokePayload } from '@opengpex/editor/core/brush/strokePayload';
 import { publishProbeStroke } from '@opengpex/editor/core/brush/strokeProbe';
+import { dabWetBandPx } from '@opengpex/editor/core/brush/strokeWetBand';
 import { bakeDabToBitmap } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/dabRenderers/offscreenDabBake';
-import { dabWetBandPx } from '@opengpex/editor/core/engine/gpu/shaders/dabWet';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { resolveAutoGroupPlacement } from '../../../drawers/CraftContainer/protocols';
 import * as P from '../protocols';

@@ -98,14 +98,17 @@
  * @module core/gpu/shaders/dabWet
  */
 
+import { DAB_WET_MAX_RADIUS } from '@opengpex/editor/core/brush/strokeWetBand';
 import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
 import type { BufferRing } from '@opengpex/editor/core/engine/gpu/resources/BufferRing';
 
+// The band ceiling lives in core/brush next to the band derivation (see
+// strokeWetBand.ts); re-exported so engine-internal consumers (the renderer
+// and the offscreen bake) keep importing it from this module.
+export { DAB_WET_MAX_RADIUS };
+
 /** Compute workgroup extent — mirrors the face un-premultiply precedent (8x8). */
 export const DAB_WET_WORKGROUP = 8;
-
-/** Upper bound of the blur band radius: taps loop over this constant span. */
-export const DAB_WET_MAX_RADIUS = 32;
 
 /** Modulate uniform: rel value below which a pixel is unconditionally interior. */
 export const DAB_WET_REL_FLOOR = 0.06;
@@ -125,21 +128,6 @@ export const DAB_WET_BLUR_UNIFORM_SIZE = 32;
 
 /** sizeof the modulate uniform block (floor, span, interiorScale, tex_w, tex_h, roi_x, roi_y + 1 pad). */
 export const DAB_WET_MODULATE_UNIFORM_SIZE = 32;
-
-/**
- * The wet-edge band radius for a brush, derived from its diameter (`size`,
- * logical px): 15% of the diameter, clamped to a 2..32 px working range and
- * rounded to whole px (the blur radius is an integer tap count, and the
- * integer form keeps the cache signatures stable literals). Real-machine
- * tuned from 30%: on a filled blob the old wide band read as a ragged fringe
- * around a hollow pie — 15% keeps the watercolor sink tight. Translation-time
- * policy: the scene translator derives `DabParams.wet.bandPx` with this, and
- * the gesture's bake request derives the identical value from the frozen
- * brush size so preview and commit cannot drift.
- */
-export function dabWetBandPx(size: number): number {
-  return Math.round(Math.min(DAB_WET_MAX_RADIUS, Math.max(2, size * 0.15)));
-}
 
 /**
  * Blur uniform block — radius / direction / ROI domain + source read origin,

@@ -30,7 +30,7 @@
 import type { Layer, DabStrokeData, GamutId } from '@opengpex/editor/core/types';
 import { toWorkingLinearRgba } from '@opengpex/editor/core/color';
 import { sampleDabStamps, packDabInstances, packDabCapInstances } from '@opengpex/editor/core/brush/dab-sampler';
-import { dabWetBandPx } from '@opengpex/editor/core/engine/gpu/shaders/dabWet';
+import { dabWetBandPx } from '@opengpex/editor/core/brush/strokeWetBand';
 import type { DabParams, LayerSource } from '../../Scene';
 
 // ─── dab (texture-stamp brush) → instance stream ────────────────────────────
