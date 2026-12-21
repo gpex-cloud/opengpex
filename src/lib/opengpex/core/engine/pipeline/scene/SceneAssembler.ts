@@ -1038,6 +1038,16 @@ export class SceneAssembler {
           : stages;
       const adjustStages = rebaseCoverageRings(adjustmentResult.adjustStages);
       const adjBlurStagesRebased = rebaseCoverageRings(adjBlurStages);
+      // The source's DECLARED neighbourhood crop-completion policy — a generic
+      // lane a contributor may set on its production (today only the vector arm
+      // does; the full texture-pad vs content-edge adjudication lives in the
+      // vector dispatcher). The push site reads this declaration and stays
+      // source-kind-blind: the kind question never enters this file. (The
+      // required `kind` anchor makes the view assignable from every arm.)
+      const sourcePolicy: {
+        readonly kind: LayerSource['kind'];
+        readonly cropCompletion?: 'fullExtent';
+      } = translated.source;
 
       // ── (3b) Effect chain: translate the layer's render-effect instances
       // (A8) into the declarative stage list. Colours resolve to working-LINEAR
@@ -1144,34 +1154,17 @@ export class SceneAssembler {
         // the un-effect geometry (content dims == extent), so this is purely
         // the effect prepass's entry ticket.
         //
-        // A VECTOR layer carrying edge feathers needs the same completion:
-        // without `layer.crop`, `resolveFeatherWindow` returns undefined and
-        // EdgeFeatherPass degrades to feathering the WHOLE transient texture.
-        // A vector transient's texture edges are PAD (stroke half-width plus
-        // anti-alias headroom), not content edges, so whole-source feathering
-        // decays the content inward from the texture boundary (the layer
-        // visually shrinks anchored at its texture's top-left), and the
-        // crop-less composite quad path cannot consume the feathered window
-        // geometry either (stroke ring and halo stay unreachable). The
-        // full-extent crop gives `resolveFeatherWindow` the basis for a
-        // beyondSource window whose feather ramp lands on real texels just
-        // outside the content edges. A VECTOR layer carrying adjustment BLUR
-        // stages needs the same completion for the masked-filter spine: the
-        // builder gates the maskless blur's beyondSource window expansion on
-        // `layer.crop` presence, and without a crop the blur's read window
-        // clamps at the transient TEXTURE edge (stroke pad, not content) —
-        // the halo is cut at the layer's bbox exactly like an un-feathered
-        // decay. Selection-confined blurs are unaffected by the completed
-        // crop: their confinement lives in the baked coverage mask, so the
-        // crop cannot make them spill. This deliberately EXCLUDES raster
-        // layers: their routed edge-feather semantics (whole-source feather
-        // over a full-bleed texture) are accepted, real-device-verified
-        // behavior and must not be disturbed, and a cropped raster fragment
-        // shares a larger source ASSET whose cut-away pixels must never leak
-        // into a blur halo — key on the vector kind, not on either lane alone.
+        // The NEIGHBOURHOOD arms (edge feathers, adjustment blurs) complete the
+        // crop through a DECLARED policy, not a local kind question: the
+        // contributor that produced the source sets `cropCompletion` on it (see
+        // LayerSource.cropCompletion and the vector dispatcher, which owns the
+        // full texture-pad vs content-edge adjudication), and this site only
+        // reads the lane. The completion stays a fallback — an explicit crop is
+        // kept verbatim — and raster sources declare no policy, so their
+        // accepted whole-source feather / clamped-halo semantics are untouched.
         crop:
           effectResult.effects ||
-          (latestLayer.type === 'vector' &&
+          (sourcePolicy.cropCompletion === 'fullExtent' &&
             ((adjEdgeFeathers && adjEdgeFeathers.length > 0) ||
               (adjBlurStagesRebased && adjBlurStagesRebased.length > 0)))
             ? (crop ?? { x: 0, y: 0, w: layerWidth, h: layerHeight })

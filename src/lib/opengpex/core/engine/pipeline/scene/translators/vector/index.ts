@@ -134,7 +134,30 @@ export function layerToVectorSource(
   const ctx: VectorSourceContext = { workingSpace, ...opts };
   for (const c of contributors.values()) {
     const src = c.translate(layer, ctx);
-    if (src) return src;
+    if (!src) continue;
+    // The dispatch IS the kind boundary, so the arm declares its neighbourhood
+    // crop-completion policy HERE, once, on its own production: a vector
+    // transient's texture edges are PAD (stroke half-width plus anti-alias
+    // headroom), not content edges, so a layer carrying edge feathers or
+    // adjustment blur stages needs `layer.crop` present — without it
+    // `resolveFeatherWindow` returns undefined and EdgeFeatherPass degrades to
+    // feathering the WHOLE transient texture (the layer visually shrinks
+    // anchored at its texture's top-left), and the maskless blur's read window
+    // clamps at the transient TEXTURE edge, cutting the halo at the layer's
+    // bbox exactly like an un-feathered decay. The assembler completes the
+    // crop with the full extent from this declared policy when the lanes are non-empty and no
+    // explicit crop exists; a cropped vector fragment keeps its own crop
+    // verbatim, and selection-confined blurs are unaffected (their confinement
+    // lives in the baked coverage mask, so the crop cannot make them spill).
+    // This is deliberately a VECTOR-only declaration: routed raster
+    // edge-feather semantics (whole-source feather over a full-bleed texture)
+    // are accepted, real-device-verified behavior and must not be disturbed,
+    // and a cropped raster fragment shares a larger source ASSET whose
+    // cut-away pixels must never leak into a blur halo. The assembler stays
+    // source-kind-blind: it reads the declared lane, never a kind literal.
+    // (`kind` narrowing is defensive only — the historical union typing lets a
+    // strategy declare any arm, but all of them produce vector sources.)
+    return src.kind === 'vector' ? { ...src, cropCompletion: 'fullExtent' } : src;
   }
   return undefined;
 }

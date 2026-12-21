@@ -622,7 +622,24 @@ export type LayerSource =
    * Carries NO texture — the shape is derived from its params at draw time
    * (zero upload, zero CPU rasterization), so it must NOT be conflated with a raster.
    */
-  | ({ readonly kind: 'vector' } & VectorParams)
+  | ({
+    readonly kind: 'vector';
+    /**
+     * The neighbourhood crop-completion policy, DECLARED by the vector arm at
+     * dispatch (translators/vector). A vector transient's texture edges are
+     * PAD (stroke half-width plus anti-alias headroom), not content edges, so
+     * its neighbourhood lanes (edge feathers, adjustment blurs) need
+     * `layer.crop` present to open their beyondSource windows; the assembler
+     * completes the crop with the full extent when this policy is declared, the lanes are
+     * non-empty, and no explicit crop exists. Absent on every other source
+     * kind — raster sources keep their accepted whole-source feather /
+     * clamped-halo semantics, and a cropped raster fragment sharing a larger
+     * source asset must never leak cut-away pixels into a blur halo. The
+     * assembler reads this declared lane and never asks what kind of source
+     * it is assembling.
+     */
+    readonly cropCompletion?: 'fullExtent';
+  } & VectorParams)
   /**
    * A DECLARATIVE solid fill — the layer's `crafts.fillColor` payload is a mathematical
    * description rendered analytically, NOT a pixel asset. The color is
