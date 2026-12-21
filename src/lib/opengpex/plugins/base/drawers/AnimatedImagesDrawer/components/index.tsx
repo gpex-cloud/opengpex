@@ -20,9 +20,11 @@
 "use client";
 
 import { Clapperboard } from "lucide-react";
+import { GifHandler } from "@opengpex/editor/core/files/handlers/gif";
 import { DrawerHeader } from "@opengpex/editor/workspace/components/DrawerHeader";
 
 import { useAnimatedImagesPlayer, useAnimatedImagesExport } from "../hooks";
+import { frameDelayOf } from "../sequence";
 import { PlayerBar } from "./PlayerBar";
 import { ImagesExport } from "./ImagesExport";
 
@@ -37,6 +39,12 @@ export function AnimatedImagesComponent() {
    const exportCtl = useAnimatedImagesExport();
 
    const { sequence } = player.state;
+   // The FILE's original frame rate (from the imported per-frame delays):
+   // the reference tick on the FPS track. Independent of the override —
+   // shown in Auto too. Same derivation recalculateFps uses.
+   const sourceFps = sequence && sequence.totalFrames > 0
+      ? GifHandler.calculateFps(sequence.layers.map(frameDelayOf))
+      : undefined;
 
    return (
       <div className="flex flex-col gap-2 px-2 pt-1 pb-1">
@@ -66,6 +74,7 @@ export function AnimatedImagesComponent() {
                   updateConfig={exportCtl.updateConfig}
                   exportCmd={exportCtl.exportAnimatedImageCmd}
                   sequence={sequence}
+                  sourceFps={sourceFps}
                   onRecalculateFps={player.actions.recalculateFps}
                />
             </>

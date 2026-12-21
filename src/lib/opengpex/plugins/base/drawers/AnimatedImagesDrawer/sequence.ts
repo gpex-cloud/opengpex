@@ -58,6 +58,18 @@ export function frameDelayOf(layer: Layer): number {
 }
 
 /**
+ * The delay that actually drives a sequence layer, given the plugin's uniform
+ * FPS override. A positive override replaces the whole per-frame table with
+ * one uniform tick (1000/override ms); 0 (= Auto) defers to each layer's own
+ * `gifFrameDelay` stamp. This is the SINGLE authority for that decision —
+ * both the playback session spec and the animated export consume it, so the
+ * two ends can never disagree about which mode is in effect.
+ */
+export function effectiveDelayOf(layer: Layer, overrideFps: number): number {
+   return overrideFps > 0 ? 1000 / overrideFps : frameDelayOf(layer);
+}
+
+/**
  * Detect the animation sequence of a frame, or null when the frame carries no
  * stamped layer (a plain photo/document frame — never treated as animated).
  * A frame with fewer than two host layers is not a sequence either (a single

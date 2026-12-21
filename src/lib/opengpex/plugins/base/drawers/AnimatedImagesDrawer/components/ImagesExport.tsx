@@ -23,15 +23,38 @@ import React, { useState } from "react";
 import { Download, RefreshCw } from "lucide-react";
 import FancyButton from "@opengpex/editor/widgets/FancyButton";
 import ActionButton from "@opengpex/editor/widgets/ActionButton";
+import { ParamSliderRow, type ResolvedNumericParamSpec } from "@opengpex/editor/core/helpers/param-engine";
 import type { CommandInstance } from "@opengpex/editor/core/types";
 import type { AnimatedImagesConfig } from "../protocols";
 import type { AnimatedImageSequence } from "../sequence";
+
+/**
+ * The FPS override slider spec: 0–30 fps, integer steps. min = 0 is the AUTO
+ * channel — dragging all the way down releases back to per-frame playback
+ * (the readout says "Auto"); the file's original frame rate rides the track
+ * as the reference tick.
+ */
+const FPS_OVERRIDE_SPEC: ResolvedNumericParamSpec = {
+   kind: 'numeric',
+   key: 'fpsOverride',
+   label: 'FPS',
+   ariaLabel: 'Frame rate override',
+   disabled: false,
+   sliderMin: 0,
+   sliderMax: 30,
+   sliderStep: 1,
+   numericField: false,
+};
 
 interface ImagesExportProps {
    config: AnimatedImagesConfig;
    updateConfig: (cfg: Partial<AnimatedImagesConfig>) => void;
    exportCmd?: CommandInstance;
    sequence: AnimatedImageSequence | null;
+   /** The FILE's original frame rate (derived from the imported per-frame
+    * delays): rendered as the reference tick on the FPS track. Shown in Auto
+    * too — it annotates the file, not the current override. */
+   sourceFps?: number;
    onRecalculateFps?: () => void;
 }
 
@@ -45,6 +68,7 @@ export const ImagesExport = React.memo(function ImagesExport({
    updateConfig,
    exportCmd,
    sequence,
+   sourceFps,
    onRecalculateFps,
 }: ImagesExportProps) {
    const [isProcessing, setIsProcessing] = useState(false);
@@ -64,38 +88,55 @@ export const ImagesExport = React.memo(function ImagesExport({
    const avgFps = sequence.totalFrames > 0
       ? Math.round(sequence.totalFrames / (sequence.totalDuration / 1000))
       : 0;
+   // The file's average per-frame hold time (ms) — a static file fact, in
+   // the same family as the frames/duration/~fps figures on this row.
+   const avgMs = sequence.totalFrames > 0
+      ? Math.round(sequence.totalDuration / sequence.totalFrames)
+      : 0;
 
+   // mt-1 hugs the playback controls above; pt-2 keeps the gap between the
+   // divider and the export content. The divider uses --border-subtle in
+   // light mode but switches to --border-light in dark mode: the subtle
+   // token is the INSET-border color (#181818 on the #2b2b2b panel —
+   // near-black), which reads as a rendering glitch for a separator;
+   // border-light (#424242) is the visible gray.
    return (
-      <div className="mt-2 pt-2 border-t border-[var(--border-subtle)] space-y-2.5">
-         <span className="text-[8px] font-black text-[var(--text-muted)] uppercase tracking-widest block">
-            Export
-         </span>
-
+      <div className="mt-1 pt-2 border-t border-[var(--border-subtle)] dark:border-[var(--border-light)] space-y-2.5">
          {/* Info row */}
          <div className="flex items-center gap-3 text-[10px] text-[var(--text-muted)]">
             <span className="tabular-nums">{sequence.totalFrames} frames</span>
             <span className="tabular-nums">{totalDurationSec}s</span>
             <span className="tabular-nums">~{avgFps} fps</span>
+            <span className="tabular-nums">· {avgMs}ms</span>
          </div>
 
-         {/* Frame rate override */}
+         {/* Frame rate override — the same slider component the brush and
+             retouch panels use. 0 = Auto (drag all the way down to hand
+             playback back to the per-frame delays); the file's original
+             frame rate rides the track as the reference tick. liveBuffer
+             keeps the drag display-only; the config receives exactly ONE
+             write per gesture, on release. rowClassName="contents" dissolves
+             the row wrapper into this flex line so the label, slider and
+             readouts sit on one baseline. */}
          <div className="flex items-center gap-2 px-1">
-            <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight w-10">
-               FPS
-            </span>
-            <input
-               type="range"
-               min="1"
-               max="30"
+            <ParamSliderRow
+               spec={FPS_OVERRIDE_SPEC}
                value={config.frameRateOverride}
-               onChange={(e) => updateConfig({ frameRateOverride: parseInt(e.target.value) })}
-               onMouseUp={(e) => e.currentTarget.blur()}
-               onTouchEnd={(e) => e.currentTarget.blur()}
-               style={{ accentColor: '#10b981' }}
-               className="flex-1 h-1.5 bg-[var(--bg-stage)] rounded-full appearance-none cursor-ew-resize hover:bg-[var(--border-subtle)] transition-all border border-[var(--border-subtle)] shadow-inner"
+               onChange={(v) => updateConfig({ frameRateOverride: v })}
+               ghostValue={sourceFps}
+               accentColor="#10b981"
+               rowClassName="contents"
+               valueBoxClassName="hidden"
             />
-            <span className="text-[10px] font-black w-6 text-right tabular-nums text-[var(--text-muted)]">
-               {config.frameRateOverride}
+            {/* FPS override readout: 0 is the Auto sentinel (per-frame delays
+                drive playback), not a broken value — say so instead of
+                rendering a bare zero below the slider's min=1 domain. */}
+            <span
+               data-testid="fps-override-readout"
+               title="0 = Auto: per-frame delays drive playback"
+               className="text-[10px] font-black w-auto min-w-6 text-right tabular-nums text-[var(--text-muted)]"
+            >
+               {config.frameRateOverride === 0 ? 'Auto' : config.frameRateOverride}
             </span>
             {onRecalculateFps && (
                <ActionButton

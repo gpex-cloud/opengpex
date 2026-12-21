@@ -29,7 +29,12 @@ import {
   type PlaybackSessionSpec,
 } from '@opengpex/editor/core/engine/playback';
 import { STAGE_OMITTED_LAYERS_SIGNAL_KEY } from '@opengpex/editor/stage/viewport/CanvasStageFilter';
-import { detectAnimatedImageSequences, frameDelayOf, type AnimatedImageSequence } from './sequence';
+import {
+   detectAnimatedImageSequences,
+   effectiveDelayOf,
+   frameDelayOf,
+   type AnimatedImageSequence,
+} from './sequence';
 import type { AnimatedImagesDrawerCommandsMap } from './commands.d';
 import type { AnimatedImagesConfig } from './protocols';
 
@@ -56,7 +61,6 @@ export interface AnimatedImagesPlayerState {
    isWarming: boolean; // decode-ahead pre-roll (loading spinner)
    loopEnabled: boolean;
    totalFrames: number;
-   progress: number; // 0-100
 }
 
 export interface AnimatedImagesPlayerActions {
@@ -110,12 +114,8 @@ export function useAnimatedImagesPlayer(): {
 
    /** Per-frame delay table: user FPS override wins, else per-frame metadata. */
    const frameDelays = useCallback((seq: AnimatedImageSequence): number[] => {
-      const fpsOverride = configRef.current?.frameRateOverride;
-      if (fpsOverride && fpsOverride > 0) {
-         const uniform = 1000 / fpsOverride;
-         return seq.layers.map(() => uniform);
-      }
-      return seq.layers.map(frameDelayOf);
+      const fpsOverride = configRef.current?.frameRateOverride ?? 0;
+      return seq.layers.map((layer) => effectiveDelayOf(layer, fpsOverride));
    }, []);
 
    /* eslint-disable react-hooks/refs */
@@ -155,7 +155,9 @@ export function useAnimatedImagesPlayer(): {
    }, [sequence?.sequenceId]);
 
    // Reactive FPS calculation: recalculates when sequence layers change
-   // (e.g., user deletes frames, or switches to a different GIF)
+   // (e.g., user deletes frames, or switches to a different GIF). The FPS
+   // override is the SINGLE playback-speed control: 0 = Auto (the imported
+   // per-frame `gifFrameDelay` stamps drive playback), >0 = uniform FPS.
    useEffect(() => {
       if (!sequence || sequence.totalFrames === 0) return;
       const fps = GifHandler.calculateFps(sequence.layers.map(frameDelayOf));
@@ -350,7 +352,6 @@ export function useAnimatedImagesPlayer(): {
    }, [sequence, setSelfConfig]);
 
    const totalFrames = sequence?.totalFrames || 0;
-   const progress = totalFrames > 1 ? (currentIndex / (totalFrames - 1)) * 100 : 0;
 
    return {
       state: {
@@ -360,9 +361,18 @@ export function useAnimatedImagesPlayer(): {
          isWarming,
          loopEnabled: !!selfConfig?.loop,
          totalFrames,
-         progress,
       },
-      actions: { play, pause, stop, prevFrame, nextFrame, gotoFrame, seekTo, toggleLoop, recalculateFps },
+      actions: {
+         play,
+         pause,
+         stop,
+         prevFrame,
+         nextFrame,
+         gotoFrame,
+         seekTo,
+         toggleLoop,
+         recalculateFps,
+      },
    };
 }
 

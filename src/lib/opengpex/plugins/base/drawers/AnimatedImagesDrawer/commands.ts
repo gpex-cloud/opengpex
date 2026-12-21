@@ -22,7 +22,7 @@ import type { GifHandler } from '@opengpex/editor/core/files/handlers/gif';
 import { blobToImageData } from '@opengpex/editor/core/engine/utils/pixel-utils';
 
 import * as P from './protocols';
-import { detectAnimatedImageSequences, frameDelayOf } from './sequence';
+import { detectAnimatedImageSequences, effectiveDelayOf } from './sequence';
 
 /**
  * ANIMATED_IMAGES_COMMANDS: Declarative command configurations for animated images plugin.
@@ -98,11 +98,12 @@ async function exportAnimatedGif(
    const gifFrames: Array<{ rgba: Uint8Array; width: number; height: number; delay: number }> = [];
 
    for (const seqLayer of sequenceLayers) {
-      // Per-frame delay or global override — computed for every layer, with or
-      // without an asset (a blank layer is still a frame on the timeline).
-      const delay = config.frameRateOverride > 0
-         ? Math.round(1000 / config.frameRateOverride)
-         : frameDelayOf(seqLayer);
+      // Per-frame delay or global override — resolved through the shared
+      // effectiveDelayOf authority, so the export plays the exact timings the
+      // player previewed, for every layer, with or without an asset (a blank
+      // layer is still a frame on the timeline). gifenc rounds the ms value
+      // to whole centiseconds when it writes each graphic-control extension.
+      const delay = effectiveDelayOf(seqLayer, config.frameRateOverride);
 
       // SOLO COMPOSITE (what the player shows): composite the whole frame with
       // only this layer visible. Handed-drawing the layer's asset would ignore

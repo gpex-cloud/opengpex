@@ -433,7 +433,7 @@ export const CraftContainerComponent = React.memo(
                         ...(supportsResetAll
                           ? [
                               {
-                                label: "Reset all to defaults",
+                                label: "Reset all brushes",
                                 value: "reset-all-params",
                                 icon: <ResetIcon size={10} />,
                                 // Multi-account tuned-ledger wipe is
