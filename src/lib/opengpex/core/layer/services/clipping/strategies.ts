@@ -30,7 +30,7 @@ import { trimTransparentMargins } from '@opengpex/editor/core/engine/utils/pixel
 import { LayerFactory, computeFragmentFeathering } from '../../factory';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { getLayerKind } from '@opengpex/editor/core/layer/kinds';
-import { hasActiveMaskedFilters } from '@opengpex/editor/core/layer/filters';
+import { hasActivePixelFilters } from '@opengpex/editor/core/layer/filters';
 
 /**
  * createFragmentOperations: Factory that creates all fragment-related operations
@@ -104,10 +104,12 @@ export function createFragmentOperations(
     if (layer.nature === 'logical' && (layer.visibleShape?.featherPx ?? 0) > 0) return 'physical';
     if ((layer.bitmapMasks ?? []).some(m => m.enabled)) return 'physical';
     if ((layer.vectorMasks ?? []).some(m => m.enabled && (m.feather ?? 0) > 0)) return 'physical';
-    // Enabled pixel filters with localized coverage masks produce spatial pixel
+    // Enabled pixel filters — whole-image or localized — produce spatial pixel
     // transformations that cannot be folded into hard crop geometry — bake them
-    // into the physical product so the cut edge reflects the filtered pixels.
-    if (hasActiveMaskedFilters(layer)) return 'physical';
+    // into the physical product so the cut edge reflects the filtered pixels
+    // (2026-12-22: whole-image maskless instances count too; see
+    // hasActivePixelFilters for the recorded adjudication).
+    if (hasActivePixelFilters(layer)) return 'physical';
     // The type half of the gate lives in the LayerKind table's `clippable`
     // column: 'bake' types (text/vector) have no croppable bitmap — any partial
     // cut bakes; 'none' types (group) have no pixels — nothing to cut;

@@ -25,10 +25,10 @@ import { RotateCcw as ResetIcon } from "lucide-react";
 import { useEditorState, usePluginCommands } from "@opengpex/editor/core/context";
 import type { FiltersDrawerCommandsMap } from "./commands.d";
 import { DrawerHeader } from "@opengpex/editor/workspace/components/DrawerHeader";
-import ActionButton from "@opengpex/editor/widgets/ActionButton";
+import SplitButton from "@opengpex/editor/widgets/SplitButton";
+import { FILTER_GROUPS, FiltersPanel } from "./panels/filters";
 import ActionGroup, { type ActionGroupItem } from "@opengpex/editor/widgets/ActionGroup";
 import { FiltersPrismIcon } from "./icon";
-import { FiltersPanel } from "./panels/filters";
 import { useFilterGroupSwitch } from "./hooks";
 import type { FilterGroupKey } from "./protocols";
 
@@ -123,10 +123,24 @@ const FilterGroupButtonGroup = React.memo(function FilterGroupButtonGroup() {
  */
 export const FiltersDrawerComponent = React.memo(function FiltersDrawerComponent() {
   const { activeLayer } = useEditorState();
-  const { resetFiltersCmd } = usePluginCommands<FiltersDrawerCommandsMap>();
+  const { resetFiltersCmd, resetFilterGroupCmd } = usePluginCommands<FiltersDrawerCommandsMap>();
   const { activeGroup } = useFilterGroupSwitch();
+  const hostId = activeLayer ? (activeLayer.hostId ?? activeLayer.id) : null;
+  const groupCategories = React.useMemo(
+    () => FILTER_GROUPS.find((g) => g.id === activeGroup)?.categories ?? [],
+    [activeGroup],
+  );
+  const groupLabel = FILTER_GROUPS.find((g) => g.id === activeGroup)?.label ?? activeGroup;
 
-  const handleReset = React.useCallback(() => {
+  // Main button resets the ACTIVE group (drops the panel-bound maskless
+  // instances of its categories); the dropdown's Reset All clears the whole
+  // chain — the AdjustmentDrawer SplitButton pattern.
+  const handleResetGroup = React.useCallback(() => {
+    if (!hostId) return;
+    resetFilterGroupCmd?.execute({ layerId: hostId, categories: [...groupCategories] });
+  }, [hostId, groupCategories, resetFilterGroupCmd]);
+
+  const handleResetAll = React.useCallback(() => {
     resetFiltersCmd?.execute();
   }, [resetFiltersCmd]);
 
@@ -144,13 +158,19 @@ export const FiltersDrawerComponent = React.memo(function FiltersDrawerComponent
         actions={
           <>
             <FilterGroupButtonGroup />
-            <ActionButton
-              plain
+            <SplitButton
               icon={<ResetIcon size={12} />}
-              tooltip="Reset Filters"
+              tooltip={`Reset ${groupLabel}`}
               tooltipPosition="bottom"
-              onClick={handleReset}
-              disabled={!activeLayer}
+              onClick={handleResetGroup}
+              disabled={isDisabled || groupCategories.length === 0}
+              dropdownAlign="right"
+              dropdownOptions={[
+                { label: 'Reset All', value: 'reset-all', icon: <ResetIcon size={10} />, variant: 'danger' },
+              ]}
+              onDropdownSelect={(value) => {
+                if (value === 'reset-all') handleResetAll();
+              }}
               className="p-1 text-[var(--text-muted)] hover:text-[var(--text-main)]"
             />
           </>

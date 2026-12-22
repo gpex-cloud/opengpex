@@ -2,6 +2,13 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.5.0
+
+- Filters: A new Filters drawer brings three new filters — Add Noise, Vignette and Motion Blur — each with its own dials.
+- Filters: Filters are grouped into Blur, Sharpen, Noise, Pixelate and Lens Correction.
+- Workspace: Cutting or clipping a layer that carries live filters now bakes the filtered pixels into the result, so the cut edge matches what you see.
+- Workspace: The presets panel tab "Filters" is renamed "Presets" — the word Filters now refers only to the new filter system.
+
 ## 2.4.4
 
 - Updates: The app now checks for updates at least once per day (in addition to the existing 12-hour cycle), so a new release surfaces promptly even after skipped days.

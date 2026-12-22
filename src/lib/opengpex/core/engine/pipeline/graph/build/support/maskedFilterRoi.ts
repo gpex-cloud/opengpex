@@ -57,10 +57,12 @@
  *     samples a neighbourhood.
  *   • motionBlur → PER-EDGE pads (the one anisotropic stage): the box kernel
  *     reaches `ceil(r·|cosθ|)` texels along x and `ceil(r·|sinθ|)` texels
- *     along y (r = `motionBlur.distance`), so the left/right edges pad by the
- *     horizontal projection and the top/bottom edges by the vertical one. The
- *     kernel itself runs inside the compose shader over the stage texture with
- *     clamp-to-edge addressing (the `gauss_load` boundary semantics); the
+ *     along y, where r = `motionBlur.distance / 2` is the kernel's inner
+ *     radius (PS semantics: the user-facing distance is the TOTAL trail
+ *     length, kernel length = distance + 1), so the left/right edges pad by
+ *     the horizontal projection and the top/bottom edges by the vertical one.
+ *     The kernel itself runs inside the compose shader over the stage texture
+ *     with clamp-to-edge addressing (the `gauss_load` boundary semantics); the
  *     declared reach keeps the read-window contract truthful for the ROI's
  *     consumers, exactly like the mosaic zero-reach row keeps the write-rect
  *     contract.
@@ -189,17 +191,25 @@ export function filterStageReachEdgesTexels(
       return { x: gaussianKernelRadius(FILTER_SHARPEN_SIGMA), y: gaussianKernelRadius(FILTER_SHARPEN_SIGMA) };
     case 'motionBlur': {
       const raw = (stage.params as { readonly angle?: number; readonly distance?: number }).distance;
-      const r = typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : 0;
+      // PS alignment: the user-facing distance is the TOTAL trail length, so
+      // the kernel's inner radius — the quantity the reach pads project — is
+      // HALF of it (kernel length = distance + 1). The halving happens EXACTLY
+      // once, here in the radius derivation; the ceil formulas below stay in
+      // plain r terms and the compose uniform's aux2 carries the same halved
+      // radius (see MaskedFilterPass stageAuxPayload).
+      const r = typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw / 2 : 0;
       const rawAngle = (stage.params as { readonly angle?: number }).angle;
       const angleDeg =
         typeof rawAngle === 'number' && Number.isFinite(rawAngle) ? rawAngle : 0;
       const rad = (angleDeg * Math.PI) / 180;
       // Screen coordinates (y down): 0 degrees points horizontally right, so
       // the kernel's x-extent is ceil(r·|cos|) and its y-extent ceil(r·|sin|).
-      // The tiny subtraction absorbs float representation noise in the exact
-      // axis cases (sin(pi) ~ 1e-16, cos(pi/2) ~ 6e-17 must pad 0, and
-      // cos(60 deg) rounding just above 0.5 must stay at the true ceil) while
-      // any genuinely larger projection still rounds up; the `|| 0` turns the
+      // The projection uses |sin|/|cos| only, so the PS counterclockwise
+      // direction flip (-sin) does not change the pads. The tiny subtraction
+      // absorbs float representation noise in the exact axis cases
+      // (sin(pi) ~ 1e-16, cos(pi/2) ~ 6e-17 must pad 0, and cos(60 deg)
+      // rounding just above 0.5 must stay at the true ceil) while any
+      // genuinely larger projection still rounds up; the `|| 0` turns the
       // ceil-of-negative's -0 into +0.
       return {
         x: Math.ceil(r * Math.abs(Math.cos(rad)) - 1e-9) || 0,

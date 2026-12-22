@@ -149,16 +149,17 @@
  *   pins the transition to the full midpoint-to-corner span). The gain
  *   `1 + amount * w * alpha` fades with the texel alpha like the noise
  *   amplitude. NO reach: the weight reads the stage texel's position alone.
- * - MOTION BLUR: a box average along the (cos angle, sin angle) direction
- *   over the READ-ONLY base, inside this compose. Symmetric paired taps at
- *   offsets k * (radius / pairs), k = 1..ceil(radius/2) — a step of at most
- *   2 texels, `1 + 2 * pairs` loads (121 at the 120 texel cap, half the
- *   naive kernel). Tap positions round to the nearest texel and clamp into
- *   the full texture (clamp-to-edge: edge pixels are dragged into the
- *   streak). The accumulation runs PREMULTIPLIED (each tap's decoded linear
- *   rgb scales by its own alpha — the same fringe-safety contract the
- *   windowed Gaussian runs under) and un-premultiplies once; radius < 0.5 is
- *   the exact identity.
+ * - MOTION BLUR: a TRUE box average along the (cos angle, -sin angle)
+ *   direction over the READ-ONLY base, inside this compose. Symmetric taps at
+ *   EVERY integral offset t = k, k = 1..ceil(radius) — one texel of step, no
+ *   skipped texels (a coarser step would leave comb-teeth ghosts on thin
+ *   lines and text, where the skipped texels alternate in and out of the
+ *   stroke). `1 + 2 * ceil(radius)` loads total (241 at the 120 texel inner
+ *   radius cap). Tap positions round to the nearest texel and clamp into the
+ *   full texture (clamp-to-edge: edge pixels are dragged into the streak).
+ *   The accumulation runs PREMULTIPLIED (each tap's decoded linear rgb scales
+ *   by its own alpha — the same fringe-safety contract the windowed Gaussian
+ *   runs under) and un-premultiplies once; radius < 0.5 is the exact identity.
  *
  * MASK
  * ----
@@ -379,12 +380,17 @@ export interface MaskedFilterComposeUniformParams {
   readonly aux0?: number;
   /**
    * Mode payload B (float slot 21). noise: monochrome flag (1/0).
-   * vignette: midpoint 0..1. motionBlur: direction y = sin(angle).
+   * vignette: midpoint 0..1. motionBlur: direction y = -sin(angle) — the
+   * Y-down screen form of the PS counterclockwise dial (45 degrees trails
+   * along the "/" diagonal).
    */
   readonly aux1?: number;
   /**
    * Mode payload C (float slot 22). noise: unused. vignette: feather 0..1.
-   * motionBlur: radius in texels (>= 0).
+   * motionBlur: KERNEL radius in texels (>= 0) — half the user-facing
+   * distance, whose semantics follow PS as the TOTAL trail length (kernel
+   * length = distance + 1). The call site divides; the shader sees the
+   * inner radius only.
    */
   readonly aux2?: number;
   /**
@@ -635,14 +641,17 @@ export function vignetteRadialWeight(
 
 /**
  * The motion blur box kernel's straight-linear target RGB for one texel — the
- * TS mirror of the WGSL motion blur branch. Symmetric paired taps at offsets
- * t = k * (radius / pairs), k = 1..pairs with pairs = ceil(radius / 2) (step
- * <= 2 texels, `1 + 2*pairs` loads — 121 at the 120 px cap), positions
- * rounded to the nearest texel and clamped into the texture (clamp-to-edge).
- * The accumulation runs PREMULTIPLIED (each tap's decoded linear rgb scales
- * by its own alpha, the same fringe-safety contract the windowed Gaussian
- * runs under) and un-premultiplies once at the end. radius < 0.5 is the exact
- * identity.
+ * TS mirror of the WGSL motion blur branch. Symmetric taps at EVERY integral
+ * offset t = k, k = 1..ceil(radius) — one texel of step, no skipped texels —
+ * for exactly `1 + 2*ceil(radius)` loads (241 at the 120 px inner radius
+ * cap). A coarser step would leave comb-teeth ghosts on thin lines and text
+ * (the skipped texels alternate in and out of the stroke). Positions round to
+ * the nearest texel and clamp into the texture (clamp-to-edge). The
+ * accumulation runs PREMULTIPLIED (each tap's decoded linear rgb scales by
+ * its own alpha, the same fringe-safety contract the windowed Gaussian runs
+ * under) and un-premultiplies once at the end. radius < 0.5 is the exact
+ * identity. The direction rides in SCREEN coordinates (y down): the caller
+ * packs (cos angle, -sin angle) — the PS counterclockwise dial.
  */
 export function motionBlurRgb(
   centerRgb: readonly [number, number, number],
@@ -659,7 +668,7 @@ export function motionBlurRgb(
 ): [number, number, number] {
   const r = Math.max(0, radius);
   if (r < 0.5) return [centerRgb[0], centerRgb[1], centerRgb[2]];
-  const pairs = Math.ceil(r / 2);
+  const steps = Math.ceil(r);
   const maxX = Math.max(0, texWidth - 1);
   const maxY = Math.max(0, texHeight - 1);
   const acc: [number, number, number] = [
@@ -678,8 +687,8 @@ export function motionBlurRgb(
     acc[2] += rgb[2] * t[3];
     accA += t[3];
   };
-  for (let k = 1; k <= pairs; k++) {
-    const t = k * (r / pairs);
+  for (let k = 1; k <= steps; k++) {
+    const t = k;
     accumulate(stageX + dirX * t + 0.5, stageY + dirY * t + 0.5);
     accumulate(stageX - dirX * t + 0.5, stageY - dirY * t + 0.5);
   }
@@ -785,9 +794,15 @@ export interface MaskedFilterTexelInput {
   readonly vignetteFeather?: number;
   /** Motion blur direction x = cos(angle), clamped -1..1 (motion blur mode only). */
   readonly motionDirX?: number;
-  /** Motion blur direction y = sin(angle), clamped -1..1 (motion blur mode only). */
+  /**
+   * Motion blur direction y = -sin(angle) — the Y-down screen form of the PS
+   * counterclockwise dial — clamped -1..1 (motion blur mode only).
+   */
   readonly motionDirY?: number;
-  /** Motion blur radius in texels, >= 0 (motion blur mode only). */
+  /**
+   * Motion blur KERNEL radius in texels, >= 0 (motion blur mode only) — half
+   * the user-facing distance (PS total trail length = distance + 1).
+   */
   readonly motionRadius?: number;
 }
 
@@ -1106,28 +1121,31 @@ fn vignette_target(c_src : vec3<f32>, alpha : f32, stage_xy : vec2<i32>) -> vec3
   return srgb_to_linear(enc * gain);
 }
 
-// Motion blur: a box average along the aux0/aux1 direction over the base.
-// Symmetric PAIRED taps at offsets t = k * (radius / pairs), k = 1..pairs
-// with pairs = ceil(radius / 2) — a step of at most 2 texels and exactly
-// 1 + 2 * pairs loads (121 at the 120 texel cap, half the naive kernel).
-// Tap positions round to the nearest texel and clamp into the full texture
-// (clamp-to-edge, the gauss_load boundary semantics: edge pixels are dragged
-// into the streak). The accumulation runs PREMULTIPLIED — every tap's
-// decoded linear rgb scales by its own alpha, the same fringe-safety
-// contract the windowed Gaussian runs under — then un-premultiplies once.
+// Motion blur: a TRUE box average along the aux0/aux1 direction over the
+// base. The kernel samples EVERY integral offset t = k, k = 1..ceil(radius) —
+// one texel of step, no skipped texels — for exactly 1 + 2 * ceil(radius)
+// loads (241 at the 120 texel inner radius cap). A coarser step (half the
+// taps, two texels apart) would leave comb-teeth ghosts: on thin lines and
+// text the skipped texels alternate in and out of the stroke, so the streak
+// breaks into teeth. Tap positions round to the nearest texel and clamp into
+// the full texture (clamp-to-edge, the gauss_load boundary semantics: edge
+// pixels are dragged into the streak). The accumulation runs PREMULTIPLIED —
+// every tap's decoded linear rgb scales by its own alpha, the same
+// fringe-safety contract the windowed Gaussian runs under — then
+// un-premultiplies once.
 fn motion_blur_target(c_src : vec3<f32>, alpha : f32, stage_xy : vec2<i32>) -> vec3<f32> {
   let r = max(u.aux2, 0.0);
   if (r < 0.5) {
     return c_src;
   }
   let dir = vec2<f32>(clamp(u.aux0, -1.0, 1.0), clamp(u.aux1, -1.0, 1.0));
-  let pairs = i32(ceil(r * 0.5));
+  let steps = i32(ceil(r));
   let last = vec2<i32>(i32(u.tex_dims.x) - 1, i32(u.tex_dims.y) - 1);
   let center = vec2<f32>(stage_xy);
   var acc = c_src * alpha;
   var acc_a = alpha;
-  for (var k = 1; k <= pairs; k = k + 1) {
-    let t = f32(k) * (r / f32(pairs));
+  for (var k = 1; k <= steps; k = k + 1) {
+    let t = f32(k);
     let fwd = clamp(vec2<i32>(floor(center + dir * t + vec2<f32>(0.5))), vec2<i32>(0), last);
     let bwd = clamp(vec2<i32>(floor(center - dir * t + vec2<f32>(0.5))), vec2<i32>(0), last);
     let tf = textureLoad(base_tex, fwd, 0);

@@ -1042,10 +1042,12 @@ export interface MaskedFilterStageCoverage {
  * `edgeFeathers` lane. Stages evaluate sequentially (each stage reads the
  * previous stage's output).
  *
- * One stage per ENABLED instance whose EFFECTIVE mask (live override when
- * painted, else the committed mask) has been painted — an unpainted or
- * disabled instance contributes no stage and no upload. Absent / empty on the
- * node means no masked filters: zero signature contribution, zero uploads.
+ * One stage per ENABLED instance, scoped by its EFFECTIVE mask — the live
+ * override during a stroke, else the committed mask (`undefined` = whole
+ * layer, a mask = local by its bitmap content, an empty asset composing at
+ * weight 0). A disabled instance contributes no stage and no upload. Absent /
+ * empty on the node means no masked filters: zero signature contribution,
+ * zero uploads.
  * The render-side executor is `MaskedFilterPass` (its cross-frame stage cache
  * is keyed on the stage's params, mask, and the upstream source identity).
  */

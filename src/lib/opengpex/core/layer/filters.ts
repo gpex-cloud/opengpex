@@ -367,13 +367,25 @@ export function findFilterInstance(
 }
 
 /**
- * Return true iff the layer has at least one enabled filter carrying a
- * localized coverage mask (`mask !== undefined`). Disabled filters never
- * count, and maskless whole-image instances do not either: this predicate
- * feeds spatial clip masking, which only localized applications affect.
+ * Return true iff the layer has at least one enabled filter instance —
+ * whole-image (maskless) and localized (masked) alike. Disabled filters
+ * never count.
+ *
+ * ── 2026-12-22 adjudication (recorded against a possible future reversal) ──
+ * The pre-B2 form was `enabled && mask !== undefined` (named
+ * `hasActiveMaskedFilters`): maskless whole-image instances did not count,
+ * so clipping such a layer produced a LOGICAL cut built from unfiltered
+ * source pixels — the applied filter silently vanished from the product.
+ * The B2 ruling makes a maskless instance a first-class ACTIVE filter, and
+ * a logical recut cannot represent ANY spatial filter (blur, vignette, and
+ * noise are equally inexpressible in hard crop geometry), so maskless now
+ * counts and the predicate was renamed accordingly. Cost: a clipped layer
+ * with live filters always bakes PHYSICAL (correctness over speed).
+ * Reversing this ruling would mean restoring the mask condition and the old
+ * name — and re-accepting silent filter loss on logical cuts.
  */
-export function hasActiveMaskedFilters(layer: Pick<Layer, 'filters'>): boolean {
-  return getFilterChain(layer).some((item) => item.enabled && item.mask !== undefined);
+export function hasActivePixelFilters(layer: Pick<Layer, 'filters'>): boolean {
+  return getFilterChain(layer).some((item) => item.enabled);
 }
 
 /**

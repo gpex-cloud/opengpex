@@ -96,6 +96,14 @@ export const CMD_COMMIT_FILTER = 'cmd.commit_filter';
  */
 export const CMD_RESET_FILTERS = 'cmd.reset_filters';
 
+/**
+ * `cmd.reset_filter_group` — resets ONE category: removes the panel-bound
+ * maskless instance of the ACTIVE filter group (undoable). Retouch's painted
+ * applications of the same category are NOT touched — the panel only ever
+ * binds its own whole-layer instance. No-op without a binding.
+ */
+export const CMD_RESET_FILTER_GROUP = 'cmd.reset_filter_group';
+
 // ─── Header group switch ───────────────────────────────────────────────────────
 //
 // The drawer body shows ONE display group at a time (the five thematic

@@ -18,6 +18,7 @@ export interface FiltersDrawerCommandsMap {
   fastUpdateFilterCmd: CommandInstance<{ category: FilterCategory; params: FilterParamsPatch }>;
   commitFilterCmd: CommandInstance;
   resetFiltersCmd: CommandInstance;
+  resetFilterGroupCmd: CommandInstance<{ layerId: string; categories: FilterCategory[] }>;
 }
 
 /** Type map for usePluginSignals<FiltersDrawerSignalsMap>() */

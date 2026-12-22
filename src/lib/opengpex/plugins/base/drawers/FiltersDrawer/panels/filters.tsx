@@ -43,10 +43,17 @@
  * - READ — the maskless binding's parameter, or the core vocabulary default
  *   when the category has no maskless instance yet (a painted retouch
  *   application alone leaves the dials on their unborn display).
- * - BIRTH — the first dial move past the displayed default fires
+ * - BIRTH — each category designates ONE birth dial (`FILTER_BIRTH_KEYS`,
+ *   leading its row list): the only dial that can drag an unborn category
+ *   into existence. Its first move past the displayed default fires
  *   `fastUpdateFilter`, which appends a maskless instance carrying the
  *   moved value; every further move in the SAME gesture patches that
- *   instance. The gesture parks the whole chain on the volatile layer
+ *   instance. Side dials (motionBlur Angle, vignette Midpoint/Feather) are
+ *   disabled while unborn — they show the value a birth will carry them to,
+ *   so unlocking them after a birth is jump-free — and both write channels
+ *   refuse them (the command's birth gate + the typed-commit gate), since a
+ *   side dial alone cannot keep an instance alive past the identity sweep.
+ *   The gesture parks the whole chain on the volatile layer
  *   draft per move (no Redux write, no React re-render per move — the
  *   engine's every-frame evaluation of the draft IS the live preview) and
  *   `commitFilter` lands it as ONE batched Redux write at release, so one
@@ -156,6 +163,43 @@ export const UNBORN_DIAL_VALUES: Readonly<Partial<Record<FilterRowKey, number>>>
 };
 
 /**
+ * The BIRTH dial per category — the ONLY dial allowed to drag a category
+ * without a maskless instance into existence (the birth-dial ruling). Every
+ * other dial of an unborn category is a SIDE dial: it stays disabled on the
+ * panel (showing the value a birth will carry it to) and both write channels
+ * (`fastUpdateFilter` and the typed one-shot commit) refuse to act, because a
+ * side dial alone cannot keep an instance alive — motion-blur angle on its
+ * own is distance 0, the exact identity, and the identity sweep would prune
+ * the freshly born instance right back off (the "Distance jumps 0 → 20 while
+ * I drag Angle" display jump this gate exists to kill; same story for
+ * vignette midpoint/feather dragging Amount to the −30 default).
+ *
+ * Each entry is the intensity/quantity dial whose drag IS the birth value,
+ * and each leads its category's row list in `FILTER_PANEL_PARAM_SPECS` (the
+ * specs test pins both facts). Deleting the instance from the LayersDrawer
+ * returns the category to the unborn, side-dials-locked state.
+ */
+export const FILTER_BIRTH_KEYS: Readonly<Record<FilterCategory, FilterRowKey>> = {
+  blur: 'sigma',
+  sharpen: 'strength',
+  mosaic: 'blockSize',
+  noise: 'amount',
+  vignette: 'amount',
+  motionBlur: 'distance',
+};
+
+/**
+ * Whether one dial key may act while its category is UNBORN (no maskless
+ * instance): true only for the category's birth dial. The panel uses this
+ * single predicate on every path — the slider row's `disabled` prop, the
+ * live-drag handler, and the typed numeric commit — so display, gesture, and
+ * one-shot writes can never disagree about which dial births.
+ */
+export function isBirthDialKey(category: FilterCategory, key: FilterRowKey): boolean {
+  return FILTER_BIRTH_KEYS[category] === key;
+}
+
+/**
  * One dial row per parameter, self-owned by this panel per the
  * atmosphere-filters ruling (the retouch tools' `MASKED_FILTER_PARAM_SPECS`
  * are NOT reused or imported — the retouch rows carry stamp extras like
@@ -168,12 +212,17 @@ export const UNBORN_DIAL_VALUES: Readonly<Partial<Record<FilterRowKey, number>>>
  *   - mosaic     → Block Size px: MOSAIC_BLOCK_SIZE_*
  *   - noise      → Amount %:      NOISE_AMOUNT_*
  *   - vignette   → Amount / Midpoint / Feather: VIGNETTE_AMOUNT|MIDPOINT|FEATHER_*
- *   - motionBlur → Angle ° / Distance px: MOTION_BLUR_ANGLE|DISTANCE_*
+ *   - motionBlur → Distance px / Angle °: MOTION_BLUR_DISTANCE|ANGLE_*
  *
  * The sharpen row is the one display-scale conversion in the table: the
  * stored `strength` is a 0..1 fraction while the dial shows whole percent
  * (the exact convention the retouch rows use). `monochrome` (noise) has no
  * dial in the minimal set — births carry the core default luminance grain.
+ *
+ * Row order follows the birth-dial ruling: each category's BIRTH dial (the
+ * only dial that can drag an unborn category into existence — see
+ * {@link FILTER_BIRTH_KEYS}) leads its row list, so motionBlur reads
+ * Distance → Angle.
  */
 export const FILTER_PANEL_PARAM_SPECS: Readonly<
   Record<FilterCategory, readonly NumericParamSpec<undefined, FilterRowKey>[]>
@@ -301,21 +350,6 @@ export const FILTER_PANEL_PARAM_SPECS: Readonly<
   motionBlur: [
     {
       kind: 'numeric',
-      key: 'angle',
-      label: 'Angle',
-      ariaLabel: 'Motion Blur Angle',
-      sliderMin: MOTION_BLUR_ANGLE_MIN,
-      sliderMax: MOTION_BLUR_ANGLE_MAX,
-      sliderStep: 1,
-      valueMin: MOTION_BLUR_ANGLE_MIN,
-      valueMax: MOTION_BLUR_ANGLE_MAX,
-      precision: 0,
-      unit: '°',
-      numericField: true,
-      defaultValue: MOTION_BLUR_ANGLE_DEFAULT,
-    },
-    {
-      kind: 'numeric',
       key: 'distance',
       label: 'Distance',
       ariaLabel: 'Motion Blur Distance',
@@ -328,6 +362,21 @@ export const FILTER_PANEL_PARAM_SPECS: Readonly<
       unit: 'px',
       numericField: true,
       defaultValue: MOTION_BLUR_DISTANCE_DEFAULT,
+    },
+    {
+      kind: 'numeric',
+      key: 'angle',
+      label: 'Angle',
+      ariaLabel: 'Motion Blur Angle',
+      sliderMin: MOTION_BLUR_ANGLE_MIN,
+      sliderMax: MOTION_BLUR_ANGLE_MAX,
+      sliderStep: 1,
+      valueMin: MOTION_BLUR_ANGLE_MIN,
+      valueMax: MOTION_BLUR_ANGLE_MAX,
+      precision: 0,
+      unit: '°',
+      numericField: true,
+      defaultValue: MOTION_BLUR_ANGLE_DEFAULT,
     },
   ],
 };
@@ -494,8 +543,12 @@ const NEUTRAL_SLIDER_COLOR = "#a1a1aa";
  * label dims while the binding instance is disabled — a status display only.
  * Lifecycle operations (enable toggle / delete) belong to the LayersDrawer
  * filter rows, the chain's derived management surface; this panel dials
- * values and nothing else. The dials themselves are always live: dragging
- * one births the maskless instance.
+ * values and nothing else. Dial liveness follows the birth-dial ruling: with
+ * no maskless binding yet, only the category's BIRTH dial is live (dragging
+ * it births the instance); the side dials render disabled — grayed, still
+ * showing the value a birth will carry them to (`UNBORN_DIAL_VALUES` /
+ * core defaults) so unlocking happens with zero display jump. Once born,
+ * every dial of the block goes live again.
  */
 function FilterCategoryBlock({
   category,
@@ -541,6 +594,10 @@ function FilterCategoryBlock({
                   UNBORN_DIAL_VALUES[spec.key],
                 )
           }
+          // Birth-dial gate: an unborn category locks its side dials (the
+          // numeric field rides the same `disabled` pathway inside
+          // ParamSliderRow); the birth dial stays live as the only entrance.
+          disabled={!binding && !isBirthDialKey(category, spec.key)}
           accentColor={NEUTRAL_SLIDER_COLOR}
           liveBuffer={false}
           layout="stacked"
@@ -609,12 +666,17 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
       // `onFieldCommit` instead. Only live moves park drafts.
       if (!isLive) return;
       if (dragRef.current !== category) return;
+      // Display lockstep with the command's birth gate: a side dial on an
+      // unborn category must not even move its local thumb (the command
+      // refuses the write — mirroring the refusal here keeps the mirrored
+      // fast value honest if a disabled row ever emits).
+      if (!bindings[category] && !isBirthDialKey(category, key)) return;
       const params = filterRowPatch(category, key, value);
       if (!params) return;
       fastUpdateFilterCmd?.execute({ category, params });
       setFastDrag({ category, key, value });
     },
-    [fastUpdateFilterCmd],
+    [fastUpdateFilterCmd, bindings],
   );
 
   const handleDragEnd = useCallback(
@@ -638,7 +700,10 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
   // undo boundary, no gesture bookending. Birth (no maskless binding) never
   // creates an identity instance (the core `add` has no identity interception
   // by design): typing the identity point on an unbound category is a no-op,
-  // the same "nothing to write" contract the drag path's sweep gives.
+  // the same "nothing to write" contract the drag path's sweep gives. The
+  // birth-dial gate holds here too — typing into a side dial of an unborn
+  // category is a no-op, so the numeric field cannot bypass the slider's
+  // disabled state.
   const handleFieldCommit = useCallback(
     (category: FilterCategory) => (key: FilterRowKey, value: number) => {
       if (dragRef.current) return;
@@ -646,6 +711,7 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
       const params = filterRowPatch(category, key, value);
       if (!params) return;
       const binding = bindings[category];
+      if (!binding && !isBirthDialKey(category, key)) return;
       if (binding) {
         actions.adv.layer.filter.updateParams.execute({
           layerId: hostId,
@@ -683,18 +749,30 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
       {/* ONE group at a time: the header button row IS the navigation, so the
           body renders only the selected group's category blocks — repeating
           the group name as an inline heading would duplicate the button the
-          user just clicked. The drawer-shell wrapper owns the group padding. */}
-      {resolveVisibleGroup(group).categories.map((category) => (
-        <FilterCategoryBlock
-          key={category}
-          category={category}
-          binding={bindings[category]}
-          fastValue={fastDrag?.category === category ? fastDrag : null}
-          onDragStart={handleDragStart(category)}
-          onChange={handleChange(category)}
-          onDragEnd={handleDragEnd(category)}
-          onFieldCommit={handleFieldCommit(category)}
-        />
+          user just clicked. The drawer-shell wrapper owns the group padding.
+          A hairline divider separates consecutive blocks (none before the
+          first, the drawer-family idiom): groups carrying several categories
+          — the Blur family today — read as distinct sections, and the same
+          seam keeps the blocks visually apart should the body ever render
+          groups stacked. */}
+      {resolveVisibleGroup(group).categories.map((category, index) => (
+        <React.Fragment key={category}>
+          {index > 0 && (
+            <div
+              aria-hidden="true"
+              className="border-t border-[var(--border-subtle)] dark:border-white/10"
+            />
+          )}
+          <FilterCategoryBlock
+            category={category}
+            binding={bindings[category]}
+            fastValue={fastDrag?.category === category ? fastDrag : null}
+            onDragStart={handleDragStart(category)}
+            onChange={handleChange(category)}
+            onDragEnd={handleDragEnd(category)}
+            onFieldCommit={handleFieldCommit(category)}
+          />
+        </React.Fragment>
       ))}
     </div>
   );

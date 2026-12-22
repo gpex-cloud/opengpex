@@ -58,6 +58,7 @@ import {
 } from '@opengpex/editor/core/layer/filters';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { FILTER_PREVIEW_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/filter';
+import { FILTER_BIRTH_KEYS } from './panels/filters';
 import * as P from './protocols';
 import type { FilterParamsPatch, FilterGroupKey } from './protocols';
 
@@ -95,10 +96,10 @@ export const FILTER_COMMANDS = {
   // - `fastUpdateFilter` resolves the maskless binding on the FRESHEST draft
   //   (`fast.latestLayer` — the draft replaces the chain wholesale, so a
   //   stale Redux baseline would resurrect last frame's values mid-gesture),
-  //   births a MASKLESS whole-image instance when the category has none
-  //   (the `adv.layer.filter.add` B2 semantics — birth happens on the first
-  //   dial move that leaves the displayed default), patches the binding
-  //   otherwise, prunes identity instances (the same sweep
+  //   births a MASKLESS whole-image instance when the category has none and
+  //   the move comes from the category's BIRTH dial (the birth-dial gate —
+  //   side dials of an unborn category are refused outright), patches the
+  //   binding otherwise, prunes identity instances (the same sweep
   //   `adv.layer.filter.updateParams` applies), and parks the resulting
   //   chain via `fast.overrideLayer`. NON-undoable: no SIGNAL_COMMIT, so the
   //   per-move writes collapse into the gesture's checkpoint.
@@ -132,6 +133,20 @@ export const FILTER_COMMANDS = {
       // carrying only stroked local applications births a fresh maskless
       // instance on the panel's first dial move.
       const binding = resolveCategoryMaskless(latest, payload.category);
+
+      // Birth-dial gate (the panel's `FILTER_BIRTH_KEYS` ruling): an unborn
+      // category may only be pulled into existence by its BIRTH dial's move.
+      // A side-dial move (motionBlur angle, vignette midpoint/feather) on an
+      // unborn category is refused outright — no instance, no parked draft.
+      // A side dial alone cannot keep an instance alive anyway (angle alone
+      // is distance 0, the exact identity, and the sweep below would prune
+      // the just-born instance), while the birth it would trigger drops the
+      // OTHER dials onto their core defaults — the "Angle drag makes
+      // Distance jump 0 → 20" display jump this gate exists to kill.
+      if (!binding) {
+        const movedKeys = Object.keys(payload.params);
+        if (!movedKeys.includes(FILTER_BIRTH_KEYS[payload.category])) return;
+      }
 
       let nextFilters: LayerFilterInstance[];
       if (!binding) {
@@ -227,8 +242,38 @@ export const FILTER_COMMANDS = {
       });
     },
   } as EditorCommand<void, void>,
-};
 
-export type FiltersDrawerCommands = typeof FILTER_COMMANDS;
+  // ─── Undoable per-group reset ────────────────────────────────────────────
+
+  resetFilterGroup: {
+    id: P.CMD_RESET_FILTER_GROUP,
+    name: 'Reset Filter Group',
+    undoable: true,
+    execute: (
+      ctx: EditorContextValue,
+      payload: { layerId: string; categories: FilterCategory[] },
+    ): void => {
+      const { activeFrame, activeLayer, actions } = ctx;
+      if (!activeFrame || !activeLayer) return;
+      // Drop the panel-bound MASKLESS instance of each selected category in
+      // ONE undoable write. Retouch's painted applications of the same
+      // categories stay (zero coupling); per-instance deletion remains
+      // available on the LayersDrawer rows. The component passes the ACTIVE
+      // group's categories from the panel-owned FILTER_GROUPS table.
+      const boundIds = new Set(
+        payload.categories
+          .map((category) => resolveCategoryMaskless(activeLayer, category)?.id)
+          .filter((id): id is string => Boolean(id)),
+      );
+      if (!boundIds.size) return;
+      const next = getFilterChain(activeLayer).filter((item) => !boundIds.has(item.id));
+      actions.updateLayer(
+        activeFrame.id,
+        activeLayer.hostId ?? activeLayer.id,
+        { filters: next.length > 0 ? next : undefined },
+      );
+    },
+  } as EditorCommand<{ layerId: string; categories: FilterCategory[] }, void>,
+};
 
 export default FILTER_COMMANDS;

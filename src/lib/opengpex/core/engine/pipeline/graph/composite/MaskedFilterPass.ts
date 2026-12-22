@@ -713,10 +713,20 @@ function stageAuxPayload(
     const raw = stage.params as { readonly angle?: number; readonly distance?: number };
     const angleDeg = stageParamNumber(raw.angle, 0);
     const rad = (angleDeg * Math.PI) / 180;
+    // PS alignment (2026-12-22 re-adjudication): the user-facing distance is
+    // the TOTAL trail length (kernel length = distance + 1), so the kernel's
+    // inner radius — what the shader samples around the center texel — is
+    // HALF of it. The ROI reach pads (maskedFilterRoi) project the same
+    // halved radius; this aux2 slot is the only other consumer.
+    const radius = Math.min(120, Math.max(0, stageParamNumber(raw.distance, 0))) / 2;
+    // Screen Y-down coordinates: the PS counterclockwise dial means the
+    // direction's y component is -sin (45 degrees trails along the "/"
+    // diagonal, up-right to down-left), NOT +sin (which would mirror the
+    // streak into "\").
     return {
       aux0: Math.cos(rad),
-      aux1: Math.sin(rad),
-      aux2: Math.min(120, Math.max(0, stageParamNumber(raw.distance, 0))),
+      aux1: -Math.sin(rad),
+      aux2: radius,
     };
   }
   return {};
