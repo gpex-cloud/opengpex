@@ -44,13 +44,13 @@
  *   "editor preview" and "rendered result".
  *
  * - Editing is decoupled into three phases (gesture coalescing):
- *     1. pointerdown → `useFilterGesture.begin()` fires the undoable checkpoint
+ *     1. pointerdown → `useDragEditGesture.begin()` fires the undoable checkpoint
  *        (`beginCurvesEdit`) which snapshots layer state into TimeTravel.
  *     2. pointermove → non-undoable `updateChannelCurve` writes accumulate on
  *        `layer.curves.<channel>`. Because the checkpoint captured the
  *        pre-drag state, all intermediate writes coalesce into a single Undo
  *        step.
- *     3. pointerup → `useFilterGesture.end()` marks the drag complete. The
+ *     3. pointerup → `useDragEditGesture.end()` marks the drag complete. The
  *        final layer state is already durable; nothing to commit.
  *
  * - Histogram background (grid → histogram → curve, painted back-to-front):
@@ -107,7 +107,7 @@ import {
 import { clamp01, histogramToPathD } from "../helpers";
 import {
   useAdjustmentDrawer,
-  useFilterGesture,
+  useDragEditGesture,
   useFilterPreviewCallback,
   useHotTailGrade,
   useLayerHistogram,
@@ -185,7 +185,7 @@ export function CurvesPanel() {
   // clear unconditionally on release. A pure-grade layer never engages the
   // flag and keeps its exact 1:1 drag behavior.
   const setFilterPreview = useFilterPreviewCallback();
-  const gesture = useFilterGesture(beginCurvesEditCmd, setFilterPreview);
+  const gesture = useDragEditGesture(beginCurvesEditCmd, setFilterPreview);
   const { histogram: srcHistogram } = useLayerHistogram();
 
   /**

@@ -42,7 +42,7 @@ import { BLEND_MODE_DROPDOWN_OPTIONS, BLEND_MODE_LABEL_MAP } from '@opengpex/edi
 import type { EffectInstance, Layer, StrokeParams, StrokePosition, LayerBlendMode } from '@opengpex/editor/core/types/models';
 import { upsertEffectParams, effectParamSpecs } from '@opengpex/editor/core/layer/effects';
 import { usePluginCommands } from '@opengpex/editor/core/context';
-import { useFilterGesture } from '@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/hooks';
+import { useDragEditGesture } from '@opengpex/editor/widgets/hooks/useDragEditGesture';
 import type { LayerEffectsDrawerCommandsMap } from '../../commands.d';
 import { PanelSection, SpecSliderRow } from './shared';
 
@@ -59,7 +59,7 @@ export function StrokePanel({
     commitEffectCmd,
     applyEffectPatchCmd,
   } = usePluginCommands<LayerEffectsDrawerCommandsMap>();
-  const gesture = useFilterGesture(beginEffectEditCmd);
+  const gesture = useDragEditGesture(beginEffectEditCmd);
 
   const params = instance.params as StrokeParams;
   // Numeric rows are SPEC-DRIVEN (core EFFECT_PARAM_SPECS — the single

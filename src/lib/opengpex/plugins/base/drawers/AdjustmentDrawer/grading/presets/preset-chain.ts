@@ -84,7 +84,7 @@ export interface PresetChainEntry {
  * Preset groups. `'custom'` is user-saved looks (never authored in the
  * built-in table); the panel renders it as its own trailing section.
  */
-export type FilterPresetGroup = 'basic' | 'film' | 'tone' | 'mood' | 'custom';
+export type GradePresetGroup = 'basic' | 'film' | 'tone' | 'mood' | 'custom';
 
 /**
  * Display metadata + grade payload for one preset.
@@ -98,14 +98,14 @@ export type FilterPresetGroup = 'basic' | 'film' | 'tone' | 'mood' | 'custom';
  *   curves masks composing per channel) round-trips EXACTLY as it renders,
  *   instead of being merged into one semantically different grade.
  */
-export interface FilterPreset {
+export interface GradePreset {
   /** Stable identifier — persisted nowhere (presets are applied, not linked). */
   id: string;
   /** i18n-ready name key (e.g. `presets.vivid`); panels localize via it. */
   nameKey: string;
   /** English fallback label shown when no translation exists. */
   name: string;
-  group: FilterPresetGroup;
+  group: GradePresetGroup;
   /** Single-stage grade payload (built-in presets). */
   state?: PresetGradeState;
   /** Ordered grade stages (saved / imported custom presets). */
@@ -119,7 +119,7 @@ export interface FilterPreset {
  * directly — this is the only place the two authoring shapes meet, so
  * built-ins and customs share one apply / thumbnail / export path.
  */
-export function resolvePresetChain(preset: FilterPreset): PresetChainEntry[] {
+export function resolvePresetChain(preset: GradePreset): PresetChainEntry[] {
   if (preset.chain && preset.chain.length > 0) return preset.chain;
   if (preset.state) return [{ grade: preset.state, enabled: true }];
   return [];
@@ -130,7 +130,7 @@ export function resolvePresetChain(preset: FilterPreset): PresetChainEntry[] {
 
 /**
  * Discrete preset strength — the continuous slider was replaced by three
- * named tiers so a one-click filter stays a one-decision interaction.
+ * named tiers so a one-click preset stays a one-decision interaction.
  * Each tier maps to the interpolation parameter `t` the preset commands
  * already understand (0 = neutral, 1 = the preset as authored).
  */
@@ -167,19 +167,19 @@ export function tierToStrength(tier: PresetStrengthTier): number {
 
 // ─── Custom presets (save current look) ────────────────────────────────────────
 
-/** Maximum user-saved filter presets kept per editor (oldest evicted first). */
-export const CUSTOM_FILTER_PRESET_CAP = 20;
+/** Maximum user-saved grade presets kept per editor (oldest evicted first). */
+export const CUSTOM_GRADE_PRESET_CAP = 20;
 
 /**
  * Append a custom preset to the saved list, evicting the oldest entries once
  * the cap is reached (the newest survive — same `slice(-n)` convention the
  * brush presets use).
  */
-export function appendCustomFilterPreset(
-  presets: FilterPreset[],
-  preset: FilterPreset,
-): FilterPreset[] {
-  return [...presets, preset].slice(-CUSTOM_FILTER_PRESET_CAP);
+export function appendCustomGradePreset(
+  presets: GradePreset[],
+  preset: GradePreset,
+): GradePreset[] {
+  return [...presets, preset].slice(-CUSTOM_GRADE_PRESET_CAP);
 }
 
 /**
@@ -478,7 +478,7 @@ export function findSelectedPresetId(masks: AdjustmentMask[] | undefined): strin
  * is a different look, not a weaker one). Exported pure so tests pin the
  * rule without rendering the panel.
  */
-export function presetApplyStrength(preset: FilterPreset, tier: PresetStrengthTier): number {
+export function presetApplyStrength(preset: GradePreset, tier: PresetStrengthTier): number {
   return preset.group === 'custom' ? 1 : tierToStrength(tier);
 }
 

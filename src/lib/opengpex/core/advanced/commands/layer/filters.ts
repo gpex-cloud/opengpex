@@ -28,9 +28,11 @@ import type {
 } from '@opengpex/editor/core/types';
 import * as P from '@opengpex/editor/core/advanced/protocols';
 import {
+  appendFilterInstance,
   clearFilterInstances,
   ensureFilterCategoryInstance,
   findFilterInstance,
+  pruneIdentityFilterInstances,
   removeFilterInstance,
   setFilterInstanceEnabled,
   updateFilterMask,
@@ -40,11 +42,17 @@ import {
 /**
  * Non-destructive pixel filter chain commands (`Layer.filters`).
  *
- * All five commands are undoable and resolve the owning frame and target host
+ * All six commands are undoable and resolve the owning frame and target host
  * layer (`hostId ?? id`) via `ctx.layers.factory.findHostOfLayer(layerId)`:
+ * - `add`: atomically appends a brand-new instance born WITHOUT a mask — the
+ *   B2 whole-image semantics (`mask === undefined` acts on the entire layer);
+ *   parameters ride the payload or the category defaults.
  * - `setMask`: replaces a filter instance's spatial mask, or materializes a
  *   new instance + mask atomically in one undo step on a cold stroke.
- * - `updateParams`: updates parameters on an existing filter instance.
+ * - `updateParams`: updates parameters on an existing filter instance, then
+ *   runs the identity sweep (the basic panel's 2026-12-06 ruling): an ENABLED
+ *   instance whose parameters became fully identical is pruned in the SAME
+ *   write (one undo step), while DISABLED instances are kept unconditionally.
  * - `toggle`: flips or explicitly sets `enabled` on an existing instance.
  * - `remove`: deletes an existing filter instance (clearing `filters` to
  *   `undefined` when the last entry is removed).
@@ -52,6 +60,40 @@ import {
  *   (no-op without a history entry when the chain is already empty).
  */
 export const LayerFilterCommands = {
+  add: {
+    id: P.ADV_LAYER_FILTER_ADD,
+    name: 'Add Filter Instance',
+    undoable: true,
+    execute: (
+      ctx: EditorContextValue,
+      payload: {
+        layerId: string;
+        category: FilterCategory;
+        params?: Partial<LayerFilterParams>;
+        enabled?: boolean;
+      },
+    ): void => {
+      if (!payload?.layerId || !payload.category) return;
+      const target = ctx.layers.factory.findHostOfLayer(payload.layerId);
+      if (!target) return;
+
+      // Maskless whole-image birth: no identity interception here ON PURPOSE —
+      // the panel only births on the gesture that leaves the identity point,
+      // and a command-level identity birth is harmless (the instance renders
+      // nothing) because the `updateParams` sweep prunes it on the next write.
+      const patch = appendFilterInstance(target.layer, payload.category, {
+        params: payload.params,
+        enabled: payload.enabled,
+      });
+      ctx.actions.updateLayer(target.frame.id, target.layer.id, patch);
+    },
+  } as EditorCommand<{
+    layerId: string;
+    category: FilterCategory;
+    params?: Partial<LayerFilterParams>;
+    enabled?: boolean;
+  }, void>,
+
   setMask: {
     id: P.ADV_LAYER_FILTER_SET_MASK,
     name: 'Set Filter Mask',
@@ -125,7 +167,15 @@ export const LayerFilterCommands = {
       if (!target) return;
 
       const patch = updateFilterParams(target.layer, payload.instanceId, payload.params);
-      if (patch) ctx.actions.updateLayer(target.frame.id, target.layer.id, patch);
+      if (!patch) return;
+      // Identity sweep (the basic panel's 2026-12-06 ruling): an ENABLED
+      // instance whose parameters became fully identical prunes in the SAME
+      // write — "dial back to zero unlinks the chain" — while DISABLED
+      // instances survive unconditionally. Riding the same `updateLayer`
+      // call keeps the param edit and the prune in ONE undo step.
+      ctx.actions.updateLayer(target.frame.id, target.layer.id, {
+        filters: pruneIdentityFilterInstances(patch.filters ?? []),
+      });
     },
   } as EditorCommand<{ layerId: string; instanceId: string; params: Partial<LayerFilterParams> }, void>,
 

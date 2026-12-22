@@ -22,15 +22,19 @@
  *
  * Split into focused modules:
  * - useAdjustmentDrawer: drawer state + tool switching
- * - useFilterGesture: gesture-based undo coalescing for filter panels
- * - useFilterPreviewCallback: shared drag-lifecycle preview-flag policy
+ * - useDragEditGesture: NEUTRAL gesture hook (widgets/hooks) — re-exported
+ *   here for this drawer's panels; other drawers import it directly from
+ *   its neutral home (no cross-drawer internals)
+ * - useFilterPreviewCallback: drawer-side composition of the shared
+ *   preview-flag policy (core/state/volatile/stations/filter), re-exported here too
  * - useLayerHistogram: lazy luminance histogram for Levels panel
  */
 
 export { useAdjustmentDrawer, useGradingToolSwitch, useHotTailGrade } from './useAdjustmentDrawer';
-export { useFilterGesture } from './useFilterGesture';
-export type { FilterGestureCommand, FilterGestureHandle } from './useFilterGesture';
-export { useFilterPreviewCallback, writeFilterPreviewFlag } from './useFilterPreviewCallback';
-export type { FilterPreviewFastActions } from './useFilterPreviewCallback';
+export { useDragEditGesture } from '@opengpex/editor/widgets/hooks/useDragEditGesture';
+export type { DragEditGestureCommand, DragEditGestureHandle } from '@opengpex/editor/widgets/hooks/useDragEditGesture';
+export { useFilterPreviewCallback } from './useAdjustmentDrawer';
+export { writeFilterPreviewFlag } from '@opengpex/editor/core/state/volatile/stations/filter';
+export type { FilterPreviewFastActions } from '@opengpex/editor/core/state/volatile/stations/filter';
 export { useLayerHistogram } from './useLayerHistogram';
 export type { LayerHistogram } from './useLayerHistogram';

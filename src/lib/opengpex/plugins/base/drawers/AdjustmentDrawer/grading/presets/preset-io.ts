@@ -57,14 +57,19 @@ const MAX_PRESET_CHAIN_ENTRIES = 64;
  *   single-entry chain, which is semantically exact for what v1 stored.
  * - v2 carries the ordered `chain` verbatim.
  */
-export interface FilterPresetEnvelope {
+export interface GradePresetEnvelope {
   format: 'opengpex-filter-preset';
   version: 2;
   name: string;
   chain: PresetChainEntry[];
 }
 
-/** Discriminator string every exported preset file carries. */
+/**
+ * Discriminator string every exported preset file carries. The value keeps
+ * the legacy "filter-preset" spelling on purpose: it is a serialized file
+ * marker, and renaming it would make this editor reject looks exported by
+ * older builds. The presets themselves are grade presets.
+ */
 export const PRESET_FILE_FORMAT = 'opengpex-filter-preset';
 /** The envelope version this editor emits. */
 export const PRESET_FILE_VERSION = 2;
@@ -75,7 +80,7 @@ export const PRESET_FILE_VERSION = 2;
  * and this builder is what the unit tests lock.
  */
 export function buildPresetEnvelope(name: string, chain: PresetChainEntry[]): string {
-  const envelope: FilterPresetEnvelope = {
+  const envelope: GradePresetEnvelope = {
     format: PRESET_FILE_FORMAT,
     version: PRESET_FILE_VERSION,
     name,

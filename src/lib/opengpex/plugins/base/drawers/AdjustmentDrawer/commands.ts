@@ -29,13 +29,14 @@ import type {
   LevelsState,
   ChannelMixState,
   ColorBalanceState,
-} from '@opengpex/editor/core/types/models';
+} from '@opengpex/editor/core/types';
 import { GRADE_ARM_KEY, dropManualCategoryMasks, dropPresetOwnedMasks } from '@opengpex/editor/core/layer/amask';
 import { FILTER_PREVIEW_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/filter';
+import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 
 import { LayerFactory } from '@opengpex/editor/core/layer/factory';
 import * as P from './protocols';
-import { hasActivePixelFilter, resolveEditableTail, toolCategory } from './utils-hotTail';
+import { resolveEditableTail, toolCategory } from './utils-hotTail';
 import {
   writeArm,
   nextMasksForArm,
@@ -511,7 +512,7 @@ export const ADJUSTMENT_COMMANDS = {
       // the Mask Feather slider (every accepted feather value re-bakes the
       // coverage masks and re-runs the confined chain — the same
       // global-recalc drag class), and — as the fallback — any other patch
-      // on a layer answering `hasActivePixelFilter` (an enabled whole-layer
+      // on a layer answering `LayerUtils.hasActivePixelFilter` (an enabled whole-layer
       // filter, or an enabled adjustment mask with non-zero basic blur).
       // A pure-grade layer without blur/filters never engages the flag and
       // keeps its exact 1:1 drag behavior. The flag is a plain volatile
@@ -521,7 +522,7 @@ export const ADJUSTMENT_COMMANDS = {
       const keys = Object.keys(payload.patch);
       if (payload.exact) {
         actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, null);
-      } else if (keys.includes('blur') || payload.clipFeather !== undefined || hasActivePixelFilter(latest)) {
+      } else if (keys.includes('blur') || payload.clipFeather !== undefined || LayerUtils.hasActivePixelFilter(latest)) {
         actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, activeLayer.id);
       }
       const tail = resolveEditableTail(ctx.geometry, activeFrame, latest, 'basic');
@@ -784,7 +785,7 @@ export const ADJUSTMENT_COMMANDS = {
   // wrapped in the panel's gesture so the transition is one undo step.
   //
   // NON-UNDOABLE by design: the slider gesture opens its undo checkpoint via
-  // `beginAdjustmentsEdit` at pointerdown (same `useFilterGesture` bookending
+  // `beginAdjustmentsEdit` at pointerdown (same `useDragEditGesture` bookending
   // as every other Basic slider), so one drag = exactly one undo step that
   // covers every routed write — including the hole writes above.
   setEdgeFeather: {
@@ -868,7 +869,7 @@ export const ADJUSTMENT_COMMANDS = {
     },
   } as EditorCommand<{ patch: ColorBalancePatch }, void>,
 
-  // ─── Filter Preset commands ────────────────────────────────────────
+  // ─── Grade preset commands ────────────────────────────────────────
   //
   // A preset click is a PRESET-OWNED REPLACEMENT: the masks the previous
   // preset wrote (`origin: 'preset'`) are discarded and the chosen preset's
@@ -882,9 +883,9 @@ export const ADJUSTMENT_COMMANDS = {
   // `presetId: 'none'` is the second-click reset: only the preset-owned
   // masks are dropped — the layer keeps its manual grades.
 
-  applyFilterPreset: {
-    id: P.CMD_APPLY_FILTER_PRESET,
-    name: 'Apply Filter Preset',
+  applyGradePreset: {
+    id: P.CMD_APPLY_GRADE_PRESET,
+    name: 'Apply Preset',
     execute: (
       ctx: EditorContextValue,
       payload: { presetId: string; strength: number },
@@ -905,9 +906,9 @@ export const ADJUSTMENT_COMMANDS = {
     },
   } as EditorCommand<{ presetId: string; strength: number }, void>,
 
-  updateFilterPreset: {
-    id: P.CMD_UPDATE_FILTER_PRESET,
-    name: 'Update Filter Preset Strength',
+  updateGradePreset: {
+    id: P.CMD_UPDATE_GRADE_PRESET,
+    name: 'Update Preset Strength',
     execute: (
       ctx: EditorContextValue,
       payload: { presetId: string; strength: number },

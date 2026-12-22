@@ -20,21 +20,25 @@
 /**
  * maskedFilterCompose.ts — Pointwise MASKED FILTER COMPOSE compute pass (the
  * final dispatch of one masked pixel-filter stage: `blur` / `sharpen` /
- * `mosaic` from the non-destructive `layer.filters` chain; the Gaussian
- * stages reuse `shaders/gaussian` verbatim).
+ * `mosaic` / `noise` / `vignette` / `motionBlur` from the non-destructive
+ * `layer.filters` chain; the Gaussian stages reuse `shaders/gaussian`
+ * verbatim).
  *
  * PASS SHAPE
  * ----------
  * A masked filter stage runs: ① an optional filtered-stage pass (the
  * separable Gaussian for blur and for sharpen's fixed-sigma unsharp input;
- * mosaic has NO convolution stage — see MOSAIC below), then ② THIS compose,
- * which blends the filtered result back into the un-filtered base under the
- * painted mask weight. The compose reads all three textures POINTWISE (one
- * `textureLoad` per texel per texture) and writes a separate storage output,
- * so a working texture is never both sampled and written in the same
- * dispatch (WebGPU validation forbids that pairing, and rgba16float has no
- * read-write storage format — the same reasoning as the ping-pong stamp
- * compose).
+ * mosaic, noise, vignette and motionBlur have NO convolution stage — see
+ * MODES below), then ② THIS compose, which blends the filtered result back
+ * into the un-filtered base under the painted mask weight. The compose reads
+ * its inputs POINTWISE (one `textureLoad` per texel per texture) and writes a
+ * separate storage output, so a working texture is never both sampled and
+ * written in the same dispatch (WebGPU validation forbids that pairing, and
+ * rgba16float has no read-write storage format — the same reasoning as the
+ * ping-pong stamp compose). Two modes read a NEIGHBOURHOOD of the read-only
+ * base texture (mosaic's block anchor, motion blur's kernel taps) — always
+ * through `textureLoad`, never a sampler, and never on a texture this pass
+ * writes.
  *
  * COLOUR / GAMUT CONTRACT (hard, matches the windowed FilterPass chain)
  * --------------------------------------------------------------------
@@ -122,6 +126,39 @@
  *   layer-local coordinate, so a write ROI covering part of a block still
  *   produces the exact full-block result (the legacy pixelate path relied on
  *   the same per-cell determinism).
+ * - NOISE: uniform grain injected in the sRGB-ENCODED (perceptual) domain —
+ *   uniform noise in LINEAR light reads weak in the shadows, so the decoded
+ *   base is re-encoded first, the centred hash grain rides on top, and the
+ *   result decodes back to the straight-linear output. The grain is
+ *   DETERMINISTIC: the seed is the stage's instance id hashed to a u32
+ *   (aux3, packed by `filterNoiseSeedFromInstanceId`) mixed with the
+ *   LAYER-LOCAL texel coordinate through the dab shader's PCG-style
+ *   `hash_u32` (bit-identical integer arithmetic), so the same instance
+ *   regenerates the identical pattern every frame — the hard contract that
+ *   keeps the per-stage cache truthful. The amplitude scales by the texel's
+ *   alpha (premultiplied-domain protection: fully transparent texels carry
+ *   no grain). `monochrome` (aux1) picks one gray lane or three independent
+ *   RGB lanes.
+ * - VIGNETTE: multiplicative radial gain in the SAME perceptual domain. The
+ *   distance d normalizes each axis by the stage texture's half extent
+ *   (aspect corrected) and scales so d = 1 lands exactly at the farthest
+ *   texture corner; the falloff weight is `w = smoothstep(midpoint, hi, d)`
+ *   with `hi = midpoint + (1 - midpoint) * feather` — zero inside the
+ *   midpoint radius, one at the rim, so negative amounts darken the corners
+ *   and positive ones brighten them (the PS vignette direction; feather 1
+ *   pins the transition to the full midpoint-to-corner span). The gain
+ *   `1 + amount * w * alpha` fades with the texel alpha like the noise
+ *   amplitude. NO reach: the weight reads the stage texel's position alone.
+ * - MOTION BLUR: a box average along the (cos angle, sin angle) direction
+ *   over the READ-ONLY base, inside this compose. Symmetric paired taps at
+ *   offsets k * (radius / pairs), k = 1..ceil(radius/2) — a step of at most
+ *   2 texels, `1 + 2 * pairs` loads (121 at the 120 texel cap, half the
+ *   naive kernel). Tap positions round to the nearest texel and clamp into
+ *   the full texture (clamp-to-edge: edge pixels are dragged into the
+ *   streak). The accumulation runs PREMULTIPLIED (each tap's decoded linear
+ *   rgb scales by its own alpha — the same fringe-safety contract the
+ *   windowed Gaussian runs under) and un-premultiplies once; radius < 0.5 is
+ *   the exact identity.
  *
  * MASK
  * ----
@@ -166,6 +203,12 @@ export const MASKED_FILTER_COMPOSE_MODE_BLUR = 0;
 export const MASKED_FILTER_COMPOSE_MODE_SHARPEN = 1;
 /** `mode` selector: blend toward the base texel at the enclosing block centre. */
 export const MASKED_FILTER_COMPOSE_MODE_MOSAIC = 2;
+/** `mode` selector: inject deterministic uniform noise in the perceptual domain. */
+export const MASKED_FILTER_COMPOSE_MODE_NOISE = 3;
+/** `mode` selector: multiplicative perceptual radial vignette. */
+export const MASKED_FILTER_COMPOSE_MODE_VIGNETTE = 4;
+/** `mode` selector: directional box-average motion blur over the base. */
+export const MASKED_FILTER_COMPOSE_MODE_MOTION_BLUR = 5;
 
 /** `flags` bit: the BASE texture already holds linear light — skip the decode. */
 export const MASKED_FILTER_COMPOSE_FLAG_BASE_LINEAR = 1 << 0;
@@ -215,10 +258,48 @@ export const FILTER_SHARPEN_GAIN = 2.0;
  */
 export const FILTER_SHARPEN_LUMA_WEIGHTS = [0.2126, 0.7152, 0.0722] as const;
 
+// ─── Add Noise constants (the deterministic grain contract) ──────────────────
+
 /**
- * `MaskedFilterComposeUniforms` size in bytes: ten vec2 members (10 x 8 = 80)
- * + block_size / strength / mode / flags scalars (4 x 4 = 16) = 96 — already
- * 16-B aligned, no tail pad.
+ * Hash lane constants of the noise filter's uniform grain, XORed into the
+ * hashU32 seed stream. Deliberately OUTSIDE the dab module's salt-lane table
+ * (0x9e3779b9 / 0x85ebca6b / 0xc2b2ae35 / 0x27d4eb2f / 0x165667b1), so the
+ * filter grain never correlates with any brush-engine randomization.
+ */
+export const MASKED_FILTER_NOISE_LANE_GRAY = 0x811c9dc5;
+export const MASKED_FILTER_NOISE_LANE_R = 0x01000193;
+export const MASKED_FILTER_NOISE_LANE_G = 0x7feb352d;
+export const MASKED_FILTER_NOISE_LANE_B = 0x846ca68b;
+/**
+ * Coordinate mixing primes of the texel seed — the SAME values the dab
+ * shader's noise dissolve uses, so the established mixing pattern carries
+ * over bit-for-bit.
+ */
+export const MASKED_FILTER_NOISE_COORD_PRIME_X = 1973;
+export const MASKED_FILTER_NOISE_COORD_PRIME_Y = 9277;
+
+/**
+ * Upper clamp of the normalized vignette midpoint: 1.0 exactly would make the
+ * smoothstep's two edges coincide (a WGSL division-by-zero domain), while the
+ * 100% user value means "almost no effect" — a transition crammed into the
+ * outermost 0.1% radius ring realizes exactly that.
+ */
+export const MASKED_FILTER_VIGNETTE_MIDPOINT_MAX = 0.999;
+/** Floor of the smoothstep's outer edge, keeping the two edges strictly apart. */
+export const MASKED_FILTER_VIGNETTE_FEATHER_MIN_SPAN = 1e-4;
+/**
+ * Corner-normalizing scale of the vignette distance: the per-axis half-extent
+ * normalized position reaches length sqrt(2) at the farthest texture corner,
+ * and dividing by that value makes the normalized radial distance d = 1
+ * exactly there (the design's anchor: midpoint/feather travel 0..1 over the
+ * center-to-corner span).
+ */
+export const MASKED_FILTER_VIGNETTE_CORNER_SCALE = Math.SQRT1_2;
+
+/**
+ * `MaskedFilterComposeUniforms` size in bytes: eight vec2 members
+ * (8 x 8 = 64) + eight 4-byte scalars (block_size / strength / mode / flags /
+ * aux0 / aux1 / aux2 / aux3) = 96 — already 16-B aligned, no tail pad.
  */
 export const MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE = 96;
 
@@ -239,6 +320,10 @@ export const MASKED_FILTER_COMPOSE_UNIFORM_SLOTS = {
   strength: 17,
   mode: 18,
   flags: 19,
+  aux0: 20,
+  aux1: 21,
+  aux2: 22,
+  aux3: 23,
 } as const;
 
 export interface MaskedFilterComposeUniformParams {
@@ -286,6 +371,29 @@ export interface MaskedFilterComposeUniformParams {
    * byte-identically to the painted-mask behaviour.
    */
   readonly maskAlphaWeight?: boolean;
+  /**
+   * Mode payload A (float slot 20), packed verbatim — the CALL SITE owns the
+   * mode-specific clamping. noise: amount 0..1. vignette: amount -1..1.
+   * motionBlur: direction x = cos(angle).
+   */
+  readonly aux0?: number;
+  /**
+   * Mode payload B (float slot 21). noise: monochrome flag (1/0).
+   * vignette: midpoint 0..1. motionBlur: direction y = sin(angle).
+   */
+  readonly aux1?: number;
+  /**
+   * Mode payload C (float slot 22). noise: unused. vignette: feather 0..1.
+   * motionBlur: radius in texels (>= 0).
+   */
+  readonly aux2?: number;
+  /**
+   * Mode payload D (u32 slot 23). noise: the INSTANCE seed — the deterministic
+   * hash of the stage's instance id (see `filterNoiseSeedFromInstanceId`), so
+   * the same instance regenerates the identical grain every frame. Unused by
+   * the other modes (packs 0).
+   */
+  readonly aux3Seed?: number;
 }
 
 /**
@@ -321,6 +429,10 @@ export function packMaskedFilterComposeUniform(p: MaskedFilterComposeUniformPara
   uints[s.flags] =
     (p.baseIsLinear ? MASKED_FILTER_COMPOSE_FLAG_BASE_LINEAR : 0) |
     (p.maskAlphaWeight ? MASKED_FILTER_COMPOSE_FLAG_MASK_ALPHA : 0);
+  out[s.aux0] = p.aux0 ?? 0;
+  out[s.aux1] = p.aux1 ?? 0;
+  out[s.aux2] = p.aux2 ?? 0;
+  uints[s.aux3] = (p.aux3Seed ?? 0) >>> 0;
   return out;
 }
 
@@ -336,6 +448,68 @@ export type Texel = readonly [number, number, number, number];
  */
 function srgbToLinearChannel(c: number): number {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+/**
+ * Encode one linear-light channel to sRGB (the exact inverse EOTF of
+ * {@link srgbToLinearChannel}). Mirrors the WGSL linear_to_srgb the colorspace
+ * module contributes to this compose (pinned by the colorspace golden test)
+ * VERBATIM — including the absence of a [0,1] clamp, so the TS mirror and the
+ * shader cannot drift.
+ */
+function linearToSrgbChannel(c: number): number {
+  return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+}
+
+/** Encode a straight linear RGB triple to the sRGB-encoded perceptual domain. */
+function encodePerceptualRgb(rgb: readonly [number, number, number]): [number, number, number] {
+  return [
+    linearToSrgbChannel(rgb[0]),
+    linearToSrgbChannel(rgb[1]),
+    linearToSrgbChannel(rgb[2]),
+  ];
+}
+
+// ─── Add Noise: the deterministic grain (bit-identical hash contract) ────────
+
+/**
+ * The PCG-style u32 hash core — the TS port of the WGSL `hash_u32` this
+ * module embeds, which is itself a bit-identical copy of the dab shader's
+ * `hashU32` (integer arithmetic only, so every device and this port agree
+ * bit-for-bit). The golden test pins the port against recorded values.
+ */
+export function filterNoiseHashU32(seed: number): number {
+  let x = (Math.imul(seed >>> 0, 747796405) + 2891336453) >>> 0;
+  x = ((x >>> (((x >>> 28) + 4) >>> 0)) ^ x) >>> 0;
+  x = Math.imul(x, 277803737) >>> 0;
+  return ((x >>> 22) ^ x) >>> 0;
+}
+
+/**
+ * Deterministic u32 seed for a filter instance id: FNV-1a over the UTF-16
+ * code units. Stable across sessions and devices (no Math.random, no clock),
+ * so the same instance id always regenerates the identical grain pattern —
+ * the hard contract that keeps the per-stage cache truthful and the grain
+ * from flickering between frames.
+ */
+export function filterNoiseSeedFromInstanceId(instanceId: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < instanceId.length; i++) {
+    h = Math.imul((h ^ instanceId.charCodeAt(i)) >>> 0, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+/**
+ * One uniform noise lane in [0, 1) for a (seed, texel, lane) triple — the TS
+ * mirror of the WGSL `noise_lane` (the dab shader's coordinate mixing:
+ * px.x times 1973, px.y times 9277, XORed with the per-use lane constant).
+ */
+export function filterNoiseLane(seed: number, pxX: number, pxY: number, lane: number): number {
+  const mixed =
+    ((seed >>> 0) ^ (Math.imul(pxX >>> 0, MASKED_FILTER_NOISE_COORD_PRIME_X) >>> 0) ^
+    (Math.imul(pxY >>> 0, MASKED_FILTER_NOISE_COORD_PRIME_Y) >>> 0) ^ (lane >>> 0)) >>> 0;
+  return filterNoiseHashU32(mixed) / 4294967296;
 }
 
 /** Decode a straight RGB triple to linear light unless it is already linear. */
@@ -421,6 +595,99 @@ export function sharpenRgb(
 }
 
 /**
+ * The vignette radial weight w in [0, 1] for one stage texel — the TS mirror
+ * of the WGSL vignette geometry. The origin is the stage-texture centre (the
+ * layer working frame's bounds centre); the per-axis half-extent normalized
+ * distance is aspect corrected, and dividing by sqrt(2) makes d = 1 land
+ * exactly at the farthest texture corner. The weight runs
+ * smoothstep(midpoint, hi, d) with the outer edge
+ * `hi = midpoint + (1 - midpoint) * feather`: zero inside the midpoint radius
+ * (the falloff STARTS there — "midpoint 0 = it begins at the centre"), one at
+ * the rim, so a negative amount darkens the corners and a positive one
+ * brightens them (the PS vignette direction). Feather 1 pins the transition
+ * to the full midpoint-to-corner span; feather 0 collapses it to a hard rim,
+ * guarded to keep the two smoothstep edges strictly apart.
+ */
+export function vignetteRadialWeight(
+  stageX: number,
+  stageY: number,
+  texWidth: number,
+  texHeight: number,
+  midpoint: number,
+  feather: number,
+): number {
+  const dimsX = Math.max(1, texWidth);
+  const dimsY = Math.max(1, texHeight);
+  const halfX = Math.max(dimsX * 0.5, 0.5);
+  const halfY = Math.max(dimsY * 0.5, 0.5);
+  const relX = (stageX - dimsX * 0.5) / halfX;
+  const relY = (stageY - dimsY * 0.5) / halfY;
+  const d = Math.sqrt(relX * relX + relY * relY) * MASKED_FILTER_VIGNETTE_CORNER_SCALE;
+  const mid = Math.min(MASKED_FILTER_VIGNETTE_MIDPOINT_MAX, Math.max(0, midpoint));
+  const hi = Math.max(
+    mid + (1 - mid) * Math.min(1, Math.max(0, feather)),
+    mid + MASKED_FILTER_VIGNETTE_FEATHER_MIN_SPAN,
+  );
+  const t = Math.min(1, Math.max(0, (d - mid) / (hi - mid)));
+  // WGSL smoothstep: 3t^2 - 2t^3 on the clamped parametrization.
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * The motion blur box kernel's straight-linear target RGB for one texel — the
+ * TS mirror of the WGSL motion blur branch. Symmetric paired taps at offsets
+ * t = k * (radius / pairs), k = 1..pairs with pairs = ceil(radius / 2) (step
+ * <= 2 texels, `1 + 2*pairs` loads — 121 at the 120 px cap), positions
+ * rounded to the nearest texel and clamped into the texture (clamp-to-edge).
+ * The accumulation runs PREMULTIPLIED (each tap's decoded linear rgb scales
+ * by its own alpha, the same fringe-safety contract the windowed Gaussian
+ * runs under) and un-premultiplies once at the end. radius < 0.5 is the exact
+ * identity.
+ */
+export function motionBlurRgb(
+  centerRgb: readonly [number, number, number],
+  centerAlpha: number,
+  stageX: number,
+  stageY: number,
+  dirX: number,
+  dirY: number,
+  radius: number,
+  texWidth: number,
+  texHeight: number,
+  baseIsLinear: boolean,
+  sampleStored: (x: number, y: number) => Texel,
+): [number, number, number] {
+  const r = Math.max(0, radius);
+  if (r < 0.5) return [centerRgb[0], centerRgb[1], centerRgb[2]];
+  const pairs = Math.ceil(r / 2);
+  const maxX = Math.max(0, texWidth - 1);
+  const maxY = Math.max(0, texHeight - 1);
+  const acc: [number, number, number] = [
+    centerRgb[0] * centerAlpha,
+    centerRgb[1] * centerAlpha,
+    centerRgb[2] * centerAlpha,
+  ];
+  let accA = centerAlpha;
+  const accumulate = (px: number, py: number): void => {
+    const x = Math.min(maxX, Math.max(0, Math.floor(px)));
+    const y = Math.min(maxY, Math.max(0, Math.floor(py)));
+    const t = sampleStored(x, y);
+    const rgb = decodeBaseRgb([t[0], t[1], t[2]], baseIsLinear);
+    acc[0] += rgb[0] * t[3];
+    acc[1] += rgb[1] * t[3];
+    acc[2] += rgb[2] * t[3];
+    accA += t[3];
+  };
+  for (let k = 1; k <= pairs; k++) {
+    const t = k * (r / pairs);
+    accumulate(stageX + dirX * t + 0.5, stageY + dirY * t + 0.5);
+    accumulate(stageX - dirX * t + 0.5, stageY - dirY * t + 0.5);
+  }
+  if (accA <= FILTER_MASK_ALPHA_EPS) return [centerRgb[0], centerRgb[1], centerRgb[2]];
+  return [acc[0] / accA, acc[1] / accA, acc[2] / accA];
+}
+
+/**
  * The mask fetch for one stage texel, the TS mirror of the WGSL normalized
  * bounds fetch: `offset = physical_texel - mask_origin` locates the texel
  * inside the bounds rect; dividing by the bounds size normalizes it to [0,1)
@@ -496,18 +763,37 @@ export interface MaskedFilterTexelInput {
   readonly texHeight: number;
   /**
    * Lookup of the STORED base texel at any stage-texture coordinate. Required
-   * by mosaic mode (the block centre read); blur/sharpen never call it.
+   * by mosaic mode (the block centre read) and motion blur mode (the kernel
+   * taps); blur/sharpen/noise/vignette never call it.
    */
   readonly sampleBase?: (x: number, y: number) => Texel;
   /** Mosaic block size in px, >= 2 (mosaic mode only). */
   readonly blockSize?: number;
   /** Sharpen amount in [0,1] (sharpen mode only). */
   readonly strength?: number;
+  /** Noise amplitude, normalized 0..1 (noise mode only). */
+  readonly noiseAmount?: number;
+  /** Noise colour mode; false = independent RGB lanes (noise mode only). */
+  readonly noiseMonochrome?: boolean;
+  /** The instance's deterministic u32 seed (noise mode only). */
+  readonly noiseSeed?: number;
+  /** Vignette strength, normalized -1..1 (vignette mode only). */
+  readonly vignetteAmount?: number;
+  /** Vignette falloff start, normalized 0..1 (vignette mode only). */
+  readonly vignetteMidpoint?: number;
+  /** Vignette transition softness, normalized 0..1 (vignette mode only). */
+  readonly vignetteFeather?: number;
+  /** Motion blur direction x = cos(angle), clamped -1..1 (motion blur mode only). */
+  readonly motionDirX?: number;
+  /** Motion blur direction y = sin(angle), clamped -1..1 (motion blur mode only). */
+  readonly motionDirY?: number;
+  /** Motion blur radius in texels, >= 0 (motion blur mode only). */
+  readonly motionRadius?: number;
 }
 
 /**
  * TS mirror of the WGSL `cs_masked_filter_compose` body for ONE texel: the
- * colour/gamut contract, the compose algebra, and all three modes
+ * colour/gamut contract, the compose algebra, and all six modes
  * byte-for-byte. The golden tests re-derive every output from the contract's
  * definitions with independently written formulas.
  */
@@ -536,6 +822,82 @@ export function evaluateMaskedFilterTexel(input: MaskedFilterTexelInput): Texel 
     targetRgb = decodeBaseRgb(
       [anchorTexel[0], anchorTexel[1], anchorTexel[2]],
       input.baseIsLinear,
+    );
+  } else if (input.mode === MASKED_FILTER_COMPOSE_MODE_NOISE) {
+    // Perceptual-domain noise injection: encode the decoded base into the
+    // sRGB domain, add the centered uniform grain scaled by amount and the
+    // texel's alpha (transparent areas carry no grain, the premultiplied-
+    // domain protection), then decode back to the straight-linear output.
+    // Amount 0 short-circuits to the exact base (no encode/decode round trip).
+    const amount = Math.min(1, Math.max(0, input.noiseAmount ?? 0));
+    if (amount <= 0) {
+      targetRgb = baseRgb;
+    } else {
+      const enc = encodePerceptualRgb(baseRgb);
+      const localX = (input.stageX + input.texOriginX) | 0;
+      const localY = (input.stageY + input.texOriginY) | 0;
+      const pxX = localX >>> 0;
+      const pxY = localY >>> 0;
+      const seed = (input.noiseSeed ?? 0) >>> 0;
+      const mono = input.noiseMonochrome !== false;
+      const gray = filterNoiseLane(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_GRAY) * 2 - 1;
+      const delta: [number, number, number] = mono
+        ? [gray, gray, gray]
+        : [
+            filterNoiseLane(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_R) * 2 - 1,
+            filterNoiseLane(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_G) * 2 - 1,
+            filterNoiseLane(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_B) * 2 - 1,
+          ];
+      targetRgb = [
+        srgbToLinearChannel(enc[0] + delta[0] * amount * baseA),
+        srgbToLinearChannel(enc[1] + delta[1] * amount * baseA),
+        srgbToLinearChannel(enc[2] + delta[2] * amount * baseA),
+      ];
+    }
+  } else if (input.mode === MASKED_FILTER_COMPOSE_MODE_VIGNETTE) {
+    // Perceptual-domain multiplicative vignette: the radial weight grows from
+    // the midpoint radius to the rim, and the gain fades with the texel's
+    // alpha exactly like the noise amplitude, so a soft coverage edge is
+    // never over-modulated. Amount 0 short-circuits to the exact base.
+    const gainAmount = Math.min(1, Math.max(-1, input.vignetteAmount ?? 0));
+    if (gainAmount === 0) {
+      targetRgb = baseRgb;
+    } else {
+      const enc = encodePerceptualRgb(baseRgb);
+      const weight = vignetteRadialWeight(
+        input.stageX,
+        input.stageY,
+        input.texWidth,
+        input.texHeight,
+        input.vignetteMidpoint ?? 0,
+        input.vignetteFeather ?? 1,
+      );
+      // Inside the midpoint radius the weight is EXACTLY zero — short-circuit
+      // so inner texels keep the base bit-exact (no encode/decode round trip).
+      if (weight <= 0) {
+        targetRgb = baseRgb;
+      } else {
+        const gain = 1 + gainAmount * weight * baseA;
+        targetRgb = [
+          srgbToLinearChannel(enc[0] * gain),
+          srgbToLinearChannel(enc[1] * gain),
+          srgbToLinearChannel(enc[2] * gain),
+        ];
+      }
+    }
+  } else if (input.mode === MASKED_FILTER_COMPOSE_MODE_MOTION_BLUR) {
+    targetRgb = motionBlurRgb(
+      baseRgb,
+      baseA,
+      input.stageX,
+      input.stageY,
+      Math.min(1, Math.max(-1, input.motionDirX ?? 1)),
+      Math.min(1, Math.max(-1, input.motionDirY ?? 0)),
+      Math.max(0, input.motionRadius ?? 0),
+      input.texWidth,
+      input.texHeight,
+      input.baseIsLinear,
+      input.sampleBase ?? (() => input.base),
     );
   } else {
     const filteredRgb = unpremultiplyRgb(input.filtered, baseRgb);
@@ -567,9 +929,12 @@ export function evaluateMaskedFilterTexel(input: MaskedFilterTexelInput): Texel 
  *   4 — `dst_tex`      : write-only rgba storage (write-rect-sized output;
  *                        the store lands at the ROI-local coordinate)
  *
- * Every read is a texel-exact pointwise fetch — no sampler, no neighborhood
- * sampling in a compute pass (the Gaussian halo lives entirely in
- * filtered_tex). DISPATCH CONTRACT: a plain 2D grid, ceil(roiW/8) x
+ * Every read is a `textureLoad` — no sampler anywhere in the compute pass.
+ * The base/filtered/mask fetches are texel-exact per invocation (the Gaussian
+ * halo lives entirely in filtered_tex); the two documented exceptions read
+ * the READ-ONLY base at computed texels (mosaic's block anchor, motion
+ * blur's kernel taps) and never touch a texture this pass writes.
+ * DISPATCH CONTRACT: a plain 2D grid, ceil(roiW/8) x
  * ceil(roiH/8) workgroups; every invocation guards against roi_dims.
  */
 export function buildMaskedFilterComposeWgsl(format: 'rgba16float' | 'rgba32float'): string {
@@ -585,9 +950,14 @@ struct MaskedFilterComposeUniforms {
   mask_bounds_dims : vec2<f32>, // mask bounds rect size, same frame as mask_origin
   block_size  : f32,        // mosaic block size (>= 2)
   strength    : f32,        // sharpen amount in [0,1]
-  mode        : u32,        // 0 blur, 1 sharpen, 2 mosaic
+  mode        : u32,        // 0 blur, 1 sharpen, 2 mosaic, 3 noise,
+                            // 4 vignette, 5 motion blur
   flags       : u32,        // bit0: base already linear (skip decode)
                             // bit1: mask weight from the alpha channel
+  aux0        : f32,        // mode payload A (noise amount / vignette amount / motion dir x)
+  aux1        : f32,        // mode payload B (noise mono flag / vignette midpoint / motion dir y)
+  aux2        : f32,        // mode payload C (vignette feather / motion radius texels)
+  aux3        : u32,        // mode payload D (noise instance seed u32)
 };
 
 @group(0) @binding(0) var<uniform> u : MaskedFilterComposeUniforms;
@@ -651,6 +1021,124 @@ fn mosaic_rgb(stage_xy : vec2<i32>) -> vec3<f32> {
   return base_rgb(textureLoad(base_tex, anchor, 0));
 }
 
+// Bit-identical copy of the dab shader's PCG-style u32 hash core (shaders
+// dab.ts, fn hashU32): integer arithmetic only, so the result is bit-identical
+// on every device and driver. The dab module owns the canonical text and the
+// compose golden test pins the shared TS port; any change here must land in
+// BOTH shader copies in the same change.
+fn hash_u32(seed : u32) -> u32 {
+  var x = seed * 747796405u + 2891336453u;
+  x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
+  return (x >> 22u) ^ x;
+}
+
+// One uniform noise lane in [0, 1) for the Add Noise filter: the dab shader's
+// established texel mixing (px.x times 1973, px.y times 9277) with a per-use
+// lane constant so independent reads never share a correlated stream. The
+// lane constants stay outside the dab module's salt-lane table, so the filter
+// grain never correlates with any brush-engine randomization.
+fn noise_lane(seed : u32, px : vec2<u32>, lane : u32) -> f32 {
+  let mixed = seed ^ (px.x * ${MASKED_FILTER_NOISE_COORD_PRIME_X}u) ^ (px.y * ${MASKED_FILTER_NOISE_COORD_PRIME_Y}u) ^ lane;
+  return f32(hash_u32(mixed)) * (1.0 / 4294967296.0);
+}
+
+// Add Noise: uniform grain injected in the sRGB-ENCODED (perceptual) domain.
+// Uniform noise in LINEAR light reads weak in the shadows (the encoding
+// compresses it back), so the decoded base is re-encoded first, the centred
+// grain rides on top scaled by amount and the texel's alpha (the
+// premultiplied-domain protection: fully transparent texels carry no grain,
+// partial coverage fades it), and the result decodes back to the straight
+// linear output contract. The seed is the INSTANCE seed uniform (aux3) — the
+// same instance regenerates the identical pattern every frame — mixed with
+// the LAYER-LOCAL texel coordinate so the grain is glued to the layer pixels
+// across translations, exactly like the mosaic block grid. Amount 0
+// short-circuits to the exact base (no encode/decode round trip).
+fn noise_target(c_src : vec3<f32>, alpha : f32, stage_xy : vec2<i32>) -> vec3<f32> {
+  let amount = clamp(u.aux0, 0.0, 1.0);
+  if (amount <= 0.0) {
+    return c_src;
+  }
+  let enc = linear_to_srgb(c_src);
+  let px = vec2<u32>(bitcast<vec2<u32>>(stage_xy + u.tex_origin));
+  let gray = noise_lane(u.aux3, px, ${MASKED_FILTER_NOISE_LANE_GRAY}u) * 2.0 - 1.0;
+  var centered = vec3<f32>(gray);
+  if (u.aux1 < 0.5) {
+    centered = vec3<f32>(
+      noise_lane(u.aux3, px, ${MASKED_FILTER_NOISE_LANE_R}u) * 2.0 - 1.0,
+      noise_lane(u.aux3, px, ${MASKED_FILTER_NOISE_LANE_G}u) * 2.0 - 1.0,
+      noise_lane(u.aux3, px, ${MASKED_FILTER_NOISE_LANE_B}u) * 2.0 - 1.0,
+    );
+  }
+  return srgb_to_linear(enc + centered * (amount * alpha));
+}
+
+// Vignette: multiplicative radial gain in the PERCEPTUAL domain (the same
+// domain decision as the noise injection). The distance is normalized per
+// axis by the stage texture's half extent (aspect corrected) and scaled so
+// d = 1 lands exactly at the farthest texture corner. The weight runs
+// smoothstep(midpoint, midpoint + (1 - midpoint) * feather, d) — zero inside
+// the midpoint radius (the falloff STARTS there), one at the rim — so a
+// negative amount darkens the corners and a positive one brightens them (the
+// PS vignette direction); feather 1 pins the transition to the full
+// midpoint-to-corner span and feather 0 a hard rim (the span guard keeps the
+// smoothstep edges strictly apart). The gain fades with the texel alpha
+// exactly like the noise amplitude, so soft coverage edges are never
+// over-modulated. Amount 0 short-circuits to the exact base.
+fn vignette_target(c_src : vec3<f32>, alpha : f32, stage_xy : vec2<i32>) -> vec3<f32> {
+  let gain_amount = clamp(u.aux0, -1.0, 1.0);
+  if (gain_amount == 0.0) {
+    return c_src;
+  }
+  let dims = vec2<f32>(u.tex_dims);
+  let half_dims = max(dims * 0.5, vec2<f32>(0.5));
+  let rel = (vec2<f32>(stage_xy) - dims * 0.5) / half_dims;
+  let d = length(rel) * ${MASKED_FILTER_VIGNETTE_CORNER_SCALE};
+  let mid = clamp(u.aux1, 0.0, ${MASKED_FILTER_VIGNETTE_MIDPOINT_MAX});
+  let hi = max(mid + (1.0 - mid) * clamp(u.aux2, 0.0, 1.0), mid + ${MASKED_FILTER_VIGNETTE_FEATHER_MIN_SPAN});
+  let w = smoothstep(mid, hi, d);
+  // Inside the midpoint radius the weight is exactly zero — short-circuit so
+  // inner texels keep the base bit-exact (no encode/decode round trip).
+  if (w <= 0.0) {
+    return c_src;
+  }
+  let enc = linear_to_srgb(c_src);
+  let gain = 1.0 + gain_amount * w * alpha;
+  return srgb_to_linear(enc * gain);
+}
+
+// Motion blur: a box average along the aux0/aux1 direction over the base.
+// Symmetric PAIRED taps at offsets t = k * (radius / pairs), k = 1..pairs
+// with pairs = ceil(radius / 2) — a step of at most 2 texels and exactly
+// 1 + 2 * pairs loads (121 at the 120 texel cap, half the naive kernel).
+// Tap positions round to the nearest texel and clamp into the full texture
+// (clamp-to-edge, the gauss_load boundary semantics: edge pixels are dragged
+// into the streak). The accumulation runs PREMULTIPLIED — every tap's
+// decoded linear rgb scales by its own alpha, the same fringe-safety
+// contract the windowed Gaussian runs under — then un-premultiplies once.
+fn motion_blur_target(c_src : vec3<f32>, alpha : f32, stage_xy : vec2<i32>) -> vec3<f32> {
+  let r = max(u.aux2, 0.0);
+  if (r < 0.5) {
+    return c_src;
+  }
+  let dir = vec2<f32>(clamp(u.aux0, -1.0, 1.0), clamp(u.aux1, -1.0, 1.0));
+  let pairs = i32(ceil(r * 0.5));
+  let last = vec2<i32>(i32(u.tex_dims.x) - 1, i32(u.tex_dims.y) - 1);
+  let center = vec2<f32>(stage_xy);
+  var acc = c_src * alpha;
+  var acc_a = alpha;
+  for (var k = 1; k <= pairs; k = k + 1) {
+    let t = f32(k) * (r / f32(pairs));
+    let fwd = clamp(vec2<i32>(floor(center + dir * t + vec2<f32>(0.5))), vec2<i32>(0), last);
+    let bwd = clamp(vec2<i32>(floor(center - dir * t + vec2<f32>(0.5))), vec2<i32>(0), last);
+    let tf = textureLoad(base_tex, fwd, 0);
+    let tb = textureLoad(base_tex, bwd, 0);
+    acc = acc + base_rgb(tf) * tf.a;
+    acc = acc + base_rgb(tb) * tb.a;
+    acc_a = acc_a + tf.a + tb.a;
+  }
+  return select(acc / max(acc_a, ${FILTER_MASK_ALPHA_EPS}), c_src, acc_a <= ${FILTER_MASK_ALPHA_EPS});
+}
+
 @compute @workgroup_size(${MASKED_FILTER_COMPOSE_WORKGROUP}, ${MASKED_FILTER_COMPOSE_WORKGROUP}, 1)
 fn cs_masked_filter_compose(@builtin(global_invocation_id) gid : vec3<u32>) {
   if (gid.x >= u.roi_dims.x || gid.y >= u.roi_dims.y) {
@@ -685,6 +1173,12 @@ fn cs_masked_filter_compose(@builtin(global_invocation_id) gid : vec3<u32>) {
     }
   } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_MOSAIC}u) {
     target_rgb = mosaic_rgb(stage_xy);
+  } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_NOISE}u) {
+    target_rgb = noise_target(c_src, base.a, stage_xy);
+  } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_VIGNETTE}u) {
+    target_rgb = vignette_target(c_src, base.a, stage_xy);
+  } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_MOTION_BLUR}u) {
+    target_rgb = motion_blur_target(c_src, base.a, stage_xy);
   }
 
   // Mask bounds: the painted weight is fetched through NORMALIZED bounds

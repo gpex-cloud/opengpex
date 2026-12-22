@@ -20,10 +20,10 @@
 "use client";
 
 /**
- * PresetsPanel — the one-click filter wall + the layer's adjustment details.
+ * PresetsPanel — the one-click preset wall + the layer's adjustment details.
  *
  * Two tabs (shared FunctionTabs widget):
- * - "Filters": a 2-column grid of live miniatures. The panel captures the
+ * - "Presets": a 2-column grid of live miniatures. The panel captures the
  *   current composite ONCE (downscaled through `pixels.render.capture`) and
  *   grades that base through the preset arms for every card, so each
  *   thumbnail shows the preset applied to THIS photo (not a static sticker).
@@ -35,12 +35,12 @@
  *
  * Interaction contract (mirrors the sibling panels' gesture semantics):
  * - Click a preset   → `beginAdjustmentsEdit` checkpoint + one
- *   `applyFilterPreset` write = exactly ONE undo step.
+ *   `applyGradePreset` write = exactly ONE undo step.
  * - Click it again   → `presetId: 'none'` (back to a neutral chain).
  * - Strength tiers   → a 3-tier segmented control (Weak / Medium / Strong)
  *   replaces the old continuous slider. Changing the tier while a BUILT-IN
  *   preset is active re-interpolates the SAME preset through
- *   `updateFilterPreset`, which is NON-undoable: no new checkpoint opens, so
+ *   `updateGradePreset`, which is NON-undoable: no new checkpoint opens, so
  *   a preset application plus any number of re-tiers stays exactly ONE undo
  *   entry (the click's checkpoint owns the whole session). If the tier is
  *   changed when no preset is active, it only records the tier for the next
@@ -91,7 +91,7 @@ import { usePluginCommands } from "@opengpex/editor/core/context";
 import { useEditorServices, useEditorState } from "@opengpex/editor/core/context";
 import { usePluginSelfConfig } from "@opengpex/editor/core/context";
 import {
-  appendCustomFilterPreset,
+  appendCustomGradePreset,
   DEFAULT_PRESET_TIER,
   extractPresetChainFromMasks,
   PRESET_STRENGTH_TIERS,
@@ -100,16 +100,16 @@ import {
   resolvePresetChain,
   tierToStrength,
 } from "@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/grading/presets/preset-chain";
-import type { FilterPreset, FilterPresetGroup, PresetChainEntry, PresetStrengthTier } from "@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/grading/presets/preset-chain";
+import type { GradePreset, GradePresetGroup, PresetChainEntry, PresetStrengthTier } from "@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/grading/presets/preset-chain";
 import { buildPresetEnvelope, parseImportedPresetEnvelope, presetFileName } from "@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/grading/presets/preset-io";
 import {
-  FILTER_PRESETS,
-  FILTER_PRESET_GROUP_LABELS,
-  FILTER_PRESET_GROUP_ORDER,
+  GRADE_PRESETS,
+  GRADE_PRESET_GROUP_LABELS,
+  GRADE_PRESET_GROUP_ORDER,
 } from "@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/grading/presets/preset-data";
 import type { AdjustmentDrawerCommandsMap } from "../../commands.d";
 import type { AdjustmentDrawerConfig } from "../../protocols";
-import { useAdjustmentDrawer, useFilterGesture } from "../../hooks";
+import { useAdjustmentDrawer, useDragEditGesture } from "../../hooks";
 import { baselineCaptureLayers, captureThumbSource, renderPresetChainThumb, type ThumbSource } from "../../grading/presets/preview";
 import FunctionTabs from "@opengpex/editor/widgets/FunctionTabs";
 import FancyButton from "@opengpex/editor/widgets/FancyButton";
@@ -143,7 +143,7 @@ const TAB_BODY_HEIGHT_CLASS = "h-[360px]";
  * when free, otherwise `"<base> N+1"` where N is the highest existing
  * suffix — so saves in a row yield "Custom Look", "Custom Look 2", ...
  */
-function nextCustomPresetName(existing: FilterPreset[]): string {
+function nextCustomPresetName(existing: GradePreset[]): string {
   const names = existing.map((p) => p.name);
   if (!names.includes(CUSTOM_PRESET_BASE_NAME)) return CUSTOM_PRESET_BASE_NAME;
   const escapedBase = CUSTOM_PRESET_BASE_NAME.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -158,18 +158,18 @@ function nextCustomPresetName(existing: FilterPreset[]): string {
   }
   return `${CUSTOM_PRESET_BASE_NAME} ${maxNumber + 1}`;
 }
-  type FiltersPanelTab = 'filters' | 'details';
+  type PresetsPanelTab = 'presets' | 'details';
 
 export function PresetsPanel() {
   const {
     beginAdjustmentsEditCmd,
-    applyFilterPresetCmd,
-    updateFilterPresetCmd,
+    applyGradePresetCmd,
+    updateGradePresetCmd,
   } = usePluginCommands<AdjustmentDrawerCommandsMap>();
   const { activeLayer } = useAdjustmentDrawer();
   const { activeFrame } = useEditorState();
   const { pixels, actions } = useEditorServices();
-  const gesture = useFilterGesture(beginAdjustmentsEditCmd);
+  const gesture = useDragEditGesture(beginAdjustmentsEditCmd);
   const [selfConfig, setSelfConfig] = usePluginSelfConfig<AdjustmentDrawerConfig>();
   // Memoized so the callbacks below keep stable identities across renders
   // (the config store hands back a fresh array reference per read).
@@ -180,7 +180,7 @@ export function PresetsPanel() {
 
   // Tab state is local (no reason to persist which half of one panel the user
   // was reading); defaults to the preset wall.
-  const [tab, setTab] = useState<FiltersPanelTab>('filters');
+  const [tab, setTab] = useState<PresetsPanelTab>('presets');
 
   const [tier, setTier] = useState<PresetStrengthTier>(DEFAULT_PRESET_TIER);
   // The preset the tier control targets: the last one clicked, falling back
@@ -242,16 +242,16 @@ export function PresetsPanel() {
     // actually landed in the saved list (the confirm commit is the moment
     // the import is real; a parse success alone would lie if the user then
     // cancelled the name row).
-    if (wasImported) actions.notifyHUD('Filter preset imported', 'success');
+    if (wasImported) actions.notifyHUD('Preset imported', 'success');
     const id = `fp_${Date.now().toString(36)}`;
-    const preset: FilterPreset = {
+    const preset: GradePreset = {
       id,
       nameKey: `presets.custom.${id}`,
       name,
       group: 'custom',
       chain,
     };
-    setSelfConfig({ customFilterPresets: appendCustomFilterPreset(customPresets, preset) });
+    setSelfConfig({ customFilterPresets: appendCustomGradePreset(customPresets, preset) });
   }, [saveDraft, activeLayer, customPresets, setSelfConfig, importDraftChain, actions]);
 
   const cancelSaveInput = useCallback(() => {
@@ -338,7 +338,7 @@ export function PresetsPanel() {
   // so the highlight survives re-tiers and page refreshes and cannot confuse
   // a saved look with the built-in it came from.
   const masks = activeLayer?.adjustMasks;
-  const allPresets = useMemo(() => [...FILTER_PRESETS, ...customPresets], [customPresets]);
+  const allPresets = useMemo(() => [...GRADE_PRESETS, ...customPresets], [customPresets]);
   const selectedId = useMemo(() => {
     const id = findSelectedPresetId(masks);
     return id !== null && allPresets.some((p) => p.id === id) ? id : null;
@@ -407,13 +407,13 @@ export function PresetsPanel() {
   }, [thumbSource, customPresets]);
 
   const handleSelect = useCallback(
-    (preset: FilterPreset) => {
+    (preset: GradePreset) => {
       if (!activeLayer) return;
       const isReset = selectedId === preset.id;
       gesture.begin();
       if (isReset) {
         // Second click on the selected preset: back to neutral.
-        applyFilterPresetCmd?.execute({ presetId: 'none', strength: 1 });
+        applyGradePresetCmd?.execute({ presetId: 'none', strength: 1 });
         setActivePresetId(null);
       } else {
         // Built-ins apply at the CURRENT tier (the control defaults to
@@ -426,19 +426,19 @@ export function PresetsPanel() {
         // but it is inert while a custom card is selected: it never re-writes
         // a custom application, and clicking a custom card ignores it.
         const strength = presetApplyStrength(preset, tier);
-        applyFilterPresetCmd?.execute({ presetId: preset.id, strength });
+        applyGradePresetCmd?.execute({ presetId: preset.id, strength });
         setActivePresetId(preset.id);
       }
       gesture.end();
     },
-    [activeLayer, selectedId, tier, gesture, applyFilterPresetCmd],
+    [activeLayer, selectedId, tier, gesture, applyGradePresetCmd],
   );
 
   const handleTierChange = useCallback(
     (next: PresetStrengthTier) => {
       setTier(next);
       // Re-write the active preset at the new tier WITHOUT opening a gesture:
-      // `updateFilterPreset` is non-undoable, so the click's checkpoint stays
+      // `updateGradePreset` is non-undoable, so the click's checkpoint stays
       // the only undo entry for the whole apply + re-tier session. No active
       // preset yet → the tier only records the value for the next click.
       // Custom presets are exempt from re-tiering (they always sit at t = 1,
@@ -447,12 +447,12 @@ export function PresetsPanel() {
       if (!activeLayer || !activePresetId) return;
       const activeIsCustom = allPresets.find((p) => p.id === activePresetId)?.group === 'custom';
       if (activeIsCustom) return;
-      updateFilterPresetCmd?.execute({ presetId: activePresetId, strength: tierToStrength(next) });
+      updateGradePresetCmd?.execute({ presetId: activePresetId, strength: tierToStrength(next) });
     },
-    [activeLayer, activePresetId, allPresets, updateFilterPresetCmd],
+    [activeLayer, activePresetId, allPresets, updateGradePresetCmd],
   );
 
-  const renderGrid = (presets: FilterPreset[], isCustom: boolean) => (
+  const renderGrid = (presets: GradePreset[], isCustom: boolean) => (
     <div className="grid grid-cols-2 gap-1">
       {presets.map((preset) => (
         <PresetCard
@@ -482,8 +482,8 @@ export function PresetsPanel() {
   });
 
   const tabOptions = [
-    { label: 'Filters', value: 'filters' as FiltersPanelTab },
-    { label: 'Details', value: 'details' as FiltersPanelTab },
+    { label: 'Presets', value: 'presets' as PresetsPanelTab },
+    { label: 'Details', value: 'details' as PresetsPanelTab },
   ];
 
   return (
@@ -505,20 +505,20 @@ export function PresetsPanel() {
           the graded thumbnails across tab flips with zero re-captures. Both
           bodies share one fixed height so switching tabs never resizes the
           panel; each scrolls internally when its content overflows. */}
-      <div className={`${TAB_BODY_HEIGHT_CLASS} ${tab === 'filters' ? 'flex flex-col gap-1.5 min-h-0' : 'hidden'}`}>
+      <div className={`${TAB_BODY_HEIGHT_CLASS} ${tab === 'presets' ? 'flex flex-col gap-1.5 min-h-0' : 'hidden'}`}>
         {/* Preset wall scrolls internally so the tier footer stays pinned and
             the drawer icons below the expanded panel stay reachable. Vertical
             only: any child poking past the right edge (card badges, long
             labels) must clip, never widen the panel with a horizontal
             scrollbar. */}
         <div className="flex flex-col gap-1.5 min-h-0 flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar">
-          {FILTER_PRESET_GROUP_ORDER.map((group: FilterPresetGroup) => {
-            const presets = FILTER_PRESETS.filter((p) => p.group === group);
+          {GRADE_PRESET_GROUP_ORDER.map((group: GradePresetGroup) => {
+            const presets = GRADE_PRESETS.filter((p) => p.group === group);
             if (presets.length === 0) return null;
             return (
               <div key={group} className="flex flex-col gap-1">
                 <span className="text-[8px] font-black tracking-widest uppercase text-[var(--text-muted)]">
-                  {FILTER_PRESET_GROUP_LABELS[group]}
+                  {GRADE_PRESET_GROUP_LABELS[group]}
                 </span>
                 {renderGrid(presets, false)}
               </div>
@@ -528,7 +528,7 @@ export function PresetsPanel() {
           {customPresets.length > 0 && (
             <div className="flex flex-col gap-1">
               <span className="text-[8px] font-black tracking-widest uppercase text-[var(--text-muted)]">
-                {FILTER_PRESET_GROUP_LABELS.custom}
+                {GRADE_PRESET_GROUP_LABELS.custom}
               </span>
               {renderGrid(customPresets, true)}
             </div>

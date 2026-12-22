@@ -639,6 +639,7 @@ export function useEditorStore() {
             toggle: advRef(P.ADV_LAYER_EFFECT_TOGGLE, (payload: { frameId?: string; layerId: string; instanceId: string; enabled: boolean }) => executeCommand(P.ADV_LAYER_EFFECT_TOGGLE, payload)),
           },
           filter: {
+            add: advRef(P.ADV_LAYER_FILTER_ADD, (payload: { layerId: string; category: FilterCategory; params?: Partial<LayerFilterParams>; enabled?: boolean }) => executeCommand(P.ADV_LAYER_FILTER_ADD, payload)),
             setMask: advRef(P.ADV_LAYER_FILTER_SET_MASK, (payload: { layerId: string; instanceId?: string; mask: FilterMask; category?: FilterCategory; params?: Partial<LayerFilterParams>; enabled?: boolean }) => executeCommand(P.ADV_LAYER_FILTER_SET_MASK, payload)),
             updateParams: advRef(P.ADV_LAYER_FILTER_UPDATE_PARAMS, (payload: { layerId: string; instanceId: string; params: Partial<LayerFilterParams> }) => executeCommand(P.ADV_LAYER_FILTER_UPDATE_PARAMS, payload)),
             toggle: advRef(P.ADV_LAYER_FILTER_TOGGLE, (payload: { layerId: string; instanceId: string; enabled?: boolean }) => executeCommand(P.ADV_LAYER_FILTER_TOGGLE, payload)),

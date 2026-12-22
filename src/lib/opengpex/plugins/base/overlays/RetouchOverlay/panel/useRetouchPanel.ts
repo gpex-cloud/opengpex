@@ -617,10 +617,11 @@ export function useRetouchPanel() {
     [maskedCategory],
   );
 
-  // Which record owns the dial: the host layer's strategy-B tail instance of
-  // the category when one exists, else the tool config. Pure read — this
-  // never creates instances, so switching modes/layers cannot resurrect or
-  // fabricate anything.
+  // Which record owns the dial: the host layer's most recent PAINTED
+  // application instance of the category when one exists, else the tool
+  // config. Pure read — this never creates instances and never binds the
+  // filter panel's maskless whole-image bindings, so switching modes/layers
+  // cannot resurrect or fabricate anything.
   const filterTarget = useMemo(
     () => (activeFrame && maskedCategory ? resolveMaskedFilterPanelTarget(activeFrame, maskedCategory) : null),
     [activeFrame, maskedCategory],

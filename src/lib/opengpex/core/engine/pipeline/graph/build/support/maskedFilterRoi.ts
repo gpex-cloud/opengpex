@@ -51,6 +51,19 @@
  *     ROI that covers part of a block still produces the exact full-block
  *     result — the legacy pixelate path relied on the same per-cell
  *     determinism and carried no convolution window either.
+ *   • noise / vignette → ZERO reach (the same per-texel determinism class as
+ *     mosaic): the noise value hashes the layer-local coordinate and the
+ *     vignette weight reads the stage texel's radial position, so neither
+ *     samples a neighbourhood.
+ *   • motionBlur → PER-EDGE pads (the one anisotropic stage): the box kernel
+ *     reaches `ceil(r·|cosθ|)` texels along x and `ceil(r·|sinθ|)` texels
+ *     along y (r = `motionBlur.distance`), so the left/right edges pad by the
+ *     horizontal projection and the top/bottom edges by the vertical one. The
+ *     kernel itself runs inside the compose shader over the stage texture with
+ *     clamp-to-edge addressing (the `gauss_load` boundary semantics); the
+ *     declared reach keeps the read-window contract truthful for the ROI's
+ *     consumers, exactly like the mosaic zero-reach row keeps the write-rect
+ *     contract.
  *
  * COORDINATES: everything is integral TEXEL rects. Mask bounds arrive in
  * LAYER-LOCAL texels (the painted canvas frame); the stage texture occupies
@@ -118,36 +131,99 @@ export function expandTexelRectClamped(
   maxW: number,
   maxH: number,
 ): TexelRect {
-  if (rect.w <= 0 || rect.h <= 0) return { x: rect.x, y: rect.y, w: 0, h: 0 };
-  const x0 = Math.max(0, Math.floor(rect.x - reach));
-  const y0 = Math.max(0, Math.floor(rect.y - reach));
-  const x1 = Math.min(maxW, Math.ceil(rect.x + rect.w + reach));
-  const y1 = Math.min(maxH, Math.ceil(rect.y + rect.h + reach));
-  return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
+  return expandTexelRectEdgesClamped(rect, reach, reach, maxW, maxH);
 }
 
 /**
- * The convolution reach of one stage in STAGE TEXTURES, in texels: blur uses
- * the engine's sigma-to-radius convention, sharpen uses its fixed band's
- * radius, mosaic uses none. The returned value pads the READ ROI only — it
- * must never grow the WRITE ROI (the compose itself is pointwise).
+ * Per-edge variant of {@link expandTexelRectClamped}: the horizontal edges
+ * (left/right) pad by `padX` texels and the vertical edges (top/bottom) by
+ * `padY` texels — the anisotropic read window an arbitrary-angle motion blur
+ * kernel needs (its reach along x is `r·|cosθ|`, along y `r·|sinθ|`). Same
+ * outward floor/ceil rounding and clamping contract as the isotropic form.
  */
-export function filterStageReachTexels(stage: Pick<MaskedFilterStageDesc, 'category' | 'params'>): number {
+export function expandTexelRectEdgesClamped(
+  rect: TexelRect,
+  padX: number,
+  padY: number,
+  maxW: number,
+  maxH: number,
+): TexelRect {
+  if (rect.w <= 0 || rect.h <= 0) return { x: rect.x, y: rect.y, w: 0, h: 0 };
+  const x0 = Math.max(0, Math.floor(rect.x - padX));
+  const y0 = Math.max(0, Math.floor(rect.y - padY));
+  const x1 = Math.min(maxW, Math.ceil(rect.x + rect.w + padX));
+  const y1 = Math.min(maxH, Math.ceil(rect.y + rect.h + padY));
+  return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
+}
+
+/** Per-axis reach pads of one stage (horizontal / vertical edge padding, texels). */
+export interface FilterStageReachEdges {
+  /** Left/right edge pad in texels. */
+  readonly x: number;
+  /** Top/bottom edge pad in texels. */
+  readonly y: number;
+}
+
+/**
+ * The convolution reach of one stage in STAGE TEXTURES, per EDGE: blur uses
+ * the engine's sigma-to-radius convention on both axes, sharpen its fixed
+ * band's radius, mosaic / noise / vignette have none, and motionBlur pads
+ * each axis by its angular projection (`ceil(r·|cosθ|)` horizontal,
+ * `ceil(r·|sinθ|)` vertical — the one anisotropic kernel). The returned pads
+ * grow the READ ROI only — they must never grow the WRITE ROI (the compose
+ * itself is pointwise per write texel).
+ */
+export function filterStageReachEdgesTexels(
+  stage: Pick<MaskedFilterStageDesc, 'category' | 'params'>,
+): FilterStageReachEdges {
   switch (stage.category) {
     case 'blur': {
       const raw = (stage.params as { readonly sigma?: number }).sigma;
       const sigma = typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : 0;
-      return gaussianKernelRadius(sigma);
+      const r = gaussianKernelRadius(sigma);
+      return { x: r, y: r };
     }
     case 'sharpen':
       // The unsharp's blurred input is ALWAYS the fixed-sigma Gaussian — its
       // reach does not depend on the strength slider.
-      return gaussianKernelRadius(FILTER_SHARPEN_SIGMA);
+      return { x: gaussianKernelRadius(FILTER_SHARPEN_SIGMA), y: gaussianKernelRadius(FILTER_SHARPEN_SIGMA) };
+    case 'motionBlur': {
+      const raw = (stage.params as { readonly angle?: number; readonly distance?: number }).distance;
+      const r = typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : 0;
+      const rawAngle = (stage.params as { readonly angle?: number }).angle;
+      const angleDeg =
+        typeof rawAngle === 'number' && Number.isFinite(rawAngle) ? rawAngle : 0;
+      const rad = (angleDeg * Math.PI) / 180;
+      // Screen coordinates (y down): 0 degrees points horizontally right, so
+      // the kernel's x-extent is ceil(r·|cos|) and its y-extent ceil(r·|sin|).
+      // The tiny subtraction absorbs float representation noise in the exact
+      // axis cases (sin(pi) ~ 1e-16, cos(pi/2) ~ 6e-17 must pad 0, and
+      // cos(60 deg) rounding just above 0.5 must stay at the true ceil) while
+      // any genuinely larger projection still rounds up; the `|| 0` turns the
+      // ceil-of-negative's -0 into +0.
+      return {
+        x: Math.ceil(r * Math.abs(Math.cos(rad)) - 1e-9) || 0,
+        y: Math.ceil(r * Math.abs(Math.sin(rad)) - 1e-9) || 0,
+      };
+    }
     case 'mosaic':
-      // No convolution window: block values derive deterministically from the
-      // layer-local coordinate (see the module header).
-      return 0;
+    case 'noise':
+    case 'vignette':
+      // No convolution window: mosaic block values and the noise / vignette
+      // contributions derive deterministically from the stage texel (and its
+      // layer-local coordinate) alone (see the module header).
+      return { x: 0, y: 0 };
   }
+}
+
+/**
+ * The isotropic (worst-axis) reach of one stage in texels — `max` of the
+ * per-edge pads from {@link filterStageReachEdgesTexels}. Kept for consumers
+ * that express the window as a single scalar.
+ */
+export function filterStageReachTexels(stage: Pick<MaskedFilterStageDesc, 'category' | 'params'>): number {
+  const edges = filterStageReachEdgesTexels(stage);
+  return Math.max(edges.x, edges.y);
 }
 
 /**
@@ -242,10 +318,11 @@ export function computeMaskedFilterRoi(input: MaskedFilterRoiInput): MaskedFilte
   };
   if (writeRoi.w <= 0 || writeRoi.h <= 0) return undefined;
 
-  // READ rect: write + stage reach, clamped to the texture. Kept SEPARATE
-  // from the write rect on purpose — the dispatcher composes only the write
-  // rect while the filtered pass renders this larger window.
-  const readRoi = expandTexelRectClamped(writeRoi, filterStageReachTexels(input.stage), texWidth, texHeight);
+  // READ rect: write + the stage's per-edge reach, clamped to the texture.
+  // Kept SEPARATE from the write rect on purpose — the dispatcher composes
+  // only the write rect while the filtered pass renders this larger window.
+  const reach = filterStageReachEdgesTexels(input.stage);
+  const readRoi = expandTexelRectEdgesClamped(writeRoi, reach.x, reach.y, texWidth, texHeight);
   return { writeRoi, readRoi };
 }
 

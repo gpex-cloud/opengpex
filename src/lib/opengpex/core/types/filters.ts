@@ -24,15 +24,23 @@
 
 import type { LocalRect } from './primitives';
 
-/** Supported non-destructive pixel filter categories. */
-export type FilterCategory = 'blur' | 'sharpen' | 'mosaic';
-
-/** Ordered list of supported pixel filter categories. */
-export const FILTER_CATEGORIES: readonly FilterCategory[] = [
+/**
+ * Ordered list of supported pixel filter categories — THE single source of
+ * truth for the category vocabulary. The `FilterCategory` union derives from
+ * this array, so adding a category is a one-entry change here and every
+ * exhaustive table, command surface, and UI listing follows.
+ */
+export const FILTER_CATEGORIES = [
   'blur',
   'sharpen',
   'mosaic',
-];
+  'noise',
+  'vignette',
+  'motionBlur',
+] as const;
+
+/** Supported non-destructive pixel filter categories (derived). */
+export type FilterCategory = (typeof FILTER_CATEGORIES)[number];
 
 /** Gaussian blur filter parameters. */
 export interface BlurFilterParams {
@@ -52,34 +60,73 @@ export interface MosaicFilterParams {
   blockSize: number;
 }
 
+/** Add Noise filter parameters (film-grain style uniform noise). */
+export interface NoiseFilterParams {
+  /** Noise amplitude in percent (range 0..100; 100 = full-scale deviation). */
+  amount: number;
+  /**
+   * True = luminance noise (one gray value per texel, the film-grain look);
+   * false = independent per-channel RGB noise (colour noise).
+   */
+  monochrome: boolean;
+}
+
+/** Vignette filter parameters (radial exposure falloff toward the corners). */
+export interface VignetteFilterParams {
+  /**
+   * Peak strength in percent (range -100..100): negative darkens the rim,
+   * positive brightens it.
+   */
+  amount: number;
+  /** Normalized falloff start radius in percent (0..100; 100 = almost no effect). */
+  midpoint: number;
+  /** Edge transition softness in percent (0..100; 0 = hard rim, 100 = full spread). */
+  feather: number;
+}
+
+/** Directional motion blur filter parameters (box average along an angle). */
+export interface MotionBlurFilterParams {
+  /** Blur direction in degrees (range 0..360; 0 = horizontal, screen coords). */
+  angle: number;
+  /** Blur radius in pixels (range 0..120; 0 = identity, kernel length = 2r+1). */
+  distance: number;
+}
+
 /** Mapping from each pixel filter category to its strongly typed parameter shape. */
 export interface FilterParamsByCategory {
   blur: BlurFilterParams;
   sharpen: SharpenFilterParams;
   mosaic: MosaicFilterParams;
+  noise: NoiseFilterParams;
+  vignette: VignetteFilterParams;
+  motionBlur: MotionBlurFilterParams;
 }
 
 /** Union of all supported pixel filter parameter payloads. */
 export type LayerFilterParams =
   | BlurFilterParams
   | SharpenFilterParams
-  | MosaicFilterParams;
+  | MosaicFilterParams
+  | NoiseFilterParams
+  | VignetteFilterParams
+  | MotionBlurFilterParams;
 
 /**
  * Spatial coverage mask for a single pixel filter instance.
  *
- * Anchored in the owning layer's local coordinate space via `bounds`.
- * `assetId` references the persisted grayscale coverage texture.
- * `painted` indicates whether at least one brush stroke has painted coverage
- * into the mask so consumers can skip unpopulated filters.
+ * Two-state model: the instance having NO mask means the filter applies to
+ * the whole layer; a PRESENT mask confines the filter to the mask bitmap's
+ * painted coverage. Anchored in the owning layer's local coordinate space
+ * via `bounds`; `assetId` references the persisted grayscale coverage
+ * texture. A mask whose asset is still empty carries weight 0 everywhere,
+ * so it naturally produces no filtered output — there is no separate
+ * painted/unpainted flag.
  */
 export interface FilterMask {
   /** Content-addressed persistent asset identifier for the mask bitmap. */
   assetId: string;
   /** Mask coverage rectangle in layer-local coordinates. */
   bounds: LocalRect;
-  /** True once at least one stroke has painted non-empty coverage into the mask. */
-  painted: boolean;
 }
 
 /**
@@ -98,6 +145,6 @@ export interface LayerFilterInstance {
   enabled: boolean;
   /** Category-specific filter parameters. */
   params: LayerFilterParams;
-  /** Optional painted coverage mask confining the filter to specific regions. */
+  /** Optional coverage mask confining the filter to specific regions. */
   mask?: FilterMask;
 }

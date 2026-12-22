@@ -104,7 +104,9 @@ export const ADV_LAYER_ADJUST_MASK_REMOVE = 'adv.layer.adjustMask.remove';
 // command; those dispatch by protocol id through actions.executeCommand.
 export const ADV_LAYER_EFFECT_TOGGLE = 'adv.layer.effect.toggle';
 
-// Non-destructive pixel filters (Layer.filters) — mask commit, param update, toggle, remove.
+// Non-destructive pixel filters (Layer.filters) — maskless whole-image add,
+// mask commit, param update, toggle, remove.
+export const ADV_LAYER_FILTER_ADD = 'adv.layer.filter.add';
 export const ADV_LAYER_FILTER_SET_MASK = 'adv.layer.filter.setMask';
 export const ADV_LAYER_FILTER_UPDATE_PARAMS = 'adv.layer.filter.updateParams';
 export const ADV_LAYER_FILTER_TOGGLE = 'adv.layer.filter.toggle';

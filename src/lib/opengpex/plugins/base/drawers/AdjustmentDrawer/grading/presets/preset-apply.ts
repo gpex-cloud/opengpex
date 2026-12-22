@@ -35,8 +35,8 @@ import type {
 import { MAX_ADJUSTMENT_MASKS_PER_LAYER } from '@opengpex/editor/core/types/models';
 import { createAdjustMask, isPresetOwned } from '@opengpex/editor/core/layer/amask';
 import { LayerFactory } from '@opengpex/editor/core/layer/factory';
-import { applyPresetChainStrength, resolvePresetChain, type FilterPreset } from './preset-chain';
-import { getFilterPreset } from './preset-data';
+import { applyPresetChainStrength, resolvePresetChain, type GradePreset } from './preset-chain';
+import { getGradePreset } from './preset-data';
 import { capBlocked, type GradeArm } from '../manual-apply';
 import * as P from '../../protocols';
 import type { AdjustmentDrawerConfig } from '../../protocols';
@@ -46,7 +46,7 @@ import type { EditorContextValue } from '@opengpex/editor/core/types';
 export { isPresetOwned };
 
 /**
- * Build the next `adjustMasks` array for a filter-preset write.
+ * Build the next `adjustMasks` array for a grade-preset write.
  *
  * WRITE STRATEGY — PRESET-OWNED REPLACEMENT: a preset owns only the masks it
  * wrote itself (tagged `origin: 'preset'`). The returned chain keeps every
@@ -78,7 +78,7 @@ export function buildPresetMasks(
   ctx: EditorContextValue,
   frame: Frame,
   layer: Layer,
-  preset: FilterPreset,
+  preset: GradePreset,
   strength: number,
 ): AdjustmentMask[] | undefined {
   const resolved = applyPresetChainStrength(resolvePresetChain(preset), strength);
@@ -129,13 +129,13 @@ export function buildPresetMasks(
 /**
  * Resolve a preset id across BOTH sources: the built-in table first, then the
  * user's saved custom presets in the AdjustmentDrawer plugin config. Custom
- * presets are structurally identical `FilterPreset` values, so application is
+ * presets are structurally identical `GradePreset` values, so application is
  * the exact same write path — only the lookup differs.
  */
 
-export function resolvePresetForApply(ctx: EditorContextValue, presetId: string): FilterPreset | undefined {
+export function resolvePresetForApply(ctx: EditorContextValue, presetId: string): GradePreset | undefined {
   return (
-    getFilterPreset(presetId) ??
+    getGradePreset(presetId) ??
     (ctx.scoped?.selfConfig as AdjustmentDrawerConfig | undefined)?.customFilterPresets?.find(
       (p) => p.id === presetId,
     )

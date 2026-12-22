@@ -35,7 +35,7 @@
  * Data flow & undo coalescing mirror the sibling panels:
  *
  * - `useAdjustmentDrawer().activeLayer` reads the layer.
- * - `useFilterGesture(beginAdjustmentsEditCmd)` bookends each drag with a
+ * - `useDragEditGesture(beginAdjustmentsEditCmd)` bookends each drag with a
  *   single undoable checkpoint at pointerdown and closes it at pointerup, so
  *   one continuous slider drag collapses into exactly one Undo step.
  * - Writes go to `layer.adjustments` via `updateAdjustments({ patch })`.
@@ -53,7 +53,7 @@ import { LayerFactory } from "@opengpex/editor/core/layer/factory";
 import FancySvgSlider from "@opengpex/editor/widgets/FancySvgSlider";
 import type { AdjustmentDrawerCommandsMap } from "../commands.d";
 import { DEFAULT_ADJUSTMENTS_STATE } from "../protocols";
-import { useAdjustmentDrawer, useFilterGesture, useFilterPreviewCallback, useHotTailGrade } from "../hooks";
+import { useAdjustmentDrawer, useDragEditGesture, useFilterPreviewCallback, useHotTailGrade } from "../hooks";
 
 // ─── Slider descriptors ────────────────────────────────────────────────────────
 
@@ -325,7 +325,7 @@ export function BasicPanel() {
   // clear unconditionally on release. A pure-grade layer never engages the
   // flag and keeps its exact 1:1 drag behavior.
   const setFilterPreview = useFilterPreviewCallback();
-  const gesture = useFilterGesture(beginAdjustmentsEditCmd, setFilterPreview);
+  const gesture = useDragEditGesture(beginAdjustmentsEditCmd, setFilterPreview);
 
   // Cascade (碎片联动羽化源洞): opt-in checkbox, shown only on cut fragments
   // that still carry the `assocMaskId` pointer to their source hole. When set,

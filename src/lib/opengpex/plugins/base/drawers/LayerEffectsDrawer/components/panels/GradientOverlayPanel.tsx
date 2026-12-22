@@ -46,7 +46,7 @@ import FunctionTabs from '@opengpex/editor/widgets/FunctionTabs';
 import type { EffectInstance, Layer, GradientOverlayParams, GradientOverlayStyle, LayerBlendMode } from '@opengpex/editor/core/types/models';
 import { GRADIENT_PRESETS,upsertEffectParams, effectParamSpecs } from '@opengpex/editor/core/layer/effects';
 import { usePluginCommands } from '@opengpex/editor/core/context';
-import { useFilterGesture } from '@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/hooks';
+import { useDragEditGesture } from '@opengpex/editor/widgets/hooks/useDragEditGesture';
 import type { LayerEffectsDrawerCommandsMap } from '../../commands.d';
 import { PanelSection, SpecSliderRow } from './shared';
 import { BLEND_MODE_DROPDOWN_OPTIONS, BLEND_MODE_LABEL_MAP } from '@opengpex/editor/widgets/blendModes';
@@ -64,7 +64,7 @@ export function GradientOverlayPanel({
     commitEffectCmd,
     applyEffectPatchCmd,
   } = usePluginCommands<LayerEffectsDrawerCommandsMap>();
-  const gesture = useFilterGesture(beginEffectEditCmd);
+  const gesture = useDragEditGesture(beginEffectEditCmd);
 
   const params = instance.params as GradientOverlayParams;
   // Numeric rows are SPEC-DRIVEN (core EFFECT_PARAM_SPECS — the single

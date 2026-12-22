@@ -42,7 +42,7 @@
  *
  * - Gesture model: same as Curves/Levels/Mixer — `beginColorBalanceEdit`
  *   is the undoable checkpoint, `updateColorBalance` is the non-undoable
- *   coalesced writer; `useFilterGesture` orchestrates the pair.
+ *   coalesced writer; `useDragEditGesture` orchestrates the pair.
  */
 
 import React, { useCallback, useMemo, useState } from "react";
@@ -50,7 +50,7 @@ import { usePluginCommands } from "@opengpex/editor/core/context";
 import type { ColorBalanceState } from "@opengpex/editor/core/types/models";
 import type { AdjustmentDrawerCommandsMap } from "../commands.d";
 import { DEFAULT_COLOR_BALANCE_STATE } from "../protocols";
-import { useFilterGesture, useFilterPreviewCallback, useHotTailGrade } from "../hooks";
+import { useDragEditGesture, useFilterPreviewCallback, useHotTailGrade } from "../hooks";
 import FancySvgSlider from "@opengpex/editor/widgets/FancySvgSlider";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
@@ -114,7 +114,7 @@ export function ColorBalancePanel() {
   // clear unconditionally on release. A pure-grade layer never engages the
   // flag and keeps its exact 1:1 drag behavior.
   const setFilterPreview = useFilterPreviewCallback();
-  const gesture = useFilterGesture(beginColorBalanceEditCmd, setFilterPreview);
+  const gesture = useDragEditGesture(beginColorBalanceEditCmd, setFilterPreview);
 
   const [toneRegion, setToneRegion] = useState<ToneRegion>("midtones");
 

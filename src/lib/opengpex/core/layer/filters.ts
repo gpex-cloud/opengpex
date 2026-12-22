@@ -37,17 +37,23 @@ import {
   type LayerFilterInstance,
   type LayerFilterParams,
   type MosaicFilterParams,
+  type MotionBlurFilterParams,
+  type NoiseFilterParams,
   type FilterCategory,
   type SharpenFilterParams,
+  type VignetteFilterParams,
 } from '@opengpex/editor/core/types';
 
 // ─── Vocabulary & parameter bounds ───────────────────────────────────────────
 
 /** Display labels per pixel filter category. */
 export const FILTER_CATEGORY_LABELS: Readonly<Record<FilterCategory, string>> = {
-  blur: 'Blur',
+  blur: 'Gaussian Blur',
   sharpen: 'Sharpen',
   mosaic: 'Mosaic',
+  noise: 'Add Noise',
+  vignette: 'Vignette',
+  motionBlur: 'Motion Blur',
 };
 
 /** Inclusive range and default value for Gaussian blur sigma (layer-logical px). */
@@ -65,6 +71,38 @@ export const MOSAIC_BLOCK_SIZE_MIN = 2;
 export const MOSAIC_BLOCK_SIZE_MAX = 128;
 export const MOSAIC_BLOCK_SIZE_DEFAULT = 16;
 
+/** Inclusive range and default value for Add Noise amplitude (percent). */
+export const NOISE_AMOUNT_MIN = 0;
+export const NOISE_AMOUNT_MAX = 100;
+export const NOISE_AMOUNT_DEFAULT = 20;
+/** Default noise colour mode: luminance grain (the film-look default). */
+export const NOISE_MONOCHROME_DEFAULT = true;
+
+/** Inclusive range and default value for vignette strength (percent, signed). */
+export const VIGNETTE_AMOUNT_MIN = -100;
+export const VIGNETTE_AMOUNT_MAX = 100;
+export const VIGNETTE_AMOUNT_DEFAULT = -30;
+
+/** Inclusive range and default value for the vignette falloff start (percent). */
+export const VIGNETTE_MIDPOINT_MIN = 0;
+export const VIGNETTE_MIDPOINT_MAX = 100;
+export const VIGNETTE_MIDPOINT_DEFAULT = 50;
+
+/** Inclusive range and default value for the vignette transition softness (percent). */
+export const VIGNETTE_FEATHER_MIN = 0;
+export const VIGNETTE_FEATHER_MAX = 100;
+export const VIGNETTE_FEATHER_DEFAULT = 50;
+
+/** Inclusive range and default value for the motion blur direction (degrees). */
+export const MOTION_BLUR_ANGLE_MIN = 0;
+export const MOTION_BLUR_ANGLE_MAX = 360;
+export const MOTION_BLUR_ANGLE_DEFAULT = 0;
+
+/** Inclusive range and default value for the motion blur radius (px, capped at GAUSS_MAX_RADIUS). */
+export const MOTION_BLUR_DISTANCE_MIN = 0;
+export const MOTION_BLUR_DISTANCE_MAX = 120;
+export const MOTION_BLUR_DISTANCE_DEFAULT = 20;
+
 function clampFinite(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, value));
@@ -79,7 +117,6 @@ function cloneFilterMask(mask: FilterMask): FilterMask {
       w: mask.bounds.w,
       h: mask.bounds.h,
     }),
-    painted: mask.painted,
   };
   return cloned;
 }
@@ -101,6 +138,28 @@ export function defaultMosaicFilterParams(): MosaicFilterParams {
   return { blockSize: MOSAIC_BLOCK_SIZE_DEFAULT };
 }
 
+/** Default parameters for an Add Noise filter instance. */
+export function defaultNoiseFilterParams(): NoiseFilterParams {
+  return { amount: NOISE_AMOUNT_DEFAULT, monochrome: NOISE_MONOCHROME_DEFAULT };
+}
+
+/** Default parameters for a vignette filter instance. */
+export function defaultVignetteFilterParams(): VignetteFilterParams {
+  return {
+    amount: VIGNETTE_AMOUNT_DEFAULT,
+    midpoint: VIGNETTE_MIDPOINT_DEFAULT,
+    feather: VIGNETTE_FEATHER_DEFAULT,
+  };
+}
+
+/** Default parameters for a motion blur filter instance. */
+export function defaultMotionBlurFilterParams(): MotionBlurFilterParams {
+  return {
+    angle: MOTION_BLUR_ANGLE_DEFAULT,
+    distance: MOTION_BLUR_DISTANCE_DEFAULT,
+  };
+}
+
 /** Default parameters for the requested pixel filter category. */
 export function defaultFilterParamsFor<C extends FilterCategory>(
   category: C,
@@ -108,6 +167,9 @@ export function defaultFilterParamsFor<C extends FilterCategory>(
 export function defaultFilterParamsFor(category: FilterCategory): LayerFilterParams {
   if (category === 'blur') return defaultBlurFilterParams();
   if (category === 'sharpen') return defaultSharpenFilterParams();
+  if (category === 'noise') return defaultNoiseFilterParams();
+  if (category === 'vignette') return defaultVignetteFilterParams();
+  if (category === 'motionBlur') return defaultMotionBlurFilterParams();
   return defaultMosaicFilterParams();
 }
 
@@ -140,6 +202,52 @@ export function normalizeFilterParams(
       ),
     };
   }
+  if (category === 'noise') {
+    return {
+      amount: clampFinite(raw.amount, NOISE_AMOUNT_MIN, NOISE_AMOUNT_MAX, NOISE_AMOUNT_DEFAULT),
+      // A boolean (not a clamped number): anything else falls back to the
+      // default luminance-grain mode.
+      monochrome: typeof raw.monochrome === 'boolean' ? raw.monochrome : NOISE_MONOCHROME_DEFAULT,
+    };
+  }
+  if (category === 'vignette') {
+    return {
+      amount: clampFinite(
+        raw.amount,
+        VIGNETTE_AMOUNT_MIN,
+        VIGNETTE_AMOUNT_MAX,
+        VIGNETTE_AMOUNT_DEFAULT,
+      ),
+      midpoint: clampFinite(
+        raw.midpoint,
+        VIGNETTE_MIDPOINT_MIN,
+        VIGNETTE_MIDPOINT_MAX,
+        VIGNETTE_MIDPOINT_DEFAULT,
+      ),
+      feather: clampFinite(
+        raw.feather,
+        VIGNETTE_FEATHER_MIN,
+        VIGNETTE_FEATHER_MAX,
+        VIGNETTE_FEATHER_DEFAULT,
+      ),
+    };
+  }
+  if (category === 'motionBlur') {
+    return {
+      angle: clampFinite(
+        raw.angle,
+        MOTION_BLUR_ANGLE_MIN,
+        MOTION_BLUR_ANGLE_MAX,
+        MOTION_BLUR_ANGLE_DEFAULT,
+      ),
+      distance: clampFinite(
+        raw.distance,
+        MOTION_BLUR_DISTANCE_MIN,
+        MOTION_BLUR_DISTANCE_MAX,
+        MOTION_BLUR_DISTANCE_DEFAULT,
+      ),
+    };
+  }
   return {
     blockSize: clampFinite(
       raw.blockSize,
@@ -155,9 +263,10 @@ export function normalizeFilterParams(
  * factor and clamp them back into the category's valid range.
  *
  * - Pixel-unit parameters (`blur.sigma` in layer-logical px, `mosaic.blockSize`
- *   rounded to integer px) scale proportionally with `scale`.
- * - Unitless parameters (such as `sharpen.strength`) are preserved as-is and
- *   passed through normalization.
+ *   and `motionBlur.distance` rounded to integer px) scale proportionally
+ *   with `scale`.
+ * - Unitless parameters (such as `sharpen.strength`, `noise.*`, `vignette.*`)
+ *   are preserved as-is and passed through normalization.
  * - Non-positive scales drive pixel-unit parameters toward or below zero, where
  *   `normalizeFilterParams` clamps them safely to each category's minimum bound.
  */
@@ -174,10 +283,46 @@ export function scaleFilterParams(
     const blockSize = (params as MosaicFilterParams).blockSize;
     return normalizeFilterParams('mosaic', { blockSize: Math.round(blockSize * scale) });
   }
+  if (category === 'motionBlur') {
+    const raw = params as MotionBlurFilterParams;
+    // Scale the pixel-unit distance while preserving the sibling angle param.
+    return normalizeFilterParams('motionBlur', {
+      ...raw,
+      distance: Math.round(raw.distance * scale),
+    });
+  }
   return normalizeFilterParams(category, params);
 }
 
 // ─── Identity & creation ─────────────────────────────────────────────────────
+
+/**
+ * Whether `params` (schema-complete, as produced by `normalizeFilterParams`)
+ * renders NOTHING for `category` — the filter's exact identity point. Mirrors
+ * the basic panel's identity-sweep ruling (2026-12-06): an enabled instance
+ * parked on its identity point is pure chain noise, so the `updateParams`
+ * write policy prunes it, while blur (σ >= 1) and mosaic (blockSize >= 2)
+ * have no identity point in their clamped ranges at all.
+ *
+ * Per category (each pinned by the compose golden tests as an EXACT identity):
+ * - sharpen: `strength === 0` makes the unsharp mask gain exactly 0 — the
+ *   route degenerates to blur-of-nothing added back (pinned by the compose
+ *   golden "strength 0 is an exact identity").
+ * - noise: `amount === 0` short-circuits to the base before the encode step.
+ * - vignette: `amount === 0` makes the radial gain multiplier exactly 1 (the
+ *   midpoint/feather geometry never engages — the weight multiplies amount).
+ * - motionBlur: `distance === 0` is the sub-0.5-radius kernel identity.
+ */
+export function isIdentityFilterParams(
+  category: FilterCategory,
+  params: LayerFilterInstance['params'],
+): boolean {
+  if (category === 'sharpen') return (params as SharpenFilterParams).strength === 0;
+  if (category === 'noise') return (params as NoiseFilterParams).amount === 0;
+  if (category === 'vignette') return (params as VignetteFilterParams).amount === 0;
+  if (category === 'motionBlur') return (params as MotionBlurFilterParams).distance === 0;
+  return false;
+}
 
 /**
  * Generate a unique filter instance identifier using a base-36 timestamp prefix
@@ -222,11 +367,90 @@ export function findFilterInstance(
 }
 
 /**
- * Return true iff the layer has at least one enabled filter whose coverage mask
- * has been painted. Unpainted or disabled filters do not contribute pixels.
+ * Return true iff the layer has at least one enabled filter carrying a
+ * localized coverage mask (`mask !== undefined`). Disabled filters never
+ * count, and maskless whole-image instances do not either: this predicate
+ * feeds spatial clip masking, which only localized applications affect.
  */
 export function hasActiveMaskedFilters(layer: Pick<Layer, 'filters'>): boolean {
-  return getFilterChain(layer).some((item) => item.enabled && item.mask?.painted === true);
+  return getFilterChain(layer).some((item) => item.enabled && item.mask !== undefined);
+}
+
+/**
+ * The category's MASKLESS (whole-image) instance under the B2 semantics:
+ * `mask === undefined` means "no mask — the filter applies to the entire
+ * layer". This is the FILTER PANEL's own binding (one per category at most,
+ * born only by the panel), so the panel's dials never read or retune a
+ * stroked local application. Only a truly maskless entry qualifies — any
+ * instance carrying a mask (even one whose asset is still empty) is a
+ * localized application and does not. When data ever carries more than one
+ * maskless instance per category, the LAST one in chain order wins, keeping
+ * the resolution deterministic.
+ */
+export function resolveCategoryMaskless(
+  layer: Pick<Layer, 'filters'>,
+  category: FilterCategory,
+): LayerFilterInstance | undefined {
+  let found: LayerFilterInstance | undefined;
+  for (const item of getFilterChain(layer)) {
+    if (item.category === category && item.mask === undefined) found = item;
+  }
+  return found;
+}
+
+/**
+ * The category's most recent PAINTED APPLICATION instance — an entry carrying
+ * a localized coverage mask (`mask !== undefined`; an empty-asset mask still
+ * counts as an application since weight 0 produces no output). This is the
+ * RETOUCH side's binding: the erase path targets the newest application
+ * instance and the retouch dial binds it for live tuning; with the optional
+ * `params` qualifier the paint-stroke commit resolves its merge target — the
+ * most recent application instance whose normalized parameters equal the
+ * stroke's (see {@link filterParamsEqual}), walking BACK past non-matching
+ * applications so interleaved different-parameter applications never block
+ * a legitimate merge. Maskless whole-image instances (the filter panel's
+ * own bindings) are never applications and never resolve here. The
+ * `enabled` flag deliberately does NOT gate the match — a disabled instance
+ * is explicit user state, and merging coverage into it preserves that state
+ * instead of silently stacking a duplicate application.
+ */
+export function findLastPaintedApplication(
+  layer: Pick<Layer, 'filters'>,
+  category: FilterCategory,
+  params?: Partial<LayerFilterParams>,
+): LayerFilterInstance | undefined {
+  const chain = getFilterChain(layer);
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const item = chain[i];
+    if (item.category !== category || item.mask === undefined) continue;
+    if (params !== undefined && !filterParamsEqual(category, item.params, params)) continue;
+    return item;
+  }
+  return undefined;
+}
+
+/**
+ * Deep parameter equality for one filter category: both sides run through
+ * `normalizeFilterParams` (clamped, schema-exact, defaults for missing keys,
+ * foreign keys stripped) and then compare field by field, so semantically
+ * equal payloads compare equal regardless of key order, missing keys, or
+ * out-of-range spellings of the same clamped value. The retouch stroke-commit
+ * merge decision uses this to choose "same application — extend its scope"
+ * versus "different application — append a new instance".
+ */
+export function filterParamsEqual(
+  category: FilterCategory,
+  a: Partial<LayerFilterParams> | null | undefined,
+  b: Partial<LayerFilterParams> | null | undefined,
+): boolean {
+  const na = normalizeFilterParams(category, a) as unknown as Record<string, unknown>;
+  const nb = normalizeFilterParams(category, b) as unknown as Record<string, unknown>;
+  const keys = Object.keys(na);
+  if (keys.length !== Object.keys(nb).length) return false;
+  for (const key of keys) {
+    if (na[key] !== nb[key]) return false;
+  }
+  return true;
 }
 
 /**
@@ -280,6 +504,13 @@ export interface EnsureFilterCategoryAddResult {
  * Resolve the target filter instance for a painting (`'add'`) or mask-erasing
  * (`'remove'`) stroke on `layer`.
  *
+ * NOTE (the stacked-application ruling): the retouch paint stroke no longer
+ * routes through the `'add'` tail-reuse strategy — its commit merges into
+ * {@link findLastPaintedApplication} or appends a fresh localized application
+ * (see `MaskedFilterSession`'s factory). This function's `'add'` arm survives
+ * for the `adv.layer.filter.setMask` command's instanceless payload path; the
+ * `'remove'` erase strategy is unchanged and still authoritative.
+ *
  * - Explicit targeting: when `preferredInstanceId` matches an instance of the
  *   requested `category`, `'remove'` always targets it, while `'add'` targets
  *   it only if enabled (a disabled instance is never silently re-enabled or
@@ -288,8 +519,8 @@ export interface EnsureFilterCategoryAddResult {
  *   `category` and is enabled; otherwise append a new enabled instance so
  *   interleaved categories preserve chronological evaluation order.
  * - Erase strategy for `'remove'`: never fabricate a new instance; choose the
- *   most recent painted instance of `category` (preferring enabled entries), or
- *   return `null` when none exists.
+ *   most recent localized application of `category` (preferring enabled
+ *   entries), or return `null` when none exists.
  */
 export function ensureFilterCategoryInstance(
   layer: Pick<Layer, 'filters'>,
@@ -328,13 +559,13 @@ export function ensureFilterCategoryInstance(
   if (mode === 'remove') {
     for (let i = chain.length - 1; i >= 0; i--) {
       const candidate = chain[i];
-      if (candidate.category === category && candidate.enabled && candidate.mask?.painted === true) {
+      if (candidate.category === category && candidate.enabled && candidate.mask !== undefined) {
         return { instance: candidate, filters: [...chain], created: false };
       }
     }
     for (let i = chain.length - 1; i >= 0; i--) {
       const candidate = chain[i];
-      if (candidate.category === category && candidate.mask?.painted === true) {
+      if (candidate.category === category && candidate.mask !== undefined) {
         return { instance: candidate, filters: [...chain], created: false };
       }
     }
@@ -500,6 +731,44 @@ export function clearFilterInstances(
   const chain = getFilterChain(layer);
   if (chain.length === 0) return null;
   return { filters: undefined };
+}
+
+/**
+ * Append a brand-new filter instance to the chain — the maskless whole-image
+ * birth (B2): the instance carries NO mask (`mask === undefined`), so it
+ * applies to the entire layer until a brush stroke materializes one. Always
+ * creates (never reuses a tail — the panel binds tail instances itself and
+ * only calls this when a category has no editable instance), with parameters
+ * normalized from the payload or the category defaults.
+ */
+export function appendFilterInstance(
+  layer: Pick<Layer, 'filters'>,
+  category: FilterCategory,
+  opts?: { params?: Partial<LayerFilterParams>; enabled?: boolean },
+): Partial<Layer> {
+  const instance = createFilterInstance(category, opts?.params, {
+    enabled: opts?.enabled ?? true,
+  });
+  return { filters: [...getFilterChain(layer), instance] };
+}
+
+/**
+ * The identity sweep over a chain (the write policy of the filter panel's
+ * `updateParams`, mirroring the basic panel's 2026-12-06 ruling): EVERY
+ * ENABLED instance parked on its exact identity point
+ * ({@link isIdentityFilterParams}) is pruned, while DISABLED instances are
+ * kept unconditionally — disabling is an explicit user decision, so a
+ * disabled entry is user state too (the translator already skips it, so
+ * keeping one is a pure visual no-op). An emptied chain returns `undefined`
+ * so `Layer.filters` clears instead of carrying an empty array.
+ */
+export function pruneIdentityFilterInstances(
+  chain: readonly LayerFilterInstance[],
+): LayerFilterInstance[] | undefined {
+  const pruned = chain.filter(
+    (item) => item.enabled === false || !isIdentityFilterParams(item.category, item.params),
+  );
+  return pruned.length > 0 ? pruned : undefined;
 }
 
 /**

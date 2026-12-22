@@ -62,7 +62,7 @@
  *     - Output track: two triangular handles (outputBlack, outputWhite) on
  *       a separate strip below.
  *
- * - Each handle uses `useFilterGesture(beginLevelsEditCmd)` for its
+ * - Each handle uses `useDragEditGesture(beginLevelsEditCmd)` for its
  *   pointerdown / pointermove / pointerup lifecycle — the same gesture
  *   pattern as the Curves panel. A drag = one Undo step; the checkpoint is
  *   the `beginLevelsEdit` command (empty body, undoable) and every
@@ -113,7 +113,7 @@ import {
 } from "./geometry";
 import {
   useAdjustmentDrawer,
-  useFilterGesture,
+  useDragEditGesture,
   useFilterPreviewCallback,
   useHotTailGrade,
   useLayerHistogram,
@@ -226,7 +226,7 @@ export function LevelsPanel() {
   // clear unconditionally on release. A pure-grade layer never engages the
   // flag and keeps its exact 1:1 drag behavior.
   const setFilterPreview = useFilterPreviewCallback();
-  const gesture = useFilterGesture(beginLevelsEditCmd, setFilterPreview);
+  const gesture = useDragEditGesture(beginLevelsEditCmd, setFilterPreview);
 
   const levels = useMemo(() => readLevels(tailGrade.levels), [tailGrade.levels]);
 

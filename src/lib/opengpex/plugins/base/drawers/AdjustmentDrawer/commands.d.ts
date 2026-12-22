@@ -7,9 +7,8 @@
  * DO NOT EDIT MANUALLY — run `pnpm gen-plugin-types` to regenerate.
  */
 
-import type { CommandInstance, InteractionSignalValue } from '@opengpex/editor/core/types';
+import type { CommandInstance, InteractionSignalValue, CurvePoints } from '@opengpex/editor/core/types';
 import type { GradingTool, CurveChannel, LevelsPatch, ChannelMixPatch, ChannelMixPresetId, AdjustmentsPatch, ColorBalancePatch } from './protocols';
-import type { CurvePoints } from '@opengpex/editor/core/types/models';
 
 /** Type map for usePluginCommands<AdjustmentDrawerCommandsMap>() */
 export interface AdjustmentDrawerCommandsMap {
@@ -41,8 +40,8 @@ export interface AdjustmentDrawerCommandsMap {
   setEdgeFeatherCmd: CommandInstance<{ radius: number; cascade?: boolean; hole?: 'match' | 'clear' | 'none'; holeOnly?: boolean }>;
   beginColorBalanceEditCmd: CommandInstance;
   updateColorBalanceCmd: CommandInstance<{ patch: ColorBalancePatch }>;
-  applyFilterPresetCmd: CommandInstance<{ presetId: string; strength: number }>;
-  updateFilterPresetCmd: CommandInstance<{ presetId: string; strength: number }>;
+  applyGradePresetCmd: CommandInstance<{ presetId: string; strength: number }>;
+  updateGradePresetCmd: CommandInstance<{ presetId: string; strength: number }>;
   openSettingsCmd: CommandInstance;
 }
 

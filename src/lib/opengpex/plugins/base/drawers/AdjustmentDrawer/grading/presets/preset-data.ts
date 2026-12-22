@@ -18,7 +18,7 @@
  */
 
 /**
- * Built-in filter preset table — pure data.
+ * Built-in grade preset table — pure data.
  *
  * Every entry is a single-stage authored look (partial grade arms); the chain
  * kernel (`preset-chain.ts`) normalizes it into the one-entry chain every
@@ -29,7 +29,7 @@
  * @module plugins/base/drawers/AdjustmentDrawer/presets/preset-data
  */
 
-import type { FilterPreset, FilterPresetGroup } from './preset-chain';
+import type { GradePreset, GradePresetGroup } from './preset-chain';
 import type { CurvePoints } from '@opengpex/editor/core/types/models';
 
 /** Curve helper: builds a `CurvePoints` list from `[x, y]` tuples with rounded
@@ -42,7 +42,7 @@ const curve = (pts: Array<[number, number]>): CurvePoints =>
  * fixes, `film` = film-stock emulations, `tone` = stylized color
  * signatures, `mood` = scene-specific renditions.
  */
-export const FILTER_PRESETS: FilterPreset[] = [
+export const GRADE_PRESETS: GradePreset[] = [
   // ── Basic fixes ──
   {
     id: 'vivid',
@@ -405,10 +405,10 @@ export const FILTER_PRESETS: FilterPreset[] = [
  * of the wall from the user's saved presets, so it is intentionally absent
  * here.
  */
-export const FILTER_PRESET_GROUP_ORDER: FilterPresetGroup[] = ['basic', 'film', 'tone', 'mood'];
+export const GRADE_PRESET_GROUP_ORDER: GradePresetGroup[] = ['basic', 'film', 'tone', 'mood'];
 
 /** Group display labels (English fallback; panels localize via `presets.group.*`). */
-export const FILTER_PRESET_GROUP_LABELS: Record<FilterPresetGroup, string> = {
+export const GRADE_PRESET_GROUP_LABELS: Record<GradePresetGroup, string> = {
   basic: 'Basic',
   film: 'Film',
   tone: 'Tone',
@@ -417,6 +417,6 @@ export const FILTER_PRESET_GROUP_LABELS: Record<FilterPresetGroup, string> = {
 };
 
 /** Look up a preset by id (`undefined` when unknown). */
-export function getFilterPreset(id: string): FilterPreset | undefined {
-  return FILTER_PRESETS.find((p) => p.id === id);
+export function getGradePreset(id: string): GradePreset | undefined {
+  return GRADE_PRESETS.find((p) => p.id === id);
 }

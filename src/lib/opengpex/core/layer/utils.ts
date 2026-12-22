@@ -25,12 +25,33 @@ import { intersectPathWithPath } from '@opengpex/editor/core/geometry/poly-clip'
 import { parsePathDataToRings, ringsToPathData, shapeToPoint2D, point2dToLocalPolygon } from '@opengpex/editor/core/geometry/operators/point2d';
 import { layerLocalToFrameLocal } from '@opengpex/editor/core/geometry/operators/polygon';
 import { buildSeverCutLinksPatches } from './cut-link';
+import { GRADE_ARM_KEY } from './amask';
 
 /**
  * LayerUtils: High-frequency pure function toolset for layer operations
  * Provides general layer calculation methods independent of business logic and state management.
  */
 export const LayerUtils = {
+  /**
+   * hasActivePixelFilter: whether `layer` carries an EXPENSIVE, live pixel
+   * filter chain — any enabled whole-layer filter instance, or any enabled
+   * adjustment mask whose basic-arm blur is non-zero. The pipeline evaluates
+   * grade before blur, so on such a layer every grade/param tweak invalidates
+   * the downstream blur/filter pass and re-runs it at full (1:1) resolution;
+   * panels use this predicate to decide whether an interactive drag parks the
+   * volatile resolution-drop preview flag (drag = reduced-resolution live
+   * preview, release = exact 1:1) while a pure-grade layer keeps its exact
+   * drag behavior. blur and mosaic have no identity point in their parameter
+   * domains, so "active" here is about cost, not about a zero-effect value.
+   */
+  hasActivePixelFilter(layer: Layer | undefined): boolean {
+    return Boolean(
+      layer?.filters?.some((f) => f.enabled) ||
+        layer?.adjustMasks?.some(
+          (m) => m.enabled && (m.grade[GRADE_ARM_KEY.basic]?.blur ?? 0) !== 0,
+        ),
+    );
+  },
   /**
    * getCompositeKey: Generates fast-track composite key (frameId:layerId)
    * Used to achieve artboard-level isolation in the flat fast-track cache.

@@ -30,6 +30,7 @@ import {
 import type { AdjustmentMask, GradeCategory, GradeState } from '@opengpex/editor/core/types';
 import type { AdjustmentDrawerCommandsMap, AdjustmentDrawerSignalsMap } from '../commands.d';
 import type { ActiveGradingTool, GradingTool, AdjustmentDrawerConfig } from '../protocols';
+import { writeFilterPreviewFlag } from '@opengpex/editor/core/state/volatile/stations/filter';
 import { resolveActiveGradingTool } from '../protocols';
 import { resolveEditableTail } from '../utils-hotTail';
 
@@ -119,5 +120,35 @@ export function useGradingToolSwitch() {
   return useMemo(
     () => ({ activeTool, selectTool }),
     [activeTool, selectTool]
+  );
+}
+
+
+// ─── useFilterPreviewCallback ────────────────────────────────────────────────
+
+/**
+ * useFilterPreviewCallback — the shared preview-flag seam for every
+ * adjustment panel's `useDragEditGesture` second argument.
+ *
+ * The gesture hook only TRANSPORTS the drag lifecycle (`begin → callback(true)`,
+ * `end`/unmount → `callback(false)`) and deliberately holds no policy. The
+ * policy — whether a drag on the current layer is expensive enough to park the
+ * volatile filter-preview flag (`FILTER_PREVIEW_TRANSIENT_KEY`) so the render
+ * graph drops resolution — lives in the shared `writeFilterPreviewFlag`
+ * helper (`core/state/volatile/stations/filter`) and is identical for all
+ * panels (basic / curves / levels / mixer / balance), which is exactly why it
+ * is shared instead of being re-declared per panel. This drawer hook owns
+ * only the thin composition: its active-layer source feeding the shared
+ * policy — the FiltersDrawer composes the same policy with ITS OWN
+ * active-layer source, and no drawer imports another drawer's internals.
+ */
+export function useFilterPreviewCallback(): (active: boolean) => void {
+  const { activeLayer } = useAdjustmentDrawer();
+  const { actions } = useEditorServices();
+  return useCallback(
+    // `useAdjustmentDrawer` models "no layer" as `null`; the policy treats
+    // `null` and `undefined` identically (nothing to preview), so normalize.
+    (active: boolean) => writeFilterPreviewFlag(activeLayer ?? undefined, actions.fast, active),
+    [activeLayer, actions],
   );
 }

@@ -28,7 +28,7 @@
  * the Rec.709 luma weights, the channelMix fusion and the fusion ORDER
  * (saturation → hueRotate → channelMix, left-multiplied) are line-for-line ports
  * of v1 `shared/filter2d.ts`; the matrices themselves now live in the shared
- * pure module `core/color/adjustMatrices.ts` so CPU graders (filter-preset
+ * pure module `core/color/adjustMatrices.ts` so CPU graders (grade-preset
  * thumbnails) reuse the identical math. brightness/contrast/colorBalance are
  * evaluated IN-SHADER (adjust.wgsl); this packer only forwards their
  * scalars/offsets.

@@ -20,7 +20,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import type { FilterPreset } from "@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/grading/presets/preset-chain";
+import type { GradePreset } from "@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/grading/presets/preset-chain";
 
 
 // ─── PresetCard ────────────────────────────────────────────────────────────────
@@ -34,10 +34,10 @@ export const PresetCard = React.memo(function PresetCard({
   onDelete,
   onRename,
 }: {
-  preset: FilterPreset;
+  preset: GradePreset;
   selected: boolean;
   pending: boolean;
-  onSelect: (preset: FilterPreset) => void;
+  onSelect: (preset: GradePreset) => void;
   registerCanvas: (id: string, el: HTMLCanvasElement | null) => void;
   /** Present only on custom presets — renders the small delete affordance. */
   onDelete?: (id: string) => void;

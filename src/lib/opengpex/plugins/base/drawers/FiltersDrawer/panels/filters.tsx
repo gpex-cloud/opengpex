@@ -1,0 +1,701 @@
+/**
+ * OpenGPEX - An Open-source, Web-based Graphics and Photo editor.
+ * Copyright (C) 2026 The OpenGPEX Authors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+"use client";
+
+/**
+ * FiltersPanel — the pixel-filter home: the categories of ONE display group
+ * (picked by the drawer header's button row; the groups live in the
+ * panel-owned `FILTER_GROUPS` table), each category block bound to that
+ * category's OWN MASKLESS instance (the whole-image
+ * `mask === undefined` entry on `Layer.filters`, enabled or not — a disabled
+ * maskless instance stays the row's binding so its params stay editable while
+ * it renders nothing). Per the stacked-application ruling the panel and the
+ * retouch overlay share ZERO state: retouch strokes produce PAINTED
+ * application instances, which never enter this binding — a panel drag can
+ * never retune a stroked application, and a stroke can never retune the
+ * panel's whole-image instance (each side resolves its own target through the
+ * core chain vocabulary).
+ *
+ * Mirrors the grade panels' write mechanics (the begin/fastUpdate/commit
+ * trio on the shared gesture hook), with one difference: the notation is a
+ * `LayerFilterInstance` on `Layer.filters` born WITHOUT a mask (whole-image
+ * coverage) instead of an adjustment arm on a chain mask.
+ *
+ * Lifecycle of one dial gesture (the begin/fastUpdate/commit trio, see
+ * `commands.ts`):
+ * - READ — the maskless binding's parameter, or the core vocabulary default
+ *   when the category has no maskless instance yet (a painted retouch
+ *   application alone leaves the dials on their unborn display).
+ * - BIRTH — the first dial move past the displayed default fires
+ *   `fastUpdateFilter`, which appends a maskless instance carrying the
+ *   moved value; every further move in the SAME gesture patches that
+ *   instance. The gesture parks the whole chain on the volatile layer
+ *   draft per move (no Redux write, no React re-render per move — the
+ *   engine's every-frame evaluation of the draft IS the live preview) and
+ *   `commitFilter` lands it as ONE batched Redux write at release, so one
+ *   drag = exactly one Undo step (the `beginFilterEdit` checkpoint).
+ * - IDENTITY FALLBACK — the `updateParams` write policy's identity sweep
+ *   runs on every parked write: a dial dragged back to its exact identity
+ *   point (sharpen 0%, noise 0%, vignette amount 0, motionBlur distance 0)
+ *   prunes the enabled instance, so birthing then dragging back to zero
+ *   nets out to "chain never grew" inside one Undo step. Disabled
+ *   instances survive unconditionally.
+ *
+ * One-shot writes (typed numeric commits) dispatch the undoable core
+ * commands (`adv.layer.filter.updateParams` / `add`) directly — each is its
+ * own undo boundary. Enable-toggle and delete do NOT live here: they belong
+ * to the layers drawer's filter rows (the chain's derived management
+ * surface), which lists the same instances with no further wiring.
+ */
+
+import React, { useCallback, useEffect, useMemo, useRef } from "react";
+import { useEditorServices, useEditorState, usePluginCommands } from "@opengpex/editor/core/context";
+import type {
+  FilterCategory,
+  Layer,
+  LayerFilterInstance,
+  LayerFilterParams,
+} from "@opengpex/editor/core/types";
+import { FILTER_CATEGORIES } from "@opengpex/editor/core/types";
+import {
+  BLUR_SIGMA_DEFAULT,
+  BLUR_SIGMA_MAX,
+  BLUR_SIGMA_MIN,
+  FILTER_CATEGORY_LABELS,
+  MOTION_BLUR_ANGLE_DEFAULT,
+  MOTION_BLUR_ANGLE_MAX,
+  MOTION_BLUR_ANGLE_MIN,
+  MOTION_BLUR_DISTANCE_DEFAULT,
+  MOTION_BLUR_DISTANCE_MAX,
+  MOTION_BLUR_DISTANCE_MIN,
+  MOSAIC_BLOCK_SIZE_DEFAULT,
+  MOSAIC_BLOCK_SIZE_MAX,
+  MOSAIC_BLOCK_SIZE_MIN,
+  NOISE_AMOUNT_DEFAULT,
+  NOISE_AMOUNT_MAX,
+  NOISE_AMOUNT_MIN,
+  SHARPEN_STRENGTH_DEFAULT,
+  VIGNETTE_AMOUNT_DEFAULT,
+  VIGNETTE_AMOUNT_MAX,
+  VIGNETTE_AMOUNT_MIN,
+  VIGNETTE_FEATHER_DEFAULT,
+  VIGNETTE_FEATHER_MAX,
+  VIGNETTE_FEATHER_MIN,
+  VIGNETTE_MIDPOINT_DEFAULT,
+  VIGNETTE_MIDPOINT_MAX,
+  VIGNETTE_MIDPOINT_MIN,
+  defaultFilterParamsFor,
+  isIdentityFilterParams,
+  normalizeFilterParams,
+  resolveCategoryMaskless,
+} from "@opengpex/editor/core/layer/filters";
+import {
+  ParamSliderRow,
+  resolveParams,
+  type NumericParamSpec,
+  type ResolvedNumericParamSpec,
+} from "@opengpex/editor/core/helpers/param-engine";
+import { useDragEditGesture } from "@opengpex/editor/widgets/hooks/useDragEditGesture";
+import type { FiltersDrawerCommandsMap } from "../commands.d";
+import type { FilterGroupKey } from "../protocols";
+import { useFilterPreviewCallback } from "../hooks";
+
+// ─── Dial spec table (panel-owned) ────────────────────────────────────────────
+
+/**
+ * Row identity for the panel's spec table — the param FIELD each dial edits,
+ * so the patch builder is a direct `{ [key]: value }` of the chain's own
+ * parameter vocabulary (no maskXxx-style indirection).
+ */
+export type FilterRowKey =
+  | 'sigma'
+  | 'strength'
+  | 'blockSize'
+  | 'amount'
+  | 'midpoint'
+  | 'feather'
+  | 'angle'
+  | 'distance';
+
+/**
+ * What each dial reads while the category has NO instance: the value that
+ * dial would carry the moment an instance is born. For the single-dial and
+ * intensity rows (blur σ, sharpen, noise/vignette amount, mosaic block,
+ * motion-blur distance) the birth value IS the drag, so they sit at 0 —
+ * on standby, exactly like the basic panel's blur sits at 0 when no grade
+ * exists.
+ * The vignette shape rows (midpoint / feather) are never the dragged field
+ * at birth — they resolve to their core defaults (50 / 50), so they DISPLAY
+ * those defaults: dragging amount then births with zero jump on the shape
+ * dials. The core defaults must still never masquerade as an applied value
+ * on an intensity row (noise must not read 20 while nothing is applied).
+ */
+export const UNBORN_DIAL_VALUES: Readonly<Partial<Record<FilterRowKey, number>>> = {
+  sigma: 0,
+  strength: 0,
+  blockSize: 0,
+  amount: 0,
+  distance: 0,
+};
+
+/**
+ * One dial row per parameter, self-owned by this panel per the
+ * atmosphere-filters ruling (the retouch tools' `MASKED_FILTER_PARAM_SPECS`
+ * are NOT reused or imported — the retouch rows carry stamp extras like
+ * Hardness this panel must not grow). Every bound, default, step, and unit
+ * below is LIFTED from the core chain vocabulary (`core/layer/filters.ts`)
+ * so the panel can never drift from the chain's own clamping ranges:
+ *
+ *   - blur       → Radius σ:      BLUR_SIGMA_*
+ *   - sharpen    → Strength %:    SHARPEN_STRENGTH_* (0..1 stored, % shown)
+ *   - mosaic     → Block Size px: MOSAIC_BLOCK_SIZE_*
+ *   - noise      → Amount %:      NOISE_AMOUNT_*
+ *   - vignette   → Amount / Midpoint / Feather: VIGNETTE_AMOUNT|MIDPOINT|FEATHER_*
+ *   - motionBlur → Angle ° / Distance px: MOTION_BLUR_ANGLE|DISTANCE_*
+ *
+ * The sharpen row is the one display-scale conversion in the table: the
+ * stored `strength` is a 0..1 fraction while the dial shows whole percent
+ * (the exact convention the retouch rows use). `monochrome` (noise) has no
+ * dial in the minimal set — births carry the core default luminance grain.
+ */
+export const FILTER_PANEL_PARAM_SPECS: Readonly<
+  Record<FilterCategory, readonly NumericParamSpec<undefined, FilterRowKey>[]>
+> = {
+  blur: [
+    {
+      kind: 'numeric',
+      key: 'sigma',
+      label: 'Radius',
+      ariaLabel: 'Blur Radius',
+      sliderMin: BLUR_SIGMA_MIN,
+      sliderMax: BLUR_SIGMA_MAX,
+      sliderStep: 0.1,
+      valueMin: BLUR_SIGMA_MIN,
+      valueMax: BLUR_SIGMA_MAX,
+      precision: 1,
+      unit: 'σ',
+      numericField: true,
+      defaultValue: BLUR_SIGMA_DEFAULT,
+    },
+  ],
+  sharpen: [
+    {
+      kind: 'numeric',
+      key: 'strength',
+      label: 'Strength',
+      ariaLabel: 'Sharpen Strength',
+      // Percent display scale over the 0..1 stored fraction: 0% is the exact
+      // identity (see `isIdentityFilterParams`), so dragging back to 0
+      // unlinks the chain.
+      sliderMin: 0,
+      sliderMax: 100,
+      sliderStep: 1,
+      valueMin: 0,
+      valueMax: 100,
+      precision: 0,
+      unit: '%',
+      numericField: true,
+      defaultValue: Math.round(SHARPEN_STRENGTH_DEFAULT * 100),
+    },
+  ],
+  mosaic: [
+    {
+      kind: 'numeric',
+      key: 'blockSize',
+      label: 'Block Size',
+      ariaLabel: 'Mosaic Block Size',
+      sliderMin: MOSAIC_BLOCK_SIZE_MIN,
+      sliderMax: MOSAIC_BLOCK_SIZE_MAX,
+      sliderStep: 1,
+      valueMin: MOSAIC_BLOCK_SIZE_MIN,
+      valueMax: MOSAIC_BLOCK_SIZE_MAX,
+      precision: 0,
+      unit: 'px',
+      numericField: true,
+      defaultValue: MOSAIC_BLOCK_SIZE_DEFAULT,
+    },
+  ],
+  noise: [
+    {
+      kind: 'numeric',
+      key: 'amount',
+      label: 'Amount',
+      ariaLabel: 'Noise Amount',
+      sliderMin: NOISE_AMOUNT_MIN,
+      sliderMax: NOISE_AMOUNT_MAX,
+      sliderStep: 1,
+      valueMin: NOISE_AMOUNT_MIN,
+      valueMax: NOISE_AMOUNT_MAX,
+      precision: 0,
+      unit: '%',
+      numericField: true,
+      defaultValue: NOISE_AMOUNT_DEFAULT,
+    },
+  ],
+  vignette: [
+    {
+      kind: 'numeric',
+      key: 'amount',
+      label: 'Amount',
+      ariaLabel: 'Vignette Amount',
+      // Signed, Photoshop-style: negative darkens the corners, positive
+      // lightens them. 0 is the exact identity.
+      sliderMin: VIGNETTE_AMOUNT_MIN,
+      sliderMax: VIGNETTE_AMOUNT_MAX,
+      sliderStep: 1,
+      valueMin: VIGNETTE_AMOUNT_MIN,
+      valueMax: VIGNETTE_AMOUNT_MAX,
+      precision: 0,
+      unit: '%',
+      numericField: true,
+      defaultValue: VIGNETTE_AMOUNT_DEFAULT,
+    },
+    {
+      kind: 'numeric',
+      key: 'midpoint',
+      label: 'Midpoint',
+      ariaLabel: 'Vignette Midpoint',
+      sliderMin: VIGNETTE_MIDPOINT_MIN,
+      sliderMax: VIGNETTE_MIDPOINT_MAX,
+      sliderStep: 1,
+      valueMin: VIGNETTE_MIDPOINT_MIN,
+      valueMax: VIGNETTE_MIDPOINT_MAX,
+      precision: 0,
+      unit: '%',
+      numericField: true,
+      defaultValue: VIGNETTE_MIDPOINT_DEFAULT,
+    },
+    {
+      kind: 'numeric',
+      key: 'feather',
+      label: 'Feather',
+      ariaLabel: 'Vignette Feather',
+      sliderMin: VIGNETTE_FEATHER_MIN,
+      sliderMax: VIGNETTE_FEATHER_MAX,
+      sliderStep: 1,
+      valueMin: VIGNETTE_FEATHER_MIN,
+      valueMax: VIGNETTE_FEATHER_MAX,
+      precision: 0,
+      unit: '%',
+      numericField: true,
+      defaultValue: VIGNETTE_FEATHER_DEFAULT,
+    },
+  ],
+  motionBlur: [
+    {
+      kind: 'numeric',
+      key: 'angle',
+      label: 'Angle',
+      ariaLabel: 'Motion Blur Angle',
+      sliderMin: MOTION_BLUR_ANGLE_MIN,
+      sliderMax: MOTION_BLUR_ANGLE_MAX,
+      sliderStep: 1,
+      valueMin: MOTION_BLUR_ANGLE_MIN,
+      valueMax: MOTION_BLUR_ANGLE_MAX,
+      precision: 0,
+      unit: '°',
+      numericField: true,
+      defaultValue: MOTION_BLUR_ANGLE_DEFAULT,
+    },
+    {
+      kind: 'numeric',
+      key: 'distance',
+      label: 'Distance',
+      ariaLabel: 'Motion Blur Distance',
+      sliderMin: MOTION_BLUR_DISTANCE_MIN,
+      sliderMax: MOTION_BLUR_DISTANCE_MAX,
+      sliderStep: 1,
+      valueMin: MOTION_BLUR_DISTANCE_MIN,
+      valueMax: MOTION_BLUR_DISTANCE_MAX,
+      precision: 0,
+      unit: 'px',
+      numericField: true,
+      defaultValue: MOTION_BLUR_DISTANCE_DEFAULT,
+    },
+  ],
+};
+
+/** Resolves one category's dial specs, keyed by row key, for `ParamSliderRow`. */
+export function resolveFilterPanelSpecs(
+  category: FilterCategory,
+): Readonly<Record<FilterRowKey, ResolvedNumericParamSpec<FilterRowKey>>> {
+  return Object.fromEntries(
+    resolveParams(FILTER_PANEL_PARAM_SPECS[category], undefined).map((s) => [
+      s.key,
+      s as ResolvedNumericParamSpec<FilterRowKey>,
+    ]),
+  ) as Readonly<Record<FilterRowKey, ResolvedNumericParamSpec<FilterRowKey>>>;
+}
+
+// ─── Pure read / write helpers (exported for tests) ───────────────────────────
+
+/**
+ * The panel binding map: each category's OWN maskless (whole-image) instance,
+ * keyed by category, or `undefined` when the category has none yet. Delegates
+ * every lookup to the core {@link resolveCategoryMaskless} vocabulary so the
+ * panel can never drift from the chain's own B2 semantics. Painted retouch
+ * application instances never satisfy a binding — a category carrying only
+ * stroked local applications stays unbound and its dials stay on the unborn
+ * display until a panel gesture births the whole-image instance.
+ */
+export function resolveCategoryMasklessBindings(
+  layer: Pick<Layer, 'filters'>,
+): Readonly<Record<FilterCategory, LayerFilterInstance | undefined>> {
+  const bindings = {} as Record<FilterCategory, LayerFilterInstance | undefined>;
+  for (const category of FILTER_CATEGORIES) {
+    bindings[category] = resolveCategoryMaskless(layer, category);
+  }
+  return bindings;
+}
+
+/**
+ * The displayed value for one dial: the binding instance's normalized
+ * parameter (sharpen converts its 0..1 fraction to whole percent, the exact
+ * inverse of the patch builder below). With no maskless binding yet, an
+ * intensity dial reads its `unbornValue` (the identity point 0 — the display
+ * must never fake activity) and a geometry dial falls back to the spec's
+ * core-vocabulary default. A stored value explicitly equal to any default
+ * (including 0) still reads as set — null-checks, never truthiness.
+ */
+export function readFilterRowValue(
+  category: FilterCategory,
+  key: FilterRowKey,
+  instance: Pick<LayerFilterInstance, 'params'> | undefined,
+  specDefault: number,
+  unbornValue?: number,
+): number {
+  if (!instance) return unbornValue ?? specDefault;
+  const params = normalizeFilterParams(
+    category,
+    instance.params,
+  ) as unknown as Record<string, number>;
+  if (category === 'sharpen' && key === 'strength') {
+    return Math.round(params.strength * 100);
+  }
+  return params[key];
+}
+
+/**
+ * The `LayerFilterParams` patch one committed dial value lands as, clamped
+ * into the chain's own domain. The sharpen percent display converts back to
+ * the 0..1 stored fraction (the single conversion site, mirroring the read).
+ */
+export function filterRowPatch(
+  category: FilterCategory,
+  key: FilterRowKey,
+  value: number,
+): Partial<LayerFilterParams> | null {
+  const clamp = (v: number, lo: number, hi: number) =>
+    Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : lo;
+  if (category === 'blur' && key === 'sigma') {
+    return { sigma: clamp(value, BLUR_SIGMA_MIN, BLUR_SIGMA_MAX) };
+  }
+  if (category === 'sharpen' && key === 'strength') {
+    return { strength: clamp(value, 0, 100) / 100 };
+  }
+  if (category === 'mosaic' && key === 'blockSize') {
+    return { blockSize: clamp(value, MOSAIC_BLOCK_SIZE_MIN, MOSAIC_BLOCK_SIZE_MAX) };
+  }
+  if (category === 'noise' && key === 'amount') {
+    return { amount: clamp(value, NOISE_AMOUNT_MIN, NOISE_AMOUNT_MAX) };
+  }
+  if (category === 'vignette' && key === 'amount') {
+    return { amount: clamp(value, VIGNETTE_AMOUNT_MIN, VIGNETTE_AMOUNT_MAX) };
+  }
+  if (category === 'vignette' && key === 'midpoint') {
+    return { midpoint: clamp(value, VIGNETTE_MIDPOINT_MIN, VIGNETTE_MIDPOINT_MAX) };
+  }
+  if (category === 'vignette' && key === 'feather') {
+    return { feather: clamp(value, VIGNETTE_FEATHER_MIN, VIGNETTE_FEATHER_MAX) };
+  }
+  if (category === 'motionBlur' && key === 'angle') {
+    return { angle: clamp(value, MOTION_BLUR_ANGLE_MIN, MOTION_BLUR_ANGLE_MAX) };
+  }
+  if (category === 'motionBlur' && key === 'distance') {
+    return { distance: clamp(value, MOTION_BLUR_DISTANCE_MIN, MOTION_BLUR_DISTANCE_MAX) };
+  }
+  return null;
+}
+
+// ─── Display grouping (panel-owned) ──────────────────────────────────────────
+
+/**
+ * One display group: the header button it renders under plus the filter
+ * categories the body shows for it, in order. Purely presentational —
+ * grouping NEVER reorders `Layer.filters` (the chain keeps its chronological
+ * evaluation order) and every category stays bound to its own maskless
+ * instance exactly as before.
+ */
+export interface FilterGroupSpec {
+  /** Stable group identity — the header button key / config value. */
+  id: FilterGroupKey;
+  /** Group name shown on the header button's tooltip. */
+  label: string;
+  /** The categories inside the group, in display order. */
+  categories: readonly FilterCategory[];
+}
+
+/**
+ * The panel's display grouping: five thematic sections instead of six flat
+ * category blocks. The drawer body renders ONE group at a time (the header
+ * button row is the navigation, mirroring the AdjustmentDrawer tool row), so
+ * order here IS the header button order; the members and their inner order
+ * are pinned by `filters.specs.test.ts` (anti-drift, the same contract as
+ * the dial spec table above). Every core category appears EXACTLY once — no
+ * folding, no hiding.
+ */
+export const FILTER_GROUPS: readonly FilterGroupSpec[] = [
+  { id: 'blur', label: 'Blur', categories: ['blur', 'motionBlur'] },
+  { id: 'sharpen', label: 'Sharpen', categories: ['sharpen'] },
+  { id: 'noise', label: 'Noise', categories: ['noise'] },
+  { id: 'pixelate', label: 'Pixelate', categories: ['mosaic'] },
+  { id: 'lensCorrection', label: 'Lens Correction', categories: ['vignette'] },
+];
+
+/**
+ * The display group a header key resolves to. The `resolveActiveFilterGroup`
+ * chain upstream already guarantees a valid key, so the fallback to the
+ * first group is belt-and-suspenders only (it can never hide a group: the
+ * ids and the `FilterGroupKey` union are pinned one-to-one in
+ * `filters.specs.test.ts`).
+ */
+export function resolveVisibleGroup(group: FilterGroupKey): FilterGroupSpec {
+  return FILTER_GROUPS.find((g) => g.id === group) ?? FILTER_GROUPS[0];
+}
+
+// ─── Row chrome ───────────────────────────────────────────────────────────────
+
+/**
+ * Neutral quantity color for every dial (grade panels' rule: a dragged
+ * quantity is not "better" or "worse", so no judgment tint — zinc-400 reads
+ * consistently on both the dark and the light track).
+ */
+const NEUTRAL_SLIDER_COLOR = "#a1a1aa";
+
+/**
+ * One category block: header row (label only) with its dials below. The
+ * label dims while the binding instance is disabled — a status display only.
+ * Lifecycle operations (enable toggle / delete) belong to the LayersDrawer
+ * filter rows, the chain's derived management surface; this panel dials
+ * values and nothing else. The dials themselves are always live: dragging
+ * one births the maskless instance.
+ */
+function FilterCategoryBlock({
+  category,
+  binding,
+  fastValue,
+  onDragStart,
+  onChange,
+  onDragEnd,
+  onFieldCommit,
+}: {
+  category: FilterCategory;
+  binding: LayerFilterInstance | undefined;
+  fastValue: { key: FilterRowKey; value: number } | null;
+  onDragStart: () => void;
+  onChange: (key: FilterRowKey, value: number, isLive: boolean) => void;
+  onDragEnd: () => void;
+  onFieldCommit: (key: FilterRowKey, value: number) => void;
+}) {
+  const specs = useMemo(() => resolveFilterPanelSpecs(category), [category]);
+  const enabled = binding?.enabled !== false;
+
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center gap-1">
+        <span
+          className={`text-[9px] leading-none font-bold uppercase tracking-tight ${enabled ? "text-[var(--text-main)]" : "text-[var(--text-muted)]"}`}
+        >
+          {FILTER_CATEGORY_LABELS[category]}
+        </span>
+      </div>
+      {FILTER_PANEL_PARAM_SPECS[category].map((spec) => (
+        <ParamSliderRow
+          key={spec.key}
+          spec={specs[spec.key]}
+          value={
+            fastValue?.key === spec.key
+              ? fastValue.value
+              : readFilterRowValue(
+                  category,
+                  spec.key,
+                  binding,
+                  specs[spec.key].defaultValue ?? 0,
+                  UNBORN_DIAL_VALUES[spec.key],
+                )
+          }
+          accentColor={NEUTRAL_SLIDER_COLOR}
+          liveBuffer={false}
+          layout="stacked"
+          onDragStart={onDragStart}
+          onChange={(value, isLive) => onChange(spec.key, value, isLive === true)}
+          onDragEnd={onDragEnd}
+          onFieldCommit={(value) => onFieldCommit(spec.key, value)}
+        />
+      ))}
+    </div>
+  );
+}
+
+// ─── Panel ────────────────────────────────────────────────────────────────────
+
+export function FiltersPanel({ group }: { group: FilterGroupKey }) {
+  const { activeLayer } = useEditorState();
+  const { actions } = useEditorServices();
+  const { beginFilterEditCmd, fastUpdateFilterCmd, commitFilterCmd } =
+    usePluginCommands<FiltersDrawerCommandsMap>();
+
+  // Drag-lifecycle preview seam (identical to the grade panels): the
+  // gesture hook transports begin/end; the shared callback parks the layer id
+  // on the volatile preview flag while a drag is in flight on a layer
+  // carrying an expensive filter chain, and clears unconditionally on release.
+  const setFilterPreview = useFilterPreviewCallback();
+  const gesture = useDragEditGesture(beginFilterEditCmd, setFilterPreview);
+
+  // Filters live on the HOST layer (a fragment inherits its host's chain) —
+  // the same id every `adv.layer.filter.*` write resolves to.
+  const hostId = activeLayer ? (activeLayer.hostId ?? activeLayer.id) : null;
+
+  const bindings = useMemo(
+    () => resolveCategoryMasklessBindings(activeLayer ?? {}),
+    [activeLayer],
+  );
+
+  // Which category (if any) is currently being dragged. Guards against
+  // re-entrant begin() calls so one interaction stays ONE undo checkpoint.
+  const dragRef = useRef<FilterCategory | null>(null);
+
+  // Fast-track drag display mirror: while a dial drags, its value rides the
+  // volatile draft (no Redux write → no re-render from the store), so the
+  // thumb is fed from THIS local state until the gesture's single commit
+  // lands the final chain in Redux. Local state re-renders only this panel.
+  const [fastDrag, setFastDrag] = React.useState<{
+    category: FilterCategory;
+    key: FilterRowKey;
+    value: number;
+  } | null>(null);
+
+  const handleDragStart = useCallback(
+    (category: FilterCategory) => () => {
+      if (!activeLayer) return;
+      if (dragRef.current) return; // ignore re-entrant begins
+      dragRef.current = category;
+      gesture.begin();
+    },
+    [activeLayer, gesture],
+  );
+
+  const handleChange = useCallback(
+    (category: FilterCategory) => (key: FilterRowKey, value: number, isLive: boolean) => {
+      // The trailing release emission (`isLive === false`) is a no-op here —
+      // `onDragEnd` owns the commit; a typed numeric commit arrives through
+      // `onFieldCommit` instead. Only live moves park drafts.
+      if (!isLive) return;
+      if (dragRef.current !== category) return;
+      const params = filterRowPatch(category, key, value);
+      if (!params) return;
+      fastUpdateFilterCmd?.execute({ category, params });
+      setFastDrag({ category, key, value });
+    },
+    [fastUpdateFilterCmd],
+  );
+
+  const handleDragEnd = useCallback(
+    (category: FilterCategory) => () => {
+      if (dragRef.current !== category) return;
+      dragRef.current = null;
+      // Land the fast-tracked draft as ONE Redux write (the checkpoint from
+      // gesture.begin owns the history step), then hand display back to the
+      // store — the committed chain equals the last parked draft, so there is
+      // no flicker at the handoff. No trailing exact write is needed: dial
+      // motion is unquantized, so the last parked draft already holds the
+      // exact final value.
+      commitFilterCmd?.execute();
+      setFastDrag(null);
+      gesture.end();
+    },
+    [commitFilterCmd, gesture],
+  );
+
+  // Typed numeric commit: a ONE-SHOT undoable core-command dispatch — its own
+  // undo boundary, no gesture bookending. Birth (no maskless binding) never
+  // creates an identity instance (the core `add` has no identity interception
+  // by design): typing the identity point on an unbound category is a no-op,
+  // the same "nothing to write" contract the drag path's sweep gives.
+  const handleFieldCommit = useCallback(
+    (category: FilterCategory) => (key: FilterRowKey, value: number) => {
+      if (dragRef.current) return;
+      if (!activeLayer || !hostId) return;
+      const params = filterRowPatch(category, key, value);
+      if (!params) return;
+      const binding = bindings[category];
+      if (binding) {
+        actions.adv.layer.filter.updateParams.execute({
+          layerId: hostId,
+          instanceId: binding.id,
+          params,
+        });
+        return;
+      }
+      const merged = normalizeFilterParams(category, {
+        ...defaultFilterParamsFor(category),
+        ...params,
+      });
+      if (isIdentityFilterParams(category, merged)) return;
+      actions.adv.layer.filter.add.execute({ layerId: hostId, category, params });
+    },
+    [activeLayer, hostId, bindings, actions],
+  );
+
+  // Belt-and-suspenders: if the panel unmounts mid-drag (drawer close), close
+  // the gesture cleanly and land the pending draft — the same guardrail the
+  // grade panels use.
+  useEffect(() => {
+    return () => {
+      if (!dragRef.current) return;
+      dragRef.current = null;
+      commitFilterCmd?.execute();
+      setFastDrag(null);
+      gesture.end();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div className="flex flex-col gap-2 px-2 pt-1 pb-1">
+      {/* ONE group at a time: the header button row IS the navigation, so the
+          body renders only the selected group's category blocks — repeating
+          the group name as an inline heading would duplicate the button the
+          user just clicked. The drawer-shell wrapper owns the group padding. */}
+      {resolveVisibleGroup(group).categories.map((category) => (
+        <FilterCategoryBlock
+          key={category}
+          category={category}
+          binding={bindings[category]}
+          fastValue={fastDrag?.category === category ? fastDrag : null}
+          onDragStart={handleDragStart(category)}
+          onChange={handleChange(category)}
+          onDragEnd={handleDragEnd(category)}
+          onFieldCommit={handleFieldCommit(category)}
+        />
+      ))}
+    </div>
+  );
+}

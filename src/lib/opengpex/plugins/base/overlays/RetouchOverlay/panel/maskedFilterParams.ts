@@ -26,17 +26,21 @@
  * value the next stroke will carry:
  *
  *   - INSTANCE ownership: when the host layer already holds the active
- *     category's strategy-B tail instance, the row displays THAT instance's
- *     params. Live drags preview through the volatile layer draft (patching
- *     `filters` while the draft's `fmask` slot is preserved by the facade);
- *     release lands exactly ONE undoable `adv.layer.filter.updateParams`
+ *     category's most recent PAINTED application instance, the row displays
+ *     THAT instance's params (live WYSIWYG tuning of what strokes produced).
+ *     Live drags preview through the volatile layer draft (patching
+ *     `filters` while the draft's mask-override slot is preserved by the
+ *     facade); release lands exactly ONE undoable `adv.layer.filter.updateParams`
  *     dispatch followed by a draft discard — one drag gesture = one Undo
- *     step.
- *   - CONFIG ownership: with no instance yet, the row displays and edits the
- *     tool config (the same values a cold stroke seeds). Release writes the
- *     config exactly once and dispatches nothing — a tool preference is not
- *     an undoable document edit, and no instance is ever created from the
- *     panel (there is no effect-driven store write anywhere in this module).
+ *     step. Maskless whole-image instances (the FILTER PANEL's own bindings)
+ *     never satisfy this resolution — the retouch dial and the panel dial
+ *     are fully decoupled per the stacked-application ruling.
+ *   - CONFIG ownership: with no painted application yet, the row displays
+ *     and edits the tool config (the same values a cold stroke seeds).
+ *     Release writes the config exactly once and dispatches nothing — a
+ *     tool preference is not an undoable document edit, and no instance is
+ *     ever created from the panel (there is no effect-driven store write
+ *     anywhere in this module).
  *
  * Both paths converge on one guarantee: a deleted instance is never
  * resurrected. The preview patch builder refuses unknown instance ids (it
@@ -59,7 +63,7 @@ import {
   MOSAIC_BLOCK_SIZE_DEFAULT,
   MOSAIC_BLOCK_SIZE_MAX,
   MOSAIC_BLOCK_SIZE_MIN,
-  ensureFilterCategoryInstance,
+  findLastPaintedApplication,
   normalizeFilterParams,
 } from '@opengpex/editor/core/layer/filters';
 import type { MaskedFilterRowKey } from '../paramSpecs';
@@ -70,13 +74,21 @@ import type { RetouchMode } from '../stroke/types';
 // ─── Mode & ownership resolution ──────────────────────────────────────────────
 
 /**
+ * The masked-filter categories the retouch tool consumes. Deliberately a
+ * literal local union rather than the whole core `FilterCategory`: the
+ * retouch panel dials only these three, so a new filter category (owned by
+ * its own panel surface) must never force a change here.
+ */
+export type RetouchMaskedCategory = 'blur' | 'sharpen' | 'mosaic';
+
+/**
  * Maps a retouch mode to its filter category via the descriptor table's
  * family; null for the pixel-stamp modes (clone/heal). For the filter-mask
  * family the category IS the mode name, so the narrowing cast is exact.
  */
-export function maskedFilterCategoryForMode(mode: RetouchMode): FilterCategory | null {
+export function maskedFilterCategoryForMode(mode: RetouchMode): RetouchMaskedCategory | null {
   return RETOUCH_MODE_DESCRIPTORS[mode].family === 'filter-mask'
-    ? (mode as FilterCategory)
+    ? (mode as RetouchMaskedCategory)
     : null;
 }
 
@@ -85,18 +97,23 @@ export interface MaskedFilterPanelTarget {
   /** Host layer id (`hostId ?? id`) — every command and override keys on it. */
   readonly hostLayerId: string;
   /**
-   * The owned instance, or null when none exists yet (config ownership). A
-   * detached `created` result from the ensure strategy is reported as null:
-   * the panel must never fabricate instances.
+   * The owned painted application instance, or null when none exists yet
+   * (config ownership). This is a pure read — the dial never fabricates
+   * instances and never binds the filter panel's maskless whole-image
+   * instances.
    */
   readonly instance: LayerFilterInstance | null;
 }
 
 /**
  * Resolves which record owns the active category's tuning dial for the
- * frame's active layer. Pure read-only strategy-B resolution: reuse the tail
- * same-category enabled instance exactly when the next paint stroke would;
- * otherwise report config ownership. Never mutates anything.
+ * frame's active layer. Pure read-only resolution per the stacked-application
+ * ruling: the dial binds the category's most recent PAINTED application
+ * instance (live WYSIWYG tuning); with none, the row falls back to config
+ * ownership — the values the next stroke seeds. Maskless whole-image
+ * instances (the filter panel's own bindings) never resolve here, so the
+ * retouch dial and the panel dial stay fully decoupled. Never mutates
+ * anything.
  */
 export function resolveMaskedFilterPanelTarget(
   frame: Frame,
@@ -110,8 +127,7 @@ export function resolveMaskedFilterPanelTarget(
   const hostLayer = frame.layers.byId[hostLayerId];
   if (!hostLayer) return null;
 
-  const ensured = ensureFilterCategoryInstance(hostLayer, category, { mode: 'add' });
-  return { hostLayerId, instance: ensured.created ? null : ensured.instance };
+  return { hostLayerId, instance: findLastPaintedApplication(hostLayer, category) ?? null };
 }
 
 // ─── Value reads ──────────────────────────────────────────────────────────────

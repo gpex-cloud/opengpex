@@ -117,10 +117,25 @@
  * rides the stage's params key, and is dispatched RAW: the translator's
  * 1..20 normalization does not apply to adjustment blur.
  *
- * A MASKLESS sharpen/mosaic stage has NO weight source (the compose shader
- * always fetches a mask — there is no weight-1 uniform path), so it skips the
- * frame entirely (correct-but-unfiltered); the business translators never
- * emit a maskless stage today, so the skip is a guarded fallback.
+ * MASKLESS WHOLE-IMAGE STAGES (every category) — COMPOSE THROUGH A WEIGHT-ONE
+ * DUMMY MASK
+ * -------------------------------------------------------------
+ * A stage WITHOUT a painted mask and WITHOUT a coverage shape is the filter
+ * panel's whole-image birth (B2 semantics: `mask === undefined` means "act on
+ * the entire layer"). Blur keeps its direct lane above; every OTHER category
+ * (sharpen / mosaic / noise / vignette / motionBlur) reaches the compose bound
+ * to a shared 1x1 opaque-white dummy mask whose fetch phase is staged to cover
+ * the whole stage texture (bounds = the texture's layer-local extent, bitmap
+ * dims 1x1): every composed texel's normalized offset lands inside the bounds
+ * and fetches the single white texel, so the blend weight is exactly 1
+ * everywhere and the compose is the pure whole-image filter. The dummy reuses
+ * the EXISTING mask binding (binding 3) — no new bind group requirement is
+ * introduced (a Dawn module-level trap: any entrypoint referencing a bind
+ * group forces every pipeline built from that module to bind it on every
+ * draw, so adding one to the shared compose module would poison every masked
+ * stage). The mask axis is the constant `'whole'`, so the cache posture is
+ * the same FULL-or-hit as the maskless blur: the slot is either exactly
+ * current (zero dispatches) or fully re-run (seed + filter + compose + copy).
  *
  * The Gaussian stage records the SHARED windowed H-then-V dispatch
  * (`dispatchGaussian` from `../support/filterDispatch` — the exact primitive the
@@ -225,11 +240,11 @@
  * any density covers exactly its bounds rect. A density-matched 1:1 bitmap
  * (dims == bounds × texelsPerLogical, the paint-session quality guideline)
  * is merely the crispest case, not a correctness requirement. A stage WITHOUT
- * a mask and WITHOUT a coverage shape never reaches the compose: a maskless
- * blur takes the direct whole-layer output path (see the module header) and a
- * maskless sharpen/mosaic has no weight source at all (the compose shader
- * always fetches a mask — there is no weight-1 uniform path) and skips. A
- * COVERAGE-bearing stage does reach the compose (through its baked alpha
+ * a mask and WITHOUT a coverage shape is a whole-image stage: a maskless blur
+ * takes the direct whole-layer output path (see the module header) and every
+ * other category composes through the shared weight-one dummy mask (bounds =
+ * the whole stage texture, a 1x1 white bitmap — the weight is 1 everywhere).
+ * A COVERAGE-bearing stage does reach the compose (through its baked alpha
  * weight); see the coverage section in this header.
  *
  * INTERACTIVE BLUR PREVIEW MODE (batch 7c)
@@ -281,16 +296,21 @@ import {
 import {
   MASKED_FILTER_COMPOSE_MODE_BLUR,
   MASKED_FILTER_COMPOSE_MODE_MOSAIC,
+  MASKED_FILTER_COMPOSE_MODE_MOTION_BLUR,
+  MASKED_FILTER_COMPOSE_MODE_NOISE,
   MASKED_FILTER_COMPOSE_MODE_SHARPEN,
+  MASKED_FILTER_COMPOSE_MODE_VIGNETTE,
   MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE,
   MASKED_FILTER_COMPOSE_WORKGROUP,
   FILTER_SHARPEN_SIGMA,
+  filterNoiseSeedFromInstanceId,
   packMaskedFilterComposeUniform,
+  type MaskedFilterComposeUniformParams,
 } from '@opengpex/editor/core/engine/gpu/shaders/maskedFilterCompose';
 import {
   computeMaskedFilterRoi,
-  expandTexelRectClamped,
-  filterStageReachTexels,
+  expandTexelRectEdgesClamped,
+  filterStageReachEdgesTexels,
   unionTexelRect,
   type TexelRect,
 } from '../build/support/maskedFilterRoi';
@@ -617,9 +637,10 @@ function coverageStageOrdinal(
 
 /**
  * The mask freshness + placement part of a stage's validity key. A MASKLESS
- * stage (the direct whole-layer blur) carries the CONSTANT `'whole'`: the
- * axis never changes, so its slot only invalidates through `sourceKey`
- * (stage params / upstream identity).
+ * stage (the direct whole-layer blur, or any whole-image composed stage)
+ * carries the CONSTANT `'whole'`: the axis never changes, so its slot only
+ * invalidates through `sourceKey` (stage params / upstream identity) — the
+ * FULL-or-hit posture both maskless lanes share.
  */
 function stageMaskKey(stage: MaskedFilterStageDesc, epoch: number): string {
   const mask = stage.mask;
@@ -638,7 +659,67 @@ function stageParamsKey(stage: MaskedFilterStageDesc): string {
 function stageCategoryMode(stage: MaskedFilterStageDesc): number {
   if (stage.category === 'sharpen') return MASKED_FILTER_COMPOSE_MODE_SHARPEN;
   if (stage.category === 'mosaic') return MASKED_FILTER_COMPOSE_MODE_MOSAIC;
+  if (stage.category === 'noise') return MASKED_FILTER_COMPOSE_MODE_NOISE;
+  if (stage.category === 'vignette') return MASKED_FILTER_COMPOSE_MODE_VIGNETTE;
+  if (stage.category === 'motionBlur') return MASKED_FILTER_COMPOSE_MODE_MOTION_BLUR;
   return MASKED_FILTER_COMPOSE_MODE_BLUR;
+}
+
+/** True for the two modes whose filtered stage is the windowed Gaussian. */
+function stageUsesGaussian(mode: number): boolean {
+  return mode === MASKED_FILTER_COMPOSE_MODE_BLUR || mode === MASKED_FILTER_COMPOSE_MODE_SHARPEN;
+}
+
+/** Defensive numeric read with a fallback (translator params are normalized; this guards a degenerate payload). */
+function stageParamNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+/**
+ * The mode-specific aux payload of one stage — the values packed into the
+ * compose uniform's aux0..aux3 slots. The translator guarantees normalized
+ * params, so the clamps here are defensive only. Units follow the blur
+ * sigma convention: `motionBlur.distance` rides the pipeline in base-texel
+ * units exactly like `blur.sigma` (raw dispatch, the preview path owns any
+ * grid scaling).
+ */
+function stageAuxPayload(
+  stage: MaskedFilterStageDesc,
+): Pick<MaskedFilterComposeUniformParams, 'aux0' | 'aux1' | 'aux2' | 'aux3Seed'> {
+  if (stage.category === 'noise') {
+    const raw = stage.params as { readonly amount?: number; readonly monochrome?: boolean };
+    return {
+      aux0: Math.min(1, Math.max(0, stageParamNumber(raw.amount, 0) / 100)),
+      aux1: raw.monochrome === false ? 0 : 1,
+      aux2: 0,
+      // The grain seed derives from the instance id alone — the same
+      // instance regenerates the identical pattern every frame.
+      aux3Seed: filterNoiseSeedFromInstanceId(stage.instanceId),
+    };
+  }
+  if (stage.category === 'vignette') {
+    const raw = stage.params as {
+      readonly amount?: number;
+      readonly midpoint?: number;
+      readonly feather?: number;
+    };
+    return {
+      aux0: Math.min(1, Math.max(-1, stageParamNumber(raw.amount, 0) / 100)),
+      aux1: Math.min(1, Math.max(0, stageParamNumber(raw.midpoint, 0.5) / 100)),
+      aux2: Math.min(1, Math.max(0, stageParamNumber(raw.feather, 0.5) / 100)),
+    };
+  }
+  if (stage.category === 'motionBlur') {
+    const raw = stage.params as { readonly angle?: number; readonly distance?: number };
+    const angleDeg = stageParamNumber(raw.angle, 0);
+    const rad = (angleDeg * Math.PI) / 180;
+    return {
+      aux0: Math.cos(rad),
+      aux1: Math.sin(rad),
+      aux2: Math.min(120, Math.max(0, stageParamNumber(raw.distance, 0))),
+    };
+  }
+  return {};
 }
 
 /** Per-stage outcome (`undefined` = the stage passed through untouched). */
@@ -660,10 +741,10 @@ interface StageOutcome {
  * This channel's gate, mirroring the retired whole-layer chain's
  * effectiveness gate: false when the translated stage
  * list is absent or empty, otherwise true when at least one stage is enabled.
- * The painted-ness the business-side twin checks has already been resolved
- * away by the translator (`translators/filters` emits a stage only for an
- * enabled instance whose effective mask — live override or committed — is
- * painted), so the remaining check is the stages' own enabled flags. Typed
+ * The mask-presence filtering the business-side twin applies has already been
+ * resolved away by the translator (`translators/filters` emits a stage only
+ * for an enabled instance, scoped whole-image or to its live-override /
+ * committed mask), so the remaining check is the stages' own enabled flags. Typed
  * structurally so any scene node carrying `maskedFilters` qualifies without
  * importing the scene node type here.
  */
@@ -682,6 +763,16 @@ export function hasMaskedFilters(layer: {
  */
 export class MaskedFilterPass {
   private readonly cache = new MaskedFilterCache();
+
+  /**
+   * The shared WEIGHT-ONE dummy mask for whole-image stages (B2): a 1x1
+   * opaque-white r8unorm texture bound at the compose's existing mask slot.
+   * Lazily created per device (a device change rebuilds it, the same
+   * discipline as the stage cache); torn down by `clear` (engine destroy).
+   */
+  private weightOneDevice: GPUDevice | null = null;
+  private weightOneTexture: GPUTexture | null = null;
+  private weightOneView: GPUTextureView | null = null;
 
   constructor() {
     // Engine teardown seam — the same wiring every cross-frame pass cache
@@ -803,6 +894,40 @@ export class MaskedFilterPass {
   /** Teardown seam for engine destroy (wired through `engineContentCache`). */
   clear(): void {
     this.cache.clear();
+    if (this.weightOneTexture) this.weightOneTexture.destroy();
+    this.weightOneTexture = null;
+    this.weightOneView = null;
+    this.weightOneDevice = null;
+  }
+
+  /**
+   * The weight-one dummy mask view (lazily created, one per device). The
+   * single texel is opaque white, so the compose's grayscale `.r` fetch
+   * reads exactly 1 — a whole-image stage's blend factor everywhere.
+   */
+  private acquireWeightOneView(device: GPUDevice): GPUTextureView {
+    if (this.weightOneView && this.weightOneDevice === device) return this.weightOneView;
+    // A device switch invalidates the old dummy (it belongs to the old
+    // device) — destroy it before building the replacement.
+    if (this.weightOneTexture) this.weightOneTexture.destroy();
+    const texture = device.createTexture({
+      size: [1, 1, 1],
+      format: 'r8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      label: 'Masked Filter Weight-One Dummy Mask (1x1 white)',
+    });
+    device.queue.writeTexture(
+      { texture },
+      new Uint8Array([255]),
+      { bytesPerRow: 1, rowsPerImage: 1 },
+      [1, 1, 1],
+    );
+    this.weightOneTexture = texture;
+    this.weightOneView = texture.createView({
+      label: 'Masked Filter Weight-One Dummy Mask View',
+    });
+    this.weightOneDevice = device;
+    return this.weightOneView;
   }
 
   /**
@@ -838,18 +963,30 @@ export class MaskedFilterPass {
     }
 
     // ── Weight-source resolution ────────────────────────────────────────
-    // Every COMPOSED stage needs a weight source; two exist:
+    // Every COMPOSED stage needs a weight source; three exist:
     //   • a painted mask bitmap (`stage.mask`) — the compose fetches its
     //     grayscale `.r` channel;
     //   • a baked coverage mask (`stage.coverage` + `params.coverageMask`) —
-    //     the compose fetches the bake's `.a` channel (the MASK_ALPHA flag).
+    //     the compose fetches the bake's `.a` channel (the MASK_ALPHA flag);
+    //   • NO mask at all — the B2 whole-image semantics: the compose binds the
+    //     shared weight-one dummy mask (a 1x1 white bitmap staged to cover the
+    //     whole texture), so the weight is exactly 1 for every composed texel.
     // A stage whose weight source is unavailable skips this frame
     // (correct-but-unfiltered — the same posture as an unresolved bmask
     // record; for a coverage blur it is NEVER a whole-layer blur fallback).
     let maskKey: string;
-    let maskBounds: TexelRect;
-    let maskTexW: number;
-    let maskTexH: number;
+    // The ROI basis: the painted bounds rect, or undefined for a
+    // coverage/whole-image stage (the write rect is then the whole content
+    // window — the confinement lives in the WEIGHT, not the write rect).
+    let maskRoiBounds: TexelRect | undefined;
+    // The compose's mask FETCH phase (uniform slots mask_origin / mask_dims /
+    // mask_bounds_dims), kept separate from the ROI basis above.
+    let maskFetchOriginX: number;
+    let maskFetchOriginY: number;
+    let maskFetchTexW: number;
+    let maskFetchTexH: number;
+    let maskFetchBoundsW: number;
+    let maskFetchBoundsH: number;
     let weightView: GPUTextureView;
     let maskAlphaWeight = false;
     if (coverage) {
@@ -862,14 +999,17 @@ export class MaskedFilterPass {
       // hitting the warm slot.
       maskKey = `${stageMaskKey(stage, 0)}|cov:${binding.bakeKey}`;
       // Already layer-local PHYSICAL texels — the caller did the scaling.
-      maskBounds = binding.bounds;
-      maskTexW = binding.dims.w;
-      maskTexH = binding.dims.h;
+      maskRoiBounds = undefined;
+      maskFetchOriginX = binding.bounds.x;
+      maskFetchOriginY = binding.bounds.y;
+      maskFetchTexW = binding.dims.w;
+      maskFetchTexH = binding.dims.h;
+      maskFetchBoundsW = binding.bounds.w;
+      maskFetchBoundsH = binding.bounds.h;
       weightView = view;
       maskAlphaWeight = true;
-    } else {
+    } else if (stage.mask) {
       const mask = stage.mask;
-      if (!mask) return undefined;
       const isLive = isFilterMaskLiveKey(mask.assetId);
       const epoch = isLive ? 0 : (params.getAssetEpoch?.(mask.assetId) ?? 0);
       maskKey = stageMaskKey(stage, epoch);
@@ -878,17 +1018,40 @@ export class MaskedFilterPass {
       // texel is clipped by the rect maths). Pure maths — computed here with
       // the rest of the weight-source resolution.
       const scale = params.texelsPerLogical;
-      maskBounds = {
+      const scaledBounds: TexelRect = {
         x: Math.floor(mask.bounds.x * scale),
         y: Math.floor(mask.bounds.y * scale),
         w: Math.max(1, Math.ceil(mask.bounds.w * scale)),
         h: Math.max(1, Math.ceil(mask.bounds.h * scale)),
       };
+      maskRoiBounds = scaledBounds;
+      maskFetchOriginX = scaledBounds.x;
+      maskFetchOriginY = scaledBounds.y;
+      maskFetchBoundsW = scaledBounds.w;
+      maskFetchBoundsH = scaledBounds.h;
       const maskTexture = params.assets.get(mask.assetId);
       if (!maskTexture) return undefined;
-      maskTexW = maskTexture.width;
-      maskTexH = maskTexture.height;
+      maskFetchTexW = maskTexture.width;
+      maskFetchTexH = maskTexture.height;
       weightView = maskTexture.view;
+    } else {
+      // B2 whole-image stage (`mask === undefined`): the whole-image filter.
+      // The ROI basis is undefined (write rect = whole content window) and
+      // the fetch phase is staged so EVERY stage texel lands inside the
+      // bounds and fetches the single white texel: origin = the texture's
+      // layer-local top-left, bounds = the texture's extent, bitmap = 1x1.
+      // The normalized fetch then maps every in-texture offset to texel
+      // (0,0) — weight exactly 1 — and the fetch can never leave the bounds
+      // (offsets run over the very rect the bounds describe).
+      maskKey = stageMaskKey(stage, 0);
+      maskRoiBounds = undefined;
+      maskFetchOriginX = params.texOriginX;
+      maskFetchOriginY = params.texOriginY;
+      maskFetchTexW = 1;
+      maskFetchTexH = 1;
+      maskFetchBoundsW = base.width;
+      maskFetchBoundsH = base.height;
+      weightView = this.acquireWeightOneView(device);
     }
 
     // ── Validity keys + the FULL-vs-INCREMENTAL decision ────────────────
@@ -922,7 +1085,7 @@ export class MaskedFilterPass {
     // coverage bounds rect.
     const roi = computeMaskedFilterRoi({
       stage,
-      maskBounds: coverage ? undefined : maskBounds,
+      maskBounds: maskRoiBounds,
       contentWindow: params.contentRectInBase,
       texOriginX: params.texOriginX,
       texOriginY: params.texOriginY,
@@ -939,11 +1102,13 @@ export class MaskedFilterPass {
     // miss (and the record's plain absence) leaves the union path untouched.
     //
     // WHY THE LOCAL RECT IS EXACT: the compose is a pointwise per-texel op
-    // (`filtered(t)` depends only on the base texels within ±reach of `t`,
-    // and the mask fetch on the stage texel itself), so composing exactly
-    // `dirtyRect` with a read window of `expandTexelRectClamped(dirtyRect,
-    // reach)` produces — texel for texel inside the rect — the same result
-    // the union compose would have written there. Mosaic is the degenerate
+    // (`filtered(t)` depends only on the base texels within the stage's
+    // per-edge reach of `t`, and the mask fetch on the stage texel itself),
+    // so composing exactly `dirtyRect` with a read window of
+    // `expandTexelRectEdgesClamped(dirtyRect, reachX, reachY, ...)` produces
+    // — texel for texel inside the rect — the same result
+    // the union compose would have written there. Mosaic (and its per-texel
+    // siblings noise / vignette) is the degenerate
     // case (reach 0): its block value is a deterministic function of the
     // stage texel alone, so no read expansion is needed at all. Texels
     // OUTSIDE the rect are
@@ -1047,13 +1212,20 @@ export class MaskedFilterPass {
 
     // ── ① Filtered stage (windowed Gaussian) over the compose read window ──
     const mode = stageCategoryMode(stage);
-    const reach = filterStageReachTexels(stage);
-    const readRoi = expandTexelRectClamped(composeRoi, reach, base.width, base.height);
+    // Per-edge read window: blur/sharpen pad by their kernel radius on every
+    // edge, motionBlur by its angular projection (r·|cos| horizontal,
+    // r·|sin| vertical), mosaic/noise/vignette by zero (pointwise modes).
+    const reachEdges = filterStageReachEdgesTexels(stage);
+    const readRoi = expandTexelRectEdgesClamped(
+      composeRoi, reachEdges.x, reachEdges.y, base.width, base.height,
+    );
     let filteredView: GPUTextureView;
-    if (mode === MASKED_FILTER_COMPOSE_MODE_MOSAIC) {
-      // Mosaic never samples the filtered texture; bind the base view as the
-      // (unread) placeholder so the three-input layout is satisfied without a
-      // dummy texture.
+    if (!stageUsesGaussian(mode)) {
+      // Mosaic / noise / vignette / motionBlur never sample the filtered
+      // texture; bind the base view as the (unread) placeholder so the
+      // three-input layout is satisfied without a dummy texture. (Motion
+      // blur's kernel taps read the UPSTREAM base directly — the compose
+      // contract keeps every stage read on the true base.)
       filteredView = base.view;
     } else {
       // Blur σ comes normalized from the translator; a defensive guard keeps a
@@ -1101,13 +1273,15 @@ export class MaskedFilterPass {
       // (offset / bounds size → floor(offset × bitmap dims / bounds size)),
       // so the bitmap's own dims may deviate from the bounds — density only
       // sets sharpness. For a coverage stage the bounds/dims come from the
-      // bake binding (already physical, density-free by construction).
-      maskX: maskBounds.x,
-      maskY: maskBounds.y,
-      maskW: maskTexW,
-      maskH: maskTexH,
-      maskBoundsW: maskBounds.w,
-      maskBoundsH: maskBounds.h,
+      // bake binding (already physical, density-free by construction); for a
+      // whole-image stage the bounds ARE the stage texture and the bitmap is
+      // the 1x1 weight-one dummy (weight 1 for every in-texture offset).
+      maskX: maskFetchOriginX,
+      maskY: maskFetchOriginY,
+      maskW: maskFetchTexW,
+      maskH: maskFetchTexH,
+      maskBoundsW: maskFetchBoundsW,
+      maskBoundsH: maskFetchBoundsH,
       blockSize: stage.category === 'mosaic'
         ? (stage.params as { readonly blockSize?: number }).blockSize ?? 0
         : 0,
@@ -1115,6 +1289,11 @@ export class MaskedFilterPass {
         ? (stage.params as { readonly strength?: number }).strength ?? 0
         : 0,
       mode,
+      // Mode-specific payload slots (noise seed/amount/mono, vignette
+      // geometry, motion blur direction/radius). The aux word is part of
+      // what the stage's params sourceKey already covers, so a parameter
+      // change still invalidates the slot upstream of this pack.
+      ...stageAuxPayload(stage),
       // The compose reads the UPSTREAM base (never the slot), so the decode
       // gate follows the base's actual domain.
       baseIsLinear,

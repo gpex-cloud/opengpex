@@ -104,7 +104,7 @@ export function createFragmentOperations(
     if (layer.nature === 'logical' && (layer.visibleShape?.featherPx ?? 0) > 0) return 'physical';
     if ((layer.bitmapMasks ?? []).some(m => m.enabled)) return 'physical';
     if ((layer.vectorMasks ?? []).some(m => m.enabled && (m.feather ?? 0) > 0)) return 'physical';
-    // Enabled pixel filters with painted coverage masks produce spatial pixel
+    // Enabled pixel filters with localized coverage masks produce spatial pixel
     // transformations that cannot be folded into hard crop geometry — bake them
     // into the physical product so the cut edge reflects the filtered pixels.
     if (hasActiveMaskedFilters(layer)) return 'physical';

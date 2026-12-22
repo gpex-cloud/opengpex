@@ -24,7 +24,7 @@
  * luma weights and the row-major multiply. The GPU packer
  * (`pipeline/graph/support/adjustUniform.ts`) fuses these into the `color_matrix`
  * uniform that `adjust.wgsl` samples; CPU-side graders that must mirror the
- * GPU's colour-matrix arm (e.g. the filter-preset thumbnail renderer) import
+ * GPU's colour-matrix arm (e.g. the grade-preset thumbnail renderer) import
  * the SAME functions, so the two stay mathematically identical by
  * construction rather than by copied constant blocks.
  *

@@ -91,7 +91,11 @@ import type {
   LocalPolygon,
   LocalRect, FilterStrokeRect } from '@opengpex/editor/core/types';
 import { asLocalRect } from '@opengpex/editor/core/types';
-import { ensureFilterCategoryInstance } from '@opengpex/editor/core/layer/filters';
+import {
+  ensureFilterCategoryInstance,
+  findLastPaintedApplication,
+  newFilterInstanceId,
+} from '@opengpex/editor/core/layer/filters';
 import { createRasterPreviewId } from '@opengpex/editor/core/state/volatile';
 import { ensureBuiltinTipsReady } from '@opengpex/editor/core/brush/tip-assets';
 import { RETOUCH_MODE_DESCRIPTORS } from '../modes';
@@ -223,8 +227,8 @@ export interface MaskedFilterSessionConfig {
   readonly hostLayerId: string;
   /**
    * Target filter instance id, resolved by the factory through the same
-   * tail-reuse/remove strategy the commit command uses, so the live preview
-   * key and the landing instance always agree.
+   * merge-or-append strategy the commit uses, so the live preview key and
+   * the landing instance always agree.
    */
   readonly instanceId: string;
   /** True when the stroke must materialize a brand-new instance at commit. */
@@ -605,7 +609,6 @@ export class MaskedFilterSession implements StrokeSession {
               w: this.bounds!.w,
               h: this.bounds!.h,
             }),
-            painted: true,
           },
           // Cold strokes carry the instance metadata so setMask materializes
           // the brand-new instance atomically in the same undo step.
@@ -895,7 +898,6 @@ export class MaskedFilterSession implements StrokeSession {
     const entry = {
       source: this.surface.source,
       bounds: asLocalRect({ x: this.bounds.x, y: this.bounds.y, w: this.bounds.w, h: this.bounds.h }),
-      painted: true,
       ...(cold ? { category, params } : {}),
     };
     return this.config.e.actions.fast.overrideFilterMask(frameId, hostLayerId, {
@@ -1021,11 +1023,18 @@ function forceWhiteRgb(pixels: Uint8ClampedArray): Uint8ClampedArray {
  *   - the mode is not a mask-painting mode (clone/heal keep their own
  *     stamp sessions).
  *
- * Instance targeting runs the SAME `ensureFilterCategoryInstance` strategy
- * the commit command will run, so the volatile preview key and the landing
- * instance id always agree. The instance id is passed to `setMask`
- * explicitly — with the cold-stroke metadata riding along — which makes the
- * landing reuse the previewed id instead of minting a fresh one.
+ * Instance targeting (the stacked-application ruling): a paint stroke
+ * merges into the category's most recent PAINTED application instance when
+ * its parameters equal the stroke's (normalized deep compare) — extending
+ * that instance's scope instead of stacking a duplicate — and otherwise
+ * materializes a BRAND-NEW painted application instance at commit (cold).
+ * Maskless whole-image instances (the filter panel's own bindings) are
+ * never merge targets, so a stroke can never reuse, retune, or overwrite
+ * the panel's whole-image instance; same-category whole-layer and local
+ * applications stack along the chain (PS Smart Filter semantics). The
+ * instance id is passed to `setMask` explicitly — with the cold-stroke
+ * metadata riding along — which makes the landing reuse the previewed id
+ * instead of minting a fresh one.
  */
 export function createMaskedFilterSession(ctx: RetouchToolContext): StrokeSession | null {
   const { e, frame, mode } = ctx;
@@ -1086,15 +1095,26 @@ export function createMaskedFilterSession(ctx: RetouchToolContext): StrokeSessio
     cold = false;
     committedMask = resolveCommittedSeed(ensured.instance);
   } else {
-    // Paint reuses the tail-most enabled same-category instance, or appends a
-    // brand-new one (cold) — identical to the command's own 'add' strategy.
-    const ensured = ensureFilterCategoryInstance(target.hostLayer, category, {
-      mode: 'add',
-      params,
-    });
-    instanceId = ensured.instance.id;
-    cold = ensured.created;
-    committedMask = ensured.created ? null : resolveCommittedSeed(ensured.instance);
+    // Paint (the stacked-application ruling): merge into the category's most
+    // recent painted application whose params equal this stroke's (the
+    // params-qualified walk back skips non-matching applications so
+    // interleaved different-parameter applications never block a merge),
+    // extending that instance's scope so continuous strokes never stack
+    // duplicates — otherwise materialize a brand-new painted application at
+    // commit (cold). Maskless whole-image instances (the filter panel's own
+    // bindings) are NEVER merge targets: a stroke never reuses, retunes, or
+    // writes into the panel's whole-image instance, so whole-layer and local
+    // applications of one category stack along the chain.
+    const mergeTarget = findLastPaintedApplication(target.hostLayer, category, params);
+    if (mergeTarget) {
+      instanceId = mergeTarget.id;
+      cold = false;
+      committedMask = resolveCommittedSeed(mergeTarget);
+    } else {
+      instanceId = newFilterInstanceId(category);
+      cold = true;
+      committedMask = null;
+    }
   }
 
   // COVERAGE PRODUCER (blur / sharpen only — mosaic never takes the route):
@@ -1145,16 +1165,17 @@ export function createMaskedFilterSession(ctx: RetouchToolContext): StrokeSessio
 
 /**
  * Resolves the committed seed a continuing stroke loads at session open:
- * only painted masks seed the scratch. Unpainted masks start from an empty
- * canvas — painting into an unpainted instance appends coverage without
- * losing anything, because the commit replaces the mask wholesale with
- * exactly what was previewed. The seed keys the mask bitmap by its asset id
- * (the internal cache key), so no ObjectURL resolution happens here.
+ * a maskless instance is the panel's whole-image binding and never seeds the
+ * scratch — painting into one starts from an empty canvas, and the commit
+ * replaces the mask wholesale with exactly what was previewed, so nothing of
+ * the whole-image state is silently blended. The seed keys the mask bitmap by
+ * its asset id (the internal cache key), so no ObjectURL resolution happens
+ * here.
  */
 function resolveCommittedSeed(
-  instance: { mask?: { painted?: boolean; assetId: string; bounds: LocalRect } },
+  instance: { mask?: { assetId: string; bounds: LocalRect } },
 ): { assetId: string; bounds: LocalRect } | null {
   const mask = instance.mask;
-  if (!mask || mask.painted !== true) return null;
+  if (!mask) return null;
   return { assetId: mask.assetId, bounds: mask.bounds };
 }

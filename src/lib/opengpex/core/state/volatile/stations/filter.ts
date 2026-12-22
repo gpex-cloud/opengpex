@@ -94,7 +94,8 @@
  * module state and no extra test seam to clear.
  */
 
-import type { RenderHints, FilterStrokeRect, VolatileState } from '@opengpex/editor/core/types';
+import type { Layer, RenderHints, FilterStrokeRect, VolatileState } from '@opengpex/editor/core/types';
+import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { publish, consume, consumedThrough as mailboxConsumedThrough } from '../mailbox';
 
 // Path-compat re-export: existing importers (MaskedFilterPass, the stroke
@@ -127,6 +128,45 @@ import { publish, consume, consumedThrough as mailboxConsumedThrough } from '../
  * THE single copy of the key.
  */
 export const FILTER_PREVIEW_TRANSIENT_KEY = 'filterPreview';
+
+/**
+ * Minimal fast-actions surface the preview policy needs. Typed structurally
+ * (a bare `{ setTransient }` shape rather than the full services type) so a
+ * unit test can drive the policy with a plain mock object, no store context.
+ * The real `actions.fast` from the editor services is assignable to it.
+ */
+export interface FilterPreviewFastActions {
+  setTransient: (key: string, value: string | null) => void;
+}
+
+/**
+ * The whole preview-flag write policy, pure and store-free. THE single write
+ * path for the preview mirror — written through the generic
+ * `fast.setTransient` channel with {@link FILTER_PREVIEW_TRANSIENT_KEY}.
+ *
+ * - `active === false` (gesture end / panel unmount): clear the flag
+ *   unconditionally — a release must always restore exact 1:1 rendering,
+ *   whatever happened during the drag.
+ * - `active === true` (drag started): engage the flag ONLY when the active
+ *   layer answers {@link LayerUtils.hasActivePixelFilter}. A pure-grade layer never
+ *   engages the flag and keeps its exact 1:1 drag behavior.
+ * - No active layer: `true` is a no-op (nothing to preview); `false` still
+ *   clears, so a layer switch mid-gesture can never strand the flag.
+ */
+export function writeFilterPreviewFlag(
+  activeLayer: Layer | undefined,
+  actions: FilterPreviewFastActions,
+  active: boolean,
+): void {
+  if (!active) {
+    actions.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, null);
+    return;
+  }
+  if (!activeLayer) return;
+  if (!LayerUtils.hasActivePixelFilter(activeLayer)) return;
+  actions.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, activeLayer.id);
+}
+
 
 /**
  * Fast-track transient key carrying the per-layer stroke dirty-rect mailbox

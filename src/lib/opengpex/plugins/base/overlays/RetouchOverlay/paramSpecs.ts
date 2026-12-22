@@ -30,7 +30,7 @@ import {
   MOSAIC_BLOCK_SIZE_MAX,
   MOSAIC_BLOCK_SIZE_MIN,
 } from '@opengpex/editor/core/layer/filters';
-import type { FilterCategory } from '@opengpex/editor/core/types';
+import type { RetouchMaskedCategory } from './panel/maskedFilterParams';
 
 /** Preset sizes for retouch tool family (brushDiameter, blockSize). */
 export const RETOUCH_SIZE_PRESETS = {
@@ -174,7 +174,7 @@ export type MaskedFilterRowKey = 'maskRadius' | 'maskStrength' | 'maskBlockSize'
  * own clamping ranges.
  */
 export const MASKED_FILTER_PARAM_SPECS: Readonly<
-  Record<FilterCategory, readonly NumericParamSpec<undefined, MaskedFilterRowKey>[]>
+  Record<RetouchMaskedCategory, readonly NumericParamSpec<undefined, MaskedFilterRowKey>[]>
 > = {
   blur: [
     {
@@ -276,7 +276,7 @@ export const MASKED_FILTER_PARAM_SPECS: Readonly<
 
 /** Resolves one category's masked-filter slider specs for `ParamSliderRow`. */
 export function resolveMaskedFilterSpecs(
-  category: FilterCategory,
+  category: RetouchMaskedCategory,
 ): Readonly<Record<MaskedFilterRowKey, ResolvedNumericParamSpec<MaskedFilterRowKey>>> {
   return Object.fromEntries(
     resolveParams(MASKED_FILTER_PARAM_SPECS[category], undefined).map((s) => [

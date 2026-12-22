@@ -23,10 +23,14 @@
  * overrides → declarative `MaskedFilterStageDesc[]`.
  *
  * CONTRACT:
- *   • Emits one stage per ENABLED filter instance whose effective coverage mask
- *     (live volatile override when present with a source, otherwise the
- *     committed `FilterMask`) has been painted (`painted === true`). Disabled
- *     or unpainted instances contribute no stage and trigger no texture upload.
+ *   • Emits one stage per ENABLED filter instance. The stage's spatial scope
+ *     follows the instance's coverage state (two-state model):
+ *     - `mask === undefined` → a MASKLESS stage (no `mask` field): the B2
+ *       whole-image semantics — the filter acts on the entire layer.
+ *     - a live volatile override or a committed `FilterMask` → a localized
+ *       stage scoped to that mask (a mask whose asset is still empty carries
+ *       weight 0 and thus filters nothing).
+ *     Disabled instances contribute no stage and trigger no texture upload.
  *   • Preserves the exact chain array order (sequential evaluation order), with
  *     cold-stroke overrides (live strokes whose filter instance has not yet
  *     been committed to `Layer.filters`) appended after committed stages in
@@ -71,9 +75,9 @@ export function isFilterMaskLiveKey(assetId: string): boolean {
  * overlaid with optional volatile live mask previews (`fmask`) into declarative
  * {@link MaskedFilterStageDesc} stages.
  *
- * Returns an empty array when no enabled, painted stages exist so the caller
- * can leave `LayerNode.maskedFilters` absent (zero signature contribution,
- * zero mask uploads).
+ * Returns an empty array when no enabled stage-producing instance exists so
+ * the caller can leave `LayerNode.maskedFilters` absent (zero signature
+ * contribution, zero mask uploads).
  */
 export function translateLayerFilters(
   layer: Pick<Layer, 'id' | 'filters'>,
@@ -89,7 +93,9 @@ export function translateLayerFilters(
 
     const override = maskOverrides?.[instance.id];
     if (override && override.source) {
-      if (override.painted !== true) continue;
+      // A live override IS the stroke's active coverage: publish the localized
+      // stage directly (no separate painted gate — the two-state model treats
+      // any present mask/override as live coverage).
       stages.push({
         instanceId: instance.id,
         category: instance.category,
@@ -110,7 +116,20 @@ export function translateLayerFilters(
     }
 
     const committedMask = instance.mask;
-    if (!committedMask || committedMask.painted !== true || !committedMask.assetId) {
+    if (!committedMask) {
+      // B2 whole-image semantics: an enabled instance born without a mask
+      // (the filter panel's maskless birth) applies to the ENTIRE layer. The
+      // stage carries no `mask` field — the render side routes it to the
+      // whole-image evaluation and never uploads a mask bitmap for it.
+      stages.push({
+        instanceId: instance.id,
+        category: instance.category,
+        params: normalizeFilterParams(instance.category, instance.params),
+        enabled: true,
+      });
+      continue;
+    }
+    if (!committedMask.assetId) {
       continue;
     }
 
@@ -134,11 +153,11 @@ export function translateLayerFilters(
   // Cold-stroke overrides: live strokes painting a brand-new filter instance
   // that has not yet been committed to `Layer.filters`. Metadata (`category`,
   // optional `params`) rides on the override entry; entries missing `category`
-  // or `source` or not yet painted are skipped safely.
+  // or `source` are skipped safely.
   if (maskOverrides) {
     for (const [instanceId, entry] of Object.entries(maskOverrides)) {
       if (seenIds.has(instanceId)) continue;
-      if (!entry || !entry.source || entry.painted !== true || !entry.category) {
+      if (!entry || !entry.source || !entry.category) {
         continue;
       }
       stages.push({

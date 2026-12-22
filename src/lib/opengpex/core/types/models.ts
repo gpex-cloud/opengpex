@@ -196,7 +196,7 @@ export interface AdjustmentMask {
   /** Feather radius (px) applied to the coverage edge. */
   feather?: number;
   /**
-   * Who wrote this mask. `'preset'` marks a mask written by a filter-preset
+   * Who wrote this mask. `'preset'` marks a mask written by a grade-preset
    * application — applying another preset (or resetting inside the presets
    * panel) removes exactly these masks and leaves everything else intact.
    * ABSENCE MEANS MANUAL: masks written by hand (sliders, curves, levels...)
@@ -205,7 +205,7 @@ export interface AdjustmentMask {
    */
   origin?: 'preset' | 'manual';
   /**
-   * The id of the filter preset whose application produced this mask. Written
+   * The id of the grade preset whose application produced this mask. Written
    * ONLY by the preset apply path and only on `origin: 'preset'` masks; every
    * mask in one application shares the same id. Identity is recorded at write
    * time, so the presets panel's selection highlight looks this id up

@@ -33,8 +33,11 @@
  *  - Row labels are the category label plus the within-category ordinal from
  *    the core chain vocabulary (`filterInstanceOrdinal` + `filterInstanceLabel`),
  *    the single naming authority every UI surface shares.
- *  - Rows whose coverage mask has never been painted render dimmed: an
- *    unpainted filter contributes no output until its mask has coverage.
+ *  - Dimming follows the `enabled` flag ONLY. Under the B2 whole-image
+ *    semantics `mask === undefined` is a LIVE whole-layer instance (the
+ *    filter panel's own binding), so the retired "unpainted = dormant"
+ *    criterion would have greyed out every panel-born filter; there is no
+ *    unpainted badge or dim tier anymore.
  *
  * Interaction rules:
  *  - The mask-coverage-tint (rubylith) button routes through the volatile
@@ -61,9 +64,11 @@
  *    publishes the `signal.active_filter_instance` jump payload
  *    `{ layerId, instanceId, nonce }`. Selection never creates or resurrects
  *    an instance — it is signals and preferences only. The RetouchPanel dials
- *    whichever record its existing strategy-B tail resolution owns for that
- *    category on the newly active layer, so the jump lands exactly when the
- *    clicked instance is the enabled tail of the chain in its category.
+ *    whichever record its painted-application resolution owns for that
+ *    category on the newly active layer (the most recent instance carrying a
+ *    `mask`), so the jump lands exactly when the clicked instance is that
+ *    application; a maskless whole-image panel binding is never a retouch
+ *    dial target.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -122,14 +127,6 @@ export function planFilterGroup(
   const count = getFilterChain(layer).length;
   if (count === 0) return 'none';
   return count === 1 ? 'flat' : 'group';
-}
-
-/**
- * True when the instance contributes no filter output yet: it either carries
- * no coverage mask at all or its mask has never been painted.
- */
-export function isFilterInstanceUnpainted(instance: LayerFilterInstance): boolean {
-  return instance.mask?.painted !== true;
 }
 
 // ─── Row-level select (jump-to-retouch) ──────────────────────────────────────
@@ -204,14 +201,13 @@ export function FilterMemberRow({
   const { actions } = useEditorServices();
 
   const enabled = instance.enabled;
-  const unpainted = isFilterInstanceUnpainted(instance);
-  // Disabled rows follow the MaskItem dimming; unpainted rows render muted —
-  // dimmer than a live row but still readable, since the instance exists and
-  // only lacks painted coverage.
-  const dim = !enabled ? 'opacity-30' : unpainted ? 'opacity-60' : 'opacity-100';
-  const unpaintedTitle = unpainted
-    ? 'No painted coverage yet — this filter paints nothing until its mask is painted'
-    : undefined;
+  // Dim follows the enabled flag ONLY. Under the B2 whole-image semantics a
+  // maskless instance (`mask === undefined`) is a LIVE whole-layer
+  // application — the filter panel's own binding — not a dormant one, so the
+  // retired "unpainted" criterion/badge would have greyed out every
+  // panel-born filter. A disabled instance is the only dim state: explicit
+  // user intent that the entry renders nothing.
+  const dim = enabled ? 'opacity-100' : 'opacity-30';
 
   // Mask coverage tint (rubylith) gate for THIS filter instance: the gate
   // identity is the instance id (the engine keys FilterMask tints by
@@ -240,7 +236,6 @@ export function FilterMemberRow({
         e.stopPropagation();
         select();
       }}
-      title={unpaintedTitle}
     >
       {/* Family badge, letter "F" — the MaskItem member badge with the
           filters letter and the sky family tint. */}
@@ -252,14 +247,6 @@ export function FilterMemberRow({
       <span className={`text-[10px] font-bold truncate text-[var(--text-main)] ${dim}`}>
         {filterInstanceLabel(instance, ordinal)}
       </span>
-      {/* Unpainted marker: the row-level hint that the instance is dormant. */}
-      {unpainted && (
-        <span
-          className={`text-[9px] font-semibold text-[var(--text-muted)] shrink-0 leading-none ${dim}`}
-        >
-          Unpainted
-        </span>
-      )}
       <span className="flex-1" />
       {/* Trailing hover actions — the MaskItem placement: the actions stay
           hidden until row hover, in the row's right cluster. The tint button

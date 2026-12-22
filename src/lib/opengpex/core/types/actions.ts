@@ -285,6 +285,7 @@ export interface EditorActions {
         toggle: AdvCommandRef<{ frameId?: string; layerId: string; instanceId: string; enabled: boolean }>;
       };
       filter: {
+        add: AdvCommandRef<{ layerId: string; category: FilterCategory; params?: Partial<LayerFilterParams>; enabled?: boolean }>;
         setMask: AdvCommandRef<{ layerId: string; instanceId?: string; mask: FilterMask; category?: FilterCategory; params?: Partial<LayerFilterParams>; enabled?: boolean }>;
         updateParams: AdvCommandRef<{ layerId: string; instanceId: string; params: Partial<LayerFilterParams> }>;
         toggle: AdvCommandRef<{ layerId: string; instanceId: string; enabled?: boolean }>;

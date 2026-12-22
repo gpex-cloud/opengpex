@@ -42,7 +42,7 @@
  */
 
 import type { CurvePoints, CurvesState, LevelsState, ChannelMixState, ColorBalanceState, AdjustmentState } from '@opengpex/editor/core/types/models';
-import type { FilterPreset } from '@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/grading/presets/preset-chain';
+import type { GradePreset } from '@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/grading/presets/preset-chain';
 
 /**
  * Re-export `CurvePoints` from the domain model so the auto-generated
@@ -98,7 +98,6 @@ export type AdjustmentsPatch = Partial<AdjustmentState>;
  * command payload. Same named-alias trick as `LevelsPatch` etc.
  */
 export type ColorBalancePatch = Partial<ColorBalanceState>;
-
 
 
 
@@ -171,7 +170,7 @@ export const CMD_REMOVE_CURVE_POINT = 'cmd.remove_curve_point';
 //
 // Same pattern as Curves: `beginLevelsEdit` is the undoable checkpoint (empty
 // body), `updateLevels` is the non-undoable state writer coalesced by
-// `useFilterGesture()`, and `autoLevels` is a one-shot convenience command
+// `useDragEditGesture()`, and `autoLevels` is a one-shot convenience command
 // that internally begins its own gesture (single history step).
 
 /** Snapshot current layer state before a levels-edit gesture starts. */
@@ -192,7 +191,7 @@ export const CMD_AUTO_LEVELS = 'cmd.auto_levels';
 // ─── Channel Mixer commands ───────────────────────────────────────────
 //
 // Same shape as Curves / Levels: `beginChannelMixEdit` is the undoable
-// checkpoint fired by `useFilterGesture()` at the start of a drag;
+// checkpoint fired by `useDragEditGesture()` at the start of a drag;
 // `updateChannelMix` is the non-undoable state writer coalesced across the
 // gesture; and `applyChannelMixPreset` is a one-shot undoable command that
 // atomically writes a preset matrix (single Undo step per preset switch).
@@ -212,7 +211,7 @@ export const CMD_APPLY_CHANNEL_MIX_PRESET = 'cmd.apply_channel_mix_preset';
 // is the undoable checkpoint (empty body — fires purely so the TimeTraveler
 // records a snapshot before mutation), and `updateAdjustments` is the
 // non-undoable state writer coalesced across the drag by
-// `useFilterGesture(beginAdjustmentsEditCmd)`. Numeric-field commits use the
+// `useDragEditGesture(beginAdjustmentsEditCmd)`. Numeric-field commits use the
 // `commitAtomic()` mini-gesture pattern to bookend a single undo step per
 // keyboard commit.
 //
@@ -273,7 +272,7 @@ export const CMD_SET_EDGE_FEATHER = 'cmd.set_edge_feather';
 // ─── Color Balance commands ───────────────────────────────────────────
 //
 // Same shape as Curves / Levels / Channel-Mixer: `beginColorBalanceEdit` is
-// the undoable checkpoint fired by `useFilterGesture()` at the start of a
+// the undoable checkpoint fired by `useDragEditGesture()` at the start of a
 // drag; `updateColorBalance` is the non-undoable state writer coalesced
 // across the gesture.
 
@@ -282,6 +281,7 @@ export const CMD_BEGIN_COLOR_BALANCE_EDIT = 'cmd.begin_color_balance_edit';
 
 /** Patch `layer.colorBalance`. Payload: `{ patch: ColorBalancePatch }`. Non-undoable. */
 export const CMD_UPDATE_COLOR_BALANCE = 'cmd.update_color_balance';
+
 
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
@@ -297,32 +297,51 @@ export const CMD_UPDATE_COLOR_BALANCE = 'cmd.update_color_balance';
  * expose the entry-level adjustments before Curves/Levels/Mixer, and we
  * default new documents to it via `DEFAULT_GRADING_TOOL` below.
  *
- * The `'presets'` tool is the one-click filter wall (14 built-in looks in a
+ * The `'presets'` tool is the one-click preset wall (14 built-in looks in a
  * 2-column thumbnail grid). It leads the union because it is the DEFAULT
  * (see `DEFAULT_GRADING_TOOL` below): amateur users open the drawer and see
  * the preset grid first, then dive into the manual panels when they want
  * pixel-precise control.
  *
- * Backwards-compatibility note: `pluginConfig.lastTool` may hold a legacy
- * value of `'curves' | 'levels' | 'mixer'` from before `'basic'` shipped;
- * those values remain part of the union so persisted preferences continue
- * to round-trip without needing a migration.
+ * Backwards-compatibility note: `pluginConfig.lastGradingTool` may hold a
+ * legacy value of `'curves' | 'levels' | 'mixer'` from before `'basic'`
+ * shipped; those values remain part of the union so persisted preferences
+ * continue to round-trip without needing a migration. The retired
+ * `'filters'` value (the pixel-filter panel moved to its own FiltersDrawer)
+ * is NOT part of the union — a stale persisted `'filters'` degrades to the
+ * default panel through `resolveActiveGradingTool`'s fallback chain.
  */
-export type GradingTool = 'presets' | 'basic' | 'curves' | 'levels' | 'mixer' | 'colorBalance';
+/**
+ * Ordered grading tools — THE single source of truth: the `GradingTool`
+ * union derives from this array, and `resolveActiveGradingTool` validates
+ * persisted/session tool values against this same list, so retiring a tool
+ * shrinks the whitelist automatically.
+ */
+export const GRADING_TOOLS = [
+  'presets',
+  'basic',
+  'curves',
+  'levels',
+  'mixer',
+  'colorBalance',
+] as const;
 
-// ─── Filter Preset commands ───────────────────────────────────────────
+/** The adjustment drawer's tool surface (derived). */
+export type GradingTool = (typeof GRADING_TOOLS)[number];
+
+// ─── Grade preset commands ───────────────────────────────────────────
 //
 // One preset click = one undo step: the panel bookends the write with the
-// shared `beginAdjustmentsEdit` checkpoint, so `applyFilterPreset` itself is
+// shared `beginAdjustmentsEdit` checkpoint, so `applyGradePreset` itself is
 // NON-undoable (same gesture-coalescing contract as every other write).
-// `updateFilterPreset` re-writes the same preset at a new strength during the
+// `updateGradePreset` re-writes the same preset at a new strength during the
 // strength-slider drag — also non-undoable, covered by the same checkpoint.
 
-/** Atomically write a built-in filter preset. Payload: `{ presetId, strength }` where `strength` is the interpolation parameter t in [0, 1] (panels convert their percent sliders). */
-export const CMD_APPLY_FILTER_PRESET = 'cmd.apply_filter_preset';
+/** Atomically write a built-in grade preset. Payload: `{ presetId, strength }` where `strength` is the interpolation parameter t in [0, 1] (panels convert their percent sliders). */
+export const CMD_APPLY_GRADE_PRESET = 'cmd.apply_grade_preset';
 
 /** Re-write the current preset at a new strength (drag path). Payload: `{ presetId, strength }` with `strength` as t in [0, 1]. */
-export const CMD_UPDATE_FILTER_PRESET = 'cmd.update_filter_preset';
+export const CMD_UPDATE_GRADE_PRESET = 'cmd.update_grade_preset';
 
 
 /** Which per-channel curve is being edited inside the Curves panel. */
@@ -364,7 +383,7 @@ export type ActiveGradingTool = GradingTool;
 /**
  * Default sub-panel when the plugin first mounts.
  *
- * `'presets'` (the one-click filter wall) is the entry surface: amateur users
+ * `'presets'` (the one-click preset wall) is the entry surface: amateur users
  * open the drawer to make a photo look better with ONE click, so the preset
  * grid fronts the drawer. Manual panels (basic/curves/levels/...) remain one
  * header-icon away for pixel-precise tonal control. Once the user picks any
@@ -388,11 +407,14 @@ export interface AdjustmentDrawerConfig {
    */
   lastGradingTool?: ActiveGradingTool;
   /**
-   * User-saved filter presets ("save current look"). Persists via
+   * User-saved grade presets ("save current look"). Persists via
    * `pluginConfig` so saved looks survive editor reloads. Capped at
-   * `CUSTOM_FILTER_PRESET_CAP` entries (oldest evicted first).
+   * `CUSTOM_GRADE_PRESET_CAP` entries (oldest evicted first).
+   *
+   * Legacy name kept for stored-config compatibility; the presets are
+   * grade presets.
    */
-  customFilterPresets?: FilterPreset[];
+  customFilterPresets?: GradePreset[];
 }
 
 /**
@@ -400,13 +422,20 @@ export interface AdjustmentDrawerConfig {
  *
  * Explicit session signal wins first, then the persisted `lastGradingTool`
  * from `pluginConfig`, and finally `DEFAULT_GRADING_TOOL` (`'presets'`) on a
- * fresh session. Shared by both `useAdjustmentDrawer` and `resetActivePanel`.
+ * fresh session. A persisted value outside the current union (e.g. the
+ * retired `'filters'` from before the panel moved to the FiltersDrawer) is
+ * not a valid tool — it degrades to the default instead of resolving to a
+ * panel this drawer no longer renders. Shared by both `useAdjustmentDrawer`
+ * and `resetActivePanel`.
  */
 export function resolveActiveGradingTool(
   signalTool: ActiveGradingTool | null | undefined,
   config: AdjustmentDrawerConfig | undefined,
 ): ActiveGradingTool {
-  return signalTool ?? config?.lastGradingTool ?? DEFAULT_GRADING_TOOL;
+  const persisted = config?.lastGradingTool;
+  if (signalTool && GRADING_TOOLS.includes(signalTool)) return signalTool;
+  if (persisted && GRADING_TOOLS.includes(persisted)) return persisted;
+  return DEFAULT_GRADING_TOOL;
 }
 
 

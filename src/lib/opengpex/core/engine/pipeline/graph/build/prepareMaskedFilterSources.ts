@@ -455,7 +455,13 @@ export function prepareMaskedFilterSources(
       : undefined;
 
     // Scale spatial filter parameters to match the reduced preview grid so the
-    // perceived blur radius and mosaic block size match the 1:1 release frame.
+    // perceived blur radius, mosaic block size and motion-blur streak length
+    // match the 1:1 release frame. blur σ and motionBlur distance are
+    // continuous texel quantities dispatched raw — plain division, no
+    // rounding and no lower bound (a distance of 0 stays 0); mosaic's block
+    // size alone must stay an integer >= 2 because the block GRID is
+    // integral. noise / vignette parameters are resolution-independent
+    // (perceptual-domain amounts and normalized geometry) and pass through.
     const chainStages = previewScale > 1
       ? stages.map((stage) => {
         if (stage.category === 'blur') {
@@ -473,6 +479,15 @@ export function prepareMaskedFilterSources(
             params: {
               ...stage.params,
               blockSize: Math.max(2, Math.round((stage.params as { readonly blockSize: number }).blockSize / previewScale)),
+            },
+          };
+        }
+        if (stage.category === 'motionBlur') {
+          return {
+            ...stage,
+            params: {
+              ...stage.params,
+              distance: (stage.params as { readonly distance: number }).distance / previewScale,
             },
           };
         }

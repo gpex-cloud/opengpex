@@ -35,7 +35,7 @@ import {
   type LegacyRetouchFields,
 } from './panel/useRetouchPanel';
 import { normalizeRetouchMode, type RetouchMode } from './stroke/types';
-import { ensureFilterCategoryInstance } from '@opengpex/editor/core/layer/filters';
+import { findLastPaintedApplication } from '@opengpex/editor/core/layer/filters';
 import type { FilterCategory, Layer, MaskTintTransientTarget } from '@opengpex/editor/core/types';
 
 // ─── useRetouchOverlayState ─────────────────────────────────────────────────────
@@ -258,13 +258,16 @@ export function useRetouchCursorTracking(
  *     modes yield null;
  *   - Alt released yields null (the gate mirrors the Alt badge exactly —
  *     both read the same blur-safe spring channel);
- *   - the target is the stroke factory's OWN tail-reuse resolution
- *     (`ensureFilterCategoryInstance` in its pure 'add' form): the tail-most
- *     enabled same-category instance, host-scoped (`hostId ?? id`). A COLD
- *     resolution (the stroke would materialize a brand-new instance) yields
- *     null — there is no committed mask to preview yet, and a never-created
- *     instance must not be fabricated here. The ensure call is pure: it
- *     returns new arrays and never touches the layer.
+ *   - the target is the category's most recent PAINTED application instance
+ *     (`findLastPaintedApplication`), host-scoped (`hostId ?? id`): it
+ *     mirrors BOTH stroke paths of the stacked-application ruling — the
+ *     erase op targets exactly this instance, and a paint stroke merges
+ *     into it when the stroke params match. With no painted application
+ *     (the stroke would materialize a brand-new painted instance, and a
+ *     maskless whole-image panel binding is never a stroke target) the gate
+ *     yields null — there is no committed mask to preview yet, and nothing
+ *     may be fabricated here. The resolution is pure: it only reads the
+ *     chain and never touches the layer.
  */
 export interface TransientMaskTintGateInput {
   mode: RetouchMode;
@@ -284,13 +287,9 @@ export function resolveTransientMaskTintTarget(
   if (!layer) return null;
   // For the filter-mask family the category IS the mode name (the same
   // narrowing the stroke factory applies).
-  const ensured = ensureFilterCategoryInstance(
-    layer,
-    input.mode as FilterCategory,
-    { mode: 'add' },
-  );
-  if (ensured.created) return null;
-  return { layerId: layer.hostId ?? layer.id, maskId: ensured.instance.id };
+  const application = findLastPaintedApplication(layer, input.mode as FilterCategory);
+  if (!application) return null;
+  return { layerId: layer.hostId ?? layer.id, maskId: application.id };
 }
 
 /**

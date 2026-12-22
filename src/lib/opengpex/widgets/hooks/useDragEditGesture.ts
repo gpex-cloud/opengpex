@@ -21,10 +21,10 @@
 
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 
-// ─── useFilterGesture ──────────────────────────────────────────────────────────
+// ─── useDragEditGesture ──────────────────────────────────────────────────────────
 
 /**
- * useFilterGesture — gesture bookending for filter/grade panels.
+ * useDragEditGesture — gesture bookending for filter/grade/effect panels.
  *
  * Panels invoke `begin()` on `pointerdown` to fire an undoable checkpoint
  * command (empty-body command whose sole purpose is to snapshot layer state
@@ -55,13 +55,16 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
  * (History: a v1 variant throttled the Worker filter pipeline through a
  * global `setDragging` flag; adjustments moved to GPU uniforms and that
  * mechanism died. The unmount cleanup below is its descendant — it now
- * guards the preview callback against a stuck `true` instead.)
+ * guards the preview callback against a stuck `true` instead. The hook
+ * lives in the neutral widgets layer because several drawers share it
+ * (Adjustments, Effects, Filters) and no drawer may import another
+ * drawer's internals.)
  */
-export interface FilterGestureCommand {
+export interface DragEditGestureCommand {
   execute?: (payload?: never) => unknown;
 }
 
-export interface FilterGestureHandle {
+export interface DragEditGestureHandle {
   /** Called on pointerdown. Idempotent within one gesture. */
   begin: () => void;
   /** Called on pointerup / cancel. Idempotent. */
@@ -70,10 +73,10 @@ export interface FilterGestureHandle {
   isDragging: () => boolean;
 }
 
-export function useFilterGesture(
-  beginCommand: FilterGestureCommand | undefined,
+export function useDragEditGesture(
+  beginCommand: DragEditGestureCommand | undefined,
   onPreviewChange?: (active: boolean) => void,
-): FilterGestureHandle {
+): DragEditGestureHandle {
   const draggingRef = useRef(false);
   // Latest-callback ref: `end` and the unmount cleanup are stable closures,
   // so reading the callback through the ref keeps them independent of the

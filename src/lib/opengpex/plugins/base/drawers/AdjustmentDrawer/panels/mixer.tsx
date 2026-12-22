@@ -77,7 +77,7 @@ import {
   CHANNEL_MIX_PRESET_ORDER,
 } from "../protocols";
 import type { ChannelMixOutput, ChannelMixPresetId } from "../protocols";
-import { useFilterGesture, useFilterPreviewCallback, useHotTailGrade } from "../hooks";
+import { useDragEditGesture, useFilterPreviewCallback, useHotTailGrade } from "../hooks";
 import FancySvgSlider from "@opengpex/editor/widgets/FancySvgSlider";
 import ActionDropdown from "@opengpex/editor/widgets/ActionDropdown";
 import type { ActionOption } from "@opengpex/editor/widgets/ActionDropdown";
@@ -223,7 +223,7 @@ export function ChannelMixerPanel() {
   // clear unconditionally on release. A pure-grade layer never engages the
   // flag and keeps its exact 1:1 drag behavior.
   const setFilterPreview = useFilterPreviewCallback();
-  const gesture = useFilterGesture(beginChannelMixEditCmd, setFilterPreview);
+  const gesture = useDragEditGesture(beginChannelMixEditCmd, setFilterPreview);
 
   // Which output row the user selected to edit (R by default, matches Photoshop).
   const [outputPref, setOutputPref] = useState<ChannelMixOutput>("red");

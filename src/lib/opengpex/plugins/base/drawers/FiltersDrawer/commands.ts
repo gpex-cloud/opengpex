@@ -1,0 +1,234 @@
+/**
+ * OpenGPEX - An Open-source, Web-based Graphics and Photo editor.
+ * Copyright (C) 2026 The OpenGPEX Authors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+'use client';
+
+/**
+ * FiltersDrawer commands.
+ *
+ * TWO WRITE CHANNELS, the same shape every dial panel runs:
+ *
+ *   • FAST GESTURE PAIR — `fastUpdateFilter` parks each pointermove on the
+ *     volatile buffer (`actions.fast.overrideLayer`, folded into the
+ *     rendered frame per ticker tick — live canvas, zero Redux/React
+ *     traffic) and `commitFilter` lands ONE Redux write at gesture end. The
+ *     undo step is owned by the `beginFilterEdit` checkpoint (undoable,
+ *     empty body) fired at pointerdown. The writes target each pixel-filter
+ *     category's OWN MASKLESS instance on `Layer.filters` (the whole-image
+ *     `mask === undefined` binding — at most one per category) and the whole
+ *     chain parks on the volatile layer draft per move. Per the
+ *     stacked-application ruling this binding is panel-PRIVATE: painted
+ *     retouch application instances never enter the resolution, so a panel
+ *     drag can never retune a stroked application (and retouch strokes never
+ *     touch the panel's whole-image instance).
+ *
+ *   • UNDOABLE STRUCTURAL — `resetFilters` clears the whole chain in one
+ *     undoable step by delegating to the core `adv.layer.filter.removeAll`
+ *     command. One-shot writes (typed numeric commits, the LayersDrawer
+ *     rows' eye/trash) dispatch the undoable core commands
+ *     (`adv.layer.filter.updateParams` / `add` / `toggle` / `remove`)
+ *     directly — each is its own undo boundary and never needs a
+ *     checkpoint, so they are not re-declared here.
+ */
+
+import { EditorContextValue, EditorCommand } from '@opengpex/editor/core/types';
+import type { LayerFilterInstance, FilterCategory } from '@opengpex/editor/core/types';
+import {
+  appendFilterInstance,
+  getFilterChain,
+  pruneIdentityFilterInstances,
+  resolveCategoryMaskless,
+  updateFilterParams,
+} from '@opengpex/editor/core/layer/filters';
+import { LayerUtils } from '@opengpex/editor/core/layer/utils';
+import { FILTER_PREVIEW_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/filter';
+import * as P from './protocols';
+import type { FilterParamsPatch, FilterGroupKey } from './protocols';
+
+export const FILTER_COMMANDS = {
+  // ─── Header group switch (pure UI preference, no layer state) ────────────
+  //
+  // Sets the active display group on the shared signal (for synchronous UI
+  // updates) and persists `lastFilterGroup` in `pluginConfig` so reloads land
+  // back on the last-selected group — the AdjustmentDrawer `setTool` pair,
+  // mirrored key-for-key. NOT undoable: a navigation choice is not editor
+  // state.
+
+  setFilterGroup: {
+    id: P.CMD_SET_FILTER_GROUP,
+    name: 'Switch Filter Group',
+    execute: (ctx: EditorContextValue, payload: { group: FilterGroupKey }) => {
+      ctx.scoped!.setSignal(P.SIGNAL_ACTIVE_FILTER_GROUP, payload.group);
+      ctx.actions.updatePluginConfig(`${P.PLUGIN_AUTHOR}.${P.PLUGIN_ID}`, {
+        lastFilterGroup: payload.group,
+      });
+    },
+  } as EditorCommand<{ group: FilterGroupKey }, void>,
+
+  // ─── Gesture checkpoint (owns the undo step for one drag) ────────────────
+
+  beginFilterEdit: {
+    id: P.CMD_BEGIN_FILTER_EDIT,
+    name: 'Begin Filter Edit',
+    undoable: true,
+    execute: () => {},
+  } as EditorCommand<void, void>,
+
+  // ─── Fast gesture pair (volatile per-move, ONE commit at gesture end) ────
+  //
+  // - `fastUpdateFilter` resolves the maskless binding on the FRESHEST draft
+  //   (`fast.latestLayer` — the draft replaces the chain wholesale, so a
+  //   stale Redux baseline would resurrect last frame's values mid-gesture),
+  //   births a MASKLESS whole-image instance when the category has none
+  //   (the `adv.layer.filter.add` B2 semantics — birth happens on the first
+  //   dial move that leaves the displayed default), patches the binding
+  //   otherwise, prunes identity instances (the same sweep
+  //   `adv.layer.filter.updateParams` applies), and parks the resulting
+  //   chain via `fast.overrideLayer`. NON-undoable: no SIGNAL_COMMIT, so the
+  //   per-move writes collapse into the gesture's checkpoint.
+  // - `commitFilter` lands the draft as ONE batched Redux write
+  //   (`fast.commit`) and clears the preview flag.
+
+  fastUpdateFilter: {
+    id: P.CMD_FAST_UPDATE_FILTER,
+    name: 'Fast-Track Filter Dial',
+    execute: (
+      ctx: EditorContextValue,
+      payload: { category: FilterCategory; params: FilterParamsPatch },
+    ) => {
+      const { activeFrame, activeLayer, actions } = ctx;
+      if (!activeFrame || !activeLayer) return;
+      // Filters always live on the HOST layer (a fragment inherits its
+      // host's chain), matching where `adv.layer.filter.*` lands writes.
+      const hostId = activeLayer.hostId ?? activeLayer.id;
+      const host = activeFrame.layers.byId[hostId] ?? activeLayer;
+      // Baseline on the FRESHEST draft, not Redux — the draft replaces the
+      // chain wholesale, so a Redux baseline would resurrect last frame's
+      // values mid-gesture.
+      const latest = actions.fast.latestLayer(activeFrame.id, hostId) ?? host;
+      const chain = getFilterChain(latest);
+
+      // The panel's own binding: the category's maskless (whole-image)
+      // instance, enabled or not — a disabled maskless instance stays the
+      // row's binding so its params remain editable (and the eye state
+      // honest) while it renders nothing. Painted retouch application
+      // instances NEVER satisfy this lookup (zero coupling): a category
+      // carrying only stroked local applications births a fresh maskless
+      // instance on the panel's first dial move.
+      const binding = resolveCategoryMaskless(latest, payload.category);
+
+      let nextFilters: LayerFilterInstance[];
+      if (!binding) {
+        // Birth: a brand-new maskless instance carrying the moved value. No
+        // identity interception here ON PURPOSE (the `add` command's own
+        // contract) — an identity-valued move sweeps to a no-op below.
+        nextFilters = appendFilterInstance(latest, payload.category, {
+          params: payload.params,
+        }).filters as LayerFilterInstance[];
+      } else {
+        const patched = updateFilterParams(latest, binding.id, payload.params);
+        if (!patched) return;
+        nextFilters = patched.filters as LayerFilterInstance[];
+      }
+
+      // Byte-stable parked guard: a slow drag between slider steps re-emits
+      // the same value; skip when the patch changed nothing (the birth case
+      // always changes the chain by construction).
+      if (binding) {
+        const stored = binding.params as unknown as Record<string, number>;
+        const changed = Object.entries(payload.params).some(
+          ([key, value]) => stored[key] !== value,
+        );
+        if (!changed) return;
+      }
+
+      // Identity sweep (the `updateParams` write policy): every ENABLED
+      // instance parked on its exact identity point prunes, DISABLED
+      // instances stay — dragging a dial back to its identity point
+      // unlinks the chain inside the same gesture.
+      const pruned = pruneIdentityFilterInstances(nextFilters);
+
+      // No-change guard: an identity-valued birth sweeps to the chain it
+      // started from (same member references, same length) — park nothing,
+      // engage nothing. The value-level guard above cannot catch it because
+      // a birth always builds a fresh member object first.
+      const unchanged =
+        (pruned === undefined && chain.length === 0) ||
+        (pruned !== undefined &&
+          pruned.length === chain.length &&
+          pruned.every((item, i) => item === chain[i]));
+      if (unchanged) return;
+
+      // ── Interactive filter-chain preview flag (volatile station) ──
+      // A filter dial drag IS the filter pass being edited, so the flag
+      // engages whenever the post-write chain carries an enabled instance
+      // (or the layer already answered `LayerUtils.hasActivePixelFilter` — an
+      // adjustment blur re-runs downstream of this pass either way). The
+      // gesture's end callback and `commitFilter` clear it, so a release
+      // always restores exact 1:1 rendering.
+      const engages =
+        LayerUtils.hasActivePixelFilter(latest) || (pruned ?? []).some((item) => item.enabled);
+      if (engages) {
+        actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, hostId);
+      }
+
+      actions.fast.overrideLayer(activeFrame.id, hostId, { filters: pruned });
+    },
+  } as EditorCommand<{ category: FilterCategory; params: FilterParamsPatch }, void>,
+
+  commitFilter: {
+    id: P.CMD_COMMIT_FILTER,
+    name: 'Commit Filter Dial Gesture',
+    execute: (ctx: EditorContextValue) => {
+      const { activeLayer, actions } = ctx;
+      if (!activeLayer) return;
+      // Gesture-end safety net: the reader's typeof guard treats `null` as
+      // "no drag", so a commit path that skipped the gesture-end callback
+      // can never strand the layer in preview mode. The draft lands as ONE
+      // UPDATE_LAYER — the gesture's `beginFilterEdit` checkpoint owns the
+      // history step.
+      actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, null);
+      actions.fast.commit(activeLayer.hostId ?? activeLayer.id);
+    },
+  } as EditorCommand<void, void>,
+
+  // ─── Undoable structural write (reset) ───────────────────────────────────
+
+  resetFilters: {
+    id: P.CMD_RESET_FILTERS,
+    name: 'Reset Filters',
+    undoable: true,
+    execute: (ctx: EditorContextValue) => {
+      const { activeLayer, actions } = ctx;
+      if (!activeLayer) return;
+      // The whole chain goes in one undoable step (the per-category maskless
+      // bindings are this panel's only targets, and the LayersDrawer filter
+      // rows already offer per-instance deletion). The CORE command resolves
+      // the host layer and is a no-op without a history entry on a
+      // filter-free layer.
+      actions.adv.layer.filter.removeAll.execute({
+        layerId: activeLayer.hostId ?? activeLayer.id,
+      });
+    },
+  } as EditorCommand<void, void>,
+};
+
+export type FiltersDrawerCommands = typeof FILTER_COMMANDS;
+
+export default FILTER_COMMANDS;

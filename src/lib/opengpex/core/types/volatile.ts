@@ -129,7 +129,6 @@ export interface FilterMaskOverrideEntry {
   bounds: LocalRect;
   /** Issued monotonically by `fast.overrideFilterMask`; callers may omit it. */
   version?: number;
-  painted: boolean;
   category?: FilterCategory;
   params?: LayerFilterParams;
 }
