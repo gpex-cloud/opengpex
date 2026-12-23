@@ -139,12 +139,21 @@ interface ArmTranslation {
 
 function translateBasic(a: AdjustmentState | undefined, out: AdjustmentDesc[]): void {
   if (!a || isIdentityBasicColor(a)) return;
+  // The four P0 white-balance / tone scalars ride SPARSELY: a key is emitted
+  // only when the user moved that slider (absent = 0 = identity, the same
+  // partial-arm convention the basic mask itself uses). Descriptor equality
+  // and the composite signature of layers untouched by the new sliders stay
+  // byte-identical to the pre-P0 spelling.
   out.push({
     kind: 'basic',
     brightness: q(a.brightness ?? 100),
     contrast: q(a.contrast ?? 100),
     saturation: q(a.saturation ?? 100),
     hueRotate: q(a.hueRotate ?? 0),
+    ...((a.temperature ?? 0) !== 0 ? { temperature: q(a.temperature!) } : {}),
+    ...((a.tint ?? 0) !== 0 ? { tint: q(a.tint!) } : {}),
+    ...((a.highlights ?? 0) !== 0 ? { highlights: q(a.highlights!) } : {}),
+    ...((a.shadows ?? 0) !== 0 ? { shadows: q(a.shadows!) } : {}),
   });
 }
 

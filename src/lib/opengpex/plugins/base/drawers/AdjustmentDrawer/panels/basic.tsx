@@ -20,10 +20,28 @@
 "use client";
 
 /**
- * BasicPanel — brightness / contrast / saturation / hueRotate / blur, the
- * routed whole-layer feather row, and the conditional Clip Feather (per-mask coverage feather)
- * row (visible only while the editable hot tail carries a frozen selection
- * shape; see the Mask Feather block in the panel body).
+ * BasicPanel — the ACR-style Basic develop controls, laid out as two
+ * function tabs over the same adjustment record:
+ *
+ * - Standard (default): the amateur first screen — a FLAT list of the five
+ *   sliders a casual user reaches for first, in their long-standing order
+ *   (brightness / contrast / saturation, then the white-balance pair —
+ *   temperature / tint are self-describing photography vocabulary, so the
+ *   page needs no group headers).
+ * - More ...: the repair- and structure-oriented rows, also FLAT — Hue
+ *   Rotate (kept next to its Standard-page neighbour saturation), highlights
+ *   / shadows recovery, blur, the routed whole-layer Edge Feather row, and
+ *   the conditional Clip Feather (per-mask coverage feather) row, visible
+ *   only while the editable hot tail carries a frozen selection shape.
+ *
+ * Both tabs edit the SAME basic adjustment record — a tab is pure UI
+ * filtering over the slider specs, each row writing its own field through
+ * the shared field-level patch channel — so undo / reset / presets are
+ * completely tab-agnostic. The selected tab is volatile local state, never
+ * persisted: the panel unmounts whenever the drawer collapses or another
+ * grading tool is picked (both are conditional renders upstream), so a
+ * reopened drawer always lands back on Standard without extra reset
+ * wiring.
  *
  * Migrates the AdjustmentDrawer UI into
  * AdjustmentDrawer as its fourth sub-panel. Visual style is a faithful
@@ -51,6 +69,7 @@ import { usePluginCommands } from "@opengpex/editor/core/context";
 import type { AdjustmentState } from "@opengpex/editor/core/types/models";
 import { LayerFactory } from "@opengpex/editor/core/layer/factory";
 import FancySvgSlider from "@opengpex/editor/widgets/FancySvgSlider";
+import FunctionTabs from "@opengpex/editor/widgets/FunctionTabs";
 import type { AdjustmentDrawerCommandsMap } from "../commands.d";
 import { DEFAULT_ADJUSTMENTS_STATE } from "../protocols";
 import { useAdjustmentDrawer, useDragEditGesture, useFilterPreviewCallback, useHotTailGrade } from "../hooks";
@@ -87,13 +106,41 @@ interface SliderSpec {
    * Feather to set expectations on the bitmap-mask limitation.
    */
   hint?: string;
+  /**
+   * Which function tab owns this row. The panel splits its ten rows into
+   * two frequency-based pages rendered over the SAME adjustment record:
+   *
+   * - `'standard'` — the amateur first screen: the five sliders a casual
+   *   user reaches for first, in their long-standing order (brightness /
+   *   contrast / saturation, then the white-balance pair).
+   * - `'more'` — the repair- and structure-oriented rows (hue rotation,
+   *   highlight/shadow recovery, blur, edge feathering), kept one tap away
+   *   without crowding the first screen.
+   *
+   * The tab is display-only grouping: both pages write the same
+   * `layer.adjustments` fields through the same patch channel, so undo,
+   * reset and presets never observe it. A spec WITHOUT a `tab` renders on
+   * neither page.
+   */
+  tab?: "standard" | "more";
 }
 
+/**
+ * Stable key union for the panel's two function tabs. Also the type
+ * parameter of the header `ActionGroup` items.
+ */
+type BasicTabKey = "standard" | "more";
+
 const SLIDERS: readonly SliderSpec[] = [
+  // Standard tab opens with the classic trio in their long-standing order —
+  // zero muscle-memory regression for existing users — and runs FLAT: five
+  // self-describing sliders read fine without headers (three headers over
+  // five rows would be noisier than the rows themselves).
   // Brightness track: black→mid→white matches CSS `brightness()` semantics
   // where 0% is fully black and 200% is fully white (100% = original).
   {
     key: "brightness", label: "Brightness", min: 0, max: 200, step: 1, unit: "%",
+    tab: "standard",
     trackGradient: "linear-gradient(90deg, #000 0%, #808080 50%, #fff 100%)",
   },
   // Contrast track: two-layer background — a full black→white dynamic-range
@@ -109,17 +156,43 @@ const SLIDERS: readonly SliderSpec[] = [
   // FIRST gradient is the top overlay; the SECOND is the underlay.
   {
     key: "contrast", label: "Contrast", min: 0, max: 200, step: 1, unit: "%",
+    tab: "standard",
     trackGradient:
       "linear-gradient(90deg, rgba(128,128,128,1) 0%, rgba(128,128,128,0) 100%), linear-gradient(90deg, #000 0%, #fff 100%)",
   },
-
   // Saturation track: gray→neutral→saturated red. This is the exact PS
   // "Hue/Saturation" saturation slider background — a middle-neutral means
   // "no change", pushing right pumps color, pushing left drains toward gray.
   {
     key: "saturation", label: "Saturation", min: 0, max: 200, step: 1, unit: "%",
+    tab: "standard",
     trackGradient: "linear-gradient(90deg, #808080 0%, #a04040 50%, #ff2020 100%)",
   },
+  // ── White Balance pair (Standard tab tail) ── temperature/tint are
+  // self-describing photography vocabulary — ACR, Lightroom and phone
+  // galleries all use the same two words — so the Standard tab runs flat
+  // and parks the pair after the classic trio. The shader still evaluates
+  // wb FIRST; display order is independent of evaluation order.
+  // Temperature track: cool blue → neutral → warm yellow. ACR semantics:
+  // negative cools toward blue, positive warms toward yellow, 0 parks neutral.
+  {
+    key: "temperature", label: "Temperature", min: -100, max: 100, step: 1, unit: "%",
+    tab: "standard",
+    trackGradient: "linear-gradient(90deg, #4a90ff 0%, #808080 50%, #ffd24a 100%)",
+    hint: "Blue ↔ Yellow. Negative cools, positive warms.",
+  },
+  // Tint track: green → neutral → magenta. Companion axis of temperature —
+  // together they neutralize a colour cast on both colour diagonals.
+  {
+    key: "tint", label: "Tint", min: -100, max: 100, step: 1, unit: "%",
+    tab: "standard",
+    trackGradient: "linear-gradient(90deg, #3ec46d 0%, #808080 50%, #e040d0 100%)",
+    hint: "Green ↔ Magenta. Negative shifts green, positive magenta.",
+  },
+
+  // ── More tab opens with Hue Rotate ── the colour-rotation row keeps its
+  // Standard-page neighbourhood (it follows saturation conceptually), and the
+  // recovery/soften rows trail after it.
   // [Hue as bidirectional] Hue is a rotation on the HSL color wheel — it has
   // a natural neutral (0° = no rotation) and both signed directions are
   // meaningful (+ warms toward yellow/green, - cools toward magenta). Photoshop,
@@ -133,14 +206,45 @@ const SLIDERS: readonly SliderSpec[] = [
   // 50%) is where the identity-0° thumb parks.
   {
     key: "hueRotate", label: "Hue Rotate", min: -180, max: 180, step: 1, unit: "°",
+    tab: "more",
     trackGradient:
       "linear-gradient(90deg, #ff0000 0%, #ffff00 16.67%, #00ff00 33.33%, #00ffff 50%, #0000ff 66.67%, #ff00ff 83.33%, #ff0000 100%)",
   },
-  // Blur has no natural "direction" gradient (no negative blur), so we
-  // leave `trackGradient` undefined and let the CSS fall back to a plain
-  // subtle stage color. The rendered kernel radius is communicated by the
-  // numeric value label alone.
-  { key: "blur", label: "Blur", min: 0, max: 40, step: 0.1, unit: "px" },
+  // Highlights / Shadows recovery: ACR semantics — negative highlights pull
+  // the brightest tones down (recover clipped detail), positive shadows lift
+  // the darkest ones (recover buried detail). Each owns one half of the luma
+  // range through a soft window, so midtones are untouched and the two rows
+  // never fight each other.
+  //
+  // TRACK GRADIENT = the ZONE each slider owns, not a correction direction:
+  // a recovery value is neutral (no "better side"), so unlike
+  // brightness/temperature these tracks do not map slider position to effect
+  // color. Instead each row shows the luma HALF it acts on — shadows the
+  // dark half (black → mid-gray), highlights the bright half (mid-gray →
+  // white) — so the pair reads as one luma strip split between them, and
+  // neither track looks like a rendering fallback next to the semantic
+  // gradients above.
+  {
+    key: "highlights", label: "Highlights", min: -100, max: 100, step: 1, unit: "%",
+    tab: "more",
+    trackGradient: "linear-gradient(90deg, #808080 0%, #ffffff 100%)",
+    hint: "Recovers or brightens the brightest tones only.",
+  },
+  {
+    key: "shadows", label: "Shadows", min: -100, max: 100, step: 1, unit: "%",
+    tab: "more",
+    trackGradient: "linear-gradient(90deg, #000000 0%, #808080 100%)",
+    hint: "Lifts or deepens the darkest tones only.",
+  },
+  // The two softening sliders: Blur softens interior detail, Edge Feather
+  // softens the layer boundary. Blur has no natural "direction" gradient (no
+  // negative blur), so we leave `trackGradient` undefined and let the CSS
+  // fall back to a plain subtle stage color. The rendered kernel radius is
+  // communicated by the numeric value label alone.
+  {
+    key: "blur", label: "Gaussian Blur", min: 0, max: 40, step: 0.1, unit: "px",
+    tab: "more",
+  },
   // Edge Feather — post-landing edge feather. ROUTED slider: the write goes to whichever
   // carrier holds this layer's edge (logical fragment → visibleShape re-pad;
   // vector-mask layer → mask `feather`; otherwise → the `alphaFeather` filter
@@ -148,6 +252,7 @@ const SLIDERS: readonly SliderSpec[] = [
   // carrier, not adjustments (see the value override in BasicPanel).
   {
     key: "edgeFeather", label: "Edge Feather", min: 0, max: 40, step: 0.1, unit: "px",
+    tab: "more",
     hint: "Softens layer edges. Feathering a bitmap-mask edge requires rasterizing the mask first.",
   },
 ] as const;
@@ -169,12 +274,17 @@ function normalizeHueDeg(v: number): number {
 
 /**
  * Identity (zero-effect) value for each slider — same lookup the original
- * AdjustmentDrawer used to color-tint the thumb. Kept as a function rather
- * than a `readonly Record<>` because the switch is small and the compiler
- * inlines it either way.
+ * AdjustmentDrawer used to color-tint the thumb. The signed P0 scalars
+ * (white balance + tone recovery) are zero-centred like hueRotate; the rest
+ * are 100-centred percentages. Kept as a function rather than a
+ * `readonly Record<>` because the switch is small and the compiler inlines it
+ * either way.
  */
 function identityFor(key: keyof AdjustmentState): number {
-  return key === "hueRotate" || key === "blur" || key === "edgeFeather" ? 0 : 100;
+  return key === "hueRotate" || key === "blur" || key === "edgeFeather" ||
+    key === "temperature" || key === "tint" || key === "highlights" || key === "shadows"
+    ? 0
+    : 100;
 }
 
 /**
@@ -198,12 +308,27 @@ function accentForValue(key: keyof AdjustmentState, value: number): string {
  */
 const NEUTRAL_SLIDER_COLOR = "#a1a1aa";
 
+// ─── Function tabs (Standard | More) ──────────────────────────────────────────
+
+/**
+ * The two function tabs, in switcher order — the same `FunctionTabs` widget
+ * and compact `sm` tab-strip language the Presets panel uses for its
+ * Presets/Details switch. Labels self-describe; no keyboard shortcut
+ * registration (a tab is not a command). The trailing ellipsis on "More ..."
+ * signals there is more content BEYOND this panel, mirroring menu-item
+ * convention.
+ */
+const BASIC_TABS: readonly { key: BasicTabKey; label: string }[] = [
+  { key: "standard", label: "Standard" },
+  { key: "more", label: "More ..." },
+];
+
 // ─── Slider row ───────────────────────────────────────────────────────────────
 
 /**
  * A single row: uppercase label + tabular value on top, native range input
- * below. Deliberately compact (`text-[9px] / text-[10px]`) so five rows fit
- * comfortably without vertical scroll on a 720p sidebar.
+ * below. Deliberately compact (`text-[9px] / text-[10px]`) so each tab's five
+ * rows fit comfortably without vertical scroll on a 720p sidebar.
  */
 /**
  * Row layout — Photoshop "Hue/Saturation" affordance:
@@ -326,6 +451,28 @@ export function BasicPanel() {
   // flag and keeps its exact 1:1 drag behavior.
   const setFilterPreview = useFilterPreviewCallback();
   const gesture = useDragEditGesture(beginAdjustmentsEditCmd, setFilterPreview);
+
+  // Function tab (Standard | More). Volatile local state, deliberately NOT
+  // persisted anywhere: the panel unmounts whenever the drawer collapses or
+  // another grading tool is picked (both are conditional renders upstream —
+  // DrawerBar's panel branch and the per-tool panel switch), so a remount
+  // re-seeds 'standard' with no extra reset wiring.
+  const [activeTab, setActiveTab] = useState<BasicTabKey>("standard");
+
+  // Tab filtering is pure display logic over the spec table: each page maps
+  // only its own rows, while every per-row behavior below (the routed Edge
+  // Feather value override, the conditional Clip Feather block, the cascade
+  // checkbox) stays attached to its spec — so the More page is fully
+  // self-contained and the two tabs stay two views of one adjustment record.
+  const visibleSliders = useMemo(
+    () => SLIDERS.filter((spec) => spec.tab === activeTab),
+    [activeTab],
+  );
+
+  const tabOptions = BASIC_TABS.map((tab) => ({
+    label: tab.label,
+    value: tab.key as BasicTabKey,
+  }));
 
   // Cascade (碎片联动羽化源洞): opt-in checkbox, shown only on cut fragments
   // that still carry the `assocMaskId` pointer to their source hole. When set,
@@ -617,9 +764,21 @@ export function BasicPanel() {
   }, []);
 
   return (
-    <div className="flex flex-col gap-2 px-2 pt-1 pb-1">
-      <div className="space-y-1">
-        {SLIDERS.map((spec) => (
+    // No own padding: the drawer host (components.tsx panel wrapper) already
+    // provides px-2 / pt-1 / pb-1 for every panel — duplicating it here would
+    // double the Basic panel's insets relative to its siblings.
+    <div className="flex flex-col gap-1.5">
+      {/* Function tabs (Standard / More) — the same compact `sm` tab-strip
+          language as the Presets panel's Presets/Details switch, first child
+          of the panel column. No keyboard shortcut registration. */}
+      <FunctionTabs
+        options={tabOptions}
+        value={activeTab}
+        onChange={(next) => setActiveTab(next)}
+        size="sm"
+      />
+      <div className="flex flex-col gap-1">
+        {visibleSliders.map((spec) => (
           <React.Fragment key={spec.key}>
             {spec.key === "edgeFeather" && showClipFeather && (
               <div className="space-y-0.5">
@@ -678,7 +837,6 @@ export function BasicPanel() {
             )}
           </React.Fragment>
         ))}
-
       </div>
 
 

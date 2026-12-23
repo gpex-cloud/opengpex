@@ -157,7 +157,13 @@ export function summarizeAdjustMask(mask: AdjustmentMask): string {
     if ((a.contrast ?? 100) !== 100) parts.push(`Contrast ${Math.round(a.contrast)}`);
     if ((a.saturation ?? 100) !== 100) parts.push(`Saturation ${Math.round(a.saturation)}`);
     if ((a.hueRotate ?? 0) !== 0) parts.push(`Hue ${Math.round(a.hueRotate)}°`);
-    if ((a.blur ?? 0) !== 0) parts.push(`Blur ${a.blur.toFixed(1)}`);
+    // Optional fields: the `?? 0` guard repeats inside Math.round because the
+    // `!== 0` comparison alone cannot narrow them to defined numbers.
+    if ((a.temperature ?? 0) !== 0) parts.push(`Temperature ${Math.round(a.temperature ?? 0)}`);
+    if ((a.tint ?? 0) !== 0) parts.push(`Tint ${Math.round(a.tint ?? 0)}`);
+    if ((a.highlights ?? 0) !== 0) parts.push(`Highlights ${Math.round(a.highlights ?? 0)}`);
+    if ((a.shadows ?? 0) !== 0) parts.push(`Shadows ${Math.round(a.shadows ?? 0)}`);
+    if ((a.blur ?? 0) !== 0) parts.push(`Gaussian Blur ${a.blur.toFixed(1)}`);
     if ((a.edgeFeather ?? 0) !== 0) parts.push(`Feather ${(a.edgeFeather ?? 0).toFixed(1)}`);
   }
   if (g.levels) {

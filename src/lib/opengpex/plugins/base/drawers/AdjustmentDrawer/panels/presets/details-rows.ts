@@ -70,6 +70,10 @@ export function summarizeMask(mask: AdjustmentMask): { categoryLabel: string; su
       if (a.contrast !== undefined && a.contrast !== 100) parts.push(`Contrast ${fmt(a.contrast)}`);
       if (a.saturation !== undefined && a.saturation !== 100) parts.push(`Saturation ${fmt(a.saturation)}`);
       if (a.hueRotate !== undefined && a.hueRotate !== 0) parts.push(`Hue ${fmt(a.hueRotate)}`);
+      if (a.temperature !== undefined && a.temperature !== 0) parts.push(`Temperature ${fmt(a.temperature)}`);
+      if (a.tint !== undefined && a.tint !== 0) parts.push(`Tint ${fmt(a.tint)}`);
+      if (a.highlights !== undefined && a.highlights !== 0) parts.push(`Highlights ${fmt(a.highlights)}`);
+      if (a.shadows !== undefined && a.shadows !== 0) parts.push(`Shadows ${fmt(a.shadows)}`);
       if (a.blur !== undefined && a.blur !== 0) parts.push(`Blur ${fmt(a.blur)}`);
       if (a.edgeFeather !== undefined && a.edgeFeather !== 0) parts.push(`Feather ${fmt(a.edgeFeather)}`);
       return { categoryLabel: 'Basic', summary: parts.length ? parts.join(' · ') : 'Neutral' };

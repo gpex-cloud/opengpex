@@ -928,13 +928,22 @@ export interface VectorSubMask {
  * scalars ride in a uniform buffer. 4K adjustment costs <0.2ms.
  */
 export type AdjustmentDesc =
-  /** Basic scalars (brightness/contrast/saturation/hue) — a fused colour matrix. */
+  /** Basic scalars (brightness/contrast/saturation/hue, plus the optional
+   * white-balance and highlight/shadow recovery scalars) — a fused colour matrix. */
   | {
     readonly kind: 'basic';
     readonly brightness: number;
     readonly contrast: number;
     readonly saturation: number;
     readonly hueRotate: number;
+    /** White balance, blue↔yellow (−100..+100); absent = 0 = identity. */
+    readonly temperature?: number;
+    /** White balance, green↔magenta (−100..+100); absent = 0 = identity. */
+    readonly tint?: number;
+    /** Highlights recovery (−100..+100); absent = 0 = identity. */
+    readonly highlights?: number;
+    /** Shadows recovery (−100..+100); absent = 0 = identity. */
+    readonly shadows?: number;
   }
   /** Per-channel tone curves — uploaded as a 1D LUT texture. */
   | { readonly kind: 'curves'; readonly lutId: string }

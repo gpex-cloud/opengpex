@@ -238,8 +238,14 @@ export function renderPresetThumb(
   const d = img.data;
 
   const adj = state.adjustments;
+  // Scalar-arm trigger: ANY basic scalar present routes the stage through the
+  // point-op path (absent brightness/contrast resolve to identity there). The
+  // bipolar tone / white-balance scalars have no CPU thumbnail mirror yet —
+  // they only flip the trigger, the applied layer always uses the GPU.
   const hasBasicScalars = !!adj && (
-    adj.brightness !== undefined || adj.contrast !== undefined
+    adj.brightness !== undefined || adj.contrast !== undefined ||
+    adj.temperature !== undefined || adj.tint !== undefined ||
+    adj.highlights !== undefined || adj.shadows !== undefined
   );
   const hasMatrixArm = !!adj && (
     (adj.saturation !== undefined && adj.saturation !== 100) ||

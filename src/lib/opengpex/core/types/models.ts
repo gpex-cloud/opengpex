@@ -74,6 +74,37 @@ export interface AdjustmentState {
    * deserialize unchanged.
    */
   edgeFeather?: number;
+  /**
+   * White balance temperature (−100..+100, default 0), ACR semantics: negative
+   * cools toward blue, positive warms toward yellow. Evaluated as per-channel
+   * gains in LINEAR light, first in the basic grade chain (develop semantics:
+   * neutralize the light source before any tone work). Optional (absent = 0)
+   * so documents written before the field existed deserialize unchanged.
+   */
+  temperature?: number;
+  /**
+   * White balance tint (−100..+100, default 0), ACR semantics: negative shifts
+   * toward green, positive toward magenta. Companion axis of `temperature`;
+   * both are zero-drift on a neutral grey. Optional (absent = 0) so documents
+   * written before the field existed deserialize unchanged.
+   */
+  tint?: number;
+  /**
+   * Highlights recovery (−100..+100, default 0), ACR semantics: negative pulls
+   * the brightest tones down to recover clipped detail, positive brightens
+   * them. Weighted by a soft window that only covers luma ≥ 0.5. Optional
+   * (absent = 0) so documents written before the field existed deserialize
+   * unchanged.
+   */
+  highlights?: number;
+  /**
+   * Shadows recovery (−100..+100, default 0), ACR semantics: positive lifts
+   * the darkest tones to recover buried detail, negative compresses them.
+   * Weighted by a soft window that only covers luma ≤ 0.5, so midtones are
+   * untouched by both this and `highlights`. Optional (absent = 0) so
+   * documents written before the field existed deserialize unchanged.
+   */
+  shadows?: number;
 }
 
 // ─────────────────────────────────────────────────────────────

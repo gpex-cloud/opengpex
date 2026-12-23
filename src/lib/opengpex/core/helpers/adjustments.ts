@@ -38,14 +38,19 @@ import type {
 } from '@opengpex/editor/core/types';
 
 
-/** Basic COLOUR scalars at defaults (brightness/contrast/saturation=100, hue=0). */
+/** Basic COLOUR scalars at defaults (brightness/contrast/saturation=100, hue=0,
+ * white balance and highlight/shadow recovery at 0). */
 export function isIdentityBasicColor(a: AdjustmentState | undefined): boolean {
   if (!a) return true;
   return (
     (a.brightness ?? 100) === 100 &&
     (a.contrast ?? 100) === 100 &&
     (a.saturation ?? 100) === 100 &&
-    (a.hueRotate ?? 0) === 0
+    (a.hueRotate ?? 0) === 0 &&
+    (a.temperature ?? 0) === 0 &&
+    (a.tint ?? 0) === 0 &&
+    (a.highlights ?? 0) === 0 &&
+    (a.shadows ?? 0) === 0
   );
 }
 

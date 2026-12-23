@@ -197,8 +197,17 @@ struct AdjustStage {
   flags         : u32,           // bit0 basic, bit1 matrix, bit2 colorBalance, bit3 levels, bit4 curves, bit5 lut3d, bit6 full coverage (offset 124)
   lut3d_strength : f32,          // 3D LUT blend amount ∈ [0,1] (offset 128)
   coverage_layer : f32,          // array layer of this stage's coverage (offset 132)
-  _pad1         : f32,           // (offset 136)
-  _pad2         : f32,           // (offset 140) — struct padded to a 16-B multiple
+  // White balance + tone recovery scalars, each pre-scaled ×(1/100) so the
+  // packed value ∈ [-1,1]. Declared as FOUR SCALARS rather than one vec4 on
+  // purpose: WGSL's uniform address space requires a vec4 member to sit at a
+  // 16-byte-aligned offset, and the packed layout lands them at
+  // 136/140/144/148 — byte-identical to a vec4, just alignment-legal.
+  temperature   : f32,           // white balance, blue↔yellow axis (offset 136)
+  tint          : f32,           // white balance, green↔magenta axis (offset 140)
+  highlights    : f32,           // highlights recovery gain (offset 144)
+  shadows       : f32,           // shadows recovery gain (offset 148)
+  _pad1         : f32,           // (offset 152)
+  _pad2         : f32,           // (offset 156) — struct padded to a 16-B multiple
 };
 
 struct AdjustChain {
@@ -313,6 +322,60 @@ fn adj_color_balance(x : vec3<f32>, st : AdjustStage) -> vec3<f32> {
   return n;
 }
 
+// White balance — temperature/tint as per-channel GAINS in LINEAR light:
+//   r *= 1 + 0.15t + 0.08m
+//   g *= 1 - 0.12m
+//   b *= 1 - 0.15t + 0.08m        (t = temperature/100, m = tint/100)
+// A colour-temperature shift physically re-balances the LIGHT SOURCE, and gain
+// composition is a linear-light operation: it keeps a neutral grey exactly
+// neutral (the gains sum to a constant shift, and a grey has equal channels)
+// and is endpoint-symmetric (t and -t mirror each other around identity).
+// This chain runs TRC-WRAPPED in the ENCODED domain, so the gain is applied
+// through a LOCAL round-trip — decode → gain → encode — using ONLY the
+// module's own TRC pair (the same definitions the chain wrap uses, so the two
+// can never drift). All gains stay ≥ 0.77 for |t|,|m| ≤ 1, so no decode of a
+// non-negative encoded value can turn negative and no pow domain is violated.
+fn adj_white_balance(c : vec3<f32>, t : f32, m : f32) -> vec3<f32> {
+  // Zero-both fast path: the gains are exactly 1, so skipping the round-trip
+  // keeps a defensively-packed all-zero basic stage bit-exact (the chain's
+  // identity invariant) instead of paying two f32 conversions for nothing —
+  // the same shape as adj_contrast's |c| < 0.001 identity fast path.
+  if (t == 0.0 && m == 0.0) {
+    return c;
+  }
+  let gain = vec3<f32>(
+    1.0 + 0.15 * t + 0.08 * m,
+    1.0 - 0.12 * m,
+    1.0 - 0.15 * t + 0.08 * m,
+  );
+  return linear_to_srgb(srgb_to_linear(c) * gain);
+}
+
+// Highlights / shadows recovery — Rec.709 luma soft-window gain applied
+// DIRECTLY in the ENCODED domain, the same representation as brightness:
+//   l  = dot(c, Rec.709)
+//   wh = smoothstep(0.5, 1.0, l)     (highlights own the range above mid-grey)
+//   wl = 1 - smoothstep(0.0, 0.5, l) (shadows own the range below mid-grey)
+//   c *= (1 + highlights·wh)·(1 + shadows·wl)
+// DOMAIN: the zone split at encoded 0.5 is a PERCEPTUAL landmark (display
+// mid-grey), the same class of argument that pins brightness/contrast here —
+// moving the window to linear light would relocate the split to display 188
+// and silently redefine the sliders. The weights are spelled as a LITERAL
+// vector, not through the shared luma constant: colorBalance's
+// preserveLuminosity is the one call site whose exact-cancellation property
+// that constant's census protects, and this soft window is a separate,
+// independently-reviewed use of the same Rec.709 numbers.
+// No output clamp: the gain is ≥ 0 everywhere (both multipliers stay in
+// [0, 2] for |slider| ≤ 1), so the result is finite and non-negative; an
+// encoded value pushed above 1 is the same HDR pass-through zone every other
+// operator in this chain already respects.
+fn adj_highlight_shadow(c : vec3<f32>, hi : f32, sh : f32) -> vec3<f32> {
+  let l = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let wh = smoothstep(0.5, 1.0, l);
+  let wl = 1.0 - smoothstep(0.0, 0.5, l);
+  return c * ((1.0 + hi * wh) * (1.0 + sh * wl));
+}
+
 // Sample one atlas table (row) per channel — the stage's levels or curves
 // table. textureSampleLevel (explicit lod 0): the call sits inside the
 // per-fragment coverage branch of apply_adjust_chain, which is NON-UNIFORM
@@ -344,6 +407,20 @@ fn apply_stage(rgb_in : vec3<f32>, st : AdjustStage, idx : u32) -> vec3<f32> {
   // encoded, which keeps stored curves and levels byte-faithful.
   var c = linear_to_srgb(rgb_in);
   if ((st.flags & 1u) != 0u) {
+    // Develop order (mirrors the ACR Basic panel, top to bottom): white
+    // balance FIRST (neutralize the light source before any tone work), then
+    // highlight/shadow recovery (fix the tonal extremes before the global
+    // brightness/contrast lift, so a pulled contrast never double-clips what
+    // recovery just rescued). Both run under the same BASIC flag as
+    // brightness/contrast.
+    //
+    // ALPHA NOTE — no α special-casing, same contract as the existing basic
+    // operators: this chain consumes STRAIGHT (un-premultiplied) rgb and the
+    // CALLER re-premultiplies after it returns, so a gain on rgb multiplies
+    // the premultiplied result by the same factor and a fully transparent
+    // texel (α=0) stays exactly zero.
+    c = adj_white_balance(c, st.temperature, st.tint);
+    c = adj_highlight_shadow(c, st.highlights, st.shadows);
     c = adj_brightness(c, st.brightness_t);
     c = adj_contrast(c, st.contrast_c);
   }
@@ -433,11 +510,12 @@ fn apply_adjust_chain(rgb_in : vec3<f32>, uv_c : vec2<f32>) -> vec3<f32> {
 export const ADJUST_WGSL = COLORSPACE_WGSL + ADJUST_WGSL_HEAD + ADJUST_WGSL_BODY;
 
 /**
- * Size of ONE `AdjustStage` in bytes: 144 B — 128 B of operator state plus a
- * 16-B tail (lut3d_strength, coverage_layer, 2 pads) so the uniform-array
- * stride is a multiple of 16 B as WGSL requires.
+ * Size of ONE `AdjustStage` in bytes: 160 B — 128 B of operator state plus a
+ * 32-B tail (lut3d_strength, coverage_layer, the four white-balance / tone
+ * scalars, 2 pads) so the uniform-array stride is a multiple of 16 B as WGSL
+ * requires.
  */
-export const ADJUST_STAGE_BYTES = 144;
+export const ADJUST_STAGE_BYTES = 160;
 
 /** Number of 4-byte slots in one `AdjustStage` (stage bytes / 4). */
 export const ADJUST_STAGE_FLOATS = ADJUST_STAGE_BYTES / 4;
@@ -470,5 +548,13 @@ export const ADJUST_FLAG_FULL_COVERAGE = 1 << 6;
 export const ADJUST_SLOT_LUT3D_STRENGTH = 32;
 /** Float slot of `coverage_layer` in one packed stage (byte offset 132 / 4). */
 export const ADJUST_SLOT_COVERAGE_LAYER = 33;
+/** Float slot of the white-balance `temperature` in one packed stage (byte offset 136 / 4). */
+export const ADJUST_SLOT_TEMPERATURE = 34;
+/** Float slot of the white-balance `tint` in one packed stage (byte offset 140 / 4). */
+export const ADJUST_SLOT_TINT = 35;
+/** Float slot of the `highlights` recovery gain in one packed stage (byte offset 144 / 4). */
+export const ADJUST_SLOT_HIGHLIGHTS = 36;
+/** Float slot of the `shadows` recovery gain in one packed stage (byte offset 148 / 4). */
+export const ADJUST_SLOT_SHADOWS = 37;
 /** u32 slot of `flags` in one packed stage (byte offset 124 / 4). */
 export const ADJUST_SLOT_FLAGS = 31;

@@ -22,7 +22,8 @@
  *
  * SINGLE SOURCE OF ADJUST-UNIFORM MATH. `CompositePass` / `BlendPass` call
  * {@link packAdjustUniform}; this module is where the scalar/matrix adjustment
- * state becomes the 128-byte `AdjustUniforms` layout that `adjust.wgsl` reads.
+ * state becomes the 160-byte-per-stage `AdjustUniforms` layout that
+ * `adjust.wgsl` reads.
  *
  * MATH PROVENANCE (do NOT re-derive): the saturation / hueRotate 3×3 matrices,
  * the Rec.709 luma weights, the channelMix fusion and the fusion ORDER
@@ -61,6 +62,10 @@ import {
   ADJUST_FLAG_FULL_COVERAGE,
   ADJUST_SLOT_LUT3D_STRENGTH,
   ADJUST_SLOT_COVERAGE_LAYER,
+  ADJUST_SLOT_TEMPERATURE,
+  ADJUST_SLOT_TINT,
+  ADJUST_SLOT_HIGHLIGHTS,
+  ADJUST_SLOT_SHADOWS,
   ADJUST_SLOT_FLAGS,
 } from '@opengpex/editor/core/engine/gpu/shaders/adjust';
 import {
@@ -81,8 +86,9 @@ const CB_STRENGTH = 1 / 100;
 
 /**
  * Pack an `AdjustmentDesc[]` into the `AdjustUniforms` buffer layout that
- * `adjust.wgsl` reads (128 bytes / 32 f32-u32 slots). Returns the packed
- * `Float32Array` (its `Uint32Array` view carries the `flags` word at slot 31).
+ * `adjust.wgsl` reads (one stage: 160 bytes / 40 f32-u32 slots). Returns the
+ * packed `Float32Array` (its `Uint32Array` view carries the `flags` word at
+ * slot 31).
  *
  * Only the scalar/matrix arms are consumed here (`basic`, `channelMix`,
  * `colorBalance`) plus the `lut3d` STRENGTH scalar; the `curves`/`levels`/`lut3d`
@@ -98,7 +104,9 @@ const CB_STRENGTH = 1 / 100;
  *   [20..22] cb_highlights.xyz, [23] pad
  *   [24..26] mat_constant.xyz, [27] pad
  *   [28] brightness_t, [29] contrast_c, [30] cb_preserve, [31] flags (u32)
- *   [32] lut3d_strength, [33..35] pad (tail padding)
+ *   [32] lut3d_strength, [33] coverage_layer
+ *   [34..37] wb_tone: temperature, tint, highlights, shadows — each ×(1/100) ∈ [-1,1]
+ *   [38..39] pad (tail padding)
  */
 export function packAdjustUniform(
   adjustments: readonly AdjustmentDesc[] | undefined,
@@ -119,6 +127,13 @@ export function packAdjustUniform(
         // brightness/contrast → shader scalars; saturation/hue → fused matrix.
         out[28] = (clamp(a.brightness, 0, 200) - 100) / 100;
         out[29] = (clamp(a.contrast, 0, 200) - 100) / 100;
+        // White balance + tone recovery scalars, clamped to their ±100 slider
+        // domain then pre-scaled ×(1/100) so the shader sees [-1,1]. Absent
+        // fields pack as 0 (identity), so legacy descriptors are untouched.
+        out[ADJUST_SLOT_TEMPERATURE] = clamp(a.temperature ?? 0, -100, 100) / 100;
+        out[ADJUST_SLOT_TINT] = clamp(a.tint ?? 0, -100, 100) / 100;
+        out[ADJUST_SLOT_HIGHLIGHTS] = clamp(a.highlights ?? 0, -100, 100) / 100;
+        out[ADJUST_SLOT_SHADOWS] = clamp(a.shadows ?? 0, -100, 100) / 100;
         flags |= ADJUST_FLAG_BASIC;
         if (a.saturation !== 100) {
           matrix = mulAdjustMat3(adjustSaturationMatrix(a.saturation), matrix);

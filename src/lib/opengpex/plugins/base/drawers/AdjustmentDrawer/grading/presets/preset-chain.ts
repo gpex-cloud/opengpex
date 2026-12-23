@@ -45,6 +45,13 @@ export const PRESET_IDENTITY = {
   contrast: 100,
   saturation: 100,
   hueRotate: 0,
+  // Bipolar tone / white-balance scalars blend from 0, the same from-identity
+  // rule hueRotate follows — a preset field absent from the base must never
+  // interpolate from `undefined`.
+  temperature: 0,
+  tint: 0,
+  highlights: 0,
+  shadows: 0,
   blur: 0,
   edgeFeather: 0,
   levels: { inputBlack: 0, inputWhite: 255, gamma: 1, outputBlack: 0, outputWhite: 255 },
@@ -247,11 +254,21 @@ export function extractPresetChainFromMasks(masks: GradeMaskLike[] | undefined):
 
     let captured: Record<string, unknown>;
     if (m.category === 'basic') {
-      // Whitelist the four preset-carried numeric fields; `blur` and
-      // `edgeFeather` deliberately not copied (see doc above).
+      // Whitelist the preset-carried numeric fields (percent pair, hue, and
+      // the bipolar tone / white-balance quartet); `blur` and `edgeFeather`
+      // deliberately not copied (see doc above).
       const src = arm as Record<string, number | undefined>;
       captured = {};
-      for (const field of ['brightness', 'contrast', 'saturation', 'hueRotate'] as const) {
+      for (const field of [
+        'brightness',
+        'contrast',
+        'saturation',
+        'hueRotate',
+        'temperature',
+        'tint',
+        'highlights',
+        'shadows',
+      ] as const) {
         if (src[field] !== undefined) captured[field] = src[field];
       }
     } else if (m.category === 'levels') {

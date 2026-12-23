@@ -127,12 +127,33 @@ const GAMMA_MIN = 0.1;
 const GAMMA_MAX = 10;
 const BALANCE_MIN = -100;
 const BALANCE_MAX = 100;
+// The tone / white-balance scalar sliders (temperature / tint / highlights /
+// shadows) are bipolar: [-100, +100] with neutral 0 — a different domain from
+// the percent pair above.
+const TONE_BIPOLAR_MIN = -100;
+const TONE_BIPOLAR_MAX = 100;
 // Channel-mix weights are unbounded in principle (creative negative/over-unit
 // weights are legal); this generous bound only blocks absurd magnitudes.
 const MIX_MIN = -10;
 const MIX_MAX = 10;
 /** Maximum anchors accepted per curve — more is garbage, not a usable curve. */
 const MAX_CURVE_POINTS = 64;
+
+/**
+ * The basic scalar fields a preset may carry: the percent pair, hue, and the
+ * bipolar tone / white-balance quartet. `blur` / `edgeFeather` are excluded —
+ * layer effects, not a color look (extraction follows the same rule).
+ */
+const BASIC_PRESET_FIELDS = [
+  'brightness',
+  'contrast',
+  'saturation',
+  'hueRotate',
+  'temperature',
+  'tint',
+  'highlights',
+  'shadows',
+] as const;
 
 const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
@@ -214,13 +235,18 @@ function parsePresetState(raw: unknown): PresetGradeState | null {
     const a = src.adjustments;
     if (typeof a !== 'object' || a === null || Array.isArray(a)) return null;
     const armSrc = a as Record<string, unknown>;
-    for (const key of ['brightness', 'contrast', 'saturation', 'hueRotate'] as const) {
+    for (const key of BASIC_PRESET_FIELDS) {
       if (armSrc[key] === undefined) continue;
       if (!isFiniteNumber(armSrc[key])) return null;
     }
     const arm: Partial<AdjustmentState> = {};
-    for (const key of ['brightness', 'contrast', 'saturation', 'hueRotate'] as const) {
-      const [min, max] = key === 'hueRotate' ? [HUE_MIN, HUE_MAX] : [ADJUSTMENT_PERCENT_MIN, ADJUSTMENT_PERCENT_MAX];
+    for (const key of BASIC_PRESET_FIELDS) {
+      const [min, max] =
+        key === 'hueRotate'
+          ? [HUE_MIN, HUE_MAX]
+          : key === 'temperature' || key === 'tint' || key === 'highlights' || key === 'shadows'
+            ? [TONE_BIPOLAR_MIN, TONE_BIPOLAR_MAX]
+            : [ADJUSTMENT_PERCENT_MIN, ADJUSTMENT_PERCENT_MAX];
       const v = numField(armSrc, key, min, max);
       if (v !== undefined) {
         arm[key] = v;
