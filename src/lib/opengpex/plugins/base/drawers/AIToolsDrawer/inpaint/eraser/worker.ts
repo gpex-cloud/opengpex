@@ -38,7 +38,7 @@
  * Message protocol: see ./worker.types.ts
  */
 
-import { confinementToCoverage } from '@opengpex/editor/core/engine/utils/pixel-utils';
+import { polygonToCoverage } from '@opengpex/editor/core/engine/utils/pixel-utils';
 // Leaf-module import: the branded-point caster is a zero-dependency pure
 // function, so the worker bundle gains no main-thread code from it.
 import { asLocalPoint } from '@opengpex/editor/core/types/primitives';
@@ -261,7 +261,7 @@ const handleRequest = createInference<InpaintEraserRequest, InpaintEraserResultP
     // degenerate input (empty rings / non-positive dims); degrade to an
     // all-keep mask, exactly what the old raster produced for such input.
     progress(0.1);
-    const mask = confinementToCoverage(
+    const mask = polygonToCoverage(
       polygonRings!.map((ring) => ring.map((p) => asLocalPoint({ x: p[0], y: p[1] }))),
       width,
       height,

@@ -28,6 +28,7 @@
  */
 
 import { EditorContextValue, EditorCommand } from '@opengpex/editor/core/types';
+import { coverageToMask, polygonToCoverage } from '@opengpex/editor/core/engine/utils/pixel-utils';
 import { SettingsPanelAPI } from '../../panels/SettingsPanel/protocols';
 import { asLocalShape } from '@opengpex/editor/core/types';
 import {
@@ -39,7 +40,6 @@ import {
   PROVIDER_LACKS_MASK_WARNING,
 } from './protocols';
 import { getAdapter } from './adapters/registry';
-import { confinementToCoverage, coverageToMask } from '@opengpex/editor/core/engine/utils/pixel-utils';
 
 import * as P from './protocols';
 
@@ -214,10 +214,11 @@ export const AI_BRIDGE_COMMANDS = {
           // source image share dimensions as the API requires), then encode it
           // in the OpenAI convention: transparent = regenerate, opaque = keep.
           // A null rasterization means the rings enclosed no in-bounds area —
-          // treated exactly like a missing selection.
+          // treated exactly like a missing selection. Both steps use the
+          // shared pixel-utils coverage helpers.
           let mask: Blob | undefined;
           if (wantsMask && confinement && activeFrame) {
-            const coverage = confinementToCoverage(
+            const coverage = polygonToCoverage(
               confinement.rings,
               activeFrame.canvas.w,
               activeFrame.canvas.h,

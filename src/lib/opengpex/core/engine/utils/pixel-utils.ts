@@ -406,38 +406,17 @@ export function resolveCompositeBakeRoi(layers: readonly Layer[]): WorldShape | 
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// Selection-mask family: rings → coverage → API mask PNG
+// Selection-mask family: rings → coverage → feather → API mask PNG
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
- * The selection-mask family lives here as pure pixel functions, safely shared
- * across main thread, workers, and node-env tests like the rest of this
- * module. It covers the two halves of every mask-based generative pipeline:
- *
- *   1. Geometry: `confinementToCoverage` turns selection polygon rings into a
- *      binary coverage map (255 = selected, 0 = keep). It is a pure software
- *      scanline rasterizer with NO canvas dependency, so it runs identically
- *      on the main thread, in workers, and in node-env tests.
- *      Even-odd fill is the project-wide invariant because multi-ring
- *      selections (lasso minus subtracted islands, wand outlines, marquee
- *      with punched holes) rely on inner rings carving holes out of outer
- *      rings; a winding-based fill would need per-ring direction bookkeeping
- *      that no producer of selections reliably maintains.
- *
- *   2. Encoding: `coverageToMask` wraps the coverage map into an 8-bit RGBA
- *      PNG Blob in the exact pixel convention ONE downstream API expects,
- *      selected by the `CoverageToMaskChannel` argument. The two channel
- *      conventions are OPPOSITE encodings of the same coverage — see the
- *      `coverageToMask` doc comment.
- */
-
-/**
- * Compute a binary coverage map from selection rings using the even-odd fill
- * rule. The scanline pass produces coverage BYTES (0/255), not an image —
- * "rasterize" in this family refers to the image-producing encoding step,
- * `coverageToMask`. The name says "coverage" because the output is exactly
- * that: a 0/255 binary coverage map, deliberately kept apart from the
- * layer-mask concept family used elsewhere in the editor.
+ * polygonToCoverage: compute a binary coverage map from polygon rings using
+ * the even-odd fill rule (rings → coverage bytes on the layer-local pixel
+ * grid). The scanline pass produces coverage BYTES (0/255), not an image —
+ * the image-producing encoding step is the sibling `coverageToMask` below,
+ * which wraps those bytes into the protocol mask PNG Blob one downstream AI
+ * API expects. The output is a 0/255 binary coverage map, deliberately kept
+ * apart from the layer-mask concept family used elsewhere in the editor.
  *
  * Output contract: a `Uint8Array` of exactly `width * height` entries where
  * 255 means the pixel center lies inside the filled region (area to
@@ -484,7 +463,7 @@ export function resolveCompositeBakeRoi(layers: readonly Layer[]): WorldShape | 
  * frame-local space, matching the coverage output whose pixel coordinates
  * are frame-local too (coverage rows/columns index the frame canvas directly).
  */
-export function confinementToCoverage(
+export function polygonToCoverage(
   rings: readonly (readonly LocalPoint[])[],
   width: number,
   height: number,
@@ -538,17 +517,10 @@ export function confinementToCoverage(
 }
 
 /**
- * Which pixel convention the produced protocol mask image uses:
- * - `'alpha'`: transparency marks the regenerate area (OpenAI images/edits).
- * - `'red'`: opaque white marks the regenerate area (ComfyUI LoadImageMask).
- */
-export type CoverageToMaskChannel = 'alpha' | 'red';
-
-/**
- * Encode a coverage map as an 8-bit RGBA PNG Blob in the pixel convention of
- * ONE downstream API, selected by `channel`. This is the second step of the
- * two-step pipeline `confinementToCoverage -> coverageToMask`: coverage bytes
- * in, protocol mask image PNG out. The two conventions are
+ * coverageToMask: encode a coverage map as an 8-bit RGBA PNG Blob in the
+ * pixel convention of ONE downstream API, selected by `channel`. This is the
+ * second step of the two-step pipeline `polygonToCoverage -> coverageToMask`:
+ * coverage bytes in, protocol mask image PNG out. The two conventions are
  * OPPOSITE encodings of the same coverage:
  *
  * - `'alpha'` — the OpenAI images/edits convention: TRANSPARENT pixels mark
@@ -570,7 +542,7 @@ export type CoverageToMaskChannel = 'alpha' | 'red';
  *
  * In BOTH conventions any value other than 255 is treated as keep, the
  * conservative direction — uncertain coverage never widens the regenerated
- * area. The canonical `confinementToCoverage` only emits 0/255.
+ * area. The canonical `polygonToCoverage` only emits 0/255.
  *
  * Output dimensions are exactly `width x height` (the source image size);
  * both downstream APIs require mask and image to share dimensions.
@@ -585,12 +557,8 @@ export async function coverageToMask(
   coverage: Uint8Array,
   width: number,
   height: number,
-  channel: CoverageToMaskChannel,
+  channel: 'alpha' | 'red',
 ): Promise<Blob> {
-  // The coverage array must hold exactly one entry per pixel of a non-empty
-  // target; the mask must match the source image dimensions because both
-  // downstream APIs reject size-mismatched masks outright (no cropping, no
-  // scaling happens here or anywhere else).
   if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
     throw new Error(`coverageToMask: dimensions must be positive integers, got ${width}x${height}`);
   }
@@ -630,5 +598,105 @@ export async function coverageToMask(
   return new Blob([(await encodeBarePng8(rgba, width, height)) as BlobPart], {
     type: 'image/png',
   });
+}
+
+/**
+ * featherCoverage: soften the edges of a binary coverage map so consumers
+ * that blend against it get a gradual transition instead of a hard cut. The
+ * primary consumer is the heal stroke: the regenerated patch's alpha is
+ * multiplied by `coverage / 255`, so a hard 0/255 boundary shows a visible
+ * seam wherever the regenerated pixels do not exactly match the original ones
+ * at the selection edge; a feathered ramp blends the patch out over a few
+ * pixels.
+ *
+ * Algorithm: a separable box filter (one horizontal + one vertical pass)
+ * applied TWICE. Two box passes approximate a triangular / gaussian-like
+ * falloff with a smooth monotonic ramp, stay fully deterministic (integer
+ * running sums, nearest-integer rounding, bit-identical on every platform
+ * and every repeat run), and need no canvas — pure arithmetic on bytes, so
+ * it runs identically on the main thread, in workers, and in node-env tests.
+ *
+ * `radiusPx` is the box radius in pixels, i.e. the half-window of each pass;
+ * the two passes together spread each 0/255 transition over roughly
+ * `2 * radiusPx` pixels. It is clamped to
+ * `[1, floor(min(width, height) / 2)]`; `radiusPx <= 0` (feather disabled)
+ * returns an unchanged copy. Pixels farther than two radii from any 0/255
+ * transition keep their exact value, and a uniform map maps to itself because
+ * the edge-clamped box average of equal values is that value.
+ *
+ * Preconditions (NOT validated here — behavior outside them is undefined):
+ * `width` and `height` are positive integers and `coverage.length` equals
+ * `width * height`. Callers guarantee this by construction; the sole current
+ * caller feeds the length-matched `polygonToCoverage` output after
+ * null-checking it.
+ *
+ * Pure: reads `coverage`, returns a NEW `Uint8Array` of the same length; the
+ * input is never mutated.
+ */
+export function featherCoverage(
+  coverage: Uint8Array,
+  width: number,
+  height: number,
+  radiusPx: number,
+): Uint8Array {
+  const out = new Uint8Array(coverage.length);
+  if (!(radiusPx > 0)) {
+    out.set(coverage);
+    return out;
+  }
+
+  const radius = Math.max(1, Math.min(Math.floor(radiusPx), Math.floor(Math.min(width, height) / 2)));
+  const passA = new Uint8Array(coverage.length);
+  const passB = new Uint8Array(coverage.length);
+  boxBlurPass(coverage, passA, width, height, radius, true);
+  boxBlurPass(passA, passB, width, height, radius, false);
+  boxBlurPass(passB, passA, width, height, radius, true);
+  boxBlurPass(passA, out, width, height, radius, false);
+  return out;
+}
+
+/**
+ * One edge-clamped box-blur pass over a `width x height` byte map: the
+ * sliding window covers `2*radius+1` pixels along each row (`horizontal`)
+ * or column (vertical), indices outside the map replicate the nearest edge
+ * pixel so borders blur against themselves instead of fading toward zero.
+ * Accumulates integer sums and writes the nearest byte, keeping the result
+ * bit-identical across platforms and repeat runs.
+ */
+function boxBlurPass(
+  src: Uint8Array,
+  dst: Uint8Array,
+  width: number,
+  height: number,
+  radius: number,
+  horizontal: boolean,
+): void {
+  const div = 2 * radius + 1;
+  if (horizontal) {
+    for (let y = 0; y < height; y++) {
+      const base = y * width;
+      let sum = 0;
+      for (let k = -radius; k <= radius; k++) {
+        sum += src[base + Math.min(Math.max(k, 0), width - 1)];
+      }
+      for (let x = 0; x < width; x++) {
+        dst[base + x] = Math.round(sum / div);
+        sum += src[base + Math.min(x + radius + 1, width - 1)] - src[base + Math.max(x - radius, 0)];
+      }
+    }
+  } else {
+    for (let x = 0; x < width; x++) {
+      let sum = 0;
+      for (let k = -radius; k <= radius; k++) {
+        sum += src[Math.min(Math.max(k, 0), height - 1) * width + x];
+      }
+      for (let y = 0; y < height; y++) {
+        dst[y * width + x] = Math.round(sum / div);
+        sum +=
+          src[Math.min(y + radius + 1, height - 1) * width + x] -
+          src[Math.max(y - radius, 0) * width + x];
+      }
+    }
+  }
 }
 

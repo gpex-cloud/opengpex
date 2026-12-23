@@ -37,7 +37,7 @@
 
 import type { LocalPolygon } from '@opengpex/editor/core/types';
 import type { GpuConfinementMask } from '@opengpex/editor/core/engine/dispatch/SessionedDispatcher';
-import { confinementToCoverage } from '@opengpex/editor/core/engine/utils/pixel-utils';
+import { polygonToCoverage } from '@opengpex/editor/core/engine/utils/pixel-utils';
 
 /** The GPU diagnostics snapshot subset the source plan reads. */
 export interface CloneSourcePlanFacts {
@@ -133,7 +133,7 @@ export function rasterizeCloneConfinement(
   height: number,
 ): GpuConfinementMask | null {
   if (confinement.rings.length === 0) return null;
-  const coverage = confinementToCoverage(confinement.rings, width, height);
+  const coverage = polygonToCoverage(confinement.rings, width, height);
   if (!coverage) return null;
   // Expand single-channel coverage into straight rgba8unorm bytes. The clone
   // composite shader samples the mask texture's ALPHA channel only (the

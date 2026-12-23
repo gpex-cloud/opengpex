@@ -42,7 +42,7 @@
 import { EditorContextValue } from '@opengpex/editor/core/types';
 import { SettingsPanelAPI } from '../../../panels/SettingsPanel/protocols';
 import { ComfyClient } from '../api/client';
-import type { ComfyBridgeConfig, ConnectionMode, ExecutionPhase, ExecutionRecord, ExecutionState, RunTarget } from '../protocols';
+import type { ComfyBridgeConfig, ConnectionMode, ExecutionRecord, ExecutionState, RunTarget } from '../protocols';
 import { INITIAL_EXECUTION_STATE } from '../protocols';
 import { produceRunInputs } from './inputs';
 import { executeWorkflowRun } from './runner';
@@ -76,10 +76,6 @@ function setExecState(patch: Partial<ExecutionState>) {
   _execListeners.forEach(fn => fn(_execState));
 }
 
-function setExecPhase(phase: ExecutionPhase) {
-  setExecState({ phase });
-}
-
 function resetExecState() {
   _execState = { ...INITIAL_EXECUTION_STATE };
   _execListeners.forEach(fn => fn(_execState));
@@ -102,6 +98,7 @@ export async function cancelExecution(): Promise<void> {
   if (!clientInstance || !promptId) return;
 
   _cancelled = true;
+  setExecState({ cancelPending: true });
 
   try {
     if (phase === 'queued') {
@@ -131,15 +128,13 @@ function appendExecutionRecord(ctx: EditorContextValue, record: ExecutionRecord)
   setSelfConfig({ executionHistory: nextHistory });
 }
 
-// ─── Run orchestrator (three phases, monolith ordering preserved) ─────────────
+// ─── Run orchestrator (single owner of HUD, history, and lifecycle cleanup) ───
 
 /**
- * Executes the active custom workflow and lands its outputs. The phase
- * sequence and every HUD / busy / state transition mirror the original
- * monolithic execute body exactly:
- * guards → busy + uploading state + progress listener → WS connect →
- * inputs (inputs.ts) → params + submit + wait + collect (runner.ts) →
- * landing + success unwinding (landing) → catch for everything thrown.
+ * Executes the active custom workflow and lands its outputs.
+ * All lifecycle transitions (busy flag, WebSocket progress listener, execution
+ * state reset), HUD messages, and history writes are owned here; the three
+ * sibling phase modules (inputs / runner / landing) stay focused on phase work.
  */
 export async function runComfyBridgeWorkflow(
   ctx: EditorContextValue,
@@ -176,7 +171,7 @@ export async function runComfyBridgeWorkflow(
 
   // Mark busy + set initial execution phase
   ctx.scoped!.setBusy(true);
-  setExecState({ phase: 'uploading', startedAt: startTime, progress: null, promptId: null });
+  setExecState({ phase: 'uploading', startedAt: startTime, progress: null, promptId: null, cancelPending: false });
 
   // Subscribe to progress events from WebSocket
   const unsubProgress = client.onProgress((p) => {
@@ -184,53 +179,88 @@ export async function runComfyBridgeWorkflow(
   });
 
   try {
-    // Connect WebSocket for progress monitoring
     client.connectWs();
 
-    // Upload input image / selection mask. Guard rejections here already
-    // reported their HUD error and unwound busy/state exactly like the
-    // original inline block, so the orchestrator only maps to the result.
-    const inputs = await produceRunInputs(ctx, config, customWorkflow, client, {
-      resetExecState,
-      unsubProgress,
-    });
+    // Phase 1: composite/rasterize and upload input image + selection mask
+    const inputs = await produceRunInputs(ctx, config, customWorkflow, client);
     if (inputs.failed) {
+      actions.setInteraction({ hud: { message: inputs.error, type: 'error' } });
       return { success: false };
     }
 
-    // Inject params, submit the prompt, wait for completion, collect outputs
-    const exec = await executeWorkflowRun(ctx, config, customWorkflow, client, activeEnv.name, inputs, {
-      setExecPhase,
-      setExecState,
-      resetExecState,
+    // Phase 2: inject params, submit the prompt, wait for completion, collect outputs
+    const exec = await executeWorkflowRun(config, customWorkflow, client, inputs, {
+      onState: setExecState,
       isCancelled: () => _cancelled,
-      unsubProgress,
-      recordExecution: (record) => appendExecutionRecord(ctx, record),
     });
     if (exec.cancelled) {
+      appendExecutionRecord(ctx, {
+        id: `exec_${Date.now()}`,
+        timestamp: Date.now(),
+        workflowName: customWorkflow.name,
+        workflowId: customWorkflow.id,
+        mode: customWorkflow.mode,
+        params: { ...exec.effectiveParamValues },
+        seed: exec.seed ?? null,
+        positivePrompt: exec.positivePrompt || null,
+        durationMs: null,
+        status: 'cancelled',
+        envName: activeEnv.name,
+      });
+      actions.setInteraction({ hud: { message: 'Execution cancelled', type: 'info' } });
       return { success: false, error: 'cancelled' };
     }
 
-    // Download outputs and land them per the resolved target; landing also
-    // performs the success HUD, history record and busy/state unwinding.
-    return await landRunOutputs(ctx, {
-      recordExecution: (record) => appendExecutionRecord(ctx, record),
-      resetExecState,
-      unsubProgress,
-    }, {
+    // Phase 3: download outputs and land them per the resolved target
+    const durationMs = Date.now() - startTime;
+    const landed = await landRunOutputs(ctx, {
       client,
-      promptId: exec.promptId,
       outputs: exec.outputs,
       runTarget: payload ?? config.runTarget ?? 'layer',
-      durationMs: Date.now() - startTime,
+      durationMs,
       customWorkflow,
       envName: activeEnv.name,
       paramValues: exec.paramValues,
-      effectiveParamValues: exec.effectiveParamValues,
       positivePrompt: exec.positivePrompt,
       negativePrompt: exec.negativePrompt,
       seed: exec.seed,
     });
+
+    const seconds = (durationMs / 1000).toFixed(1);
+    let hudMessage: string;
+    if (landed.effectiveTarget === 'layer') {
+      hudMessage = landed.outputCount > 1
+        ? `ComfyUI results added as ${landed.outputCount} layers (${seconds}s)`
+        : `ComfyUI result added as a layer (${seconds}s)`;
+    } else if (landed.effectiveTarget === 'branch') {
+      hudMessage = landed.outputCount > 1
+        ? `ComfyUI results added as ${landed.outputCount} branch frames (${seconds}s)`
+        : `ComfyUI result added as a branch frame (${seconds}s)`;
+    } else {
+      const countMsg = landed.outputCount > 1 ? `${landed.outputCount} outputs` : 'new frame';
+      hudMessage = `ComfyUI result added as ${countMsg} (${seconds}s)`;
+    }
+    if (landed.fallbackToFrame) {
+      hudMessage = `No active frame — landed as new frame(s) instead. ${hudMessage}`;
+    }
+    actions.setInteraction({ hud: { message: hudMessage, type: 'success' } });
+
+    appendExecutionRecord(ctx, {
+      id: `exec_${Date.now()}`,
+      timestamp: Date.now(),
+      workflowName: customWorkflow.name,
+      workflowId: customWorkflow.id,
+      mode: customWorkflow.mode,
+      params: { ...exec.effectiveParamValues },
+      seed: exec.seed ?? null,
+      positivePrompt: exec.positivePrompt || null,
+      durationMs,
+      status: 'success',
+      outputCount: landed.outputCount,
+      envName: activeEnv.name,
+    });
+
+    return { success: true, promptId: exec.promptId, durationMs };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     console.warn('[ComfyBridge] Workflow execution failed:', errMsg);
@@ -254,10 +284,11 @@ export async function runComfyBridgeWorkflow(
       envName: activeEnv.name,
     });
 
+    return { success: false, error: errMsg };
+  } finally {
     ctx.scoped!.setBusy(false);
     unsubProgress();
     resetExecState();
-    return { success: false, error: errMsg };
   }
 }
 

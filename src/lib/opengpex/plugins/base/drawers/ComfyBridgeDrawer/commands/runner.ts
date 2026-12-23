@@ -32,19 +32,15 @@
  *   collects every `type === 'output'` image produced by SaveImage nodes.
  *
  * Failure channel: submission/wait/history failures throw and propagate to
- * the orchestrator's catch (HUD error + failed history record + cleanup).
- * The cancellation branch performs its own exact unwinding sequence
- * (cancelled history record → HUD → busy reset → listener detach → state
- * reset) and reports `{ cancelled: true }`.
+ * the orchestrator's catch. Cancellation returns `{ cancelled: true, ... }`
+ * so the orchestrator records history, reports HUD, and runs the single
+ * lifecycle cleanup in `finally`.
  */
 
-import { EditorContextValue } from '@opengpex/editor/core/types';
 import { injectWorkflowParams } from '../api/workflow-parser';
 import { ComfyClient } from '../api/client';
 import type {
   ComfyBridgeConfig,
-  ExecutionPhase,
-  ExecutionRecord,
   ExecutionState,
   UserWorkflow,
 } from '../protocols';
@@ -53,25 +49,22 @@ import type { RunInputs } from './inputs';
 /** One downloadable output image as reported by ComfyUI's history entry. */
 export type OutputImageInfo = { filename: string; subfolder?: string; type: string };
 
-/** Stateful collaborators owned by the orchestrator's module (commands/index). */
+/** Minimal callbacks needed from the orchestrator during execution. */
 export interface ExecuteRunDeps {
-  /** Pushes the execution-state phase (queued / loading-model / downloading). */
-  setExecPhase: (phase: ExecutionPhase) => void;
-  /** Pushes a partial execution-state patch (prompt id binding, etc.). */
-  setExecState: (patch: Partial<ExecutionState>) => void;
-  /** Resets the execution-state store to its initial values. */
-  resetExecState: () => void;
+  /** Pushes a partial execution-state patch (phase transitions, prompt id). */
+  onState: (patch: Partial<ExecutionState>) => void;
   /** Reads the shared cancel flag flipped by cancelExecution(). */
   isCancelled: () => boolean;
-  /** Detaches the WebSocket progress listener installed by the orchestrator. */
-  unsubProgress: () => void;
-  /** Appends an execution record to the plugin config history. */
-  recordExecution: (record: ExecutionRecord) => void;
 }
 
-/** Successful execution outcome consumed by the landing phase. */
+/** Execution outcome returned to the orchestrator. */
 export type ExecuteRunResult =
-  | { cancelled: true }
+  | {
+      cancelled: true;
+      effectiveParamValues: Record<string, unknown>;
+      positivePrompt: string | undefined;
+      seed: number | undefined;
+    }
   | {
       cancelled: false;
       promptId: string;
@@ -88,18 +81,14 @@ export type ExecuteRunResult =
 // ─── Phase: inject params, submit, wait, collect outputs ──────────────────────
 
 export async function executeWorkflowRun(
-  ctx: EditorContextValue,
   config: ComfyBridgeConfig,
   customWorkflow: UserWorkflow,
   client: ComfyClient,
-  envName: string,
   inputs: RunInputs,
   deps: ExecuteRunDeps,
 ): Promise<ExecuteRunResult> {
-  const { actions } = ctx;
-
   // Inject exposed param values + input image into workflow template
-  deps.setExecPhase('queued');
+  deps.onState({ phase: 'queued' });
   const paramValues = config.workflowParamValues || {};
 
   // Generate random seeds for paths marked as random
@@ -143,7 +132,7 @@ export async function executeWorkflowRun(
 
   // Submit prompt to ComfyUI queue
   const promptId = await client.submitPrompt(workflow);
-  deps.setExecState({ phase: 'loading-model', promptId });
+  deps.onState({ phase: 'loading-model', promptId });
 
   // Wait for execution to complete (WebSocket-based)
   // Progress events will transition phase to 'inferring' automatically via onProgress above
@@ -151,37 +140,23 @@ export async function executeWorkflowRun(
 
   // If cancelled during execution, abort without downloading
   if (deps.isCancelled()) {
-    deps.recordExecution({
-      id: `exec_${Date.now()}`,
-      timestamp: Date.now(),
-      workflowName: customWorkflow.name,
-      workflowId: customWorkflow.id,
-      mode: customWorkflow.mode,
-      params: { ...effectiveParamValues },
-      seed: seed ?? null,
-      positivePrompt: positivePrompt || null,
-      durationMs: null,
-      status: 'cancelled',
-      envName,
-    });
-    actions.setInteraction({ hud: { message: 'Execution cancelled', type: 'info' } });
-    ctx.scoped!.setBusy(false);
-    deps.unsubProgress();
-    deps.resetExecState();
-    return { cancelled: true };
+    return {
+      cancelled: true,
+      effectiveParamValues,
+      positivePrompt,
+      seed,
+    };
   }
 
   // Transition to downloading phase
-  deps.setExecPhase('downloading');
+  deps.onState({ phase: 'downloading' });
 
   // Fetch result from history (poll with retries — ComfyUI may need time to write)
-  // console.log('[ComfyBridge] Fetching history for promptId:', promptId);
   let history = null;
   for (let attempt = 1; attempt <= 5; attempt++) {
     // Wait before each attempt (increasing delay: 500, 1000, 1500, 2000, 2500ms)
     await new Promise(r => setTimeout(r, attempt * 500));
     history = await client.getHistory(promptId);
-    // console.log(`[ComfyBridge] History attempt ${attempt}:`, JSON.stringify(history)?.slice(0, 300));
     if (history && history.outputs && Object.keys(history.outputs).length > 0) {
       break; // Got valid history with outputs
     }
@@ -202,8 +177,6 @@ export async function executeWorkflowRun(
       }
     }
   }
-
-  console.log('[ComfyBridge] Output images:', allOutputs.length, allOutputs.map(o => o.filename));
 
   if (allOutputs.length === 0) {
     throw new Error('No output image found in execution result (only type="output" images are used)');

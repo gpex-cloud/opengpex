@@ -45,14 +45,7 @@ interface ExecutionProgressPanelProps {
  */
 export function ExecutionProgressPanel({ execState, onCancel }: ExecutionProgressPanelProps) {
   const { phase, progress, startedAt } = execState;
-  const [cancelPending, setCancelPending] = useState(false);
-
-  // Reset cancelPending when phase changes (adjusting state during rendering)
-  const [prevPhase, setPrevPhase] = useState(phase);
-  if (prevPhase !== phase) {
-    setPrevPhase(phase);
-    setCancelPending(false);
-  }
+  const cancelPending = Boolean(execState.cancelPending);
 
   // Elapsed timer (updates every second)
   const [elapsed, setElapsed] = useState(0);
@@ -78,7 +71,6 @@ export function ExecutionProgressPanel({ execState, onCancel }: ExecutionProgres
     : `${elapsed}s`;
 
   const handleCancel = () => {
-    setCancelPending(true);
     onCancel();
   };
 

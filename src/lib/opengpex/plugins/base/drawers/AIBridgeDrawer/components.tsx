@@ -149,7 +149,9 @@ export const AIGenerationDrawer = React.memo(function AIGenerationDrawer() {
   const showSize = features.size !== false;
   const showSeed = features.seed !== false;
 
-  // Frame existence gates the input source (ComfyBridge InputSourceSelector shows amber when absent)
+  // Frame existence gates the input source (the shared selector greys the
+  // Selection tab with a hint when the selection is absent; auto-revert
+  // effects below keep a stale 'selection-mask' source from lingering)
   const { activeFrame } = useEditorState();
 
   // The 'selection-mask' source rasterizes the frame's selection confinement

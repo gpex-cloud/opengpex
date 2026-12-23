@@ -59,7 +59,7 @@ import { getConversionMatrix } from '@opengpex/editor/core/color';
 import { WORKING_GAMUT, deriveMatrix64 } from '@opengpex/editor/core/color/gamut';
 import { linearFloatToFloat16 } from '@opengpex/editor/core/color/float16';
 import { decodeTrcForGamut, encodeTrcForGamut } from '@opengpex/editor/core/color/trc';
-import { confinementToCoverage } from '@opengpex/editor/core/engine/utils/pixel-utils';
+import { featherCoverage, polygonToCoverage } from '@opengpex/editor/core/engine/utils/pixel-utils';
 import { StrokeFollower } from './strokeFollower';
 import { TiledFloatBuffer, TILE_SIZE, type FloatPatch } from './tiledBuffer';
 import {
@@ -708,15 +708,15 @@ export class HealStrokeSession implements StrokeSession {
     if (!this.confinement) return null;
     if (this.confinementMask) return this.confinementMask;
     // Binary pixel-center coverage from the shared even-odd scanline
-    // rasterizer. The previous OffscreenCanvas fill was antialiased, so the
-    // confinement blend (the mask/255 multiplier in the buffer composite and
-    // the chained-solve write-back) softened the selection boundary; coverage
-    // is now hard-edged 0/255 — an expected sharpening of the heal stroke's
-    // edge. Null (empty rings / non-positive dims) degrades to unmasked
-    // blending exactly like the old missing-context path.
+    // rasterizer; null (empty rings / non-positive dims) degrades to unmasked
+    // blending exactly like the old missing-context path. The 2px feather
+    // restores the soft boundary transition the canvas-AA fill used to
+    // provide — binary coverage stays the shared contract, feathering is
+    // heal-side blending policy.
     const { w, h } = this.canvasSize;
-    const mask = confinementToCoverage(this.confinement.rings, w, h);
-    if (!mask) return null;
+    const coverage = polygonToCoverage(this.confinement.rings, w, h);
+    if (!coverage) return null;
+    const mask = featherCoverage(coverage, w, h, 2);
     this.confinementMask = mask;
     return mask;
   }

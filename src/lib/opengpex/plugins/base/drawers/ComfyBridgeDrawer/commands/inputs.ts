@@ -25,19 +25,16 @@
  * - Main input image (img2img workflows): composited per the configured
  *   input source, uploaded to ComfyUI.
  * - Selection mask (workflows with a LoadImageMask node + 'selection-mask'
- *   input source): rasterized from the active selection confinement,
- *   uploaded to ComfyUI.
+ *   input source): rasterized via `pixel-utils` (`polygonToCoverage` +
+ *   `coverageToMask`), validated, and uploaded to ComfyUI.
  *
- * Failure channel: the two guard branches must reproduce the monolith's
- * exact early-return sequence — HUD error, busy reset, and (mask paths
- * only) progress-listener detach, execution-state reset — then report
- * `{ failed: true }` so the orchestrator returns `{ success: false }`
- * without any extra side effects. Everything else (upload network errors)
- * throws and propagates to the orchestrator's catch.
+ * Returns a typed result for guard rejections instead of touching HUD, busy
+ * state, or execution-state lifecycle — the orchestrator owns all of those
+ * in one place. Upload network errors throw and propagate to the caller.
  */
 
 import { EditorContextValue, asLocalShape } from '@opengpex/editor/core/types';
-import { confinementToCoverage, coverageToMask } from '@opengpex/editor/core/engine/utils/pixel-utils';
+import { coverageToMask, polygonToCoverage } from '@opengpex/editor/core/engine/utils/pixel-utils';
 import { ComfyClient } from '../api/client';
 import type { ComfyBridgeConfig, InputSource, UserWorkflow } from '../protocols';
 
@@ -50,21 +47,12 @@ export interface RunInputs {
 }
 
 /**
- * Result of the input production phase. `{ failed: true }` marks a guard
- * rejection whose user-facing reporting and cleanup already happened inside
- * this module; the orchestrator only translates it into `{ success: false }`.
+ * Result of the input production phase. `{ failed: true, error }` reports a
+ * guard rejection; the orchestrator presents the HUD error and unwinds state.
  */
 export type ProduceRunInputsResult =
-  | { failed: true; comfyFilename?: undefined; comfyMaskFilename?: undefined }
+  | { failed: true; error: string; comfyFilename?: undefined; comfyMaskFilename?: undefined }
   | ({ failed: false } & RunInputs);
-
-/** Stateful collaborators owned by the orchestrator's module (commands/index). */
-export interface RunInputDeps {
-  /** Resets the execution-state store to its initial values. */
-  resetExecState: () => void;
-  /** Detaches the WebSocket progress listener installed by the orchestrator. */
-  unsubProgress: () => void;
-}
 
 // ─── Helper: Get input image as Blob based on inputSource config ───────────────
 
@@ -93,19 +81,16 @@ async function getInputImageBlob(ctx: EditorContextValue, inputSource: InputSour
 // ─── Phase: produce + upload run inputs ────────────────────────────────────────
 
 /**
- * Uploads the main input image and (when requested) the selection mask.
- * The caller must already have marked the run busy and installed the
- * progress listener; guard rejections here unwind exactly that setup.
+ * Produces and uploads the main input image and (when requested) the selection
+ * mask. Pure phase work: returns `{ failed: true, error }` for missing inputs;
+ * the orchestrator owns HUD reporting and lifecycle cleanup.
  */
 export async function produceRunInputs(
   ctx: EditorContextValue,
   config: ComfyBridgeConfig,
   customWorkflow: UserWorkflow,
   client: ComfyClient,
-  deps: RunInputDeps,
 ): Promise<ProduceRunInputsResult> {
-  const { actions } = ctx;
-
   // Upload input image if the workflow is img2img (has a LoadImage node)
   let comfyFilename: string | undefined;
   if (customWorkflow.inputNodeId && customWorkflow.mode === 'img2img') {
@@ -118,10 +103,7 @@ export async function produceRunInputs(
       const errMsg = inputSource === 'merged-frame'
         ? 'No active frame available.'
         : 'No active image layer. Select a layer first.';
-      actions.setInteraction({ hud: { message: errMsg, type: 'error' } });
-      ctx.scoped!.setBusy(false);
-      deps.resetExecState();
-      return { failed: true };
+      return { failed: true, error: errMsg };
     }
   }
 
@@ -132,34 +114,24 @@ export async function produceRunInputs(
   // overwriting its mask here would ignore that choice.
   let comfyMaskFilename: string | undefined;
   if (customWorkflow.maskNodeId && (config.inputSource || 'active-layer') === 'selection-mask') {
-    // No active frame or no selection confinement: fail honestly here
-    // instead of letting ComfyUI reject the job later with a cryptic
-    // server-side error about a missing or empty mask.
-    if (!ctx.activeFrame?.confinement) {
-      actions.setInteraction({ hud: { message: 'Selection mask requires an active selection. Make a selection first.', type: 'error' } });
-      ctx.scoped!.setBusy(false);
-      deps.unsubProgress();
-      deps.resetExecState();
-      return { failed: true };
+    const activeFrame = ctx.activeFrame;
+    const confinement = activeFrame?.confinement ?? null;
+    const maskWidth = activeFrame?.canvas.w ?? 0;
+    const maskHeight = activeFrame?.canvas.h ?? 0;
+    const coverage = activeFrame && confinement
+      ? polygonToCoverage(confinement.rings, maskWidth, maskHeight)
+      : null;
+    const maskBlob = coverage
+      ? await coverageToMask(coverage, maskWidth, maskHeight, 'red')
+      : undefined;
+
+    if (!maskBlob) {
+      return {
+        failed: true,
+        error: 'Selection mask requires an active selection. Make a selection first.',
+      };
     }
 
-    // Mask dimensions come from the frame canvas rather than from
-    // sniffing the uploaded image: both main-image composite paths
-    // (active-layer and merged-frame) render at full-canvas ROI (see
-    // getInputImageBlob), so the uploaded PNG is always exactly
-    // canvas.w x canvas.h and mask/image dimensions always match.
-    const maskWidth = ctx.activeFrame.canvas.w;
-    const maskHeight = ctx.activeFrame.canvas.h;
-    const coverage = confinementToCoverage(ctx.activeFrame.confinement.rings, maskWidth, maskHeight);
-    if (!coverage) {
-      actions.setInteraction({ hud: { message: 'Selection mask requires an active selection. Make a selection first.', type: 'error' } });
-      ctx.scoped!.setBusy(false);
-      deps.unsubProgress();
-      deps.resetExecState();
-      return { failed: true };
-    }
-
-    const maskBlob = await coverageToMask(coverage, maskWidth, maskHeight, 'red');
     comfyMaskFilename = await client.uploadImage(maskBlob, `opengpex_mask_${Date.now()}.png`);
   }
 

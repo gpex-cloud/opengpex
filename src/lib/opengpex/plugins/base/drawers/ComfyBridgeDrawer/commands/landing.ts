@@ -31,34 +31,21 @@
  *
  * Layer/branch landing needs a live document to attach to. Without one the
  * run still succeeds, degrading to the frame landing instead of failing the
- * whole execution; the HUD reports the fallback.
+ * whole execution; the returned summary tells the orchestrator so it can
+ * report the fallback in HUD.
  *
- * After landing, this phase also performs the success-path unwinding in the
- * exact monolith order: success HUD → success history record → busy reset →
- * progress-listener detach → execution-state reset.
+ * Returns a landing summary; the orchestrator owns HUD reporting, history
+ * recording, and lifecycle cleanup.
  */
 
 import { EditorContextValue, asLocalShape } from '@opengpex/editor/core/types';
 import { ComfyClient } from '../api/client';
-import type { ExecutionRecord, RunTarget, UserWorkflow } from '../protocols';
+import type { RunTarget, UserWorkflow } from '../protocols';
 import type { OutputImageInfo } from './runner';
 
-/** Stateful collaborators owned by the orchestrator's module (commands/index). */
-export interface LandingDeps {
-  /** Appends an execution record to the plugin config history. */
-  recordExecution: (record: ExecutionRecord) => void;
-  /** Resets the execution-state store to its initial values. */
-  resetExecState: () => void;
-  /** Detaches the WebSocket progress listener installed by the orchestrator. */
-  unsubProgress: () => void;
-}
-
-/** Everything the landing phase needs to reproduce the monolith's behavior. */
+/** Everything the landing phase needs to download and attach outputs. */
 export interface LandRunOutputsParams {
   client: ComfyClient;
-  /** ComfyUI prompt id of the finished run (echoed back on success). */
-  promptId: string;
-  /** Output images collected by the execution phase, in history order. */
   outputs: OutputImageInfo[];
   /** Target resolved by the orchestrator: payload ?? config.runTarget ?? 'layer'. */
   runTarget: RunTarget;
@@ -68,20 +55,24 @@ export interface LandRunOutputsParams {
   envName: string;
   /** Original param values as configured (landed in metadata as ai_params). */
   paramValues: Record<string, unknown>;
-  /** Param values actually injected (recorded in the success history entry). */
-  effectiveParamValues: Record<string, unknown>;
   positivePrompt?: string;
   negativePrompt?: string;
   seed?: number;
+}
+
+/** Summary returned to the orchestrator after outputs are attached. */
+export interface LandRunOutputsResult {
+  effectiveTarget: RunTarget;
+  fallbackToFrame: boolean;
+  outputCount: number;
 }
 
 // ─── Phase: download outputs and land them per target ─────────────────────────
 
 export async function landRunOutputs(
   ctx: EditorContextValue,
-  deps: LandingDeps,
   p: LandRunOutputsParams,
-): Promise<{ success: true; promptId: string; durationMs: number }> {
+): Promise<LandRunOutputsResult> {
   const { actions } = ctx;
   const { customWorkflow, client, outputs: allOutputs } = p;
 
@@ -182,47 +173,9 @@ export async function landRunOutputs(
     }
   }
 
-  // Report the landing honestly, including a fallback note when the
-  // chosen layer/branch target was impossible (no open frame).
-  const seconds = (p.durationMs / 1000).toFixed(1);
-  let hudMessage: string;
-  if (effectiveTarget === 'layer') {
-    hudMessage = allOutputs.length > 1
-      ? `✨ ComfyUI results added as ${allOutputs.length} layers (${seconds}s)`
-      : `✨ ComfyUI result added as a layer (${seconds}s)`;
-  } else if (effectiveTarget === 'branch') {
-    hudMessage = allOutputs.length > 1
-      ? `✨ ComfyUI results added as ${allOutputs.length} branch frames (${seconds}s)`
-      : `✨ ComfyUI result added as a branch frame (${seconds}s)`;
-  } else {
-    const countMsg = allOutputs.length > 1 ? `${allOutputs.length} outputs` : 'new frame';
-    hudMessage = `✨ ComfyUI result added as ${countMsg} (${seconds}s)`;
-  }
-  if (fallbackToFrame) {
-    hudMessage = `No active frame — landed as new frame(s) instead. ${hudMessage}`;
-  }
-  actions.setInteraction({
-    hud: { message: hudMessage, type: 'success' },
-  });
-
-  // Record successful execution in history
-  deps.recordExecution({
-    id: `exec_${Date.now()}`,
-    timestamp: Date.now(),
-    workflowName: customWorkflow.name,
-    workflowId: customWorkflow.id,
-    mode: customWorkflow.mode,
-    params: { ...p.effectiveParamValues },
-    seed: p.seed ?? null,
-    positivePrompt: p.positivePrompt || null,
-    durationMs: p.durationMs,
-    status: 'success',
+  return {
+    effectiveTarget,
+    fallbackToFrame,
     outputCount: allOutputs.length,
-    envName: p.envName,
-  });
-
-  ctx.scoped!.setBusy(false);
-  deps.unsubProgress();
-  deps.resetExecState();
-  return { success: true, promptId: p.promptId, durationMs: p.durationMs };
+  };
 }

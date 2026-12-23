@@ -84,6 +84,8 @@ export interface ExecutionState {
   startedAt: number | null;
   /** Active prompt_id (for cancellation) */
   promptId: string | null;
+  /** True once a cancel request has been dispatched for the active run. */
+  cancelPending?: boolean;
 }
 
 export const INITIAL_EXECUTION_STATE: ExecutionState = {
@@ -91,6 +93,7 @@ export const INITIAL_EXECUTION_STATE: ExecutionState = {
   progress: null,
   startedAt: null,
   promptId: null,
+  cancelPending: false,
 };
 
 // ─── User Workflow Types ───────────────────────────────────────────────────────
