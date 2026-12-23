@@ -22,19 +22,22 @@
  * GPU objects; the only engine-side import is the {@link
  * GpuConfinementMask} TYPE the confinement result rides): the
  * frozen-source memory plan, the bounded demand-window geometry, and the
- * confinement coverage rasterization.
+ * confinement coverage rasterization (via the shared pure scanline rasterizer).
  *
  * These live PLUGIN-side by design: every one of them is a gesture-decision
  * input the plugin computes BEFORE talking to the engine, and the engine only
  * ever executes the outcome (a plan object, a region rect, or ready-to-upload
  * mask bytes riding the seam). Nothing here touches a GPUDevice — the
- * rasterizer is plain 2D-canvas work, same as the CPU path's selection clamp.
+ * rasterization is the shared canvas-free scanline fill from
+ * `core/engine/utils/pixel-utils`, the same pure function the CPU-side
+ * selection flows use.
  *
  * @module plugins/base/overlays/RetouchOverlay/stroke/clone/sourcePlan
  */
 
 import type { LocalPolygon } from '@opengpex/editor/core/types';
 import type { GpuConfinementMask } from '@opengpex/editor/core/engine/dispatch/SessionedDispatcher';
+import { confinementToCoverage } from '@opengpex/editor/core/engine/utils/pixel-utils';
 
 /** The GPU diagnostics snapshot subset the source plan reads. */
 export interface CloneSourcePlanFacts {
@@ -114,11 +117,11 @@ export interface CloneIntRect {
 
 /**
  * Rasterizes the gesture's confinement polygon into the ready-to-upload
- * {@link GpuConfinementMask}: an even-odd canvas-space alpha coverage
- * mask (the same rasterization the CPU path's selection clamp uses — canvas
- * even-odd fill with AA) wrapped with its dims. Pure CPU; null → no selection
- * / empty selection / un-rasterizable dims (the gesture then degrades to the
- * bbox reject alone, matching the factory's prior posture).
+ * {@link GpuConfinementMask}: the shared even-odd scanline rasterizer turns
+ * the rings into binary pixel-center coverage, expanded into straight
+ * rgba8unorm bytes ready for a `writeTexture` upload. Pure CPU; null → no
+ * selection / empty selection / un-rasterizable dims (the gesture then
+ * degrades to the bbox reject alone, matching the factory's prior posture).
  *
  * The caller (the clone factory) runs this ONCE at gesture construction and
  * hands the mask through the engine seam; the engine only uploads the bytes —
@@ -130,37 +133,18 @@ export function rasterizeCloneConfinement(
   height: number,
 ): GpuConfinementMask | null {
   if (confinement.rings.length === 0) return null;
-  const data = rasterizeConfinementRings(
-    confinement.rings.map((ring) => ring.map((p) => [p.x, p.y] as const)),
-    width,
-    height,
-  );
-  return data ? { data, width, height } : null;
-}
-
-/**
- * The pure ring rasterizer beneath {@link rasterizeCloneConfinement}: even-odd
- * fill of integer-pair rings into straight rgba8unorm bytes ready for a
- * `writeTexture` upload. Null on zero dims / no 2D context.
- */
-function rasterizeConfinementRings(
-  rings: readonly (readonly (readonly [number, number])[])[],
-  width: number,
-  height: number,
-): Uint8Array | null {
-  if (width <= 0 || height <= 0) return null;
-  const canvas = new OffscreenCanvas(width, height);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-  ctx.beginPath();
-  for (const ring of rings) {
-    for (let i = 0; i < ring.length; i++) {
-      if (i === 0) ctx.moveTo(ring[i][0], ring[i][1]);
-      else ctx.lineTo(ring[i][0], ring[i][1]);
-    }
-    ctx.closePath();
+  const coverage = confinementToCoverage(confinement.rings, width, height);
+  if (!coverage) return null;
+  // Expand single-channel coverage into straight rgba8unorm bytes. The clone
+  // composite shader samples the mask texture's ALPHA channel only (the
+  // runner uploads these bytes 1:1 into an rgba8unorm texture and the WGSL
+  // reads `textureLoad(conf_tex, px, 0).a`), so RGB stays at the black the
+  // old default canvas fill produced and coverage rides in alpha. Binary
+  // pixel-center coverage replaces the old canvas fill's antialiased edges —
+  // the confinement clamp is now hard-edged at the selection boundary.
+  const data = new Uint8Array(width * height * 4);
+  for (let i = 0; i < coverage.length; i++) {
+    data[i * 4 + 3] = coverage[i];
   }
-  ctx.fill('evenodd');
-  const data = ctx.getImageData(0, 0, width, height).data;
-  return new Uint8Array(data.buffer.slice(0));
+  return { data, width, height };
 }

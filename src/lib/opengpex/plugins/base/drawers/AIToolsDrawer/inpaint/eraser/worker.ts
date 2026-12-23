@@ -23,13 +23,13 @@
  * Uses the shared createWorkerPipeline orchestrator for session lifecycle,
  * progress reporting, and error handling. This worker only provides:
  *   1. Input validation & model configuration
- *   2. Mask rasterization (polygon → binary mask via OffscreenCanvas)
+ *   2. Mask rasterization (polygon rings → binary mask via the shared scanline rasterizer)
  *   3. Image/mask resize to model input size
  *   4. ONNX inference via OrtSession.runWithFeeds (LaMa multi-tensor input)
  *   5. Output resize + patch extraction
  *
  * Pipeline:
- *   1. OffscreenCanvas rasterize polygon → binary mask
+ *   1. Scanline-rasterize polygon rings → binary coverage mask
  *   2. Resize image + mask to model input size (e.g. 512×512)
  *   3. ONNX inference (LaMa) → inpainted image at model size
  *   4. Resize inpainted output back to original dimensions
@@ -38,39 +38,12 @@
  * Message protocol: see ./worker.types.ts
  */
 
+import { confinementToCoverage } from '@opengpex/editor/core/engine/utils/pixel-utils';
+// Leaf-module import: the branded-point caster is a zero-dependency pure
+// function, so the worker bundle gains no main-thread code from it.
+import { asLocalPoint } from '@opengpex/editor/core/types/primitives';
 import type { InpaintEraserRequest, InpaintEraserResult } from './worker.types';
 import { createInference, OrtSession, rgbaToNchw, tensorToRgba } from '../../_shared/inference';
-
-// ─── Mask Rasterization ──────────────────────────────────────────────────────
-
-/**
- * Rasterize polygon rings into a binary mask using OffscreenCanvas.
- * Returns a single-channel Uint8Array (0 or 255) at the given dimensions.
- */
-function rasterizePolygon(rings: number[][][], width: number, height: number): Uint8Array {
-  const canvas = new OffscreenCanvas(width, height);
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = 'white';
-
-  for (const ring of rings) {
-    if (ring.length < 3) continue;
-    ctx.beginPath();
-    ctx.moveTo(ring[0][0], ring[0][1]);
-    for (let i = 1; i < ring.length; i++) {
-      ctx.lineTo(ring[i][0], ring[i][1]);
-    }
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  const imageData = ctx.getImageData(0, 0, width, height);
-  // Extract single-channel mask (R channel, 0 or 255)
-  const mask = new Uint8Array(width * height);
-  for (let i = 0; i < mask.length; i++) {
-    mask[i] = imageData.data[i * 4]; // R channel
-  }
-  return mask;
-}
 
 // ─── Image Resize (Bilinear) ─────────────────────────────────────────────────
 
@@ -273,9 +246,26 @@ const handleRequest = createInference<InpaintEraserRequest, InpaintEraserResultP
     // Cast to OrtSession for runWithFeeds (LaMa requires multi-tensor input)
     const ortSession = session as OrtSession;
 
-    // 1. Rasterize polygon mask at original image dimensions
+    // 1. Rasterize the polygon mask at original image dimensions via the
+    // shared even-odd scanline rasterizer (the worker's rings arrive as
+    // [x, y] coordinate pairs, so cast each pair to a branded local point).
+    // The output is BINARY 0/255 at pixel centers: the old OffscreenCanvas
+    // fill was antialiased, but every consumer below thresholds at > 128,
+    // so the binary result is exactly equivalent after thresholding while
+    // edge classification becomes deterministic. Even-odd parity also
+    // corrects the old per-ring separate fill, which painted every ring
+    // independently under nonzero winding — inner "hole" rings of a
+    // multi-ring selection were always filled instead of carving out
+    // (selection holes now exclude pixels regardless of ring direction,
+    // matching the project-wide selection invariant). Null only for
+    // degenerate input (empty rings / non-positive dims); degrade to an
+    // all-keep mask, exactly what the old raster produced for such input.
     progress(0.1);
-    const mask = rasterizePolygon(polygonRings!, width, height);
+    const mask = confinementToCoverage(
+      polygonRings!.map((ring) => ring.map((p) => asLocalPoint({ x: p[0], y: p[1] }))),
+      width,
+      height,
+    ) ?? new Uint8Array(width * height);
 
     // 2. Resize image + mask to model input size
     progress(0.2);

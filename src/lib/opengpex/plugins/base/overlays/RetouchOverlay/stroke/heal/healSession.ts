@@ -59,6 +59,7 @@ import { getConversionMatrix } from '@opengpex/editor/core/color';
 import { WORKING_GAMUT, deriveMatrix64 } from '@opengpex/editor/core/color/gamut';
 import { linearFloatToFloat16 } from '@opengpex/editor/core/color/float16';
 import { decodeTrcForGamut, encodeTrcForGamut } from '@opengpex/editor/core/color/trc';
+import { confinementToCoverage } from '@opengpex/editor/core/engine/utils/pixel-utils';
 import { StrokeFollower } from './strokeFollower';
 import { TiledFloatBuffer, TILE_SIZE, type FloatPatch } from './tiledBuffer';
 import {
@@ -706,22 +707,16 @@ export class HealStrokeSession implements StrokeSession {
   private ensureConfinementMask(): Uint8Array | null {
     if (!this.confinement) return null;
     if (this.confinementMask) return this.confinementMask;
+    // Binary pixel-center coverage from the shared even-odd scanline
+    // rasterizer. The previous OffscreenCanvas fill was antialiased, so the
+    // confinement blend (the mask/255 multiplier in the buffer composite and
+    // the chained-solve write-back) softened the selection boundary; coverage
+    // is now hard-edged 0/255 — an expected sharpening of the heal stroke's
+    // edge. Null (empty rings / non-positive dims) degrades to unmasked
+    // blending exactly like the old missing-context path.
     const { w, h } = this.canvasSize;
-    const maskCanvas = new OffscreenCanvas(w, h);
-    const mctx = maskCanvas.getContext('2d');
-    if (!mctx) return null;
-    mctx.beginPath();
-    for (const ring of this.confinement.rings) {
-      for (let i = 0; i < ring.length; i++) {
-        if (i === 0) mctx.moveTo(ring[i].x, ring[i].y);
-        else mctx.lineTo(ring[i].x, ring[i].y);
-      }
-      mctx.closePath();
-    }
-    mctx.fill('evenodd');
-    const data = mctx.getImageData(0, 0, w, h).data;
-    const mask = new Uint8Array(w * h);
-    for (let i = 0, j = 3; i < mask.length; i++, j += 4) mask[i] = data[j];
+    const mask = confinementToCoverage(this.confinement.rings, w, h);
+    if (!mask) return null;
     this.confinementMask = mask;
     return mask;
   }

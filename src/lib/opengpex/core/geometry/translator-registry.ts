@@ -880,10 +880,11 @@ export const DISPLAY_ONLY_EXEMPTIONS: DisplayOnlyExemption[] = [
     file: 'plugins/base/overlays/RetouchOverlay/stroke/heal/healSession.ts',
     symbol: 'ensureConfinementMask',
     why:
-      'Stroke-session confinement: selection rings → OffscreenCanvas evenodd fill read ' +
-      'back as a session mask that gates where retouch dabs land during the live gesture. ' +
-      'Browser-delegated interaction mask; committed pixels flow through the brush/GPU ' +
-      'commit pipeline, not through this translation.',
+      'Stroke-session confinement: selection rings → shared confinementToCoverage scanline ' +
+      'rasterizer (core/engine/utils/pixel-utils) produces the session mask that gates where ' +
+      'retouch dabs land during the live gesture. No canvas, no per-stroke GPU work; ' +
+      'committed pixels flow through the brush/GPU commit pipeline, not through this ' +
+      'translation.',
   },
   {
     file: 'plugins/base/overlays/RetouchOverlay/stroke/maskedFilter/session.ts',
