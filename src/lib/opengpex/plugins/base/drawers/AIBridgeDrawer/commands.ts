@@ -28,7 +28,7 @@
  */
 
 import { EditorContextValue, EditorCommand } from '@opengpex/editor/core/types';
-import { coverageToMask, polygonToCoverage } from '@opengpex/editor/core/engine/utils/pixel-utils';
+import { coverageToMask, fitBlobToCanvas, polygonToCoverage } from '@opengpex/editor/core/engine/utils/pixel-utils';
 import { SettingsPanelAPI } from '../../panels/SettingsPanel/protocols';
 import { asLocalShape } from '@opengpex/editor/core/types';
 import {
@@ -280,12 +280,14 @@ export const AI_BRIDGE_COMMANDS = {
             ctx.scoped!.setBusy(false);
             return { success: false };
           }
-          const bitmap = await createImageBitmap(imageBlob);
-          const width = bitmap.width;
-          const height = bitmap.height;
-          bitmap.close();
-
-          const { assetId } = await ctx.assets.register({ displayBlob: imageBlob, width, height });
+          // An output that would cover the canvas only when shrunk is
+          // cover-landed: uniformly scaled to exactly fill the canvas with
+          // the overflow cropped away, never upscaled (degenerate inputs
+          // land verbatim at their native size). The resample happens here —
+          // not as a layer display transform — because an image layer's
+          // bounding box must equal its asset's pixel size.
+          const landed = await fitBlobToCanvas(imageBlob, landingFrame.canvas.w, landingFrame.canvas.h);
+          const { assetId } = await ctx.assets.register({ displayBlob: landed.blob, width: landed.width, height: landed.height });
           const layersArray = landingFrame.layers.order.map(id => landingFrame.layers.byId[id]);
           // World coords are canvas-center-origin, so a full-canvas layer centers at 0/0.
           const layer = ctx.layers.factory.createLayer('image', {
@@ -293,14 +295,14 @@ export const AI_BRIDGE_COMMANDS = {
             assetId,
             cx: 0,
             cy: 0,
-            bounding: { w: width, h: height },
-            visibleShape: asLocalShape({ x: 0, y: 0, w: width, h: height }),
+            bounding: { w: landed.width, h: landed.height },
+            visibleShape: asLocalShape({ x: 0, y: 0, w: landed.width, h: landed.height }),
           });
           ctx.layers.factory.addLayer(landingFrame.id, layer);
-          actions.setInteraction({ hud: { message: '✨ AI edit landed as a layer in the current frame', type: 'success' } });
+          actions.setInteraction({ hud: { message: 'AI edit landed as a layer in the current frame', type: 'success' } });
         } else {
           actions.adv.frame.create.trunk.execute({ source: file, switchFrame: false, extra });
-          actions.setInteraction({ hud: { message: '✨ AI image added to canvas', type: 'success' } });
+          actions.setInteraction({ hud: { message: 'AI image added to canvas', type: 'success' } });
         }
 
         appendHistoryRecord(ctx, {
@@ -321,7 +323,7 @@ export const AI_BRIDGE_COMMANDS = {
         const isLitellmStreamingBug = /streaming request content.*without having called.*read/i.test(errMsg);
         let hudMsg: string;
         if (isLitellmStreamingBug && mode === 'edit') {
-          hudMsg = '⚠️ Gateway bug: image editing is broken in your API gateway (litellm). Upgrade litellm or use a direct API endpoint.';
+          hudMsg = 'Gateway bug: image editing is broken in your API gateway (litellm). Upgrade litellm or use a direct API endpoint.';
           console.error(
             '[AIBridge] Known litellm bug: the /images/edits handler has a streaming bug affecting all models.\n' +
             'Fix: upgrade litellm, or point this endpoint directly at the provider API.',
@@ -373,7 +375,7 @@ export const AI_BRIDGE_COMMANDS = {
 
         const description = await adapter.describe(endpoint, sourceBlob, DESCRIBE_INSTRUCTION);
         const durationMs = Date.now() - startTime;
-        ctx.actions.setInteraction({ hud: { message: '✨ Prompt ready — copy it below', type: 'success' } });
+        ctx.actions.setInteraction({ hud: { message: 'Prompt ready — copy it below', type: 'success' } });
 
         appendHistoryRecord(ctx, {
           provider: endpoint.name,

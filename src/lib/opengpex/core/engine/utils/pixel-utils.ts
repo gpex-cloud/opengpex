@@ -700,3 +700,71 @@ function boxBlurPass(
   }
 }
 
+// ═══════════════════════════════════════════════════════════════════════════════
+// AI-result landing: encoded-image blob → canvas-sized asset pixels
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Fit an image blob onto a canvas of the given pixel size under the
+ * shrink-only cover rule (CSS `object-fit: cover` semantics): uniformly scale
+ * the image so it exactly covers the canvas — `scale = max` of the per-axis
+ * canvas/image ratios, capped at 1, never upscaled — and crop away the
+ * overflowing margin symmetrically, so the result is exactly
+ * `canvasW × canvasH` with no letterboxing. Crop and shrink are ONE
+ * nine-argument `drawImage` from the centered canvas-aspect sub-rectangle of
+ * the source onto the full canvas: no intermediate canvas, single resample.
+ *
+ * When covering would require magnification (the max ratio exceeds 1 because
+ * the image is smaller than the canvas), the image is returned verbatim at
+ * its native size instead — same blob reference, no re-encode; partial cover
+ * beats artificial upscaling. An image exactly the canvas size is returned
+ * verbatim as well.
+ *
+ * Returns `{ blob, width, height, cropped }`: the blob to register as the
+ * layer's asset, its exact pixel size (always equal to the landed layer's
+ * bounding box), and whether the cover fit actually shrank and cropped
+ * (`false` means the input came back verbatim, same reference, no re-encode).
+ *
+ * The returned width/height always equal the registered asset's pixel size:
+ * an image layer's bounding box must equal its asset's pixel size because
+ * image layers carry no display scaling, so size adaptation has to happen
+ * here, on real pixels.
+ *
+ * Unlike the byte-math functions above, this helper is BROWSER-ONLY
+ * (`createImageBitmap` / `OffscreenCanvas`) and cannot run under node tests;
+ * its pixel behavior is covered on the real device. Integer rounding: the
+ * source sub-rectangle size is computed first (`canvas / scale`, clamped to
+ * the source bounds so float error cannot push it past a full axis), then the
+ * centering offsets are derived from the already-rounded sizes and rounded;
+ * `Math.round` rounds .5 up, so a leftover half-pixel of margin is cropped
+ * from the top/left.
+ */
+export async function fitBlobToCanvas(
+  blob: Blob,
+  canvasW: number,
+  canvasH: number,
+): Promise<{ blob: Blob; width: number; height: number; cropped: boolean }> {
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const scale = Math.min(1, Math.max(canvasW / bitmap.width, canvasH / bitmap.height));
+    if (scale === 1) {
+      return { blob, width: bitmap.width, height: bitmap.height, cropped: false };
+    }
+    const srcW = Math.max(1, Math.min(bitmap.width, Math.round(canvasW / scale)));
+    const srcH = Math.max(1, Math.min(bitmap.height, Math.round(canvasH / scale)));
+    const srcX = Math.max(0, Math.round((bitmap.width - srcW) / 2));
+    const srcY = Math.max(0, Math.round((bitmap.height - srcH) / 2));
+    const canvas = new OffscreenCanvas(canvasW, canvasH);
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(bitmap, srcX, srcY, srcW, srcH, 0, 0, canvasW, canvasH);
+    return {
+      blob: await canvas.convertToBlob({ type: 'image/png' }),
+      width: canvasW,
+      height: canvasH,
+      cropped: true,
+    };
+  } finally {
+    bitmap.close();
+  }
+}
+

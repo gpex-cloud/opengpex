@@ -39,6 +39,7 @@
  */
 
 import { EditorContextValue, asLocalShape } from '@opengpex/editor/core/types';
+import { fitBlobToCanvas } from '@opengpex/editor/core/engine/utils/pixel-utils';
 import { ComfyClient } from '../api/client';
 import type { RunTarget, UserWorkflow } from '../protocols';
 import type { OutputImageInfo } from './runner';
@@ -113,20 +114,22 @@ export async function landRunOutputs(
 
       // Decode first: the layer geometry depends on the output's real
       // dimensions, and failing here must not leave a half-registered asset.
-      const bitmap = await createImageBitmap(blob);
-      const width = bitmap.width;
-      const height = bitmap.height;
-      bitmap.close();
-
-      const { assetId } = await ctx.assets.register({ displayBlob: blob, width, height });
+      // An output that would cover the canvas only when shrunk is
+      // cover-landed: uniformly scaled to exactly fill the canvas with the
+      // overflow cropped away, never upscaled (degenerate inputs land
+      // verbatim at their native size). The resample happens here — not as a
+      // layer display transform — because an image layer's bounding box must
+      // equal its asset's pixel size.
+      const landed = await fitBlobToCanvas(blob, landingFrame.canvas.w, landingFrame.canvas.h);
+      const { assetId } = await ctx.assets.register({ displayBlob: landed.blob, width: landed.width, height: landed.height });
       // World coords are canvas-center-origin, so a full-canvas layer centers at 0/0.
       const newLayer = ctx.layers.factory.createLayer('image', {
         name: ctx.layers.factory.getNewLayerName(layersArray, 'ComfyUI Result'),
         assetId,
         cx: 0,
         cy: 0,
-        bounding: { w: width, h: height },
-        visibleShape: asLocalShape({ x: 0, y: 0, w: width, h: height }),
+        bounding: { w: landed.width, h: landed.height },
+        visibleShape: asLocalShape({ x: 0, y: 0, w: landed.width, h: landed.height }),
       });
       ctx.layers.factory.addLayer(landingFrame.id, newLayer);
       layersArray.push(newLayer);

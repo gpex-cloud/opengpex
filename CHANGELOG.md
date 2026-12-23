@@ -2,6 +2,14 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.5.1
+
+- AI Bridge: Both AI drawers can now generate inside your current selection.
+- AI Bridge: ComfyUI results gain a landing split button — new layer, branch frame, or new frame.
+- AI Bridge: Oversized generative results now land scaled to exactly fill the canvas (overflow cropped).
+- AI Bridge: New built-in workflow "Inpaint with Selection (UNET/CLIP/VAE)".
+- AI Tools: The AI Eraser now respects holes in a selection.
+
 ## 2.5.0
 
 - Filters: A new Filters drawer brings three new filters — Add Noise, Vignette and Motion Blur — each with its own dials.
