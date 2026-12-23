@@ -29,8 +29,8 @@
  * an approximation). The engine's `apply_adjust_chain` (adjust.wgsl) runs the
  * whole grade TRC-WRAPPED in the ENCODED display domain, and so does this CPU
  * grader on the captured display-track pixels — same space, same stage order
- * (brightness/contrast -> levels -> curves -> colorBalance -> fused colour
- * matrix). Per arm:
+ * (white balance -> highlight/shadow -> brightness/contrast -> levels ->
+ * curves -> colorBalance -> fused colour matrix). Per arm:
  *
  * - levels / curves — EXACT math source: the shared LUT builders
  *   (`generateLevelsLUT` / `buildCurvesChannelTablesF32`) produce the same
@@ -41,11 +41,13 @@
  *   (`core/color/adjustMatrices.ts`) the GPU packer fuses into
  *   `color_matrix`, in the same left-multiply order, with the same channelMix
  *   constant offset.
- * - brightness / contrast / colorBalance — FORMULA MIRRORS, not shared code:
- *   the GPU evaluates these operators IN-SHADER, so their formulas exist only
- *   in WGSL. This module transcribes the documented v1-contract formulas
- *   (quadratic midtone brightness, tanh S-curve contrast, HSL-lightness
- *   zone-weighted colorBalance) with "keep in sync with adjust.wgsl" markers.
+ * - white balance / highlightShadow / brightness / contrast / colorBalance —
+ *   FORMULA MIRRORS, not shared code: the GPU evaluates these operators
+ *   IN-SHADER, so their formulas exist only in WGSL. This module transcribes
+ *   the documented formulas (white-balance per-channel gains through the
+ *   shared sRGB TRC pair, Rec.709 soft-window highlight/shadow gain, quadratic
+ *   midtone brightness, tanh S-curve contrast, HSL-lightness zone-weighted
+ *   colorBalance) with "keep in sync with adjust.wgsl" markers.
  *   A future WGSL edit that is not mirrored here degrades thumbnails only —
  *   the applied layer always uses the real GPU pipeline.
  *
@@ -57,6 +59,7 @@ import type { SampledPixels } from '@opengpex/editor/core/engine/types';
 import { sampleGpuRawData } from '@opengpex/editor/core/engine/utils/sample-utils';
 import { tellDisplayProxyGamut } from '@opengpex/editor/core/color/policy';
 import { generateLevelsLUT, buildCurvesChannelTablesF32 } from '@opengpex/editor/core/color/luts';
+import { srgbToLinear, linearToSrgb } from '@opengpex/editor/core/color/trc';
 import {
   ADJUST_IDENTITY_M9,
   adjustHueMatrix,
@@ -167,6 +170,68 @@ export async function captureThumbSource(
 const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 /**
+ * White balance operator — temperature/tint as per-channel GAINS in LINEAR
+ * light, applied through the same decode -> gain -> encode round-trip the
+ * shader uses (the chain runs TRC-wrapped in the ENCODED domain, so the gain
+ * must happen in linear light between the shared sRGB TRC pair):
+ *   r *= 1 + 0.15t + 0.08m
+ *   g *= 1 - 0.12m
+ *   b *= 1 - 0.15t + 0.08m        (t = temperature/100, m = tint/100)
+ * Gain composition is a linear-light operation: it keeps a neutral grey
+ * exactly neutral (a grey has equal channels and the gains are per-channel
+ * scalars) and is endpoint-symmetric. `t === 0 && m === 0` is the shader's
+ * identity fast path — bit-exact pass-through, no TRC round-trip cost.
+ * KEEP IN SYNC WITH adjust.wgsl `adj_white_balance`.
+ */
+export function applyWhiteBalanceGains(
+  rgb: readonly [number, number, number],
+  t: number,
+  m: number,
+): [number, number, number] {
+  if (t === 0 && m === 0) return [rgb[0], rgb[1], rgb[2]];
+  const gainR = 1 + 0.15 * t + 0.08 * m;
+  const gainG = 1 - 0.12 * m;
+  const gainB = 1 - 0.15 * t + 0.08 * m;
+  return [
+    linearToSrgb(srgbToLinear(rgb[0]) * gainR),
+    linearToSrgb(srgbToLinear(rgb[1]) * gainG),
+    linearToSrgb(srgbToLinear(rgb[2]) * gainB),
+  ];
+}
+
+/** CSS-style smoothstep — the WGSL primitive the soft windows are written with. */
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t01 = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
+  return t01 * t01 * (3 - 2 * t01);
+}
+
+/**
+ * Highlights/shadows operator — Rec.709 luma soft-window gain applied DIRECTLY
+ * in the ENCODED domain (the same representation as brightness; the zone split
+ * at encoded 0.5 is a perceptual landmark — display mid-grey):
+ *   l  = dot(rgb, (0.2126, 0.7152, 0.0722))
+ *   wh = smoothstep(0.5, 1.0, l)     (highlights own luma above mid-grey)
+ *   wl = 1 - smoothstep(0.0, 0.5, l) (shadows own luma below mid-grey)
+ *   rgb *= (1 + hi·wh) · (1 + sh·wl)
+ * No output clamp here — the gain stays in [0, 4] for |slider| ≤ 1, so the
+ * result is finite and non-negative; an encoded value pushed above 1 is the
+ * same HDR pass-through zone every other operator in the chain respects (the
+ * thumbnail write-back clamps to the 8-bit range).
+ * KEEP IN SYNC WITH adjust.wgsl `adj_highlight_shadow`.
+ */
+export function applyHighlightShadow(
+  rgb: readonly [number, number, number],
+  hi: number,
+  sh: number,
+): [number, number, number] {
+  const l = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  const wh = smoothstep(0.5, 1.0, l);
+  const wl = 1 - smoothstep(0.0, 0.5, l);
+  const gain = (1 + hi * wh) * (1 + sh * wl);
+  return [rgb[0] * gain, rgb[1] * gain, rgb[2] * gain];
+}
+
+/**
  * Brightness operator — quadratic midtone lift, `x + t * 4x(1-x)`.
  * KEEP IN SYNC WITH adjust.wgsl `adj_brightness` (the operator formula lives
  * only in the shader; this is the documented v1-contract mirror).
@@ -214,9 +279,9 @@ function balanceWeights(r: number, g: number, b: number): { ws: number; wm: numb
  * `target`'s 2D context is created here (first `getContext` call wins), and an
  * untagged context would default to sRGB and mislabel P3-encoded bytes. A
  * neutral grade is a plain blit. Stage order mirrors the engine's
- * `apply_stage` exactly: brightness/contrast (basic point-ops) -> levels ->
- * curves -> colorBalance -> fused colour matrix (saturation·hue·channelMix +
- * constant).
+ * `apply_stage` exactly: white balance -> highlight/shadow ->
+ * brightness/contrast (basic point-ops) -> levels -> curves -> colorBalance ->
+ * fused colour matrix (saturation·hue·channelMix + constant).
  */
 export function renderPresetThumb(
   base: HTMLCanvasElement,
@@ -239,9 +304,9 @@ export function renderPresetThumb(
 
   const adj = state.adjustments;
   // Scalar-arm trigger: ANY basic scalar present routes the stage through the
-  // point-op path (absent brightness/contrast resolve to identity there). The
-  // bipolar tone / white-balance scalars have no CPU thumbnail mirror yet —
-  // they only flip the trigger, the applied layer always uses the GPU.
+  // point-op path (absent scalars resolve to identity there — zero
+  // temperature/tint skips the TRC round-trip, zero highlights/shadows and
+  // absent brightness/contrast are exact identity multipliers).
   const hasBasicScalars = !!adj && (
     adj.brightness !== undefined || adj.contrast !== undefined ||
     adj.temperature !== undefined || adj.tint !== undefined ||
@@ -278,13 +343,32 @@ export function renderPresetThumb(
     ? buildCurvesChannelTablesF32(state.curves, 256)
     : [null, null, null];
 
-  // Basic scalars, normalised exactly like the GPU packer (percent clamped to
-  // [0,200] then shifted to [-1,1]).
+  // Basic scalars, normalised exactly like the GPU packer (brightness/contrast
+  // percent clamped to [0,200] then shifted to [-1,1]; white balance and
+  // highlight/shadow sliders clamped to [-100,100] then scaled by 1/100).
   const brightnessT = hasBasicScalars
     ? (Math.min(200, Math.max(0, adj?.brightness ?? 100)) - 100) / 100
     : 0;
   const contrastC = hasBasicScalars
     ? (Math.min(200, Math.max(0, adj?.contrast ?? 100)) - 100) / 100
+    : 0;
+  // Per-operator triggers use field presence: each helper is an exact identity
+  // at its zero value, so only fields the preset actually carries pay any cost.
+  const hasWhiteBalance = !!adj &&
+    (adj.temperature !== undefined || adj.tint !== undefined);
+  const hasHighlightShadow = !!adj &&
+    (adj.highlights !== undefined || adj.shadows !== undefined);
+  const wbT = adj?.temperature !== undefined
+    ? Math.min(100, Math.max(-100, adj.temperature)) / 100
+    : 0;
+  const wbM = adj?.tint !== undefined
+    ? Math.min(100, Math.max(-100, adj.tint)) / 100
+    : 0;
+  const hsHi = adj?.highlights !== undefined
+    ? Math.min(100, Math.max(-100, adj.highlights)) / 100
+    : 0;
+  const hsSh = adj?.shadows !== undefined
+    ? Math.min(100, Math.max(-100, adj.shadows)) / 100
     : 0;
 
   // Fused colour matrix — composed with the SAME pure matrices the GPU packer
@@ -333,8 +417,16 @@ export function renderPresetThumb(
     let g = d[i + 1] / 255;
     let b = d[i + 2] / 255;
 
-    // Stage 1 — basic point-ops.
+    // Stage 1 — basic point-ops, in the module's develop order: white balance
+    // (linear-light gains through a local TRC round-trip) -> highlight/shadow
+    // (plain encoded-domain soft-window gain) -> brightness -> contrast.
     if (hasBasicScalars) {
+      if (hasWhiteBalance) {
+        [r, g, b] = applyWhiteBalanceGains([r, g, b], wbT, wbM);
+      }
+      if (hasHighlightShadow) {
+        [r, g, b] = applyHighlightShadow([r, g, b], hsHi, hsSh);
+      }
       r = applyBrightness(r, brightnessT);
       g = applyBrightness(g, brightnessT);
       b = applyBrightness(b, brightnessT);

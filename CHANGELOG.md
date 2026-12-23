@@ -2,6 +2,11 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.5.2
+
+- Presets: Six built-in looks — Vivid, Portrait, Film Warm, Film Cold, Golden Hour and Night — now use the new white-balance and highlight/shadow sliders for richer, more faithful grading.
+- Presets: Preset thumbnails now render the new white-balance and highlight/shadow sliders correctly.
+
 ## 2.5.1
 
 - AI Bridge: Both AI drawers can now generate inside your current selection.

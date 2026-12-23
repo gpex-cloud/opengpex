@@ -54,7 +54,9 @@ export const GRADE_PRESETS: GradePreset[] = [
       // global contrast multiplier; a tiny blue-leaning midtone cast (positive
       // yellow-blue axis) keeps skies blue.
       curves: { rgb: curve([[0, 0], [0.25, 0.22], [0.75, 0.82], [1, 1]]) },
-      adjustments: { saturation: 106, contrast: 104 },
+      // Modest highlight pull-back + shadow lift recover detail at both
+      // histogram ends, so the punch reads as clarity instead of clipping.
+      adjustments: { saturation: 106, contrast: 104, highlights: -8, shadows: 8 },
       colorBalance: { midtones: [0, 0, 5] },
     },
   },
@@ -113,7 +115,9 @@ export const GRADE_PRESETS: GradePreset[] = [
         rgb: curve([[0, 0.03], [0.3, 0.31], [0.7, 0.72], [1, 0.97]]),
         red: curve([[0, 0.02], [0.5, 0.52], [1, 1]]),
       },
-      adjustments: { saturation: 96, contrast: 98 },
+      // A whisper of positive tint neutralizes the green shift skin tones
+      // pick up under mixed lighting.
+      adjustments: { saturation: 96, contrast: 98, tint: 3 },
       colorBalance: { midtones: [2, 2, -2], highlights: [4, 2, -2] },
     },
   },
@@ -171,7 +175,9 @@ export const GRADE_PRESETS: GradePreset[] = [
         blue: curve([[0, 0.07], [0.5, 0.5], [1, 0.94]]),
         red: curve([[0, 0], [0.5, 0.52], [1, 1]]),
       },
-      adjustments: { contrast: 100, saturation: 94 },
+      // A small positive temperature sets the warm base the split-tone then
+      // amplifies — Portra's amber lean starts at white balance.
+      adjustments: { contrast: 100, saturation: 94, temperature: 8 },
       colorBalance: { shadows: [-4, 0, 6], highlights: [10, 2, -6] },
     },
   },
@@ -188,7 +194,9 @@ export const GRADE_PRESETS: GradePreset[] = [
         blue: curve([[0, 0.06], [0.5, 0.5], [1, 1]]),
         green: curve([[0, 0.04], [0.5, 0.49], [1, 1]]),
       },
-      adjustments: { contrast: 102, saturation: 92 },
+      // A small negative temperature cools the whole grade at the white
+      // balance stage, ahead of the blue/green channel curves.
+      adjustments: { contrast: 102, saturation: 92, temperature: -8 },
       colorBalance: { shadows: [-2, -4, 10], highlights: [-8, 0, 4] },
     },
   },
@@ -348,7 +356,9 @@ export const GRADE_PRESETS: GradePreset[] = [
         red: curve([[0, 0.03], [0.5, 0.54], [1, 1]]),
         blue: curve([[0, 0], [0.5, 0.46], [1, 0.88]]),
       },
-      adjustments: { saturation: 106, contrast: 102 },
+      // Golden-hour light is physically warm (low color temperature), so the
+      // warmth starts as a positive temperature before the amber split-tone.
+      adjustments: { saturation: 106, contrast: 102, temperature: 10 },
       colorBalance: {
         shadows: [4, 0, -6],
         midtones: [4, 2, -4],
@@ -370,7 +380,9 @@ export const GRADE_PRESETS: GradePreset[] = [
         blue: curve([[0, 0.04], [0.5, 0.52], [1, 1]]),
       },
       levels: { outputWhite: 246 },
-      adjustments: { saturation: 88, contrast: 100 },
+      // Night light is cool: a small negative temperature lays the cool base
+      // the blue channel curve and cyan split-tone build on.
+      adjustments: { saturation: 88, contrast: 100, temperature: -8 },
       colorBalance: { shadows: [-6, 0, 10], highlights: [-4, 0, 6] },
     },
   },
