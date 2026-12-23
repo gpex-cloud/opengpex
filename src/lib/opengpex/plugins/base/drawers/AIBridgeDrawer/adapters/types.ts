@@ -86,7 +86,12 @@ export interface ProviderFeatures {
   negativePrompt?: boolean;
   /** multiple input images supported */
   multiImage?: boolean;
-  /** inpainting mask supported (no mask source in the product yet — reserved) */
+  /**
+   * Inpainting mask supported. Drives Generative Fill availability together
+   * with capabilities.edit: a provider is mask-capable only when it genuinely
+   * accepts the mask field, so chat-style providers stay false rather than
+   * faking masking.
+   */
   mask?: boolean;
   /** size parameter supported */
   size?: boolean;
@@ -108,6 +113,14 @@ export interface ImageEditRequest {
   negativePrompt?: string;
   size: string;
   seed?: number;
+  /**
+   * Inpainting mask: an RGBA PNG whose transparent pixels mark the area to
+   * regenerate (the OpenAI images/edits convention), with the same dimensions
+   * as images[0]. Produced by the shared mask encoder `coverageToMask`
+   * (core/engine/utils/pixel-utils.ts). Optional — absent means a plain
+   * full-image edit with no confined region.
+   */
+  mask?: Blob;
 }
 
 export interface ChatMessage {

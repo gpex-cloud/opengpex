@@ -22,6 +22,7 @@
  *
  * Automatically detects:
  * - LoadImage nodes (input injection point)
+ * - LoadImageMask nodes (inpaint mask injection point)
  * - SaveImage / PreviewImage nodes (output collection point)
  * - Numeric / text inputs suitable for parameter exposure
  */
@@ -40,7 +41,8 @@ type ComfyWorkflow = Record<string, ComfyNode>;
 
 // ─── Node class_type constants ─────────────────────────────────────────────────
 
-const INPUT_NODE_TYPES = ['LoadImage', 'LoadImageMask'];
+const INPUT_NODE_TYPES = ['LoadImage'];
+const MASK_NODE_TYPES = ['LoadImageMask'];
 const OUTPUT_NODE_TYPES = ['SaveImage', 'PreviewImage'];
 
 // ─── Parse Result ──────────────────────────────────────────────────────────────
@@ -50,6 +52,8 @@ export interface ParseResult {
   error?: string;
   inputNodeId: string | null;
   outputNodeId: string | null;
+  /** The LoadImageMask node providing the inpaint mask, null when absent */
+  maskNodeId: string | null;
   /** Candidate parameters that can be exposed to UI */
   candidateParams: ExposedParam[];
   nodeCount: number;
@@ -65,7 +69,7 @@ export type CandidateParam = ExposedParam;
  */
 export function parseWorkflowJson(json: unknown): ParseResult {
   if (!json || typeof json !== 'object' || Array.isArray(json)) {
-    return { valid: false, error: 'Invalid JSON: expected a non-array object', inputNodeId: null, outputNodeId: null, candidateParams: [], nodeCount: 0 };
+    return { valid: false, error: 'Invalid JSON: expected a non-array object', inputNodeId: null, outputNodeId: null, maskNodeId: null, candidateParams: [], nodeCount: 0 };
   }
 
   const workflow = json as ComfyWorkflow;
@@ -73,7 +77,7 @@ export function parseWorkflowJson(json: unknown): ParseResult {
 
   // Basic validation: must have at least one node with class_type
   if (nodeIds.length === 0) {
-    return { valid: false, error: 'Empty workflow: no nodes found', inputNodeId: null, outputNodeId: null, candidateParams: [], nodeCount: 0 };
+    return { valid: false, error: 'Empty workflow: no nodes found', inputNodeId: null, outputNodeId: null, maskNodeId: null, candidateParams: [], nodeCount: 0 };
   }
 
   const hasValidNodes = nodeIds.some(id => {
@@ -82,11 +86,16 @@ export function parseWorkflowJson(json: unknown): ParseResult {
   });
 
   if (!hasValidNodes) {
-    return { valid: false, error: 'Invalid format: nodes must have class_type field. Use "Save (API Format)" from ComfyUI.', inputNodeId: null, outputNodeId: null, candidateParams: [], nodeCount: 0 };
+    return { valid: false, error: 'Invalid format: nodes must have class_type field. Use "Save (API Format)" from ComfyUI.', inputNodeId: null, outputNodeId: null, maskNodeId: null, candidateParams: [], nodeCount: 0 };
   }
 
-  // Find input and output nodes
+  // Find input, mask and output nodes. The three slot families are scanned
+  // independently so the node JSON key order can never change which class
+  // claims which slot: a LoadImageMask node listed before the LoadImage node
+  // fills the mask slot only and must not steal the input slot (and vice
+  // versa) — first match within its own family wins.
   let inputNodeId: string | null = null;
+  let maskNodeId: string | null = null;
   let outputNodeId: string | null = null;
 
   for (const id of nodeIds) {
@@ -95,6 +104,9 @@ export function parseWorkflowJson(json: unknown): ParseResult {
 
     if (!inputNodeId && INPUT_NODE_TYPES.includes(node.class_type)) {
       inputNodeId = id;
+    }
+    if (!maskNodeId && MASK_NODE_TYPES.includes(node.class_type)) {
+      maskNodeId = id;
     }
     if (!outputNodeId && OUTPUT_NODE_TYPES.includes(node.class_type)) {
       outputNodeId = id;
@@ -108,8 +120,10 @@ export function parseWorkflowJson(json: unknown): ParseResult {
     const node = workflow[id];
     if (!node?.class_type || !node.inputs) continue;
 
-    // Skip input/output nodes — their params are auto-managed
-    if (INPUT_NODE_TYPES.includes(node.class_type) || OUTPUT_NODE_TYPES.includes(node.class_type)) {
+    // Skip input/mask/output nodes — their params are auto-managed.
+    // LoadImageMask inputs (`mask`, `channel`) are runtime-managed by the
+    // mask pipeline and must never surface as user-exposed parameters.
+    if (INPUT_NODE_TYPES.includes(node.class_type) || MASK_NODE_TYPES.includes(node.class_type) || OUTPUT_NODE_TYPES.includes(node.class_type)) {
       continue;
     }
 
@@ -145,6 +159,7 @@ export function parseWorkflowJson(json: unknown): ParseResult {
     valid: true,
     inputNodeId,
     outputNodeId,
+    maskNodeId,
     candidateParams,
     nodeCount: nodeIds.length,
   };
@@ -296,6 +311,7 @@ export function createUserWorkflow(
     exposedParams,
     inputNodeId: parseResult.inputNodeId,
     outputNodeId: parseResult.outputNodeId,
+    maskNodeId: parseResult.maskNodeId,
     createdAt: Date.now(),
   };
 }
@@ -303,19 +319,34 @@ export function createUserWorkflow(
 // ─── Workflow Template Injector ─────────────────────────────────────────────────
 
 /**
- * Injects parameter values and input image into a workflow template.
+ * Runtime image/mask inputs injected into a workflow template at submit time.
+ * Each entry is applied only when BOTH the server filename and its target
+ * node ID are present; anything else is a no-op for that entry.
+ */
+export interface WorkflowInputs {
+  /** Server filename for the LoadImage node's `image` field */
+  image?: string;
+  /** Node ID of the LoadImage node receiving `image` */
+  imageNodeId?: string | null;
+  /** Server filename for the LoadImageMask node's `mask` field */
+  mask?: string;
+  /** Node ID of the LoadImageMask node receiving `mask` */
+  maskNodeId?: string | null;
+}
+
+/**
+ * Injects parameter values and runtime image/mask inputs into a workflow
+ * template.
  *
  * @param template - The original workflow JSON (will be deep-cloned, not mutated)
  * @param params - Map of param path → value to inject (e.g. {"4.denoise": 0.8, "6.text": "a cat"})
- * @param inputImage - If provided, replaces the LoadImage node's `image` field
- * @param inputNodeId - The node ID of the LoadImage node
+ * @param inputs - Optional image/mask entries; see {@link WorkflowInputs}
  * @returns A ready-to-submit workflow JSON
  */
 export function injectWorkflowParams(
   template: Record<string, unknown>,
   params: Record<string, unknown>,
-  inputImage?: string,
-  inputNodeId?: string | null,
+  inputs?: WorkflowInputs,
 ): Record<string, unknown> {
   // Deep clone to avoid mutating the stored template
   const workflow = JSON.parse(JSON.stringify(template)) as Record<string, ComfyNode>;
@@ -332,9 +363,14 @@ export function injectWorkflowParams(
     }
   }
 
-  // Inject input image filename into LoadImage node
-  if (inputImage && inputNodeId && workflow[inputNodeId]?.inputs) {
-    workflow[inputNodeId].inputs['image'] = inputImage;
+  // Inject the main image filename into the LoadImage node
+  if (inputs?.image && inputs.imageNodeId && workflow[inputs.imageNodeId]?.inputs) {
+    workflow[inputs.imageNodeId].inputs['image'] = inputs.image;
+  }
+
+  // Inject the mask filename into the LoadImageMask node
+  if (inputs?.mask && inputs.maskNodeId && workflow[inputs.maskNodeId]?.inputs) {
+    workflow[inputs.maskNodeId].inputs['mask'] = inputs.mask;
   }
 
   return workflow as Record<string, unknown>;

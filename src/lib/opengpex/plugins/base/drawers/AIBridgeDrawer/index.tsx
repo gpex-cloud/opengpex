@@ -59,7 +59,7 @@ export const plugin: EditorPlugin = {
     prompt: "",
     negativePrompt: "",
     seed: -1,
-    size: "1024x1024",
+    size: "auto",
     inputSource: "active-layer",
     cachedModels: {},
     generationHistory: [],

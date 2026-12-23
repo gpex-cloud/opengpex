@@ -19,7 +19,7 @@
 
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Settings,
   Dices,
@@ -51,7 +51,7 @@ import StatusBanner from "@opengpex/editor/widgets/StatusBanner";
 import FancyTextArea from "@opengpex/editor/widgets/FancyTextArea";
 import { useAIBridgeState } from "./hooks";
 import { usePluginSelfBusy, useEditorState } from "@opengpex/editor/core/context";
-import { AIMode, AIModelInfo, ModelModality, AI_MODE_META } from "./protocols";
+import { AIMode, AIModelInfo, ModelModality, AI_MODE_META, AIEndpoint, supportsGenerativeFill, PROVIDER_LACKS_MASK_WARNING } from "./protocols";
 import { InputSourceSelector } from "@opengpex/editor/plugins/base/drawers/ComfyBridgeDrawer/components/workflower";
 import { AIBridgeHistory } from "./panels/history";
 
@@ -62,8 +62,23 @@ const MODE_ICONS: Record<AIMode, React.ReactNode> = {
   edit: <PenTool size={10} />,
 };
 
+/**
+ * Size presets offered in the generate-mode Size dropdown.
+ *
+ * Provider facts:
+ * - gpt-image-1 supports exactly 'auto', '1024x1024', '1536x1024',
+ *   '1024x1536' — 'auto' first as the recommended default (output follows
+ *   the prompt / source).
+ * - dall-e-3 supports 1792x1024 / 1024x1792, reachable through the
+ *   free-form "WxH" input rather than preset (kept off the list so the
+ *   gpt-image set stays uncluttered).
+ * - dall-e-2 is square-only (256/512/1024), also reachable via free-form.
+ */
 const SIZE_OPTIONS: string[] = [
+  "auto",
   "1024x1024",
+  "1536x1024",
+  "1024x1536",
 ];
 const MODE_LIST: AIMode[] = ["describe", "generate", "edit"];
 
@@ -91,6 +106,9 @@ function modalityOptionIcon(m: AIModelInfo): React.ReactNode {
   return <ModalityBadge modality={m.modality} />;
 }
 
+/** Drawer-header endpoint label: user name + the API format it speaks. */
+const endpointTitle = (e: AIEndpoint): string => `${e.name} (${e.provider})`;
+
 /**
  * AIGenerationDrawer: AI image generation drawer panel
  * Presentation component only, all business logic delegated to hooks.ts and commands.ts.
@@ -112,6 +130,7 @@ export const AIGenerationDrawer = React.memo(function AIGenerationDrawer() {
     modelHint,
     capabilities,
     features,
+    provider,
     isFetchingModels,
     fetchModelError,
     updateConfig,
@@ -132,6 +151,40 @@ export const AIGenerationDrawer = React.memo(function AIGenerationDrawer() {
 
   // Frame existence gates the input source (ComfyBridge InputSourceSelector shows amber when absent)
   const { activeFrame } = useEditorState();
+
+  // The 'selection-mask' source rasterizes the frame's selection confinement
+  // into the inpainting mask, so a non-empty ring set is required.
+  const hasSelection = Boolean(activeFrame?.confinement?.rings?.length);
+
+  // ComfyBridge-parity inline warning: the Selection source is doomed on a
+  // provider that cannot accept an inpainting mask (capabilities derived from
+  // the same provider definition the mode tabs consume). Surfaced in the
+  // panel instead of waiting for the run-time guard in commands.ts to fail.
+  const providerLacksMask = activeEndpoint ? !supportsGenerativeFill(provider) : false;
+
+  // A 'selection-mask' source whose selection has disappeared is stale:
+  // auto-revert to the active layer so the next run cannot fail on a
+  // missing mask.
+  useEffect(() => {
+    if (!hasSelection && inputSource === 'selection-mask') {
+      setInputSource('active-layer');
+    }
+  }, [hasSelection, inputSource, setInputSource]);
+
+  // A newly drawn selection pulls the drawer into Selection mode once, at the
+  // moment the selection appears (edge-triggered). After that edge the
+  // user's manual pick wins for the selection's lifetime; the revert effect
+  // above handles the moment it disappears, and the next fresh selection
+  // re-aligns the source again.
+  const prevHadSelection = useRef(false);
+  useEffect(() => {
+    const becameSelected = hasSelection && !prevHadSelection.current;
+    prevHadSelection.current = hasSelection;
+    if (!becameSelected) return;
+    if (inputSource !== 'selection-mask') {
+      setInputSource('selection-mask');
+    }
+  }, [hasSelection, inputSource, setInputSource]);
 
   // Reads generating state via usePluginSelfBusy (derived from PluginService.isBusy) — not lost even if drawer is closed and reopened
   const isGenerating = usePluginSelfBusy();
@@ -212,19 +265,19 @@ export const AIGenerationDrawer = React.memo(function AIGenerationDrawer() {
         title={
           config.endpoints.length <= 1 ? (
             <span className="text-[10px] font-black uppercase tracking-[0.15em] text-[var(--text-muted)]">
-              {activeEndpoint?.name || "AI Generation"}
+              {activeEndpoint ? endpointTitle(activeEndpoint) : "AI Generation"}
             </span>
           ) : (
             <ActionDropdown
               options={config.endpoints.map((e) => ({
-                label: e.name,
+                label: endpointTitle(e),
                 value: e.id,
               }))}
               onSelect={setActiveEndpoint}
               trigger={(isOpen) => (
                 <div className="flex items-center gap-1 group cursor-pointer">
                   <span className="text-[10px] font-black uppercase tracking-[0.15em] text-[var(--text-main)] group-hover transition-colors">
-                    {activeEndpoint?.name || "Select Endpoint"}
+                    {activeEndpoint ? endpointTitle(activeEndpoint) : "Select Endpoint"}
                   </span>
                   <ChevronDown
                     size={10}
@@ -286,6 +339,8 @@ export const AIGenerationDrawer = React.memo(function AIGenerationDrawer() {
                 tooltip: capabilities[m]
                   ? undefined
                   : `${activeEndpoint?.name ?? 'This provider'} does not offer ${AI_MODE_META[m].label.toLowerCase()}`,
+                tooltipAlign: m === 'describe' ? 'start' as const : m === 'edit' ? 'end' as const : 'center' as const,
+                tooltipPosition: 'bottom' as const,
               }))}
               value={mode}
               onChange={setMode}
@@ -383,7 +438,7 @@ export const AIGenerationDrawer = React.memo(function AIGenerationDrawer() {
                 label="Described"
                 labelClassName="!text-emerald-500/80"
                 placeholder="Press Describe to generate a prompt from the current image (uses the text/vision model)."
-                height="h-[136px]"
+                height="h-40"
                 readonly
                 actions={{ copy: true, collapsible: true }}
               />
@@ -398,7 +453,7 @@ export const AIGenerationDrawer = React.memo(function AIGenerationDrawer() {
                   label="Prompt"
                   labelClassName="!text-emerald-500/80"
                   placeholder={mode === "edit" ? "Describe the changes you want to make..." : "A cinematic shot of a cyberpunk city..."}
-                  height="h-48"
+                  height="h-40"
                   actions={{ copy: true, delete: true, collapsible: true }}
                 />
 
@@ -422,7 +477,7 @@ export const AIGenerationDrawer = React.memo(function AIGenerationDrawer() {
                         label="Negative Prompt"
                         labelClassName="!text-rose-500/80"
                         placeholder="ugly, blurry, bad anatomy..."
-                        height="h-[136px]"
+                        height="h-[104px]"
                         actions={{ collapsible: true, delete: true }}
                         defaultCollapsed
                       />
@@ -432,20 +487,26 @@ export const AIGenerationDrawer = React.memo(function AIGenerationDrawer() {
               </div>
             )}
 
-            {/* Controls: Size / Seed (Describe page has none) */}
-            {mode !== "describe" && (
+            {/* Controls: Size / Seed — render only when the mode actually shows one
+                (Size is generate-only; some providers have no seed). An empty wrapper
+                would still occupy flex gaps and punch a hole in the layout. */}
+            {(mode !== "describe" && ((mode === "generate" && showSize) || showSeed)) && (
             <div className="flex flex-col gap-2 px-1">
-              {/* Size (ComboInput: preset dropdown + free-form "WxH" input) — hidden when provider declares no size support */}
-              {showSize && (
+              {/* Size (ComboInput: preset dropdown + free-form "WxH" input) —
+                  generate only: edit requests always run with 'auto' so the
+                  output matches the source image (commands.ts resolves size
+                  per mode), so the control is meaningless there. Hidden when
+                  provider declares no size support. */}
+              {mode === "generate" && showSize && (
               <div className="flex items-center justify-between">
                 <span className="text-[8px] font-black text-[var(--text-muted)] uppercase tracking-tight w-10">
                   Size
                 </span>
                 <ComboInput
                   type="text"
-                  value={config.size || "1024x1024"}
+                  value={config.size || "auto"}
                   options={SIZE_OPTIONS}
-                  className="w-[120px] h-6 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-stage)] px-1"
+                  className="w-[120px] h-7 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-stage)] px-1"
                   onChange={(val) => {
                     // Dropdown option click → always valid, commit directly
                     updateConfig({ size: val });
@@ -544,12 +605,19 @@ export const AIGenerationDrawer = React.memo(function AIGenerationDrawer() {
             </div>
 
             {/* Input Source Selector (Edit + Describe) — placed at the
-                bottom, matching ComfyBridgeDrawer's layout */}
+                bottom, matching ComfyBridgeDrawer's layout. AIBridge has no
+                workflow concept, so workflowHasMaskNode stays at its default
+                (true). AIBridge consumes the emitted source directly: the
+                shared selector only offers and emits 'selection-mask' when
+                allowSelection is on and hasSelection is true. */}
             {needsSourceImage && (
               <InputSourceSelector
                 inputSource={inputSource}
                 hasFrame={Boolean(activeFrame)}
                 disabled={isGenerating}
+                allowSelection={true}
+                hasSelection={hasSelection}
+                providerLacksMaskWarning={providerLacksMask ? PROVIDER_LACKS_MASK_WARNING : undefined}
                 onChangeSource={setInputSource}
               />
             )}

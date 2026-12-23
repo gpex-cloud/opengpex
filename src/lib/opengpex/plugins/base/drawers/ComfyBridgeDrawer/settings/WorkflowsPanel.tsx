@@ -23,12 +23,14 @@ import React, { useState, useCallback, useRef, useMemo } from 'react';
 import {
   Trash2, AlertCircle,
   Upload, Clipboard, Download, Loader2,
-  Pencil, Image as ImageIcon, Type,
+  Pencil, Image as ImageIcon, Type, Plus,
 } from 'lucide-react';
-import { ComfyBridgeConfig, UserWorkflow } from '../protocols';
+import { ComfyBridgeConfig, UserWorkflow, ExposedParam } from '../protocols';
 import { ComfyClient } from '../api/client';
 import { parseWorkflowJson, createUserWorkflow, summarizeHistoryEntry, deduplicateHistoryWorkflows, generateWorkflowName } from '../api/workflow-parser';
 import type { ParseResult, HistoryWorkflowSummary } from '../api/workflow-parser';
+import { BUILTIN_WORKFLOWS } from '../templates/builtins';
+import type { BuiltinWorkflow } from '../templates/builtins';
 
 interface WorkflowsPanelProps {
   config: ComfyBridgeConfig;
@@ -107,6 +109,20 @@ export function WorkflowsPanel({ config, setConfig }: WorkflowsPanelProps) {
   const handlePasteImport = useCallback(() => {
     processJsonImport(importJson);
   }, [importJson, processJsonImport]);
+
+  // ─── Built-in Workflows ────────────────────────────────────────────────────
+
+  /**
+   * Adds a factory preset through the SAME import pipeline as a pasted
+   * workflow: the template is re-parsed for defense in depth (the golden
+   * tests guarantee it parses), then lands in the configure step with the
+   * registry name/description prefilled. Only the user's editable copy is
+   * persisted; the built-in template itself never enters config.workflows.
+   */
+  const handleAddBuiltin = useCallback((entry: BuiltinWorkflow) => {
+    processJsonImport(JSON.stringify(entry.template), entry.name);
+    setWorkflowDesc(entry.description);
+  }, [processJsonImport]);
 
   // ─── Workflow Edit ─────────────────────────────────────────────────────────
 
@@ -244,7 +260,10 @@ export function WorkflowsPanel({ config, setConfig }: WorkflowsPanelProps) {
     <div className="flex flex-col gap-3">
       {/* Existing Workflows List */}
       {workflows.length > 0 && (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-wider px-1">
+            Installed Workflows
+          </span>
           {workflows.map(wf => (
             <WorkflowCard
               key={wf.id}
@@ -290,6 +309,37 @@ export function WorkflowsPanel({ config, setConfig }: WorkflowsPanelProps) {
             onChange={handleFileUpload}
             className="hidden"
           />
+        </div>
+      )}
+
+      {/* Built-in Workflows: factory presets added through the normal import pipeline */}
+      {importMode === 'idle' && serverImportState === 'idle' && (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-wider px-1">
+            Built-in Workflows
+          </span>
+          {BUILTIN_WORKFLOWS.map(entry => (
+            <div
+              key={entry.id}
+              className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--bg-stage)] border border-[var(--border-subtle)]"
+            >
+              <div className="flex flex-col gap-0.5 flex-1 min-w-0">
+                <span className="text-[12px] font-bold text-[var(--text-main)] truncate">
+                  {entry.name}
+                </span>
+                <span className="text-[10px] text-[var(--text-muted)] leading-snug">
+                  {entry.description}
+                </span>
+              </div>
+              <button
+                onClick={() => handleAddBuiltin(entry)}
+                className="flex items-center gap-1 text-[10px] font-bold text-emerald-500 hover:text-emerald-400 transition-colors uppercase tracking-wider outline-none shrink-0"
+                title={`Add "${entry.name}" to your workflows`}
+              >
+                <Plus size={10} /> Add
+              </button>
+            </div>
+          ))}
         </div>
       )}
 
@@ -444,10 +494,32 @@ export function WorkflowsPanel({ config, setConfig }: WorkflowsPanelProps) {
 
       {/* Configure Mode */}
       {importMode === 'configure' && parseResult && (
-        <div className="flex flex-col gap-3 p-3 rounded-xl bg-[var(--bg-stage)] border border-emerald-500/30">
-          <span className="text-[11px] font-black text-emerald-500 uppercase tracking-widest">
-            {editingWorkflowId ? 'Edit Workflow Configuration' : 'Configure Imported Workflow'}
-          </span>
+        <div className="flex flex-col gap-3 h-[360px] p-3 rounded-xl bg-[var(--bg-stage)] border border-emerald-500/30">
+          {/* Actions live in the title row (right-aligned) so the footer row
+              is reclaimed for the form content itself. The fixed height keeps
+              the footprint lost when that footer row moved into the title row
+              and gives the parameter table below a definite column height to
+              absorb the remaining vertical space from. */}
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-black text-emerald-500 uppercase tracking-widest">
+              {editingWorkflowId ? 'Edit Workflow Configuration' : 'Configure Imported Workflow'}
+            </span>
+            <div className="flex items-center gap-3">
+              <button
+                onClick={handleSaveWorkflow}
+                disabled={!workflowName.trim()}
+                className="text-[11px] font-bold text-emerald-500 hover:text-emerald-400 transition-colors uppercase tracking-wider disabled:opacity-40"
+              >
+                {editingWorkflowId ? 'Update' : 'Save'}
+              </button>
+              <button
+                onClick={resetImportState}
+                className="text-[11px] font-bold text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors uppercase tracking-wider"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
 
           {/* Detected mode & nodes info */}
           <div className="flex items-center gap-2 text-[10px] text-[var(--text-muted)]">
@@ -470,74 +542,131 @@ export function WorkflowsPanel({ config, setConfig }: WorkflowsPanelProps) {
             </span>
           </div>
 
-          {/* Name & Description */}
+          {/* Explicit labels: placeholder-only fields give no cue once filled,
+              and the description is a textarea because builtin/imported
+              descriptions routinely exceed one line. */}
           <div className="flex flex-col gap-2">
-            <input
-              type="text"
-              value={workflowName}
-              onChange={(e) => setWorkflowName(e.target.value)}
-              placeholder="Workflow name (required)"
-              className="w-full bg-[var(--bg-panel)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-2 text-[12px] text-[var(--text-main)] focus:outline-none focus:border-emerald-500"
-            />
-            <input
-              type="text"
-              value={workflowDesc}
-              onChange={(e) => setWorkflowDesc(e.target.value)}
-              placeholder="Description (optional)"
-              className="w-full bg-[var(--bg-panel)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-2 text-[12px] text-[var(--text-main)] focus:outline-none focus:border-emerald-500"
-            />
+            <div className="grid grid-cols-[36px_minmax(0,1fr)] items-center gap-x-2">
+              <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-wider leading-none">NAME</span>
+              <input
+                type="text"
+                value={workflowName}
+                onChange={(e) => setWorkflowName(e.target.value)}
+                placeholder="Required"
+                className="w-full bg-[var(--bg-panel)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-1 text-[12px] text-[var(--text-main)] focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+            <div className="grid grid-cols-[36px_minmax(0,1fr)] items-center gap-x-2">
+              <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-wider leading-none">Desc</span>
+              {/* Single-line visual height; content stays multi-line via native scroll and caret navigation. */}
+              <textarea
+                rows={1}
+                value={workflowDesc}
+                onChange={(e) => setWorkflowDesc(e.target.value)}
+                placeholder="What is this workflow for?"
+                className="w-full resize-none bg-[var(--bg-panel)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-1 text-[12px] text-[var(--text-main)] focus:outline-none focus:border-emerald-500"
+              />
+            </div>
           </div>
 
           {/* Parameter Selection */}
           {parseResult.candidateParams.length > 0 && (
-            <div className="flex flex-col gap-1.5">
-              <span className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-wider">
-                Expose Parameters ({selectedParams.size}/{parseResult.candidateParams.length})
-              </span>
-              <div className="max-h-40 overflow-y-auto flex flex-col gap-1 pr-1">
-                {parseResult.candidateParams.map(param => {
-                  const paramKey = `${param.nodeId}.${param.paramName}`;
-                  const paramLabel = `${param.nodeClass}.${param.paramName}`;
-                  return (
-                    <label
-                      key={paramKey}
-                      className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-[var(--bg-panel)] cursor-pointer transition-colors"
+            <div className="flex flex-1 min-h-[160px] flex-col gap-1.5">
+              <div className="flex-1 min-h-0 overflow-y-auto flex flex-col pr-1">
+                {/* Table-style layout: rows are grouped by node so the node
+                    name renders once per group instead of repeating on every
+                    parameter row; the group header spans all columns and the
+                    param rows underneath list field name, path, type and
+                    default value. The header and each row are SEPARATE grid
+                    containers sharing one template, so fixed pixel widths on
+                    the Path and Type columns are required for the columns to
+                    line up — `auto` columns would size independently per
+                    container and drift out of alignment. Both fixed columns
+                    truncate with a title attribute carrying the full content.
+                    The type column intentionally ignores prompt sentiment: the
+                    group title already carries the author's naming (e.g.
+                    "Positive Prompt") and the run-time panel surfaces
+                    sentiment. The header is sticky so the column labels remain
+                    readable while the rows scroll underneath it. Hairline
+                    bottom borders (instead of vertical gaps) separate rows,
+                    which keeps the aligned-column read intact while the hover
+                    highlight still covers a full row. The two-level flex chain
+                    sizes the table against the fixed-height container: the
+                    section wrapper flex-1 absorbs the leftover height with a
+                    min-h-[160px] floor, and the inner wrapper flex-1 min-h-0
+                    fills that section so rows scroll when they exceed it. */}
+                <div className="sticky top-0 z-10 bg-[var(--bg-panel)] grid grid-cols-[14px_minmax(0,1fr)_110px_64px_minmax(0,1fr)] gap-x-2 items-center px-2 py-1 text-[9px] font-black text-[var(--text-muted)] uppercase tracking-wider">
+                  <span />
+                  <span>Parameter ({selectedParams.size}/{parseResult.candidateParams.length})</span>
+                  <span>Path</span>
+                  <span>Type</span>
+                  <span>Default Value</span>
+                </div>
+                {groupByNode(parseResult.candidateParams).map((group, groupIndex) => (
+                  <React.Fragment key={group.nodeId}>
+                    {/* Full literal class strings per branch: Tailwind class
+                        names must never be assembled dynamically. The first
+                        group skips the top rule so it does not double with the
+                        sticky header above it. */}
+                    <div
+                      className={
+                        groupIndex === 0
+                          ? 'col-span-5 pt-1 text-[9px] font-black text-[var(--text-muted)] uppercase tracking-wider'
+                          : 'col-span-5 border-t border-[var(--border-subtle)] pt-1 text-[9px] font-black text-[var(--text-muted)] uppercase tracking-wider'
+                      }
                     >
-                      <input
-                        type="checkbox"
-                        checked={selectedParams.has(paramKey)}
-                        onChange={() => toggleParam(paramKey)}
-                        className="accent-emerald-500"
-                      />
-                      <span className="text-[11px] text-[var(--text-main)] flex-1 truncate font-mono">
-                        {paramLabel}
-                      </span>
-                      <span className="text-[10px] text-[var(--text-muted)] shrink-0">
-                        ({param.type}: {param.paramValue.slice(0, 20)})
-                      </span>
-                    </label>
-                  );
-                })}
+                      #{group.nodeId} {group.nodeTitle || group.nodeClass}
+                    </div>
+                    {group.params.map(param => {
+                      const paramKey = `${param.nodeId}.${param.paramName}`;
+                      return (
+                        <label
+                          key={paramKey}
+                          className="grid grid-cols-[14px_minmax(0,1fr)_110px_64px_minmax(0,1fr)] gap-x-2 items-center px-2 py-1 rounded-lg hover:bg-[var(--bg-panel)] cursor-pointer transition-colors border-b border-[var(--border-subtle)]/40"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedParams.has(paramKey)}
+                            onChange={() => toggleParam(paramKey)}
+                            className="accent-emerald-500"
+                          />
+                          <span
+                            className="text-[11px] text-[var(--text-main)] truncate"
+                            title={paramKey}
+                          >
+                            {param.paramName}
+                          </span>
+                          {/* min-w-0 lets the fixed-width Path column truncate
+                              on narrow panels; the title attribute exposes the
+                              full path, the key used in seed-param
+                              configuration. */}
+                          <span
+                            className="text-[10px] font-mono text-[var(--text-muted)] truncate min-w-0"
+                            title={paramKey}
+                          >
+                            {paramKey}
+                          </span>
+                          <span
+                            className="text-[10px] text-[var(--text-muted)] truncate"
+                            title={param.type}
+                          >
+                            {param.type}
+                          </span>
+                          <span
+                            className="text-[10px] text-[var(--text-muted)] truncate"
+                            title={param.paramValue !== '' ? param.paramValue : undefined}
+                          >
+                            {param.paramValue !== '' ? param.paramValue : '-'}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </React.Fragment>
+                ))}
               </div>
             </div>
           )}
 
-          {/* Actions */}
-          <div className="flex gap-2 pt-1">
-            <button
-              onClick={handleSaveWorkflow}
-              disabled={!workflowName.trim()}
-              className="text-[11px] font-bold text-emerald-500 hover:text-emerald-400 transition-colors uppercase tracking-wider disabled:opacity-40"
-            >
-              ✓ {editingWorkflowId ? 'Update Workflow' : 'Save Workflow'}
-            </button>
-            <button
-              onClick={resetImportState}
-              className="text-[11px] font-bold text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors uppercase tracking-wider"
-            >
-              Cancel
-            </button>
-          </div>
         </div>
       )}
 
@@ -557,6 +686,19 @@ export function WorkflowsPanel({ config, setConfig }: WorkflowsPanelProps) {
 // ─── Workflow Card ─────────────────────────────────────────────────────────────
 
 function WorkflowCard({ workflow, onEdit, onRemove }: { workflow: UserWorkflow; onEdit: () => void; onRemove: () => void }) {
+  const handleDownload = () => {
+    // Export the API-format template as JSON: the same bytes the paste-import
+    // pipeline accepts, so a downloaded workflow round-trips back in.
+    const json = JSON.stringify(workflow.template, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const slug = workflow.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'workflow';
+    a.download = `${slug}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
   return (
     <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--bg-stage)] border border-[var(--border-subtle)]">
       <div className="flex flex-col gap-0.5 flex-1 min-w-0">
@@ -588,6 +730,13 @@ function WorkflowCard({ workflow, onEdit, onRemove }: { workflow: UserWorkflow; 
           <Pencil size={11} />
         </button>
         <button
+          onClick={handleDownload}
+          className="text-[var(--text-muted)] hover:text-cyan-500 transition-colors p-1"
+          title="Download workflow JSON"
+        >
+          <Download size={11} />
+        </button>
+        <button
           onClick={onRemove}
           className="text-[var(--text-muted)] hover:text-rose-500 transition-colors p-1"
           title="Remove workflow"
@@ -597,4 +746,33 @@ function WorkflowCard({ workflow, onEdit, onRemove }: { workflow: UserWorkflow; 
       </div>
     </div>
   );
+}
+
+// ─── Node Grouping ─────────────────────────────────────────────────────────────
+
+/** One node's consecutive run of candidate parameters. */
+interface ExposedParamGroup {
+  nodeId: string;
+  nodeClass: string;
+  nodeTitle: string;
+  params: ExposedParam[];
+}
+
+/**
+ * Groups candidate parameters into consecutive runs of the same node,
+ * reduce-style. The parser emits params node-by-node in workflow order, so
+ * each node's params are already contiguous in the input; grouping only cuts
+ * at nodeId changes and never reorders, keeping the table in the same order
+ * the author laid out the workflow graph.
+ */
+function groupByNode(params: ExposedParam[]): ExposedParamGroup[] {
+  return params.reduce<ExposedParamGroup[]>((groups, param) => {
+    const last = groups[groups.length - 1];
+    if (last && last.nodeId === param.nodeId) {
+      last.params.push(param);
+    } else {
+      groups.push({ nodeId: param.nodeId, nodeClass: param.nodeClass, nodeTitle: param.nodeTitle, params: [param] });
+    }
+    return groups;
+  }, []);
 }

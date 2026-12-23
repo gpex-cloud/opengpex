@@ -147,8 +147,16 @@ export interface ComboConfig {
 /** Workflow mode: img2img requires input image, txt2img generates from scratch */
 export type WorkflowMode = 'img2img' | 'txt2img';
 
-/** Input source for img2img workflows */
-export type InputSource = 'active-layer' | 'merged-frame';
+/**
+ * Input source for img2img workflows.
+ * - 'active-layer': composite the active layer as the main input image
+ * - 'merged-frame': composite all visible layers of the active frame
+ * - 'selection-mask': the main image uses the same compositing as
+ *   'active-layer' AND the active frame's selection is rasterized into a
+ *   ComfyUI mask that is uploaded and injected into the workflow's
+ *   LoadImageMask node (white = regenerate, black = keep)
+ */
+export type InputSource = 'active-layer' | 'merged-frame' | 'selection-mask';
 
 export interface UserWorkflow {
   id: string;
@@ -164,6 +172,12 @@ export interface UserWorkflow {
   inputNodeId: string | null;
   /** Auto-detected output node ID (class_type === 'SaveImage' / 'PreviewImage') */
   outputNodeId: string | null;
+  /**
+   * Auto-detected LoadImageMask node ID, null when the workflow has none.
+   * Workflows persisted before this field existed may lack it at runtime —
+   * readers must rely on falsy checks, which tolerate `undefined` naturally.
+   */
+  maskNodeId: string | null;
   /** Import timestamp */
   createdAt: number;
 }
@@ -202,6 +216,17 @@ export interface ExecutionRecord {
 
 // ─── Plugin Config (persisted via pluginConfig) ────────────────────────────────
 
+/**
+ * Where a finished ComfyUI run lands its output images:
+ * - 'layer': every output is stacked as a full-canvas image layer on the
+ *   current frame (the house default — non-destructive, no frame switch).
+ * - 'branch': every output becomes a branch frame of the current frame's
+ *   lineage without switching away from it.
+ * - 'frame': the first output opens a new trunk frame (switched to) and the
+ *   remaining outputs attach as its branches (the legacy landing).
+ */
+export type RunTarget = 'layer' | 'branch' | 'frame';
+
 export interface ComfyBridgeConfig {
   /** Multiple ComfyUI environments */
   environments: ComfyEnvironment[];
@@ -215,6 +240,13 @@ export interface ComfyBridgeConfig {
   workflowParamValues: Record<string, unknown>;
   /** Input source for img2img workflows: single layer or merged frame */
   inputSource: InputSource;
+  /**
+   * Landing target for finished runs (persisted memory of the Generate
+   * split-button's dropdown choice). Optional because configs persisted
+   * before this field existed lack it; readers default to 'layer', which is
+   * also what a freshly drawn selection re-aligns the button to.
+   */
+  runTarget?: RunTarget;
   /** Param paths for which seed is randomized on each run */
   randomSeedPaths: string[];
   /** Execution history records (newest first, no upper limit) */
@@ -232,6 +264,7 @@ export const DEFAULT_COMFY_CONFIG: ComfyBridgeConfig = {
   workflows: [],
   workflowParamValues: {},
   inputSource: 'active-layer',
+  runTarget: 'layer',
   randomSeedPaths: [],
   executionHistory: [],
 };

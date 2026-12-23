@@ -110,12 +110,38 @@ export {
   MODEL_MODALITY_PROPERTIES,
 } from './modality';
 
+// ─── Feature gates ─────────────────────────────────────────────────────────────
+
+/**
+ * Generative Fill availability gate: true only when a provider can both edit
+ * images AND accept an inpainting mask. Chat-style providers stay false
+ * because their features.mask is false — capability is exposed honestly,
+ * with no fake masking.
+ */
+export function supportsGenerativeFill(def: ProviderDefinition): boolean {
+  return !!def.capabilities.edit && !!def.features.mask;
+}
+
+/** Panel hint + HUD wording when the active provider cannot take a mask. */
+export const PROVIDER_LACKS_MASK_WARNING =
+  'This provider does not support selection masking.';
+
 // ─── AI Mode ───────────────────────────────────────────────────────────────────
 
 export type AIMode = 'generate' | 'edit' | 'describe';
 
-/** Input source for Edit/Describe mode: single layer or merged frame */
-export type InputSource = 'active-layer' | 'merged-frame';
+/**
+ * Input source for Edit/Describe mode.
+ *
+ * - 'active-layer': composite the active layer as the source image.
+ * - 'merged-frame': composite every visible layer of the frame.
+ * - 'selection-mask': composite the active layer as the source image AND
+ *   rasterize the canvas selection into an OpenAI-format mask (transparent
+ *   pixels = regenerate, opaque = keep, same dimensions as the source image).
+ *   Requires a provider whose features include mask; providers without mask
+ *   support reject the run before any request is spent.
+ */
+export type InputSource = 'active-layer' | 'merged-frame' | 'selection-mask';
 
 export const AI_MODE_META: Record<AIMode, { label: string }> = {
   describe: { label: 'Describe' },

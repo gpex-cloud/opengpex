@@ -41,16 +41,12 @@ import {
   chatCompletionsForDescribe,
   fetchStandardModels,
 } from '../openai-compat';
+import { buildEditFormData, validateEditMaskPair, isGptImage } from '../openai-edit';
 
 const NAME = 'OpenAI';
 
 function imageModel(endpoint: AIEndpoint): string {
   return endpoint.modelByKind?.image || '';
-}
-
-/** gpt-image-* has its own parameter rules (see generate below). */
-function isGptImage(model: string): boolean {
-  return /^gpt-image/i.test(model);
 }
 
 /** First-party OpenAI models reject the seed / negative_prompt extensions. */
@@ -109,14 +105,9 @@ export const openaiProvider: ProviderDefinition = {
     const model = imageModel(endpoint);
     const targetUrl = apiUrl(endpoint.baseUrl, '/v1/images/edits');
 
-    const formData = new FormData();
-    formData.append('image', req.images[0], 'source.png');
-    formData.append('prompt', req.prompt || '');
-    formData.append('n', '1');
-    const size = req.size === 'auto' && !isGptImage(model) ? '1024x1024' : (req.size || '1024x1024');
-    formData.append('size', size);
-    formData.append('response_format', 'b64_json');
-    if (model) formData.append('model', model);
+    // Reject a mismatched image/mask pair before building the multipart body
+    if (req.mask) await validateEditMaskPair(req.images[0], req.mask);
+    const formData = buildEditFormData(req, model);
 
     const res = await proxyFetch({
       targetUrl,

@@ -521,6 +521,10 @@ async function resolvePageContentBounds(
 // Re-export MIME utilities (stateless helpers used without FileService access)
 export { mimeToFormat, formatToMime, detectFormat } from './shared/mime';
 
+// Re-export the bare PNG encoder (stateless light utility; color-managed
+// exports stay in the PNG handler's encodePng pipeline)
+export { encodeBarePng8 } from './handlers/png/bare';
+
 // Re-export DPI utilities consumed by external modules (plugins / UI components)
 export { DPI_PRESETS, formatPrintSize } from './shared/dpi';
 export { supportsExifEmbed } from './types';

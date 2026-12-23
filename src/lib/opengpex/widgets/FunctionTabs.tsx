@@ -20,7 +20,7 @@
 'use client';
 
 import React from 'react';
-import Tooltip, { TooltipAlign } from './Tooltip';
+import Tooltip, { TooltipAlign, TooltipPosition } from './Tooltip';
 
 interface Option<T> {
   label: string;
@@ -28,6 +28,8 @@ interface Option<T> {
   icon?: React.ReactNode;
   tooltip?: string;
   tooltipAlign?: TooltipAlign;
+  /** Vertical side the tooltip appears on; defaults to the top. */
+  tooltipPosition?: TooltipPosition;
   /** Disables this tab only (e.g. the current provider cannot do that task). */
   disabled?: boolean;
 }
@@ -124,6 +126,7 @@ export default function FunctionTabs<T extends string | number>({
               key={opt.value} 
               content={opt.tooltip} 
               align={opt.tooltipAlign || 'center'}
+              position={opt.tooltipPosition}
               forModal={forModal}
               display="block" 
               containerClassName={itemContainerClass}

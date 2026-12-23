@@ -70,6 +70,12 @@ interface FancyButtonProps {
   onDropdownSelect?: (value: string) => void;
   /** Direction the split dropdown's menu opens. Default "down". */
   dropdownDirection?: "up" | "down";
+  /**
+   * Forwards to the split dropdown's ActionDropdown `uppercaseItems` — renders
+   * option labels uppercase. Opt-in: default keeps original case so file-name
+   * -like labels stay readable.
+   */
+  dropdownUppercaseItems?: boolean;
 }
 
 const VARIANT_THEMES: Record<
@@ -267,6 +273,7 @@ export function FancyButton({
   dropdownOptions,
   onDropdownSelect,
   dropdownDirection = "down",
+  dropdownUppercaseItems = false,
   ...props
 }: FancyButtonProps & React.ButtonHTMLAttributes<HTMLButtonElement>) {
   // tooltip and title are aliases — tooltip takes precedence if both provided
@@ -420,6 +427,7 @@ export function FancyButton({
           onSelect={onDropdownSelect ?? (() => {})}
           align="right"
           direction={dropdownDirection}
+          uppercaseItems={dropdownUppercaseItems}
           disabled={disabled || loading}
         />
       </div>

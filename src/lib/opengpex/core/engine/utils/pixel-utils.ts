@@ -30,9 +30,10 @@
  */
 
 import { tellCanvas2dGamut } from '@opengpex/editor/core/color/gamut';
+import { encodeBarePng8 } from '@opengpex/editor/core/files/handlers/png/bare';
 import { getLayerBoundingBox, getMultiRectUnion } from '@opengpex/editor/core/geometry/operators/space';
 import { getLayerWorldMatrix } from '@opengpex/editor/core/geometry/operators/transform';
-import type { Layer, LocalRect, WorldRect, WorldShape } from '@opengpex/editor/core/types';
+import type { Layer, LocalPoint, LocalRect, WorldRect, WorldShape } from '@opengpex/editor/core/types';
 import { gaussianKernelRadius } from '../gpu/shaders/gaussian';
 import type { CompositedImage } from '../types';
 
@@ -402,5 +403,232 @@ export function resolveCompositeBakeRoi(layers: readonly Layer[]): WorldShape | 
     rect: unionBox,
     __brand: 'world',
   } as WorldShape;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Selection-mask family: rings → coverage → API mask PNG
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * The selection-mask family lives here as pure pixel functions, safely shared
+ * across main thread, workers, and node-env tests like the rest of this
+ * module. It covers the two halves of every mask-based generative pipeline:
+ *
+ *   1. Geometry: `confinementToCoverage` turns selection polygon rings into a
+ *      binary coverage map (255 = selected, 0 = keep). It is a pure software
+ *      scanline rasterizer with NO canvas dependency, so it runs identically
+ *      on the main thread, in workers, and in node-env tests.
+ *      Even-odd fill is the project-wide invariant because multi-ring
+ *      selections (lasso minus subtracted islands, wand outlines, marquee
+ *      with punched holes) rely on inner rings carving holes out of outer
+ *      rings; a winding-based fill would need per-ring direction bookkeeping
+ *      that no producer of selections reliably maintains.
+ *
+ *   2. Encoding: `coverageToMask` wraps the coverage map into an 8-bit RGBA
+ *      PNG Blob in the exact pixel convention ONE downstream API expects,
+ *      selected by the `CoverageToMaskChannel` argument. The two channel
+ *      conventions are OPPOSITE encodings of the same coverage — see the
+ *      `coverageToMask` doc comment.
+ */
+
+/**
+ * Compute a binary coverage map from selection rings using the even-odd fill
+ * rule. The scanline pass produces coverage BYTES (0/255), not an image —
+ * "rasterize" in this family refers to the image-producing encoding step,
+ * `coverageToMask`. The name says "coverage" because the output is exactly
+ * that: a 0/255 binary coverage map, deliberately kept apart from the
+ * layer-mask concept family used elsewhere in the editor.
+ *
+ * Output contract: a `Uint8Array` of exactly `width * height` entries where
+ * 255 means the pixel center lies inside the filled region (area to
+ * regenerate) and 0 means it lies outside (area to keep). Returns `null`
+ * when there is nothing to rasterize (no rings) or the target has no extent
+ * (`width <= 0` or `height <= 0`) — callers treat null as "no selection",
+ * mirroring the existing canvas-based confinement rasterizer contract.
+ *
+ * Algorithm — crossing-parity scanline fill:
+ * - Each pixel is sampled at its center: row `y` is classified by the
+ *   horizontal line `yc = y + 0.5` and column `x` by `xc = x + 0.5`.
+ *   Center sampling is deterministic and matches the canvas rasterization
+ *   semantics the rest of the editor's selection visuals follow.
+ * - For every ring edge `p0 -> p1` (rings are implicitly closed from the
+ *   last point back to the first), the edge crosses the scanline when it
+ *   spans `yc` under the half-open rule: count the crossing iff
+ *   `(p0.y <= yc && p1.y > yc) || (p1.y <= yc && p0.y > yc)`. A vertex
+ *   resting exactly on the scanline therefore counts for the edge going
+ *   strictly downward through it but not for one merely touching it, so
+ *   shared vertices are never double-counted and horizontal edges never
+ *   count at all. This keeps the total crossing count per scanline even
+ *   for any closed polygon.
+ * - Crossing x positions `p0.x + (yc - p0.y) * (p1.x - p0.x) / (p1.y - p0.y)`
+ *   are sorted ascending and paired consecutively (1st-2nd, 3rd-4th, ...).
+ *   Under even-odd parity the pair boundaries alternate outside/inside, so
+ *   each pair is one filled span. A pixel is covered when
+ *   `xc >= spanStart && xc < spanEnd` — half-open spans make adjacent spans
+ *   produced by touching polygons join without double-claiming the seam
+ *   column and keep the fill independent of edge traversal order.
+ *
+ * Because classification depends only on crossing parity, ring winding
+ * direction (CW vs CCW) does not affect the result, and inner rings
+ * automatically carve holes out of outer rings. Rings with fewer than
+ * 3 points cannot enclose area and are skipped. Rings partially or fully
+ * outside the canvas simply contribute no in-bounds pixels; all writes are
+ * clipped to `[0, width) x [0, height)`.
+ *
+ * Coordinates may be fractional (lasso/wand outlines are floats). Scanline
+ * crossing positions are floats, but every comparison against them is an
+ * exact `>=`/`<` — no epsilon is applied, so the fill is exact for any
+ * integer coordinate input and stable under repeated runs.
+ *
+ * Accepts `LocalPolygon['rings']` exactly: branded `LocalPoint` points in
+ * frame-local space, matching the coverage output whose pixel coordinates
+ * are frame-local too (coverage rows/columns index the frame canvas directly).
+ */
+export function confinementToCoverage(
+  rings: readonly (readonly LocalPoint[])[],
+  width: number,
+  height: number,
+): Uint8Array | null {
+  if (width <= 0 || height <= 0) return null;
+  if (!rings || rings.length === 0) return null;
+
+  const coverage = new Uint8Array(width * height);
+  const crossings: number[] = [];
+
+  for (let y = 0; y < height; y++) {
+    const yc = y + 0.5;
+    crossings.length = 0;
+
+    for (const ring of rings) {
+      if (!ring || ring.length < 3) continue;
+      for (let i = 0; i < ring.length; i++) {
+        const p0 = ring[i];
+        const p1 = ring[(i + 1) % ring.length];
+        // Half-open vertical-span test: exactly one of the two edges meeting
+        // at a vertex on the scanline counts, and horizontal edges never do.
+        const crosses =
+          (p0.y <= yc && p1.y > yc) || (p1.y <= yc && p0.y > yc);
+        if (!crosses) continue;
+        const t = (yc - p0.y) / (p1.y - p0.y);
+        crossings.push(p0.x + t * (p1.x - p0.x));
+      }
+    }
+
+    if (crossings.length < 2) continue;
+    crossings.sort((a, b) => a - b);
+
+    // Pair consecutive crossings as filled spans. A stray unpaired crossing
+    // can only come from degenerate (non-closed) input; it is ignored by the
+    // loop bound rather than crashing or smearing the row.
+    const rowBase = y * width;
+    for (let k = 0; k + 1 < crossings.length; k += 2) {
+      const spanStart = crossings[k];
+      const spanEnd = crossings[k + 1];
+      // First column whose center xc = x + 0.5 satisfies xc >= spanStart,
+      // and first column satisfying xc >= spanEnd (exclusive bound).
+      const start = Math.max(0, Math.ceil(spanStart - 0.5));
+      const end = Math.min(width, Math.ceil(spanEnd - 0.5));
+      for (let x = start; x < end; x++) {
+        coverage[rowBase + x] = 255;
+      }
+    }
+  }
+
+  return coverage;
+}
+
+/**
+ * Which pixel convention the produced protocol mask image uses:
+ * - `'alpha'`: transparency marks the regenerate area (OpenAI images/edits).
+ * - `'red'`: opaque white marks the regenerate area (ComfyUI LoadImageMask).
+ */
+export type CoverageToMaskChannel = 'alpha' | 'red';
+
+/**
+ * Encode a coverage map as an 8-bit RGBA PNG Blob in the pixel convention of
+ * ONE downstream API, selected by `channel`. This is the second step of the
+ * two-step pipeline `confinementToCoverage -> coverageToMask`: coverage bytes
+ * in, protocol mask image PNG out. The two conventions are
+ * OPPOSITE encodings of the same coverage:
+ *
+ * - `'alpha'` — the OpenAI images/edits convention: TRANSPARENT pixels mark
+ *   the area to regenerate and opaque pixels mark the area to keep.
+ *   Per pixel: coverage 255 (selected) becomes RGBA (0, 0, 0, 0); coverage 0
+ *   (keep) becomes RGBA (0, 0, 0, 255). The RGB of transparent pixels is
+ *   ignored by the API; solid black is used anyway so the output is fully
+ *   deterministic.
+ *
+ * - `'red'` — the ComfyUI LoadImageMask convention: WHITE pixels mark the
+ *   area to regenerate and BLACK pixels mark the area to keep, with the
+ *   image fully opaque so it loads as a normal picture. Per pixel:
+ *   coverage 255 (selected) becomes RGBA (255, 255, 255, 255); coverage 0
+ *   (keep) becomes RGBA (0, 0, 0, 255). Alpha is 255 everywhere because
+ *   LoadImageMask samples a color channel of an ordinary image — a
+ *   transparent pixel would not survive a lossy intermediate format. The
+ *   `channel` value only shapes the RGBA bytes here; the downstream node
+ *   later reads the RED channel of the decoded PNG.
+ *
+ * In BOTH conventions any value other than 255 is treated as keep, the
+ * conservative direction — uncertain coverage never widens the regenerated
+ * area. The canonical `confinementToCoverage` only emits 0/255.
+ *
+ * Output dimensions are exactly `width x height` (the source image size);
+ * both downstream APIs require mask and image to share dimensions.
+ *
+ * WARNING: the two conventions are OPPOSITE — 'alpha' marks the regenerated
+ * area with fully transparent pixels while 'red' marks it with opaque white
+ * pixels. Passing the wrong channel (or feeding an 'alpha'-convention mask
+ * to ComfyUI, or a 'red'-convention mask to OpenAI) silently inverts which
+ * part of the image gets regenerated.
+ */
+export async function coverageToMask(
+  coverage: Uint8Array,
+  width: number,
+  height: number,
+  channel: CoverageToMaskChannel,
+): Promise<Blob> {
+  // The coverage array must hold exactly one entry per pixel of a non-empty
+  // target; the mask must match the source image dimensions because both
+  // downstream APIs reject size-mismatched masks outright (no cropping, no
+  // scaling happens here or anywhere else).
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    throw new Error(`coverageToMask: dimensions must be positive integers, got ${width}x${height}`);
+  }
+  if (coverage.length !== width * height) {
+    throw new Error(
+      `coverageToMask: coverage length ${coverage.length} does not match width*height ${width * height}`,
+    );
+  }
+
+  const pixelCount = width * height;
+  const rgba = new Uint8Array(pixelCount * 4);
+  if (channel === 'alpha') {
+    for (let i = 0; i < pixelCount; i++) {
+      if (coverage[i] === 255) {
+        // Selected: fully transparent (RGB stays 0). Alpha stays 0.
+        continue;
+      }
+      // Kept: opaque black.
+      rgba[i * 4 + 3] = 255;
+    }
+  } else {
+    for (let i = 0; i < pixelCount; i++) {
+      // Alpha is fully opaque for every pixel, selected or kept.
+      rgba[i * 4 + 3] = 255;
+      if (coverage[i] === 255) {
+        // Selected: opaque white.
+        rgba[i * 4] = 255;
+        rgba[i * 4 + 1] = 255;
+        rgba[i * 4 + 2] = 255;
+      }
+      // Kept: opaque black (channels already 0).
+    }
+  }
+
+  // encodeBarePng8's Uint8Array<ArrayBufferLike> does not satisfy BlobPart's
+  // stricter ArrayBuffer view constraint (TS 5.7+); the cast is safe.
+  return new Blob([(await encodeBarePng8(rgba, width, height)) as BlobPart], {
+    type: 'image/png',
+  });
 }
 

@@ -20,8 +20,8 @@
  * - Uint8Array concatenation utility
  */
 
-// PNG magic bytes
-const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+/** The PNG file signature: 8 magic bytes every PNG stream must start with. */
+export const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 
 /** A single PNG chunk (parsed from file bytes) */
 export interface PngChunk {

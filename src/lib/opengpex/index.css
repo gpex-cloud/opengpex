@@ -59,6 +59,9 @@
 /* Adaptive scrollbar */
 .custom-scrollbar::-webkit-scrollbar {
   width: 5px;
+  /* Thin horizontal bar too; `width` alone only covers the vertical one and
+     leaves the horizontal bar at the browser's thick default height. */
+  height: 5px;
 }
 
 .custom-scrollbar::-webkit-scrollbar-track {
@@ -73,6 +76,13 @@
 
 .custom-scrollbar:hover::-webkit-scrollbar-thumb {
   background: var(--editor-scrollbar-thumb-hover);
+}
+
+/* ActionDropdown uppercase opt-in: UA stylesheets force text-transform:none
+   on form controls, which beats the value inherited from the list container —
+   re-assert it on the rows themselves. */
+.action-dropdown-uppercase button {
+  text-transform: uppercase;
 }
 
 /* Smart divider: hide header, footer, and consecutive blank dividers */

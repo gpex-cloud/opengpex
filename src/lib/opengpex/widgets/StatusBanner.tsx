@@ -12,6 +12,7 @@
 'use client';
 
 import React from 'react';
+import { X } from 'lucide-react';
 
 // ─── Variant Styles ────────────────────────────────────────────────────────────
 
@@ -53,6 +54,9 @@ interface StatusBannerProps {
   description?: string;
   /** Additional className for the container */
   className?: string;
+  /** When provided, renders a dismiss button at the far right that invokes
+   *  this callback. Omit for non-dismissible informational banners. */
+  onClose?: () => void;
 }
 
 // ─── Component ─────────────────────────────────────────────────────────────────
@@ -63,11 +67,12 @@ interface StatusBannerProps {
  * Supports light/dark mode with semantic color variants.
  * Used for connection status, input requirements, validation messages, etc.
  */
-export default function StatusBanner({ variant, icon, title, description, className }: StatusBannerProps) {
+export default function StatusBanner({ variant, icon, title, description, className, onClose }: StatusBannerProps) {
   const styles = VARIANT_STYLES[variant];
 
   return (
-    <div className={`flex items-center gap-3 px-3 py-2.5 rounded-xl border transition-colors dark:backdrop-blur-sm ${styles.container} ${className || ''}`}>
+    // Compact vertical footprint: tighter padding keeps single-line banners short.
+    <div className={`flex items-center gap-3 px-3 py-1.5 rounded-xl border transition-colors dark:backdrop-blur-sm ${styles.container} ${className || ''}`}>
       <span className={`shrink-0 ${styles.icon}`}>
         {icon}
       </span>
@@ -76,11 +81,21 @@ export default function StatusBanner({ variant, icon, title, description, classN
           {title}
         </p>
         {description && (
-          <p className="text-[9px] text-[var(--text-muted)] mt-1 antialiased leading-relaxed">
+          <p className="text-[9px] text-[var(--text-muted)] mt-0.5 antialiased leading-relaxed">
             {description}
           </p>
         )}
       </div>
+      {onClose && (
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Dismiss"
+          className={`shrink-0 outline-none opacity-60 hover:opacity-100 transition-opacity p-0.5 rounded ${styles.icon}`}
+        >
+          <X size={14} />
+        </button>
+      )}
     </div>
   );
 }

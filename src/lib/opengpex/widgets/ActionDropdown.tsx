@@ -32,8 +32,17 @@ export interface ActionOption {
   icon?: React.ReactNode;
   variant?: 'default' | 'danger' | 'success' | 'warning';
   divider?: boolean;
-  /** Show a checkmark on the right side of the option. */
+  /** Show a checkmark on the right side of the option. Best for short labels —
+   * long/truncated labels push the check out of view; prefer `highlighted` for
+   * a row-level tint that survives truncation. */
   checked?: boolean;
+  /**
+   * Row-level highlight for the currently-selected value: the whole row gets
+   * an emerald tint instead of only a right-side checkmark, so the selected
+   * indicator stays visible even when a long label truncates the row and
+   * pushes the checkmark out of view.
+   */
+  highlighted?: boolean;
   /**
    * Arbitrary status node rendered in the option's right slot (e.g. an eye
    * badge that reflects on/off state) — display-only, carries no click
@@ -66,6 +75,13 @@ interface ActionDropdownProps {
   direction?: 'down' | 'up';
   /** Max number of visible items before scrolling. Default is unlimited. */
   maxVisibleItems?: number;
+  /**
+   * Explicit max height for the expanded list, overriding the height derived
+   * from maxVisibleItems (e.g. '180px' for compact param pickers). Vertical
+   * scrolling stays enabled. Omit it and existing callers keep the
+   * maxVisibleItems-derived behavior unchanged.
+   */
+  maxListHeight?: string;
   /** Whether the menu width should match the trigger width. Default is false. */
   matchTriggerWidth?: boolean;
   /**
@@ -85,6 +101,14 @@ interface ActionDropdownProps {
    * menus should turn this on.
    */
   closeOnMouseLeave?: boolean;
+  /**
+   * OPT-IN uppercase rendering for option labels: when true the option list
+   * container gets `text-transform: uppercase`, inherited by every option
+   * row (single spot — row class strings stay untouched). Default FALSE so
+   * file-name-like labels keep their original case; intended for short
+   * command-style labels where the house look wants the shouty register.
+   */
+  uppercaseItems?: boolean;
 }
 
 export default function ActionDropdown({
@@ -97,9 +121,11 @@ export default function ActionDropdown({
   cols = 1,
   direction = 'down',
   maxVisibleItems,
+  maxListHeight,
   matchTriggerWidth = false,
   anchorRef,
   closeOnMouseLeave = false,
+  uppercaseItems = false,
 }: ActionDropdownProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [coords, setCoords] = useState({ top: 0, bottom: 0, left: 0, width: 0 });
@@ -145,6 +171,26 @@ export default function ActionDropdown({
     return () => {
       document.removeEventListener('click', handleClickOutside);
     };
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    // Bring the currently highlighted option into view for long lists; block:
+    // 'nearest' is a no-op when the row is already fully visible. The menu
+    // mounts in two phases: EditorPortal renders null until its own effect
+    // resolves the portal target, so rows land in the DOM one commit after
+    // isOpen flips, and the entrance spring animates a transform on top. The
+    // double rAF waits out the deferred portal mount and first settled layout
+    // before measuring. Query stays scoped to menuRef (attached to the portal
+    // menu element itself) so one open dropdown can never scroll a different
+    // dropdown's highlighted row.
+    let raf = requestAnimationFrame(() => {
+      raf = requestAnimationFrame(() => {
+        menuRef.current?.querySelector('[data-highlighted="true"]')
+          ?.scrollIntoView({ block: 'nearest' });
+      });
+    });
+    return () => cancelAnimationFrame(raf);
   }, [isOpen]);
 
   const updateCoords = () => {
@@ -227,16 +273,20 @@ export default function ActionDropdown({
               data-sampler-chrome=""
             >
               <div
-                className={`${cols > 1 ? 'grid gap-0.5' : 'flex flex-col gap-0.5'}${maxVisibleItems ? ' custom-scrollbar' : ''}`}
+                className={`${cols > 1 ? 'grid gap-0.5' : 'flex flex-col gap-0.5'}${maxVisibleItems || maxListHeight ? ' custom-scrollbar' : ''}${uppercaseItems ? ' action-dropdown-uppercase uppercase' : ''}`}
                 style={{
                   // `auto` sizes each column to its own longest label instead
                   // of stretching every column to the grid-wide maximum —
                   // short columns (e.g. Normal, Hue) otherwise carry dead
                   // space borrowed from the longest label in the menu.
                   ...(cols > 1 ? { gridTemplateColumns: `repeat(${cols}, auto)` } : {}),
-                  ...(maxVisibleItems
-                    ? { maxHeight: `${maxVisibleItems * 32}px`, overflowY: 'auto' }
-                    : {}),
+                  // The list may scroll horizontally (thin bar via
+                  // custom-scrollbar) for labels wider than the popup.
+                  ...(maxListHeight
+                    ? { maxHeight: maxListHeight, overflowY: 'auto' }
+                    : maxVisibleItems
+                      ? { maxHeight: `${maxVisibleItems * 32}px`, overflowY: 'auto' }
+                      : {}),
                 }}
               >
                 {options.map((opt, idx) => {
@@ -276,7 +326,7 @@ export default function ActionDropdown({
                         <div
                           className={`
                             flex items-center justify-between gap-3 w-full px-2 py-1.5 rounded-lg
-                            text-[9px] font-black uppercase tracking-tight text-left cursor-pointer
+                            text-[9px] font-black tracking-tight text-left cursor-pointer
                             transition-all
                             ${opt.variant === 'danger'
                               ? 'text-rose-500 hover:bg-rose-500/10'
@@ -306,6 +356,7 @@ export default function ActionDropdown({
                   return (
                     <button
                       key={opt.value}
+                      data-highlighted={opt.highlighted ? 'true' : undefined}
                       onClick={(e) => {
                         e.stopPropagation();
                         if (opt.value) onSelect(opt.value);
@@ -313,7 +364,7 @@ export default function ActionDropdown({
                       }}
                       className={`
                         flex items-center justify-between gap-3 w-full px-2 py-1.5 rounded-lg
-                        text-[9px] font-black uppercase tracking-tight text-left
+                        text-[9px] font-black tracking-tight text-left
                         transition-all active:scale-[0.98] cursor-pointer
                         ${opt.variant === 'danger'
                           ? 'text-rose-500 hover:bg-rose-500/10'
@@ -323,6 +374,7 @@ export default function ActionDropdown({
                               ? 'text-emerald-500 hover:bg-emerald-500/10'
                               : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/5 hover:text-zinc-900 dark:hover:text-zinc-100'
                         }
+                        ${opt.highlighted ? ' bg-emerald-500/10 text-emerald-500' : ''}
                       `}
                     >
                       <div className="flex items-center gap-2">
@@ -388,7 +440,7 @@ function SubMenuOption({ option, onSelect }: { option: ActionOption; onSelect: (
     >
       <button
         className="flex items-center justify-between gap-3 w-full px-2 py-1.5 rounded-lg
-          text-[9px] font-black uppercase tracking-tight text-left
+          text-[9px] font-black tracking-tight text-left
           transition-all cursor-pointer
           text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/5 hover:text-zinc-900 dark:hover:text-zinc-100"
       >
@@ -415,15 +467,19 @@ function SubMenuOption({ option, onSelect }: { option: ActionOption; onSelect: (
               flex flex-col gap-0.5 z-[1]`}
           >
             {option.children!.map(child => (
+              // Native hover tooltip: the row label below stays on one line
+              // (scrollable list), so the full text stays reachable on hover.
               <button
                 key={child.value}
+                data-highlighted={child.highlighted ? 'true' : undefined}
+                title={child.label}
                 onClick={(e) => {
                   e.stopPropagation();
                   if (child.value) onSelect(child.value);
                 }}
                 className={`
                   flex items-center gap-2 w-full px-2 py-1.5 rounded-lg
-                  text-[9px] font-black uppercase tracking-tight text-left
+                  text-[9px] font-black tracking-tight text-left
                   transition-all active:scale-[0.98] cursor-pointer
                   ${child.variant === 'danger'
                     ? 'text-rose-500 hover:bg-rose-500/10'
@@ -431,10 +487,11 @@ function SubMenuOption({ option, onSelect }: { option: ActionOption; onSelect: (
                       ? 'text-amber-500 hover:bg-amber-500/10'
                       : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/5 hover:text-zinc-900 dark:hover:text-zinc-100'
                   }
+                  ${child.highlighted ? ' bg-emerald-500/10 text-emerald-500' : ''}
                 `}
               >
                 {child.icon && <span className="opacity-70 flex items-center justify-center scale-90">{child.icon}</span>}
-                <span className="truncate">{child.label}</span>
+                <span className="whitespace-nowrap">{child.label}</span>
                 {child.description && (
                   // Same shortcut-hint treatment as top-level options, pushed
                   // to the row's right edge so labels stay left-aligned.

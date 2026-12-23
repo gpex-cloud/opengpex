@@ -36,8 +36,10 @@ import {
   AIModelInfo,
   GenerationRecord,
   InputSource,
+  PROVIDER_LACKS_MASK_WARNING,
 } from './protocols';
 import { getAdapter } from './adapters/registry';
+import { confinementToCoverage, coverageToMask } from '@opengpex/editor/core/engine/utils/pixel-utils';
 
 import * as P from './protocols';
 
@@ -61,6 +63,9 @@ function activeEndpointOf(config: AIBridgeConfig): AIEndpoint | undefined {
 //   - 'merged-frame': composite ALL visible layers of the active frame
 //   - 'active-layer': composite the active layer only (includes transforms /
 //     masks / adjustments)
+//   - 'selection-mask': the SAME composite as 'active-layer' for the main
+//     image — the selection contributes only the separate inpainting mask,
+//     which the edit command rasterizes and sends alongside.
 //
 async function getInputImageBlob(ctx: EditorContextValue, inputSource: InputSource): Promise<Blob | null> {
   const { activeFrame, pixels } = ctx;
@@ -113,6 +118,7 @@ export const AI_BRIDGE_COMMANDS = {
       const { selfConfig } = ctx.scoped || {};
       const config = selfConfig as AIBridgeConfig;
       const mode = config.mode === 'edit' ? 'edit' : 'generate';
+      const inputSource = config.inputSource || 'active-layer';
 
       if (!config?.prompt?.trim() && mode === 'generate') {
         actions.setInteraction({ hud: { message: 'Please enter a prompt first', type: 'info' } });
@@ -139,7 +145,15 @@ export const AI_BRIDGE_COMMANDS = {
       const actualSeed = (config.seed ?? -1) === -1
         ? Math.floor(Math.random() * 1_000_000_000)
         : config.seed;
-      const size = config.size || '1024x1024';
+      // Mode-aware size resolution. Generate honors the user's Size control,
+      // falling back to 'auto' (the model decides the output size) when
+      // unset. Edit always uses 'auto': the edit output must match the
+      // source image's dimensions — an explicit size would mismatch the
+      // source aspect ratio and break the layer landing (the result no
+      // longer lines up with the frame it lands in). The edit adapter still
+      // resolves 'auto' per provider (gpt-image-1 passes it through;
+      // non-gpt-image models fall back to a supported square size).
+      const size = mode === 'edit' || !config.size ? 'auto' : config.size;
       const startTime = Date.now();
 
       // Busy signal survives the drawer being closed and reopened
@@ -156,18 +170,78 @@ export const AI_BRIDGE_COMMANDS = {
             seed: actualSeed,
           });
         } else {
-          const sourceBlob = await getInputImageBlob(ctx, config.inputSource || 'active-layer');
+          // Guard order matters: capability is checked first so a
+          // selection-mask run against a provider without inpainting support
+          // fails before any upload starts — the user must never wait for a
+          // request that was doomed from the start.
+          const wantsMask = inputSource === 'selection-mask';
+          if (wantsMask && !P.supportsGenerativeFill(adapter)) {
+            actions.setInteraction({
+              hud: {
+                message: PROVIDER_LACKS_MASK_WARNING,
+                type: 'error',
+              },
+            });
+            ctx.scoped!.setBusy(false);
+            return { success: false };
+          }
+
+          const activeFrame = ctx.activeFrame;
+          const confinement = activeFrame?.confinement ?? null;
+
+          // Second guard: a selection-mask run without a live selection has
+          // nothing to rasterize, so it fails before compositing or encoding.
+          if (wantsMask && !confinement) {
+            actions.setInteraction({
+              hud: {
+                message: 'Selection mask requires an active selection. Make a selection first.',
+                type: 'error',
+              },
+            });
+            ctx.scoped!.setBusy(false);
+            return { success: false };
+          }
+
+          const sourceBlob = await getInputImageBlob(ctx, inputSource);
           if (!sourceBlob) {
             actions.setInteraction({ hud: { message: 'Edit mode requires an image source (open a frame with a layer)', type: 'error' } });
             ctx.scoped!.setBusy(false);
             return { success: false };
           }
+
+          // Rasterize the selection confinement at full canvas size (the
+          // active-layer composite below covers exactly this rect, so mask and
+          // source image share dimensions as the API requires), then encode it
+          // in the OpenAI convention: transparent = regenerate, opaque = keep.
+          // A null rasterization means the rings enclosed no in-bounds area —
+          // treated exactly like a missing selection.
+          let mask: Blob | undefined;
+          if (wantsMask && confinement && activeFrame) {
+            const coverage = confinementToCoverage(
+              confinement.rings,
+              activeFrame.canvas.w,
+              activeFrame.canvas.h,
+            );
+            if (!coverage) {
+              actions.setInteraction({
+                hud: {
+                  message: 'Selection mask requires an active selection. Make a selection first.',
+                  type: 'error',
+                },
+              });
+              ctx.scoped!.setBusy(false);
+              return { success: false };
+            }
+            mask = await coverageToMask(coverage, activeFrame.canvas.w, activeFrame.canvas.h, 'alpha');
+          }
+
           imageBlob = await adapter.edit(endpoint, {
             images: [sourceBlob],
             prompt: config.prompt || '',
             negativePrompt: config.negativePrompt || undefined,
             size,
             seed: actualSeed,
+            mask,
           });
         }
 
@@ -193,8 +267,40 @@ export const AI_BRIDGE_COMMANDS = {
           ai_duration_ms: durationMs,
         };
 
-        actions.adv.frame.create.trunk.execute({ source: file, switchFrame: false, extra });
-        actions.setInteraction({ hud: { message: '✨ AI image added to canvas', type: 'success' } });
+        if (mode === 'edit' && inputSource === 'selection-mask') {
+          // A selection-driven edit lands INSIDE the current frame as a
+          // full-canvas image layer (same flow as the ComfyUI layer landing):
+          // decode the real bitmap dims, register the asset, create the layer
+          // at the top of the stack and never switch frames — one undo removes
+          // the result again.
+          const landingFrame = ctx.activeFrame;
+          if (!landingFrame) {
+            actions.setInteraction({ hud: { message: 'No active frame to land the AI edit layer in', type: 'error' } });
+            ctx.scoped!.setBusy(false);
+            return { success: false };
+          }
+          const bitmap = await createImageBitmap(imageBlob);
+          const width = bitmap.width;
+          const height = bitmap.height;
+          bitmap.close();
+
+          const { assetId } = await ctx.assets.register({ displayBlob: imageBlob, width, height });
+          const layersArray = landingFrame.layers.order.map(id => landingFrame.layers.byId[id]);
+          // World coords are canvas-center-origin, so a full-canvas layer centers at 0/0.
+          const layer = ctx.layers.factory.createLayer('image', {
+            name: ctx.layers.factory.getNewLayerName(layersArray, 'AI Edit'),
+            assetId,
+            cx: 0,
+            cy: 0,
+            bounding: { w: width, h: height },
+            visibleShape: asLocalShape({ x: 0, y: 0, w: width, h: height }),
+          });
+          ctx.layers.factory.addLayer(landingFrame.id, layer);
+          actions.setInteraction({ hud: { message: '✨ AI edit landed as a layer in the current frame', type: 'success' } });
+        } else {
+          actions.adv.frame.create.trunk.execute({ source: file, switchFrame: false, extra });
+          actions.setInteraction({ hud: { message: '✨ AI image added to canvas', type: 'success' } });
+        }
 
         appendHistoryRecord(ctx, {
           provider: endpoint.name,

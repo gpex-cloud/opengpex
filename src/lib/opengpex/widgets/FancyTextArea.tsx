@@ -166,7 +166,7 @@ export default function FancyTextArea({
           className={`flex items-center justify-between ${collapsed && !slim ? 'pb-2' : 'pb-0'} ${slim ? 'pt-0' : 'px-2.5 pt-2'} ${isCollapsible ? 'cursor-pointer select-none' : ''}`}
           onClick={isCollapsible ? () => setCollapsed(!collapsed) : undefined}
         >
-          <div className="flex items-center gap-1.5 flex-1 min-w-0">
+          <div className="flex items-center gap-1.5 flex-1 min-w-0 h-3.5">
             {isCollapsible && (
               collapsed
                 ? <ChevronRight size={10} className="text-[var(--text-muted)] shrink-0" />
@@ -189,7 +189,7 @@ export default function FancyTextArea({
                 <button
                   type="button"
                   onClick={handleCopy}
-                  className="p-0.5 rounded transition-colors focus:outline-none"
+                  className="flex items-center justify-center p-0.5 rounded transition-colors focus:outline-none"
                   title="Copy to clipboard"
                 >
                   {copied ? (
@@ -203,7 +203,7 @@ export default function FancyTextArea({
                 <button
                   type="button"
                   onClick={handleDelete}
-                  className="p-0.5 rounded transition-colors focus:outline-none"
+                  className="flex items-center justify-center p-0.5 rounded transition-colors focus:outline-none"
                   title="Clear"
                 >
                   <Trash size={10} className="text-[var(--text-muted)] hover:text-rose-500 transition-colors" />

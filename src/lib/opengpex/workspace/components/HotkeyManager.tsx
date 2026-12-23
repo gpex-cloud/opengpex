@@ -103,6 +103,18 @@ export default function HotkeyManager() {
         return;
       }
 
+      // Clipboard/selection/undo combos inside text fields belong to the field's
+      // native behavior: select-all (⌘A), cut/copy/paste (⌘X/C/V) and undo/redo
+      // (⌘Z/Y) must act on the field's own content. Other modifier combos (⌘K
+      // and friends) still reach the global shortcuts below.
+      if (
+        isTextInput &&
+        (e.ctrlKey || e.metaKey) &&
+        ["a", "x", "c", "v", "z", "y"].includes(e.key.toLowerCase())
+      ) {
+        return;
+      }
+
       // Text-editing sessions yield undo/redo to the browser: when the focus
       // is inside a contenteditable (the inline text editor), the platform's
       // native undo stack handles caret-accurate text undo/redo for free, and
