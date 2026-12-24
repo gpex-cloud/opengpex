@@ -344,10 +344,27 @@ export function createLayerService(
       const asHostItems = allFrames.map(f => ({ id: f.id, hostId: f.parentId ?? null }));
       const idsToRemove = LayerFactory.collectDescendants([frameId], asHostItems);
 
-      // Focus migration: pick first surviving frame
+      // Focus migration. The active frame keeps focus when it survives the
+      // removal. Otherwise the nearest surviving neighbour takes over:
+      // deleting a branch hands focus to its ancestor trunk; deleting a trunk
+      // hands focus to the previous trunk (the dock strip's left neighbour),
+      // falling back to the first surviving trunk when the leftmost trunk is
+      // deleted. The first surviving frame stays as the last-resort fallback
+      // for malformed parent chains.
+      const firstSurvivor = allFrames.find(f => !idsToRemove.has(f.id))?.id ?? null;
       let nextActiveFrameId: string | null = state.activeFrameId ?? null;
       if (nextActiveFrameId && idsToRemove.has(nextActiveFrameId)) {
-        nextActiveFrameId = allFrames.find(f => !idsToRemove.has(f.id))?.id ?? null;
+        const removed = state.frames.byId[frameId];
+        if (removed?.parentId) {
+          const trunk = state.frames.byId[removed.parentId];
+          nextActiveFrameId = trunk?.id ?? firstSurvivor;
+        } else {
+          const trunks = allFrames.filter(f => !f.parentId);
+          const idx = trunks.findIndex(f => f.id === frameId);
+          const leftNeighbour =
+            trunks[idx - 1] ?? trunks.find(f => !idsToRemove.has(f.id));
+          nextActiveFrameId = leftNeighbour?.id ?? firstSurvivor;
+        }
       }
 
       actions.removeFrame(Array.from(idsToRemove), nextActiveFrameId);
