@@ -33,7 +33,14 @@ export const PIXEL_GRID_COMMANDS = {
       const current = (selfConfig as P.PixelGridConfig)?.enabled ?? true;
       setSelfConfig?.({ enabled: !current });
     },
-    shortcut: { key: '\'', meta: true }
+    // Alt/Opt+' (2026-12, was Cmd+') — joins the Alt register alongside
+    // Alt+; (smart guides) and Alt+H (layer outlines). Alt+' is unassigned
+    // (house Alt-chords: Alt+[ / Alt+] brush dials, Alt+Backspace fill,
+    // Alt+arrows TabDock) and macOS's Option character remap ("'" → "æ") is
+    // covered by the dispatcher's e.code fallback ("Quote" is in
+    // KEY_TO_CODE). Scope stays macOS-only, matching the previous
+    // meta-only registration.
+    shortcut: { key: '\'', alt: true }
   } as EditorCommand<void, void>,
 
   toggleHardEdge: {

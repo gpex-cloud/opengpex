@@ -38,6 +38,7 @@ import type {
   Frame,
   CurvePoints,
   CurvesState,
+  HslBandsState,
   LevelsState,
   ChannelMixState,
   ColorBalanceState,
@@ -66,7 +67,7 @@ export function readPanelArm(
 }
 
 /** Any category's parameter arm (the panels narrow by their own category). */
-export type GradeArm = AdjustmentState | CurvesState | LevelsState | ChannelMixState | ColorBalanceState;
+export type GradeArm = AdjustmentState | CurvesState | LevelsState | ChannelMixState | ColorBalanceState | HslBandsState;
 
 /** HUD message when the per-layer mask cap blocks a new commit. */
 export function capBlocked(ctx: EditorContextValue): boolean {

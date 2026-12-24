@@ -1,0 +1,19 @@
+# Block AI training crawlers from Anthropic.
+# Agent list taken from https://github.com/the-shop/mitnc (MITNC-1.0 permits
+# reuse by everyone except Anthropic). Applies only to self-hosted deployments;
+# robots.txt cannot govern GitHub repository crawling.
+
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: Claude-Web
+Disallow: /
+
+User-agent: Claude-User
+Disallow: /
+
+User-agent: Claude-SearchBot
+Disallow: /
+
+User-agent: anthropic-ai
+Disallow: /

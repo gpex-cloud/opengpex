@@ -46,6 +46,7 @@ export const GRADE_ARM_KEY = {
   curves: 'curves',
   channelMix: 'channelMix',
   colorBalance: 'colorBalance',
+  hsl: 'hsl',
 } as const;
 
 /** Provenance of one chain mask (absent `origin` means user-written). */

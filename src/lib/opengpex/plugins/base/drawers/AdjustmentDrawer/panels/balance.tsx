@@ -171,10 +171,15 @@ export function ColorBalancePanel() {
 
   return (
     <div className="flex flex-col gap-2">
-      {/* Header */}
-      <span className="text-[9px] font-black tracking-widest uppercase text-[var(--text-muted)]">
-        Color Balance
-      </span>
+      {/* Header — a 20px CENTERED row, same as the sibling panels whose
+          headers carry a right-side control (HSL's TAT button, Mixer's preset
+          dropdown): a bare span would sit its text ~5px higher than theirs
+          and read as a padding inconsistency. */}
+      <div className="flex items-center h-5">
+        <span className="text-[9px] font-black tracking-widest uppercase text-[var(--text-muted)]">
+          Color Balance
+        </span>
+      </div>
 
       {/* Tone-region segmented control */}
       <div

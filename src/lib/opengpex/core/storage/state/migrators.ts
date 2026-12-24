@@ -47,8 +47,17 @@ import type {
 import { isIdentityGrade } from '@opengpex/editor/core/helpers/adjustments';
 import { LayerFactory } from '@opengpex/editor/core/layer/factory';
 
-/** Ordered category list — the fixed in-stage evaluation order (models.ts). */
-const GRADE_CATEGORIES = ['basic', 'levels', 'curves', 'channelMix', 'colorBalance'] as const;
+/**
+ * Ordered category list — the fixed in-stage evaluation order (models.ts).
+ * The trailing `'hsl'` entry is COMPLETENESS, not legacy reach: the pre-chain
+ * flat layer fields this module migrates (see `LEGACY_GRADE_KEYS`) predate the
+ * HSL arm entirely, so a legacy grade can never carry `hsl` and the entry is
+ * unreachable below. It exists so a future reader does not mistake this list
+ * for the category universe minus hsl — the lists here must mirror
+ * `GRADE_CATEGORIES` / `GRADE_ARM_KEY` in `core/types/models.ts` /
+ * `core/layer/amask.ts`.
+ */
+const GRADE_CATEGORIES = ['basic', 'levels', 'curves', 'channelMix', 'colorBalance', 'hsl'] as const;
 
 const GRADE_ARM_KEY = {
   basic: 'adjustments',
@@ -56,6 +65,7 @@ const GRADE_ARM_KEY = {
   curves: 'curves',
   channelMix: 'channelMix',
   colorBalance: 'colorBalance',
+  hsl: 'hsl',
 } as const;
 
 /** Categories whose arm is PRESENT in `g`, in evaluation order. */

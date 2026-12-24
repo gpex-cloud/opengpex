@@ -20,6 +20,7 @@
 import { EditorPlugin } from "@opengpex/editor/core/types";
 import { AdjustmentDrawerComponent } from "./components";
 import { ADJUSTMENT_COMMANDS } from "./commands";
+import { TatTool } from "./tat/TatTool";
 import { ChartSpline } from "lucide-react";
 import * as P from "./protocols";
 
@@ -47,12 +48,13 @@ export const plugin: EditorPlugin = {
   manifest: {
     id: P.PLUGIN_ID,
     displayName: "Adjustments",
-    // Bumped to 1.1.0 on the AdjustmentDrawer merge — the plugin
-    // now exposes an additional 'basic' tool + `beginAdjustmentsEdit /
-    // updateAdjustments` commands, so semver-minor is the right tick.
-    version: "1.1.0",
+    // Bumped to 1.2.0 for the HSL colour-band mixer: a new 'hsl' tool +
+    // `beginHslBandsEdit / updateHslBands / fastUpdateHslBands / openHsl`
+    // commands + the TAT viewport overlay contribution + the shared TAT
+    // signal, so semver-minor is the right tick.
+    version: "1.2.0",
     description:
-      "Basic adjustments, Curves, Levels and Channel Mixer — unified per-layer adjustment.",
+      "Basic adjustments, Curves, Levels, Channel Mixer and HSL bands — unified per-layer adjustment.",
 
     author: P.PLUGIN_AUTHOR,
     category: "drawers",
@@ -96,5 +98,36 @@ export const plugin: EditorPlugin = {
       defaultValue: null,
       scope: "public",
     },
+    {
+      id: P.SIGNAL_HSL_TAT,
+      name: "HSL Targeted Adjustment State",
+      // The panel/overlay handoff for the HSL Targeted Adjustment Tool:
+      // `{ armedParam, lockedBand } | null`. Null until a row interaction or
+      // a TAT press arms something; public so the viewport overlay (mounted
+      // through contributions.ui below, outside the drawer component tree)
+      // and the drawer panel share one state.
+      defaultValue: null,
+      scope: "public",
+    },
   ],
+
+  // --- 6. Extra UI Contributions ---
+  //
+  // The TAT tool mounts on the VIEWPORT_OVERLAY slot (same mechanism as
+  // TabDock's settings contribution): it renders only while
+  // `interactionMode === 'tat'`, which only the HSL panel's button arms.
+  // `order: 500` — mid-band among viewport contributions: above passive
+  // decorations that don't take pointer input, below emergency captures; the
+  // tool itself portals to document.body with a top-layer z-index, so this
+  // order only ranks mount order within the slot, not final stacking.
+  contributions: {
+    ui: [
+      {
+        slot: "VIEWPORT_OVERLAY",
+        group: "grading",
+        component: TatTool,
+        order: 500,
+      },
+    ],
+  },
 };

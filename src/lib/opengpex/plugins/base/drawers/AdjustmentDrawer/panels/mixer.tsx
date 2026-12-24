@@ -412,7 +412,10 @@ export function ChannelMixerPanel() {
   return (
     <div className="flex flex-col gap-2">
       {/* Header: "Channel Mixer" label + Preset dropdown. */}
-      <div className="flex items-center justify-between">
+      {/* h-5 pins the header to the shared 20px title-row geometry (the
+          trigger's own padding would otherwise inflate the row and sink the
+          title text ~2px below the sibling panels'). */}
+      <div className="flex items-center justify-between h-5">
         <span className="text-[9px] font-black tracking-widest uppercase text-[var(--text-muted)]">
           Channel Mixer
         </span>

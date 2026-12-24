@@ -2,6 +2,10 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.5.4
+
+- Color: New HSL colour mixer with eight bands and a target-adjustment tool — press any colour on the canvas and drag to shift its hue, saturation or brightness, with greys, pastels and highlights protected.
+
 ## 2.5.3
 
 - Workspace: Refined the look of the Layers panel — tighter seamless rows, larger thumbnails, and cleaner highlights for masks, groups and menus.

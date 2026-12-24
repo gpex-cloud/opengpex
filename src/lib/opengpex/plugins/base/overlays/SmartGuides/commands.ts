@@ -34,7 +34,14 @@ export const SMART_GUIDES_COMMANDS = {
       const current = presets.get('SNAP_ENABLED');
       presets.set('SNAP_ENABLED', !current);
     },
-    shortcut: { key: ';', meta: true, shift: true }
+    // Alt/Opt+; (2026-12, was Cmd+Shift+;) — the ";" family now splits by
+    // register: Cmd+; opens settings, the plain Alt register toggles. Alt+;
+    // is unassigned (house Alt-chords: Alt+[ / Alt+] brush dials, Alt+H
+    // layer outlines) and macOS's Option character remap (";" → "≤") is
+    // covered by the dispatcher's e.code fallback ("Semicolon" is in
+    // KEY_TO_CODE). Scope stays macOS-only, matching the previous
+    // meta-only registration; `Cmd+;` settings chord untouched.
+    shortcut: { key: ';', alt: true }
   } as EditorCommand<void, void>,
 
   openSettings: {

@@ -8,7 +8,7 @@
  */
 
 import type { CommandInstance, InteractionSignalValue, CurvePoints } from '@opengpex/editor/core/types';
-import type { GradingTool, CurveChannel, LevelsPatch, ChannelMixPatch, ChannelMixPresetId, AdjustmentsPatch, ColorBalancePatch } from './protocols';
+import type { GradingTool, CurveChannel, LevelsPatch, ChannelMixPatch, ChannelMixPresetId, AdjustmentsPatch, ColorBalancePatch, HslBandWritePayload, HslBandFastPayload } from './protocols';
 
 /** Type map for usePluginCommands<AdjustmentDrawerCommandsMap>() */
 export interface AdjustmentDrawerCommandsMap {
@@ -19,6 +19,7 @@ export interface AdjustmentDrawerCommandsMap {
   openLevelsCmd: CommandInstance;
   openColorBalanceCmd: CommandInstance;
   openMixerCmd: CommandInstance;
+  openHslCmd: CommandInstance;
   resetAllGradingCmd: CommandInstance;
   resetActivePanelCmd: CommandInstance;
   beginCurvesEditCmd: CommandInstance;
@@ -40,6 +41,9 @@ export interface AdjustmentDrawerCommandsMap {
   setEdgeFeatherCmd: CommandInstance<{ radius: number; cascade?: boolean; hole?: 'match' | 'clear' | 'none'; holeOnly?: boolean }>;
   beginColorBalanceEditCmd: CommandInstance;
   updateColorBalanceCmd: CommandInstance<{ patch: ColorBalancePatch }>;
+  beginHslBandsEditCmd: CommandInstance;
+  updateHslBandsCmd: CommandInstance<HslBandWritePayload>;
+  fastUpdateHslBandsCmd: CommandInstance<HslBandFastPayload>;
   applyGradePresetCmd: CommandInstance<{ presetId: string; strength: number }>;
   updateGradePresetCmd: CommandInstance<{ presetId: string; strength: number }>;
   openSettingsCmd: CommandInstance;
@@ -49,6 +53,10 @@ export interface AdjustmentDrawerCommandsMap {
 export interface AdjustmentDrawerSignalsMap {
   [key: string]: { value: InteractionSignalValue; set: (val: InteractionSignalValue) => void };
   activeGradingToolSignal: {
+    value: unknown;
+    set: (val: unknown) => void;
+  };
+  hslTatSignal: {
     value: unknown;
     set: (val: unknown) => void;
   };

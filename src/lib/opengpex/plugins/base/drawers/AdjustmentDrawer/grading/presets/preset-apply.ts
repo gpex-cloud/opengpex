@@ -64,11 +64,11 @@ export { isPresetOwned };
  * because the renderer applies stages sequentially: a stage pair like
  * saturation 81.8 then saturation 200 compounds differently than any merge,
  * so writing the stages verbatim is what makes a saved look reproduce the
- * screen. Stage grades are written as resolved: the basic / curves arms stay
- * partial (the translator defaults absent basic fields to identity), while
- * levels / colorBalance / channelMix arms are completed with identity values
- * and the `preserveLuminosity: true` default — the translator reads those
- * fields directly with no internal fallback.
+ * screen. Stage grades are written as resolved: the basic / curves / hsl arms
+ * stay partial (the translator defaults absent basic fields and absent band
+ * trios to identity), while levels / colorBalance / channelMix arms are
+ * completed with identity values and the `preserveLuminosity: true` default —
+ * the translator reads those fields directly with no internal fallback.
  *
  * Returns `undefined` (no write) when the write would exceed the per-layer
  * mask cap.
@@ -116,6 +116,13 @@ export function buildPresetMasks(
         blue: g.channelMix.blue ?? [0, 0, 1],
         constant: g.channelMix.constant ?? [0, 0, 0],
       });
+    }
+    if (g.hsl) {
+      // Verbatim SPARSE arm (no identity fill): extraction only carries
+      // non-identity bands with fully-filled trios, and the render translator
+      // reads absent band/member values through its own `?? 0` fallbacks, so
+      // the write round-trips byte-stably on re-extraction as-is.
+      push('hsl', g.hsl);
     }
   }
 

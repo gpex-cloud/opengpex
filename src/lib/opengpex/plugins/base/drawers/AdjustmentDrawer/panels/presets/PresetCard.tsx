@@ -77,7 +77,9 @@ export const PresetCard = React.memo(function PresetCard({
         title={preset.name}
         className={`flex w-full flex-col items-center gap-0.5 p-0.5 rounded-lg border outline-none focus:outline-none transition-colors ${
           selected
-            ? "border-[var(--accent-primary,#60a5fa)] bg-[var(--accent-primary,#60a5fa)]/10"
+            // A 2px accent ring + tinted fill — the 1px border alone read as
+            // "not really selected" at thumbnail scale.
+            ? "border-[var(--accent-primary,#60a5fa)] ring-2 ring-[var(--accent-primary,#60a5fa)]/60 bg-[var(--accent-primary,#60a5fa)]/15 shadow-sm"
             : "border-zinc-200 dark:border-white/10 hover:bg-zinc-100 dark:hover:bg-white/5"
         }`}
       >

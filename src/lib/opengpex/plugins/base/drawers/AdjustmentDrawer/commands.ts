@@ -29,6 +29,7 @@ import type {
   LevelsState,
   ChannelMixState,
   ColorBalanceState,
+  HslBandsState,
 } from '@opengpex/editor/core/types';
 import { GRADE_ARM_KEY, dropManualCategoryMasks, dropPresetOwnedMasks } from '@opengpex/editor/core/layer/amask';
 import { FILTER_PREVIEW_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/filter';
@@ -54,6 +55,8 @@ import type {
   ChannelMixPresetId,
   AdjustmentsPatch,
   ColorBalancePatch,
+  HslBandWritePayload,
+  HslBandFastPayload,
 } from './protocols';
 
 /**
@@ -180,6 +183,21 @@ export const ADJUSTMENT_COMMANDS = {
     shortcuts: [{ key: 'x', meta: true, shift: true }, { key: 'x', ctrl: true, shift: true }],
     execute: (ctx: EditorContextValue) => {
       openDrawerWithTool(ctx, 'mixer');
+    },
+  } as EditorCommand<void, void>,
+
+  openHsl: {
+    id: P.CMD_OPEN_HSL,
+    name: 'Open HSL Mixer',
+    category: 'Color Grading',
+    // Cmd+Shift+H (Ctrl+Shift+H on Windows) — the grading-chord family
+    // pattern (Cmd+U/L/M/B, Cmd+Shift+X). The chord was freed by swapping
+    // LayerOverlay's "Toggle Layer Outlines" onto Alt+H: Cmd+H itself is
+    // macOS's system-wide "hide application" and Chrome never delivers it
+    // to the page.
+    shortcuts: [{ key: 'h', meta: true, shift: true }, { key: 'h', ctrl: true, shift: true }],
+    execute: (ctx: EditorContextValue) => {
+      openDrawerWithTool(ctx, 'hsl');
     },
   } as EditorCommand<void, void>,
 
@@ -868,6 +886,111 @@ export const ADJUSTMENT_COMMANDS = {
       writeArm(ctx, 'colorBalance', { ...current, ...payload.patch });
     },
   } as EditorCommand<{ patch: ColorBalancePatch }, void>,
+
+  // ─── HSL band mixer commands ────────────────────────────────────────
+  //
+  // Same gesture-coalescing shape as Curves / Levels / Channel-Mixer /
+  // Color-Balance. The state is the SPARSE `HslBandsState`: one optional
+  // trio per band, absent = identity, so the update merges exactly the
+  // payload's band and never materializes the other seven. Two writers
+  // share the merge semantics: the panel's sliders (Redux write per move —
+  // the same rhythm as the mixer panel; pure-grade writes are cheap) and
+  // the TAT overlay's canvas drag (volatile-buffer fast path below).
+
+  beginHslBandsEdit: {
+    id: P.CMD_BEGIN_HSL_BANDS_EDIT,
+    name: 'Begin HSL Bands Edit',
+    undoable: true,
+    // Intentionally empty: the history plugin snapshots layer state on any
+    // undoable dispatch, so this command IS the gesture's checkpoint — the
+    // updates that follow run non-undoable and collapse into this one step.
+    execute: () => {},
+  } as EditorCommand<void, void>,
+
+  updateHslBands: {
+    id: P.CMD_UPDATE_HSL_BANDS,
+    name: 'Update HSL Bands',
+    execute: (
+      ctx: EditorContextValue,
+      payload: HslBandWritePayload,
+    ) => {
+      // Belt and suspenders: the packer already skips band names outside the
+      // 8-band vocabulary, so an unknown name is simply not merged rather
+      // than materializing junk state on the layer.
+      if (!(P.HSL_BAND_KEYS as readonly string[]).includes(payload.band)) return;
+      const current = (readPanelArm(ctx, 'hsl') as HslBandsState | undefined) ?? P.DEFAULT_HSL_BANDS_STATE;
+      // Per-band shallow merge: the patch carries whole trio members (a hue
+      // drag writes `hue` only), so merging at the member level keeps the
+      // band's other sliders and every sibling band intact.
+      const next: HslBandsState = {
+        ...current,
+        [payload.band]: { ...current[payload.band], ...payload.patch },
+      };
+      writeArm(ctx, 'hsl', next);
+    },
+  } as EditorCommand<HslBandWritePayload, void>,
+
+  // ─── Fast-track TAT drag path ────────────────────────────────────────
+  //
+  // A vertical canvas drag fires at raw pointermove rate; writing each move
+  // through Redux (→ React re-render → new frame reference) repeats the
+  // storm the basic panel's fast track exists to avoid. Same discipline as
+  // `fastUpdateAdjustments`, scoped to what an HSL gesture can write: the
+  // merged band trio is parked on the volatile buffer via `overrideLayer`
+  // (live canvas), React stays idle, and the release lands the final value
+  // with one `exact: true` write followed by the shared
+  // `commitAdjustments` flush (its body is generic over the volatile
+  // buffer — it commits the active layer's draft regardless of which panel
+  // parked it). The `beginHslBandsEdit` checkpoint from the press keeps the
+  // whole gesture ONE undo step.
+  //
+  // Hot-tail detection baselines on the FRESHEST draft (`fast.latestLayer`),
+  // so the first press of a cold-start gesture appends the hsl mask and the
+  // remaining moves edit it in place — exactly one new chain entry.
+  //
+  // Preview-flag policy: identical to `fastUpdateAdjustments` minus the
+  // clauses an HSL payload cannot express (no `blur` field, no mask-level
+  // `clipFeather`) — a non-exact tick parks the reduced-resolution preview
+  // only when the layer carries an active pixel filter whose downstream
+  // pass a grade tweak would invalidate; the exact write clears it.
+
+  fastUpdateHslBands: {
+    id: P.CMD_FAST_UPDATE_HSL_BANDS,
+    name: 'Fast-Track HSL Bands',
+    execute: (
+      ctx: EditorContextValue,
+      payload: HslBandFastPayload,
+    ) => {
+      const { activeFrame, activeLayer, actions } = ctx;
+      if (!activeFrame || !activeLayer) return;
+      const latest = actions.fast.latestLayer(activeFrame.id, activeLayer.id) ?? activeLayer;
+      // ── Interactive filter-chain preview flag (volatile station) ──
+      // Mirror of `fastUpdateAdjustments`: the flag write sits BEFORE every
+      // early return below so a mid-drag exact write can never leave the
+      // layer stranded in preview mode. The exact write clears the flag; a
+      // non-exact tick engages it only for layers whose chain re-runs an
+      // expensive downstream pass on a grade tweak.
+      actions.fast.setTransient(
+        FILTER_PREVIEW_TRANSIENT_KEY,
+        payload.exact ? null : (LayerUtils.hasActivePixelFilter(latest) ? activeLayer.id : null),
+      );
+      // Unknown band names write nothing (see updateHslBands).
+      if (!(P.HSL_BAND_KEYS as readonly string[]).includes(payload.patch.band)) return;
+      const tail = resolveEditableTail(ctx.geometry, activeFrame, latest, 'hsl');
+      const key = GRADE_ARM_KEY.hsl;
+      const current = (tail?.grade[key] as HslBandsState | undefined) ?? P.DEFAULT_HSL_BANDS_STATE;
+      const band = payload.patch.band;
+      const next: HslBandsState = {
+        ...current,
+        [band]: { ...current[band], ...payload.patch.patch },
+      };
+      const masks = nextMasksForArm(ctx, activeFrame, latest, 'hsl', next);
+      if (!masks) return;
+      actions.fast.overrideLayer(activeFrame.id, activeLayer.id, {
+        adjustMasks: masks.length ? masks : undefined,
+      });
+    },
+  } as EditorCommand<HslBandFastPayload, void>,
 
   // ─── Grade preset commands ────────────────────────────────────────
   //

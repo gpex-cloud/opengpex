@@ -37,8 +37,10 @@ import type {
   ColorBalanceState,
   CurvePoints,
   CurvesState,
+  HslBandsState,
   LevelsState,
 } from '@opengpex/editor/core/types/models';
+import { HSL_BAND_NAMES } from '@opengpex/editor/core/color/hslBands';
 
 export const PRESET_IDENTITY = {
   brightness: 100,
@@ -58,6 +60,21 @@ export const PRESET_IDENTITY = {
   channelMixRow: [1, 0, 0] as [number, number, number],
   channelMixConstant: [0, 0, 0] as [number, number, number],
   balanceAxis: 0,
+  // HSL colour bands blend from the all-zero trio, the same from-identity rule
+  // the bipolar scalars follow: strength interpolation over a preset that
+  // omits the arm must read the identity here, never `undefined` (a missing
+  // identity key interpolates to NaN — the lesson the P0 wb/tone sliders
+  // already paid for).
+  hsl: {
+    red: { hue: 0, saturation: 0, lightness: 0 },
+    orange: { hue: 0, saturation: 0, lightness: 0 },
+    yellow: { hue: 0, saturation: 0, lightness: 0 },
+    green: { hue: 0, saturation: 0, lightness: 0 },
+    aqua: { hue: 0, saturation: 0, lightness: 0 },
+    blue: { hue: 0, saturation: 0, lightness: 0 },
+    purple: { hue: 0, saturation: 0, lightness: 0 },
+    magenta: { hue: 0, saturation: 0, lightness: 0 },
+  },
 } as const;
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
@@ -74,6 +91,15 @@ export interface PresetGradeState {
     blue: [number, number, number];
     constant: [number, number, number];
   }>;
+  /**
+   * HSL colour-band arm, SPARSE by contract: only bands whose trio carries at
+   * least one non-zero slider are present (mirroring the render translator's
+   * sparse descriptor emission). Keeps saved presets small and makes the
+   * save → apply → re-extract round-trip byte-stable — an extractor that
+   * carried identity bands too would re-extract them as absent-vs-present
+   * mismatches. Absent trio members read 0 (the state model's rule).
+   */
+  hsl?: Partial<HslBandsState>;
 }
 
 /**
@@ -209,6 +235,11 @@ const CHAIN_ARM_KEY: Record<string, string> = {
   levels: 'levels',
   colorBalance: 'colorBalance',
   channelMix: 'channelMix',
+  // The extraction guard reads `CHAIN_ARM_KEY[m.category]` and skips any
+  // category without an entry — an omitted `hsl` row would SILENTLY DROP
+  // every HSL mask from a saved look (no error, no curves fallback), so the
+  // entry here is load-bearing, not descriptive.
+  hsl: 'hsl',
 };
 
 /**
@@ -299,6 +330,32 @@ export function extractPresetChainFromMasks(masks: GradeMaskLike[] | undefined):
         blue: src.blue ?? [0, 0, 1],
         constant: src.constant ?? [0, 0, 0],
       };
+    } else if (m.category === 'hsl') {
+      // SPARSE band capture: only bands whose trio carries at least one
+      // non-zero slider survive (the shared identity predicate filters), and
+      // each captured band carries its FULL trio with `?? 0` identity fill
+      // for absent members — the same fully-formed-arm rationale as levels:
+      // application is a verbatim write, so re-extraction reproduces the
+      // saved entry exactly. Iteration follows the single band vocabulary, so
+      // unknown band names (hand-built descriptors) cannot leak into a saved
+      // preset — the same whitelist belt-and-suspenders the GPU packer keeps.
+      // An all-identity arm yields an empty capture, and the empty check
+      // below skips the mask entirely.
+      const src = arm as Record<
+        string,
+        { hue?: number; saturation?: number; lightness?: number } | undefined
+      >;
+      captured = {};
+      for (const band of HSL_BAND_NAMES) {
+        const trio = src[band];
+        // Bare identity check, matching the sibling branches' inline style.
+        if (!trio || ((trio.hue ?? 0) === 0 && (trio.saturation ?? 0) === 0 && (trio.lightness ?? 0) === 0)) continue;
+        captured[band] = {
+          hue: trio.hue ?? 0,
+          saturation: trio.saturation ?? 0,
+          lightness: trio.lightness ?? 0,
+        };
+      }
     } else {
       // curves: shallow-clone the arm verbatim — every channel the mask
       // defines is exactly what this stage composes.
@@ -369,7 +426,9 @@ function lerpCurves(
  * Contracts pinned by the golden tests:
  * - `t = 0` reproduces `base` exactly (neutral passthrough),
  * - `t = 1` reproduces the preset exactly (endpoint fidelity),
- * - `t = 0.5` lands midway per field (midpoint accuracy).
+ * - `t = 0.5` lands midway per field (midpoint accuracy),
+ * - the sparse hsl arm interpolates per band trio from the all-zero identity
+ *   and never produces NaN, whatever subset of bands/members is carried.
  */
 export function applyPresetStrength(
   base: PresetGradeState,
@@ -428,6 +487,37 @@ export function applyPresetStrength(
       ];
     }
     out.channelMix = merged;
+  }
+  if (preset.hsl) {
+    // Mirror of the channelMix merge shape: the base arm passes through
+    // untouched, and each band the preset defines lerps per trio member from
+    // identity toward the preset value. The `?? identity` fills are the
+    // no-NaN guarantee — a sparse preset band or an absent base member never
+    // interpolates from `undefined`. From a neutral base (`from` absent →
+    // identity 0) `t = 1` is exact: `0 + (v - 0) * 1 === v`.
+    const merged: PresetGradeState['hsl'] = { ...base.hsl };
+    const src = base.hsl ?? {};
+    const bands = HSL_BAND_NAMES as readonly (keyof HslBandsState)[];
+    for (const band of bands) {
+      const target = preset.hsl[band];
+      if (!target) continue;
+      const identity = PRESET_IDENTITY.hsl[band];
+      const from = src[band];
+      merged[band] = {
+        hue: lerp(from?.hue ?? identity.hue, target.hue ?? identity.hue, k),
+        saturation: lerp(
+          from?.saturation ?? identity.saturation,
+          target.saturation ?? identity.saturation,
+          k,
+        ),
+        lightness: lerp(
+          from?.lightness ?? identity.lightness,
+          target.lightness ?? identity.lightness,
+          k,
+        ),
+      };
+    }
+    out.hsl = merged;
   }
   if (preset.curves) {
     out.curves = lerpCurves(base.curves, preset.curves, k);

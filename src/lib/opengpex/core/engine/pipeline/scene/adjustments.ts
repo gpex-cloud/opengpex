@@ -29,9 +29,10 @@
  *     chain yields NO stages so the composite signature (which serialises
  *     these arrays) collapses back to the un-adjusted signature.
  *   • Inside a stage the arms are emitted in the fixed `basic → levels →
- *     curves → channelMix → colorBalance` order the shader evaluates them in.
- *     A panel-written stage holds one arm; a migrated legacy stage may hold
- *     several and then reproduces the old single-pass result exactly.
+ *     curves → channelMix → colorBalance → hsl` order the shader evaluates
+ *     them in (the `GRADE_CATEGORIES` order). A panel-written stage holds one
+ *     arm; a migrated legacy stage may hold several and then reproduces the
+ *     old single-pass result exactly.
  *   • The NEIGHBOURHOOD arms ride two dedicated lanes, both in mask chain
  *     order and never interleaved between grade stages:
  *       - `blur` → one `MaskedFilterStageDesc` (`amask-<mask.id>`, category
@@ -63,6 +64,7 @@ import type {
   ColorBalanceState,
   CurvesState,
   GradeState,
+  HslBandsState,
   Layer,
   LevelsState,
 } from '@opengpex/editor/core/types';
@@ -75,6 +77,7 @@ import type {
 import type { LutUpload } from '@opengpex/editor/core/engine/pipeline/IEngine';
 import { buildLevelsLutData, buildCurvesLutData, LUT_ENTRIES } from './lutPlan';
 import { ADJUST_MAX_STAGES } from '@opengpex/editor/core/engine/gpu/shaders/adjust';
+import { HSL_BAND_NAMES } from '@opengpex/editor/core/color/hslBands';
 import {
   isIdentityBasicColor,
   isIdentityCurve,
@@ -82,6 +85,7 @@ import {
   isIdentityLevels,
   isIdentityChannelMix,
   isIdentityColorBalance,
+  isIdentityHslBands,
 } from '@opengpex/editor/core/helpers/adjustments';
 
 /** Rows of the per-layer LUT atlas: two tables (levels, curves) per stage. */
@@ -208,6 +212,32 @@ function translateColorBalance(cb: ColorBalanceState | undefined, out: Adjustmen
   });
 }
 
+/**
+ * HSL colour-band arm → a sparse `{kind:'hsl', bands}` descriptor: only bands
+ * with at least one non-zero slider are carried (an absent trio member reads
+ * 0 and is quantized as such), and an all-identity arm pushes nothing, so
+ * untouched layers keep their descriptor list and composite signature
+ * byte-identical. Band iteration order follows `HSL_BAND_NAMES` (the single
+ * band vocabulary), which matches the packed slot order in the uniform.
+ */
+function translateHslBands(b: HslBandsState | undefined, out: AdjustmentDesc[]): void {
+  if (!b || isIdentityHslBands(b)) return;
+  const bands: { name: string; hue: number; saturation: number; lightness: number }[] = [];
+  for (let i = 0; i < HSL_BAND_NAMES.length; i++) {
+    const name = HSL_BAND_NAMES[i];
+    const trio = b[name as keyof HslBandsState];
+    const hue = trio?.hue ?? 0;
+    const saturation = trio?.saturation ?? 0;
+    const lightness = trio?.lightness ?? 0;
+    if (hue !== 0 || saturation !== 0 || lightness !== 0) {
+      bands.push({ name, hue: q(hue), saturation: q(saturation), lightness: q(lightness) });
+    }
+  }
+  if (bands.length > 0) {
+    out.push({ kind: 'hsl', bands });
+  }
+}
+
 /** Translate one grade bundle's colour arms (fixed in-stage order). */
 function translateGradeArms(g: GradeState): ArmTranslation {
   const adjustments: AdjustmentDesc[] = [];
@@ -216,6 +246,7 @@ function translateGradeArms(g: GradeState): ArmTranslation {
   const curvesRow = translateCurves(g.curves, adjustments);
   translateChannelMix(g.channelMix, adjustments);
   translateColorBalance(g.colorBalance, adjustments);
+  translateHslBands(g.hsl, adjustments);
   return { adjustments, levelsRow, curvesRow };
 }
 

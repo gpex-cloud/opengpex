@@ -33,6 +33,11 @@ export const LAYER_OVERLAY_COMMANDS = {
       const current = (selfConfig as P.LayerOverlayConfig)?.showAlways ?? false;
       setSelfConfig?.({ showAlways: !current });
     },
-    shortcut: { key: 'h', meta: true, shift: true }
+    // Alt/Cmd+H → Alt/Cmd+H swap (2026-12): this chord moved OFF
+    // Cmd+Shift+H to free it for the HSL mixer panel, joining the grading
+    // family (Cmd+U/L/M/B, Cmd+Shift+X). Alt+H was unassigned and follows
+    // the house Alt-chord precedent (Alt+[ / Alt+] brush dials). Scope stays
+    // macOS-only, matching the previous meta-only registration.
+    shortcut: { key: 'h', alt: true }
   } as EditorCommand<void, void>
 };

@@ -34,8 +34,11 @@ import type {
   ColorBalanceState,
   CurvesState,
   GradeState,
+  HslBandTrio,
+  HslBandsState,
   LevelsState,
 } from '@opengpex/editor/core/types';
+import { HSL_BAND_NAMES, type HslBandName } from '@opengpex/editor/core/color/hslBands';
 
 
 /** Basic COLOUR scalars at defaults (brightness/contrast/saturation=100, hue=0,
@@ -111,6 +114,21 @@ export function isIdentityColorBalance(cb: ColorBalanceState | undefined): boole
 }
 
 /**
+ * Whether the HSL band arm carries no observable change: absent state, or
+ * every PRESENT band trio is all-zero (per-band and per-member sparsity both
+ * count as identity — the state model defines absent = 0). Bare-written like
+ * every sibling predicate above: the trio check is three field comparisons,
+ * not worth a cross-module function.
+ */
+export function isIdentityHslBands(b: HslBandsState | undefined): boolean {
+  if (!b) return true;
+  for (const t of Object.values(b)) {
+    if ((t?.hue ?? 0) !== 0 || (t?.saturation ?? 0) !== 0 || (t?.lightness ?? 0) !== 0) return false;
+  }
+  return true;
+}
+
+/**
  * Whether a grade bundle carries no observable change in ANY arm. Shared by
  * the legacy migration (an all-identity fold yields no mask) and the layers
  * panel indicator (an identity mask is not an "adjustment").
@@ -122,6 +140,7 @@ export function isIdentityGrade(g: GradeState | undefined): boolean {
     isIdentityLevels(g.levels) &&
     isIdentityCurves(g.curves) &&
     isIdentityChannelMix(g.channelMix) &&
-    isIdentityColorBalance(g.colorBalance)
+    isIdentityColorBalance(g.colorBalance) &&
+    isIdentityHslBands(g.hsl)
   );
 }

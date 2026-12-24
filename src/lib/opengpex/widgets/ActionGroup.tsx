@@ -88,6 +88,20 @@ export interface ActionGroupItem<K extends string = string> {
    * pair) — a strong "this tool owns the pointer" signal. Consumers that
    * omit it keep the neutral fill + ring, so existing drawers are untouched. */
   activeTone?: 'inverted';
+  /** Opt-in presence hint: this panel's arm holds REAL (non-identity) state
+   * on the selected layer — a small amber dot in the button's corner. The
+   * caller owns the truth: the flag must derive from actual committed
+   * values, never from "a mask exists" (an all-identity mask would light the
+   * dot for state that does nothing — the exact failure that killed the old
+   * always-on tri-state dot). Shows alongside `active` too. */
+  hint?: boolean;
+  /** Opt-in accent: the panel owns an APPLIED look on the selected layer
+   * (e.g. the presets button while a preset-derived chain is live) — the
+   * icon renders in the accent blue on top of the normal state ladder.
+   * Caller owns the truth; this is a per-item override of the group's
+   * achromatic convention, so use it only where one button can carry a
+   * persistent "look applied" meaning. */
+  accented?: boolean;
 }
 
 export interface ActionGroupProps<K extends string = string> {
@@ -109,7 +123,7 @@ export default function ActionGroup<K extends string = string>({
       className={`flex items-center h-5 rounded-md overflow-hidden border border-[var(--border-subtle)] ${className}`}
     >
       {items.map((item, index) => {
-        const { key, icon, label, active, inferred, activeTone } = item;
+        const { key, icon, label, active, inferred, activeTone, hint, accented } = item;
         // Ladder: active > inferred > default. `active` keeps the neutral
         // fill for every existing consumer; the opt-in `activeTone:
         // 'inverted'` upgrades the engaged chip to the inverted scheme
@@ -160,7 +174,13 @@ export default function ActionGroup<K extends string = string>({
               aria-label={label}
               aria-pressed={active || !!inferred}
             >
-              {icon}
+              {accented ? <span className="text-[var(--accent-primary,#60a5fa)]">{icon}</span> : icon}
+              {hint && (
+                <span
+                  aria-hidden
+                  className="absolute right-0.5 top-0.5 w-1 h-1 rounded-full bg-amber-400 pointer-events-none"
+                />
+              )}
             </button>
           </React.Fragment>
         );

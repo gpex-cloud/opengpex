@@ -30,7 +30,7 @@
  * whole grade TRC-WRAPPED in the ENCODED display domain, and so does this CPU
  * grader on the captured display-track pixels — same space, same stage order
  * (white balance -> highlight/shadow -> brightness/contrast -> levels ->
- * curves -> colorBalance -> fused colour matrix). Per arm:
+ * curves -> colorBalance -> HSL bands -> fused colour matrix). Per arm:
  *
  * - levels / curves — EXACT math source: the shared LUT builders
  *   (`generateLevelsLUT` / `buildCurvesChannelTablesF32`) produce the same
@@ -41,6 +41,16 @@
  *   (`core/color/adjustMatrices.ts`) the GPU packer fuses into
  *   `color_matrix`, in the same left-multiply order, with the same channelMix
  *   constant offset.
+ * - HSL colour bands — EXACT math source of the SHARED-SOURCE kind: the
+ *   per-pixel band maths live in `core/color/hslBands.ts`, the module the
+ *   WGSL literal band table is pinned to by the batch-1 guard test, so this
+ *   arm reuses `bandWeights` / `rgbToHsl` / `hslToRgb` instead of
+ *   re-transcribing a formula. That is exact BY CONSTRUCTION — a table or
+ *   conversion edit updates the shader, this mirror and the guard in one
+ *   commit; the mirror cannot drift the way a transcription could. Pixels
+ *   arriving here are ALREADY working-gamut encoded values (the capture did
+ *   the gamut fold), so `applyHslBands` performs no gamut conversion — that
+ *   step exists only in the TAT sampling path.
  * - white balance / highlightShadow / brightness / contrast / colorBalance —
  *   FORMULA MIRRORS, not shared code: the GPU evaluates these operators
  *   IN-SHADER, so their formulas exist only in WGSL. This module transcribes
@@ -69,6 +79,14 @@ import {
 } from '@opengpex/editor/core/color/adjustMatrices';
 import type { PresetGradeState } from './preset-chain';
 import { PRESET_IDENTITY } from './preset-chain';
+import type { HslBandsState } from '@opengpex/editor/core/types/models';
+import {
+  HSL_BAND_NAMES,
+  bandWeights,
+  hslToRgb,
+  rgbToHsl,
+} from '@opengpex/editor/core/color/hslBands';
+import { isIdentityHslBands } from '@opengpex/editor/core/helpers/adjustments';
 
 /** Longest-edge cap for the captured source miniature. */
 export const THUMB_SOURCE_MAX = 256;
@@ -273,6 +291,88 @@ function balanceWeights(r: number, g: number, b: number): { ws: number; wm: numb
 }
 
 /**
+ * HSL colour-band mixer — the CPU mirror of `adj_hsl_bands` (adjust.wgsl).
+ * Unlike the formula-mirror operators above, this arm is a SHARED-SOURCE
+ * mirror: the band table, per-hue weights and the standard CSS HSL
+ * conversions are imported from `core/color/hslBands.ts`, the single module
+ * the WGSL's literal band table is pinned to by a guard test — so this mirror
+ * and the GPU cannot disagree by construction (see the module FIDELITY
+ * CONTRACT). The per-texel algorithm, in the GPU's FIXED arm order
+ * hue -> saturation -> lightness:
+ *   1. absent / all-identity arm  -> input bit-exactly (zero fast path);
+ *   2. any channel > 1            -> input bit-exactly (the chain's HDR
+ *      pass-through zone — band classification is undefined there and the
+ *      shader returns early too);
+ *   3. rgb -> HSL (standard CSS construction);
+ *   4. band weights w(h), a partition of unity over the 8 bands;
+ *   5. hue shift:  H' = H + Σ ŵᵢ·(hueᵢ × 0.3°)  (slider ±100 -> ±30°);
+ *   6. saturation: S' = clamp(S × (1 + Σ ŵᵢ·satᵢ/100), 0, 1);
+ *   7. HSL -> rgb;
+ *   8. lightness — chroma-gated bounded midtone curve, hue-preserving (the
+ *      dusk-haze defect fix; full rationale in the WGSL `adj_hsl_bands`
+ *      comment, mirrored contract):
+ *        g = lightGain × chroma of the post-hue/sat pixel — chroma
+ *          (max−min) modulates linearly with NO threshold, so it is
+ *          continuous to zero on both pale bright haze AND dark noise
+ *          (where relative saturation s_hsv would explode to 0.5 on 1/255
+ *          noise) — a JPEG macroblock boundary can no longer flip between
+ *          band gains;
+ *        g    = lightGain · gate;
+ *        luma'= luma + g·luma·(1−luma) — a Rec.709-luma-scalar curve
+ *          bounded in [0,1] for |g| ≤ 1 (the old uniform ×(1+g) clipped
+ *          every already-bright pixel straight to white);
+ *        rgb ×= luma'/max(luma, 1e-6) — ratio scaling preserves hue and
+ *          per-channel ratios exactly; near-black falls back to (1 + g).
+ * Domain note: preview pixels are ALREADY working-gamut encoded values (the
+ * capture performed the gamut fold), so no gamut conversion happens here —
+ * that conversion exists only in the TAT sampling path.
+ */
+export function applyHslBands(
+  rgb: readonly [number, number, number],
+  bands: HslBandsState | undefined,
+): [number, number, number] {
+  if (!bands || isIdentityHslBands(bands)) return [rgb[0], rgb[1], rgb[2]];
+  if (rgb[0] > 1 || rgb[1] > 1 || rgb[2] > 1) return [rgb[0], rgb[1], rgb[2]];
+  const { h, s, l } = rgbToHsl(rgb);
+  const w = bandWeights(h);
+  let hueShiftDeg = 0;
+  let satGain = 0;
+  let lightGain = 0;
+  for (let i = 0; i < HSL_BAND_NAMES.length; i++) {
+    const trio = bands[HSL_BAND_NAMES[i] as keyof HslBandsState];
+    hueShiftDeg += w[i] * ((trio?.hue ?? 0) * 0.3);
+    satGain += w[i] * ((trio?.saturation ?? 0) / 100);
+    lightGain += w[i] * ((trio?.lightness ?? 0) / 100);
+  }
+  const s2 = clamp01(s * (1 + satGain));
+  const [r2, g2, b2] = hslToRgb(h + hueShiftDeg, s2, l);
+  // Hue/sat luminance renormalization: rotating hue
+  // moves encoded luma (Rec.709 weights 0.21/0.72/0.07), which in
+  // low-chroma haze varies with the noise-driven hue — patchy brightness
+  // mottling. Rescale so luma equals the PRE-rotation value: hue and
+  // saturation become strictly luminance-neutral.
+  const lumBefore = rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+  const lumAfter = r2 * 0.2126 + g2 * 0.7152 + b2 * 0.0722;
+  const hueScale = lumAfter < 1e-6 ? 1 : lumBefore / Math.max(lumAfter, 1e-6);
+  const rn: [number, number, number] = [r2 * hueScale, g2 * hueScale, b2 * hueScale];
+  // Lightness — chroma-modulated bounded midtone curve, hue-preserving (the
+  // exact contract of the WGSL `adj_hsl_bands` lightness step; see the
+  // shader comment for the two defects this shape fixes: neutral-axis
+  // macroblock seams and highlight blowout):
+  //   g     = lightGain × chroma (max−min of the post-hue/sat pixel; linear,
+  //           zero-threshold — continuous to zero on BOTH pale bright haze
+  //           AND dark noise, where relative saturation would explode)
+  //   luma' = luma + g·luma·(1−luma)          (bounded in [0,1] for |g| ≤ 1)
+  //   rgb  ×= luma'/max(luma, 1e-6), falling back to (1 + g) near black.
+  const chroma = Math.max(rn[0], rn[1], rn[2]) - Math.min(rn[0], rn[1], rn[2]);
+  const g = lightGain * chroma;
+  const lum = rn[0] * 0.2126 + rn[1] * 0.7152 + rn[2] * 0.0722;
+  const lum2 = lum + g * lum * (1 - lum);
+  const scale = lum < 1e-4 ? 1 + g : lum2 / Math.max(lum, 1e-6);
+  return [rn[0] * scale, rn[1] * scale, rn[2] * scale];
+}
+
+/**
  * Apply a strength-resolved preset grade to `target`, sampling pixels from
  * `base`. Both canvases hold display-track pixels in the SAME colour space —
  * pass the `colorSpace` the base was captured with (`ThumbSource.colorSpace`):
@@ -281,7 +381,8 @@ function balanceWeights(r: number, g: number, b: number): { ws: number; wm: numb
  * neutral grade is a plain blit. Stage order mirrors the engine's
  * `apply_stage` exactly: white balance -> highlight/shadow ->
  * brightness/contrast (basic point-ops) -> levels -> curves -> colorBalance ->
- * fused colour matrix (saturation·hue·channelMix + constant).
+ * HSL colour bands -> fused colour matrix (saturation·hue·channelMix +
+ * constant).
  */
 export function renderPresetThumb(
   base: HTMLCanvasElement,
@@ -319,8 +420,12 @@ export function renderPresetThumb(
   const hasLevels = !!state.levels;
   const hasCurves = !!state.curves;
   const hasBalance = !!state.colorBalance;
+  // HSL-band trigger: only a band arm that actually deviates from identity
+  // pays the per-pixel classification cost (the helper is a bit-exact
+  // identity at its zero value — the same per-operator trigger convention).
+  const hasHslBands = !!state.hsl && !isIdentityHslBands(state.hsl);
 
-  if (!hasBasicScalars && !hasMatrixArm && !hasLevels && !hasCurves && !hasBalance) {
+  if (!hasBasicScalars && !hasMatrixArm && !hasLevels && !hasCurves && !hasBalance && !hasHslBands) {
     tctx.putImageData(img, 0, 0);
     return;
   }
@@ -453,7 +558,13 @@ export function renderPresetThumb(
       g += balS[1] * ws + balM[1] * wm + balH[1] * wh;
       b += balS[2] * ws + balM[2] * wm + balH[2] * wh;
     }
-    // Stage 5 — fused colour matrix + constant.
+    // Stage 5 — HSL colour bands (after colorBalance, before the fused
+    // matrix — the GPU's in-stage order; shared-source exact, see
+    // `applyHslBands`).
+    if (hasHslBands) {
+      [r, g, b] = applyHslBands([r, g, b], state.hsl);
+    }
+    // Stage 6 — fused colour matrix + constant.
     if (!matrixIsIdentity) {
       const nr = matrix[0] * r + matrix[1] * g + matrix[2] * b + constant[0];
       const ng = matrix[3] * r + matrix[4] * g + matrix[5] * b + constant[1];

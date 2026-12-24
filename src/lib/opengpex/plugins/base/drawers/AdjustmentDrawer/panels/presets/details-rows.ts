@@ -19,7 +19,8 @@
 
 "use client";
 
-import type { AdjustmentMask } from "@opengpex/editor/core/types/models";
+import type { AdjustmentMask, HslBandsState } from "@opengpex/editor/core/types/models";
+import { HSL_BAND_NAMES } from "@opengpex/editor/core/color/hslBands";
 import { DEFAULT_LEVELS_STATE } from "../../protocols";
 
 
@@ -119,5 +120,18 @@ export function summarizeMask(mask: AdjustmentMask): { categoryLabel: string; su
         if (v && (v[0] !== id[0] || v[1] !== id[1] || v[2] !== id[2])) parts.push(key);
       }
       return { categoryLabel: 'Channel Mix', summary: parts.length ? `(${parts.join(' + ')})` : '(neutral)' };
-    }  }
+    }
+    case 'hsl': {
+      // Single loop over the typed band table, identity check inline — this
+      // row lists NAMES only, the summary in the layers panel lists the
+      // signed deviations.
+      const parts: string[] = [];
+      const h = grade.hsl as Partial<HslBandsState> | undefined;
+      for (const name of HSL_BAND_NAMES) {
+        const t = h?.[name];
+        if (t && ((t.hue ?? 0) !== 0 || (t.saturation ?? 0) !== 0 || (t.lightness ?? 0) !== 0)) parts.push(name);
+      }
+      return { categoryLabel: 'HSL', summary: parts.length ? `(${parts.join(' + ')})` : '(neutral)' };
+    }
+  }
 }

@@ -22,6 +22,7 @@
 import { Layer, Frame, EditorContextValue, asLocalPolygon, asLocalRect, asLocalPoint, LocalPolygon, NormalizedState, ShapeType, AdjustmentMask } from '@opengpex/editor/core/types';
 import { resolveMergeStrategy } from '@opengpex/editor/core/layer/services/merging';
 import { isIdentityGrade } from '@opengpex/editor/core/helpers/adjustments';
+import { HSL_BAND_NAMES } from '@opengpex/editor/core/color/hslBands';
 
 /**
  * Resolved refocus target: either a regular shape (rect/ellipse) or an irregular polygon.
@@ -141,6 +142,7 @@ const CATEGORY_LABEL: Record<AdjustmentMask['category'], string> = {
   curves: 'Curves',
   channelMix: 'Mixer',
   colorBalance: 'Balance',
+  hsl: 'HSL',
 };
 
 /**
@@ -176,6 +178,25 @@ export function summarizeAdjustMask(mask: AdjustmentMask): string {
   }
   if (g.channelMix) parts.push('Mixer');
   if (g.colorBalance) parts.push('Balance');
+  if (g.hsl) {
+    // Category word first (same convention as Mixer/Balance), then one part
+    // per NON-identity band listing its deviating sliders with explicit
+    // signs: `HSL · Green Sat +30 · Red Hue -10`. Single loop over the typed
+    // band table with the identity check inline (the sibling predicates'
+    // bare-written style); an all-identity arm yields just the category
+    // word.
+    parts.push('HSL');
+    const signed = (v: number) => `${v > 0 ? '+' : ''}${Math.round(v)}`;
+    for (const name of HSL_BAND_NAMES) {
+      const t = g.hsl[name];
+      if (!t || ((t.hue ?? 0) === 0 && (t.saturation ?? 0) === 0 && (t.lightness ?? 0) === 0)) continue;
+      const fields: string[] = [];
+      if (t.hue) fields.push(`Hue ${signed(t.hue)}`);
+      if (t.saturation) fields.push(`Sat ${signed(t.saturation)}`);
+      if (t.lightness) fields.push(`Light ${signed(t.lightness)}`);
+      parts.push(`${name[0].toUpperCase()}${name.slice(1)} ${fields.join(' ')}`);
+    }
+  }
   const label = CATEGORY_LABEL[mask.category];
   if (parts.length === 0) return `${label} (identity)`;
   return parts.join(' · ');

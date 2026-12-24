@@ -41,7 +41,7 @@
  *   pure UI + state writer and does NOT know about the render backend.
  */
 
-import type { CurvePoints, CurvesState, LevelsState, ChannelMixState, ColorBalanceState, AdjustmentState } from '@opengpex/editor/core/types/models';
+import type { CurvePoints, CurvesState, LevelsState, ChannelMixState, ColorBalanceState, AdjustmentState, HslBandsState, HslBandTrio } from '@opengpex/editor/core/types/models';
 import type { GradePreset } from '@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/grading/presets/preset-chain';
 
 /**
@@ -99,6 +99,67 @@ export type AdjustmentsPatch = Partial<AdjustmentState>;
  */
 export type ColorBalancePatch = Partial<ColorBalanceState>;
 
+// ─── HSL bands vocabulary ──────────────────────────────────────────────────────
+
+/**
+ * The 8 colour bands of the HSL mixer, in slot order. The RUNTIME source of
+ * these names is `core/color/hslBands.ts` (`HSL_BAND_NAMES`) — this tuple
+ * exists only so the type system gets the literal union (the imported array
+ * is typed `readonly string[]`, so `(typeof HSL_BAND_NAMES)[number]` would
+ * collapse to plain `string`). Drift between the two is impossible by
+ * construction: `commands.hslBands.test.ts` pins this tuple to the imported
+ * array element-for-element (the same guard discipline as the WGSL sync
+ * test), and the panel renders its chips FROM this tuple.
+ */
+export const HSL_BAND_KEYS = [
+  'red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta',
+] as const;
+
+/** A single HSL colour band (one chip of the mixer panel). */
+export type HslBandName = (typeof HSL_BAND_KEYS)[number];
+
+/**
+ * Which of the three mixer sliders a write targets — matches the members of
+ * `HslBandTrio` (the write is a partial trio keyed by this param).
+ */
+export type HslBandParam = 'hue' | 'saturation' | 'lightness';
+
+/**
+ * One band-scoped write of the HSL mixer: the target band plus the partial
+ * trio to merge onto it. Absent trio members mean "leave at identity" — the
+ * command shallow-merges so a hue-only drag never clobbers a previously
+ * written saturation.
+ */
+export interface HslBandWritePayload {
+  band: HslBandName;
+  patch: HslBandTrio;
+}
+
+/**
+ * Fast-track drag payload (`fastUpdateHslBands`): the same band-scoped
+ * write plus the `exact` flag the volatile drag path uses (`false` while the
+ * pointer moves, `true` on the drag-end write). Named alias for the same
+ * generator-scanner reason as `ChannelMixPatch`.
+ */
+export type HslBandFastPayload = { patch: HslBandWritePayload; exact?: boolean };
+
+/**
+ * Value shape of {@link SIGNAL_HSL_TAT} — see the signal's JSDoc. Kept as a
+ * named export so panel and overlay cast the `unknown` signal value through
+ * one type instead of each inventing a local shape.
+ */
+export interface HslTatSignalValue {
+  armedParam: HslBandParam;
+  lockedBand: HslBandName | null;
+}
+
+/**
+ * The TAT row the mixer drives when no panel row has been interacted with
+ * yet: the TAT defaults to saturation, and the panel's Hue row
+ * re-arms the moment the user touches it.
+ */
+export const DEFAULT_ARMED_PARAM: HslBandParam = 'saturation';
+
 
 
 
@@ -116,6 +177,22 @@ export const PLUGIN_AUTHOR = 'opengpex';
  * as `CraftDrawerAPI.signals.activeCraft`.
  */
 export const SIGNAL_ACTIVE_GRADING_TOOL = 'signal.active_grading_tool';
+
+/**
+ * Live state of the HSL Targeted Adjustment Tool (TAT), shared between the
+ * HSL panel (writer of `armedParam`) and the viewport overlay (writer of
+ * `lockedBand`). `null` = the tool has never armed anything this session.
+ *
+ * - `armedParam` — the HSL panel row the TAT drag drives. The panel records
+ *   it whenever a slider row interaction begins; the overlay reads it at
+ *   press so the drag retargets instantly without re-rendering the panel.
+ * - `lockedBand` — the band a press classified the sampled pixel into. The
+ *   overlay OWNS this field (the panel only reads it to highlight the
+ *   corresponding band chip): classification is computed once per press and
+ *   stays fixed for the whole drag (classify-once lock), and the overlay
+ *   clears it when the drag releases.
+ */
+export const SIGNAL_HSL_TAT = 'signal.hsl_tat';
 
 // ─── Command IDs ───────────────────────────────────────────────────────────────
 
@@ -142,6 +219,38 @@ export const CMD_OPEN_COLOR_BALANCE = 'cmd.open_color_balance';
 
 /** Open drawer and switch to Channel Mixer panel (Cmd+Shift+X / Ctrl+Shift+X). */
 export const CMD_OPEN_MIXER = 'cmd.open_mixer';
+
+/** Open drawer and switch to the HSL colour-band mixer panel. */
+export const CMD_OPEN_HSL = 'cmd.open_hsl';
+
+// ─── HSL bands commands ───────────────────────────────────────────────
+//
+// Same shape as Curves / Levels / Channel-Mixer / Color-Balance:
+// `beginHslBandsEdit` is the undoable checkpoint fired at the start of a
+// slider drag OR a TAT canvas press; `updateHslBands` is the non-undoable
+// state writer coalesced across the gesture; `fastUpdateHslBands` is the
+// volatile-buffer drag path the TAT overlay uses so canvas drags render
+// without a Redux dispatch per pointermove (the exact drag-end write plus
+// the shared commit command land the final value).
+
+/** Snapshot current layer state before an HSL-bands-edit gesture starts. */
+export const CMD_BEGIN_HSL_BANDS_EDIT = 'cmd.begin_hsl_bands_edit';
+
+/**
+ * Patch ONE band's trio of the `hsl` grade arm. Payload:
+ * `{ band: HslBandName; patch: HslBandTrio }`. Non-undoable — the gesture's
+ * `CMD_BEGIN_HSL_BANDS_EDIT` checkpoint owns the undo step.
+ */
+export const CMD_UPDATE_HSL_BANDS = 'cmd.update_hsl_bands';
+
+/**
+ * Fast-track HSL band write: park the merged band trio on the volatile
+ * buffer so the canvas renders live during a TAT drag WITHOUT a Redux
+ * dispatch / React re-render per pointermove. Payload:
+ * `{ patch: HslBandWritePayload; exact?: boolean }`. Non-undoable — the
+ * gesture checkpoint plus the shared commit command land the final value.
+ */
+export const CMD_FAST_UPDATE_HSL_BANDS = 'cmd.fast_update_hsl_bands';
 
 /** Open the global Settings panel focused on this drawer's settings tab. */
 export const CMD_OPEN_SETTINGS = 'cmd.open_settings';
@@ -324,6 +433,7 @@ export const GRADING_TOOLS = [
   'levels',
   'mixer',
   'colorBalance',
+  'hsl',
 ] as const;
 
 /** The adjustment drawer's tool surface (derived). */
@@ -504,6 +614,18 @@ export const DEFAULT_COLOR_BALANCE_STATE: ColorBalanceState = {
   highlights: [0, 0, 0],
   preserveLuminosity: true,
 };
+
+/**
+ * Identity HSL bands: an EMPTY record. The state is sparse by contract
+ * (`HslBandsState` — absent band = all-zero trio, absent trio member = 0),
+ * so the identity value is not "all bands zeroed" but "no band key at all":
+ * a layer that never touched the mixer keeps its serialized state
+ * byte-identical, and the first band write appends exactly the one band it
+ * touched. Exported for the same reason as `DEFAULT_CHANNEL_MIX_STATE`: the
+ * update command needs a fallback so a fresh layer's first tweak produces a
+ * fully-formed merge base.
+ */
+export const DEFAULT_HSL_BANDS_STATE: HslBandsState = {};
 
 
 // ─── Channel Mixer presets ────────────────────────────────────────────────────

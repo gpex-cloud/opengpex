@@ -52,6 +52,14 @@ import type {
   LocalPolygon,
 } from '@opengpex/editor/core/types';
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
+import {
+  isIdentityBasicColor,
+  isIdentityColorBalance,
+  isIdentityCurves,
+  isIdentityHslBands,
+  isIdentityChannelMix,
+  isIdentityLevels,
+} from '@opengpex/editor/core/helpers/adjustments';
 import type { GradingTool } from './protocols';
 
 /** Grading tool (panel id) → grade category (chain discriminator). */
@@ -61,6 +69,38 @@ export function toolCategory(tool: GradingTool): GradeCategory {
   // it onto the basic arm (the category every preset rewrites).
   if (tool === 'presets') return 'basic';
   return tool === 'mixer' ? 'channelMix' : tool;
+}
+
+/**
+ * Which grade categories hold REAL state on this layer — the presence-dot
+ * truth for the header's panel buttons. A category qualifies when at least
+ * one ENABLED chain mask carries a NON-identity arm of that category,
+ * aggregated across the whole chain (the same standard as the HSL chip
+ * dots): an earlier committed mask keeps its category lit, a tail the user
+ * zeroed back goes dark, disabled masks and all-identity arms never count.
+ *
+ * The basic arm is tested with `isIdentityBasicColor` — the PANEL-visible
+ * scalars — because blur/edgeFeather are not sliders in this drawer: a
+ * blur-only mask must not light the Basic button while every slider reads
+ * its default.
+ */
+export function collectAdjustedCategories(layer: Layer | undefined | null): Set<GradeCategory> {
+  const adjusted = new Set<GradeCategory>();
+  for (const mask of layer?.adjustMasks ?? []) {
+    if (!mask.enabled) continue;
+    const g = mask.grade;
+    let identity = true;
+    switch (mask.category) {
+      case 'basic': identity = isIdentityBasicColor(g.adjustments); break;
+      case 'levels': identity = isIdentityLevels(g.levels); break;
+      case 'curves': identity = isIdentityCurves(g.curves); break;
+      case 'channelMix': identity = isIdentityChannelMix(g.channelMix); break;
+      case 'colorBalance': identity = isIdentityColorBalance(g.colorBalance); break;
+      case 'hsl': identity = isIdentityHslBands(g.hsl); break;
+    }
+    if (!identity) adjusted.add(mask.category);
+  }
+  return adjusted;
 }
 
 /** Grade category → grading tool (panel id). */

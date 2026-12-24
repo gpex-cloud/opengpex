@@ -22,7 +22,7 @@
 import React from "react";
 import { motion } from "framer-motion";
 import { ChartSpline, NotebookText, RotateCcw as ResetIcon, Settings } from "lucide-react";
-import { usePluginCommands } from "@opengpex/editor/core/context";
+import { useEditorState, usePluginCommands } from "@opengpex/editor/core/context";
 import type { AdjustmentDrawerCommandsMap } from "./commands.d";
 import SplitButton from "@opengpex/editor/widgets/SplitButton";
 import { DrawerHeader } from "@opengpex/editor/workspace/components/DrawerHeader";
@@ -33,10 +33,12 @@ import { CurvesPanel } from "./panels/curves";
 import { LevelsPanel } from "./panels/levels";
 import { ChannelMixerPanel } from "./panels/mixer";
 import { ColorBalancePanel } from "./panels/balance";
+import { HslPanel } from "./panels/hsl";
 import { PresetsPanel } from "./panels/presets/PresetsPanel";
 
 import { useAdjustmentDrawer, useGradingToolSwitch, useHotTailGrade } from "./hooks";
-import { toolCategory } from "./utils-hotTail";
+import { collectAdjustedCategories, toolCategory } from "./utils-hotTail";
+import { findSelectedPresetId } from "./grading/presets/preset-chain";
 import type { GradingTool } from "./protocols";
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
@@ -45,17 +47,20 @@ import type { GradingTool } from "./protocols";
  * Header button definitions.
  *
  * Order deliberately puts Presets first (the DEFAULT tool — the one-click
- * filter wall fronts the drawer), then Basic → Levels → Curves → Channel
- * Mixer. Levels precedes Curves because it's a simpler operation (range
- * clamp + gamma) suitable for intermediate users; Curves is the most
- * flexible (arbitrary tone mapping) and sits before Mixer for pixel-precise
- * tonal work.
+ * filter wall fronts the drawer), then Basic → Levels → Curves → HSL →
+ * Color Balance → Channel Mixer. Levels precedes Curves because it's a simpler
+ * operation (range clamp + gamma) suitable for intermediate users; Curves is
+ * the most flexible (arbitrary tone mapping). HSL sits right after Curves —
+ * the mainstream develop-panel order (Basic → Curve → HSL/Color) — because per-hue-band
+ * mixing is a mainstream colour tool rather than a specialist one, and the
+ * last two slots hold the expert colour surfaces in ascending scope: three-way
+ * tonal regions (Color Balance), then channel arithmetic (Mixer).
  *
  * No shortcut label is shown: we intentionally do NOT register
  * global shortcuts for these tools to avoid polluting the shortcut namespace
  * that CraftDrawer's T/B/E and existing selection tools already occupy.
  */
-/** Shortcut-letter icon — matches Photoshop keyboard shortcuts for each panel. */
+/** Letter icon shown for each panel. */
 const LetterIcon = ({ letter }: { letter: string }) => (
   <span className="text-[9px] font-black leading-none select-none">{letter}</span>
 );
@@ -84,6 +89,14 @@ const GRADING_BUTTONS: {
     tool: "curves",
     iconSmall: <LetterIcon letter="M" />,
     label: "Curves",
+  },
+  {
+    tool: "hsl",
+    // Underlined like the Mixer's "X": both letters are house inventions
+    // (both letters are house inventions), so the underline marks "this key is
+    // ours, look it up in the tooltip, not in a PS cheatsheet".
+    iconSmall: <span className="text-[9px] font-black leading-none select-none underline decoration-2 underline-offset-2">H</span>,
+    label: "HSL",
   },
   {
     tool: "colorBalance",
@@ -115,16 +128,32 @@ const GRADING_BUTTONS: {
  */
 const GradingPanelButtonGroup = React.memo(function GradingPanelButtonGroup() {
   const { activeTool, selectTool } = useGradingToolSwitch();
+  const { activeLayer } = useEditorState();
 
-  // ActionGroup is strictly two-state (active vs default). No per-panel
-  // presence-hint dot: users didn't ask for it, and the previous "inferred"
-  // dot flagged every fresh layer's identity-value adjustments as if they
-  // held real state.
+  // Presence dots: a button lights its amber corner dot when the selected
+  // layer's chain holds a NON-identity arm of that category (truth standard
+  // and aggregation in `collectAdjustedCategories` — the same "whole chain,
+  // committed values only" rule as the HSL panel's chip dots). The presets
+  // button never carries one: it launches looks, it doesn't hold an arm.
+  const adjustedCategories = React.useMemo(
+    () => collectAdjustedCategories(activeLayer),
+    [activeLayer],
+  );
+  // Presets accent: the button's icon goes BLUE while a preset-derived chain
+  // is live on the layer (`fromPreset` masks present — the same lookup the
+  // panel's card highlight uses), signalling "the current look came from
+  // here" even after the user navigates to another panel.
+  const presetApplied = React.useMemo(
+    () => findSelectedPresetId(activeLayer?.adjustMasks) !== null,
+    [activeLayer],
+  );
   const items: ActionGroupItem<GradingTool>[] = GRADING_BUTTONS.map((btn) => ({
     key: btn.tool,
     icon: btn.iconSmall,
     label: btn.label,
     active: activeTool === btn.tool,
+    hint: btn.tool !== "presets" && adjustedCategories.has(toolCategory(btn.tool)),
+    accented: btn.tool === "presets" && presetApplied,
   }));
 
   return <ActionGroup items={items} onSelect={selectTool} />;
@@ -218,6 +247,7 @@ export const AdjustmentDrawerComponent = React.memo(function AdjustmentDrawerCom
           {activeTool === "levels" && <LevelsPanel />}
           {activeTool === "mixer" && <ChannelMixerPanel />}
           {activeTool === "colorBalance" && <ColorBalancePanel />}
+          {activeTool === "hsl" && <HslPanel />}
         </motion.div>
 
       )}

@@ -22,7 +22,7 @@
  *
  * SINGLE SOURCE OF ADJUST-UNIFORM MATH. `CompositePass` / `BlendPass` call
  * {@link packAdjustUniform}; this module is where the scalar/matrix adjustment
- * state becomes the 160-byte-per-stage `AdjustUniforms` layout that
+ * state becomes the 256-byte-per-stage `AdjustUniforms` layout that
  * `adjust.wgsl` reads.
  *
  * MATH PROVENANCE (do NOT re-derive): the saturation / hueRotate 3×3 matrices,
@@ -60,12 +60,19 @@ import {
   ADJUST_FLAG_CURVES,
   ADJUST_FLAG_LUT3D,
   ADJUST_FLAG_FULL_COVERAGE,
+  ADJUST_FLAG_HSL,
   ADJUST_SLOT_LUT3D_STRENGTH,
   ADJUST_SLOT_COVERAGE_LAYER,
   ADJUST_SLOT_TEMPERATURE,
   ADJUST_SLOT_TINT,
   ADJUST_SLOT_HIGHLIGHTS,
   ADJUST_SLOT_SHADOWS,
+  ADJUST_SLOT_HSL_HUE_LO,
+  ADJUST_SLOT_HSL_HUE_HI,
+  ADJUST_SLOT_HSL_SAT_LO,
+  ADJUST_SLOT_HSL_SAT_HI,
+  ADJUST_SLOT_HSL_LIGHT_LO,
+  ADJUST_SLOT_HSL_LIGHT_HI,
   ADJUST_SLOT_FLAGS,
 } from '@opengpex/editor/core/engine/gpu/shaders/adjust';
 import {
@@ -75,6 +82,7 @@ import {
   mulAdjustMat3,
   type Mat9,
 } from '@opengpex/editor/core/color/adjustMatrices';
+import { HSL_BAND_NAMES } from '@opengpex/editor/core/color/hslBands';
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -85,17 +93,26 @@ function clamp(v: number, lo: number, hi: number): number {
 const CB_STRENGTH = 1 / 100;
 
 /**
+ * HSL band slider pre-scales. Hue stores slider×0.003 DEGREES (shader
+ * multiplies by 100 in `adj_hsl_bands`, so slider ±100 → ±30° of hue shift
+ * with zero conversion on the GPU); saturation and lightness store the raw
+ * slider ÷100 (the shader builds the multiplicative gain 1 + packed ∈ [0,2]).
+ */
+const HSL_HUE_SCALE = 0.003;
+const HSL_GAIN_SCALE = 1 / 100;
+
+/**
  * Pack an `AdjustmentDesc[]` into the `AdjustUniforms` buffer layout that
- * `adjust.wgsl` reads (one stage: 160 bytes / 40 f32-u32 slots). Returns the
+ * `adjust.wgsl` reads (one stage: 256 bytes / 64 f32-u32 slots). Returns the
  * packed `Float32Array` (its `Uint32Array` view carries the `flags` word at
  * slot 31).
  *
  * Only the scalar/matrix arms are consumed here (`basic`, `channelMix`,
- * `colorBalance`) plus the `lut3d` STRENGTH scalar; the `curves`/`levels`/`lut3d`
- * TEXTURE arms are resolved by lutId at bind time and their
- * sampling flags are set there. An input with no scalar/matrix arm yields
- * `flags = 0` + an identity matrix, so the shader returns its input bit-exactly
- * (identity pass-through).
+ * `colorBalance`, `hsl`) plus the `lut3d` STRENGTH scalar; the
+ * `curves`/`levels`/`lut3d` TEXTURE arms are resolved by lutId at bind time
+ * and their sampling flags are set there. An input with no scalar/matrix arm
+ * yields `flags = 0` + an identity matrix, so the shader returns its input
+ * bit-exactly (identity pass-through).
  *
  * Layout (std140, matches AdjustUniforms):
  *   [0..11]  color_matrix mat3x3 — 3 columns × vec3 padded to 16 B
@@ -107,6 +124,9 @@ const CB_STRENGTH = 1 / 100;
  *   [32] lut3d_strength, [33] coverage_layer
  *   [34..37] wb_tone: temperature, tint, highlights, shadows — each ×(1/100) ∈ [-1,1]
  *   [38..39] pad (tail padding)
+ *   [40..63] HSL bands: [40..47] hue (×0.003°), [48..55] saturation (÷100),
+ *            [56..63] lightness (÷100); bands 0-3 at the LO slot + i, 4-7 at
+ *            the HI slot + (i−4) within each group
  */
 export function packAdjustUniform(
   adjustments: readonly AdjustmentDesc[] | undefined,
@@ -164,6 +184,27 @@ export function packAdjustUniform(
         out[22] = a.highlights[2] * CB_STRENGTH;
         out[30] = a.preserveLuminosity ? 1 : 0;
         flags |= ADJUST_FLAG_COLOR_BALANCE;
+      } else if (a.kind === 'hsl') {
+        // 8-band HSL mixer: each carried band's three sliders clamp to the
+        // ±100 slider domain, pre-scale to their shader units and land at
+        // band slot i (LO lane for i < 4, HI lane for i ≥ 4). Unknown band
+        // names cannot come from the translator; skipping them keeps a
+        // hand-built descriptor from writing out of the band vocabulary.
+        for (const band of a.bands) {
+          // band.name is an untrusted descriptor string (hand-built or
+          // foreign-saved) — widen the literal tuple to strings for the
+          // lookup; unknown names yield -1 and are skipped below.
+          const i = (HSL_BAND_NAMES as readonly string[]).indexOf(band.name);
+          if (i < 0) continue;
+          const lane = i < 4
+            ? [ADJUST_SLOT_HSL_HUE_LO, ADJUST_SLOT_HSL_SAT_LO, ADJUST_SLOT_HSL_LIGHT_LO]
+            : [ADJUST_SLOT_HSL_HUE_HI, ADJUST_SLOT_HSL_SAT_HI, ADJUST_SLOT_HSL_LIGHT_HI];
+          const k = i < 4 ? i : i - 4;
+          out[lane[0] + k] = clamp(band.hue, -100, 100) * HSL_HUE_SCALE;
+          out[lane[1] + k] = clamp(band.saturation, -100, 100) * HSL_GAIN_SCALE;
+          out[lane[2] + k] = clamp(band.lightness, -100, 100) * HSL_GAIN_SCALE;
+        }
+        flags |= ADJUST_FLAG_HSL;
       } else if (a.kind === 'lut3d') {
         // Only the STRENGTH is a uniform; the table itself is a resident 3D
         // texture resolved by lutId at bind time (like curves/levels).

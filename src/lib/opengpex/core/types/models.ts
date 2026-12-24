@@ -155,6 +155,41 @@ export interface ChannelMixState {
 }
 
 /**
+ * One HSL colour band's three mixer sliders (band-mixer semantics):
+ * a hue rotation, a multiplicative saturation gain and a multiplicative
+ * lightness gain. Range [-100, +100] each, 0 = no change (identity).
+ * Every member is optional — an absent member means 0 — so documents saved
+ * before a member existed deserialize unchanged and untouched bands stay
+ * byte-identical in the serialized state.
+ */
+export interface HslBandTrio {
+  /** Band hue rotation in slider units; ±100 shifts the band hue by ±30°. */
+  hue?: number;
+  /** Band saturation gain in slider units; ±100 scales band saturation ×0..2. */
+  saturation?: number;
+  /** Band lightness gain in slider units; ±100 scales band-encoded rgb ×0..2. */
+  lightness?: number;
+}
+
+/**
+ * HSL Colour Mixer per-layer state: one optional {@link HslBandTrio} per
+ * colour band. The band vocabulary (names, centre hues, falloff geometry) is
+ * owned by `core/color/hslBands.ts`; this interface is only the STATE shape.
+ * Sparse by contract: absent band = all-zero trio, absent trio member = 0, so
+ * a layer that never touched the mixer round-trips with no `hsl` key at all.
+ */
+export interface HslBandsState {
+  red?: HslBandTrio;
+  orange?: HslBandTrio;
+  yellow?: HslBandTrio;
+  green?: HslBandTrio;
+  aqua?: HslBandTrio;
+  blue?: HslBandTrio;
+  purple?: HslBandTrio;
+  magenta?: HslBandTrio;
+}
+
+/**
  * Color Balance per-layer state.
  * Each tone range has 3 sliders: [cyan-red, magenta-green, yellow-blue]
  * Range [-100, +100], 0 = no offset (identity).
@@ -173,16 +208,16 @@ export interface ColorBalanceState {
 }
 
 /**
- * Discriminator for the five grade categories. Every adjustment mask carries
+ * Discriminator for the grade categories. Every adjustment mask carries
  * exactly ONE category's parameters (single-category commit), so the
  * discriminator lets hot-tail matching, per-category reset and the mask-list
- * summary avoid probing all five `GradeState` arms.
+ * summary avoid probing every `GradeState` arm.
  */
-export type GradeCategory = 'basic' | 'levels' | 'curves' | 'channelMix' | 'colorBalance';
+export type GradeCategory = 'basic' | 'levels' | 'curves' | 'channelMix' | 'colorBalance' | 'hsl';
 
 /** Ordered category list — also the fixed in-stage evaluation order (see `adjust.ts`). */
 export const GRADE_CATEGORIES: readonly GradeCategory[] = [
-  'basic', 'levels', 'curves', 'channelMix', 'colorBalance',
+  'basic', 'levels', 'curves', 'channelMix', 'colorBalance', 'hsl',
 ];
 
 /**
@@ -190,7 +225,12 @@ export const GRADE_CATEGORIES: readonly GradeCategory[] = [
  * holds a single arm (its `category`); a mask produced by the legacy-document
  * migration may hold several arms at once (the old flat layer fields collapsed
  * into one mask), which the renderer evaluates in the fixed in-stage order so
- * the migrated document renders bit-identically.
+ * the migrated document renders bit-identically. Arms are SPARSE: every arm is
+ * optional and absent members inside an arm read as identity (0 / defaults),
+ * so the render translation can fold an all-identity bundle to "no descriptor"
+ * and untouched layers keep their serialized state and composite signature
+ * byte-identical. The panel's hot-tail convention edits the last mask of the
+ * same category in place, so a stream of slider gestures never grows the chain.
  */
 export interface GradeState {
   adjustments?: AdjustmentState;
@@ -198,6 +238,7 @@ export interface GradeState {
   curves?: CurvesState;
   channelMix?: ChannelMixState;
   colorBalance?: ColorBalanceState;
+  hsl?: HslBandsState;
 }
 
 /**

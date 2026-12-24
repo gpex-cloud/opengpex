@@ -963,6 +963,23 @@ export type AdjustmentDesc =
     readonly highlights: readonly [number, number, number];
     readonly preserveLuminosity: boolean;
   }
+  /**
+   * HSL colour-band mixer — per-band hue/saturation/lightness over the 8
+   * fixed non-uniform hue bands. Emission is SPARSE: only bands with at least
+   * one non-zero parameter are carried, and an all-zero arm never produces
+   * this descriptor at all — untouched layers keep their descriptor list and
+   * composite signature byte-identical to the pre-HSL spelling. Band names
+   * follow `core/color/hslBands.ts` (the single source of the band table).
+   */
+  | {
+    readonly kind: 'hsl';
+    readonly bands: readonly {
+      readonly name: string;
+      readonly hue: number;
+      readonly saturation: number;
+      readonly lightness: number;
+    }[];
+  }
   /** 3D colour LUT (e.g. a .cube film emulation) sampled as a 3D texture. */
   | { readonly kind: 'lut3d'; readonly lutId: string; readonly strength: number };
 
