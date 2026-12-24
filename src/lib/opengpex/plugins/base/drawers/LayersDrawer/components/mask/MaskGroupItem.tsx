@@ -265,7 +265,7 @@ export const MaskGroupItem = ({ layerId, family, masks }: MaskGroupItemProps) =>
             openPanel();
           }
         }}
-        className={`relative flex items-center gap-2 px-2 py-1 rounded-md overflow-hidden transition-colors duration-100 h-[28px] select-none cursor-pointer ${
+        className={`relative flex items-center gap-2 px-2 py-1 rounded-md overflow-hidden transition-colors duration-100 h-[28px] select-none cursor-default ${
           editingActive
             ? "bg-emerald-500/[0.12] ring-1 ring-inset ring-emerald-500/45"
             : "bg-transparent hover:bg-black/[0.08] dark:hover:bg-[var(--bg-stage)]/60 ring-1 ring-inset ring-transparent"

@@ -140,11 +140,13 @@
  * The Gaussian stage records the SHARED windowed H-then-V dispatch
  * (`dispatchGaussian` from `../support/filterDispatch` — the exact primitive the
  * whole-layer chain records), so the masked blur's premultiply/un-premultiply
- * and domain decode cannot drift from the whole-layer filter chain. Sharpen
- * runs the SAME Gaussian at the fixed `FILTER_SHARPEN_SIGMA` band and the
- * compose applies the unsharp; mosaic has no convolution stage — the compose
- * derives the block value from the base directly (layer-local anchored, see
- * `maskedFilterCompose.ts`).
+ * and domain decode cannot drift from the whole-layer filter chain. Sharpen /
+ * texture / clarity run the SAME Gaussian at their OWN fixed band
+ * (`FILTER_SHARPEN_SIGMA` / `FILTER_TEXTURE_SIGMA` / `FILTER_CLARITY_SIGMA`)
+ * and the compose applies the unsharp; mosaic and dehaze have no convolution
+ * stage — mosaic's compose derives the block value from the base directly
+ * (layer-local anchored, see `maskedFilterCompose.ts`) and dehaze is a pure
+ * per-texel veil map.
  *
  * ⚠️ WEBGPU READ/WRITE DISCIPLINE — every dispatch reads one texture set and
  * writes a DISJOINT target; no texture is ever both read and written inside
@@ -295,14 +297,19 @@ import {
 } from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
 import {
   MASKED_FILTER_COMPOSE_MODE_BLUR,
+  MASKED_FILTER_COMPOSE_MODE_CLARITY,
+  MASKED_FILTER_COMPOSE_MODE_DEHAZE,
   MASKED_FILTER_COMPOSE_MODE_MOSAIC,
   MASKED_FILTER_COMPOSE_MODE_MOTION_BLUR,
   MASKED_FILTER_COMPOSE_MODE_NOISE,
   MASKED_FILTER_COMPOSE_MODE_SHARPEN,
+  MASKED_FILTER_COMPOSE_MODE_TEXTURE,
   MASKED_FILTER_COMPOSE_MODE_VIGNETTE,
   MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE,
   MASKED_FILTER_COMPOSE_WORKGROUP,
+  FILTER_CLARITY_SIGMA,
   FILTER_SHARPEN_SIGMA,
+  FILTER_TEXTURE_SIGMA,
   filterNoiseSeedFromInstanceId,
   packMaskedFilterComposeUniform,
   type MaskedFilterComposeUniformParams,
@@ -662,12 +669,20 @@ function stageCategoryMode(stage: MaskedFilterStageDesc): number {
   if (stage.category === 'noise') return MASKED_FILTER_COMPOSE_MODE_NOISE;
   if (stage.category === 'vignette') return MASKED_FILTER_COMPOSE_MODE_VIGNETTE;
   if (stage.category === 'motionBlur') return MASKED_FILTER_COMPOSE_MODE_MOTION_BLUR;
+  if (stage.category === 'texture') return MASKED_FILTER_COMPOSE_MODE_TEXTURE;
+  if (stage.category === 'clarity') return MASKED_FILTER_COMPOSE_MODE_CLARITY;
+  if (stage.category === 'dehaze') return MASKED_FILTER_COMPOSE_MODE_DEHAZE;
   return MASKED_FILTER_COMPOSE_MODE_BLUR;
 }
 
-/** True for the two modes whose filtered stage is the windowed Gaussian. */
+/** True for the modes whose filtered stage is the windowed Gaussian. */
 function stageUsesGaussian(mode: number): boolean {
-  return mode === MASKED_FILTER_COMPOSE_MODE_BLUR || mode === MASKED_FILTER_COMPOSE_MODE_SHARPEN;
+  return (
+    mode === MASKED_FILTER_COMPOSE_MODE_BLUR ||
+    mode === MASKED_FILTER_COMPOSE_MODE_SHARPEN ||
+    mode === MASKED_FILTER_COMPOSE_MODE_TEXTURE ||
+    mode === MASKED_FILTER_COMPOSE_MODE_CLARITY
+  );
 }
 
 /** Defensive numeric read with a fallback (translator params are normalized; this guards a degenerate payload). */
@@ -727,6 +742,14 @@ function stageAuxPayload(
       aux0: Math.cos(rad),
       aux1: -Math.sin(rad),
       aux2: radius,
+    };
+  }
+  if (stage.category === 'dehaze') {
+    const raw = stage.params as { readonly amount?: number };
+    // Normalized signed veil amount: positive DEHAZES, negative adds haze,
+    // 0 is the shader's short-circuit identity.
+    return {
+      aux0: Math.min(1, Math.max(-1, stageParamNumber(raw.amount, 0) / 100)),
     };
   }
   return {};
@@ -1222,27 +1245,33 @@ export class MaskedFilterPass {
 
     // ── ① Filtered stage (windowed Gaussian) over the compose read window ──
     const mode = stageCategoryMode(stage);
-    // Per-edge read window: blur/sharpen pad by their kernel radius on every
-    // edge, motionBlur by its angular projection (r·|cos| horizontal,
-    // r·|sin| vertical), mosaic/noise/vignette by zero (pointwise modes).
+    // Per-edge read window: blur pads by its kernel radius on every edge,
+    // sharpen / texture / clarity by their FIXED band's radius (independent
+    // of the strength slider), motionBlur by its angular projection
+    // (r·|cos| horizontal, r·|sin| vertical), and mosaic/noise/vignette/
+    // dehaze by zero (pointwise modes).
     const reachEdges = filterStageReachEdgesTexels(stage);
     const readRoi = expandTexelRectEdgesClamped(
       composeRoi, reachEdges.x, reachEdges.y, base.width, base.height,
     );
     let filteredView: GPUTextureView;
     if (!stageUsesGaussian(mode)) {
-      // Mosaic / noise / vignette / motionBlur never sample the filtered
-      // texture; bind the base view as the (unread) placeholder so the
-      // three-input layout is satisfied without a dummy texture. (Motion
+      // Mosaic / noise / vignette / motionBlur / dehaze never sample the
+      // filtered texture; bind the base view as the (unread) placeholder so
+      // the three-input layout is satisfied without a dummy texture. (Motion
       // blur's kernel taps read the UPSTREAM base directly — the compose
       // contract keeps every stage read on the true base.)
       filteredView = base.view;
     } else {
-      // Blur σ comes normalized from the translator; a defensive guard keeps a
-      // degenerate payload an identity instead of NaN weights.
-      const rawSigma = stage.category === 'sharpen'
-        ? FILTER_SHARPEN_SIGMA
-        : (stage.params as { readonly sigma?: number }).sigma;
+      // The fixed-band categories always run at their OWN band (the unsharp's
+      // blurred input must not fork per setting); blur σ comes normalized from
+      // the translator, and a defensive guard keeps a degenerate payload an
+      // identity instead of NaN weights.
+      let rawSigma: number | undefined;
+      if (stage.category === 'sharpen') rawSigma = FILTER_SHARPEN_SIGMA;
+      else if (stage.category === 'texture') rawSigma = FILTER_TEXTURE_SIGMA;
+      else if (stage.category === 'clarity') rawSigma = FILTER_CLARITY_SIGMA;
+      else rawSigma = (stage.params as { readonly sigma?: number }).sigma;
       const sigma = typeof rawSigma === 'number' && Number.isFinite(rawSigma) && rawSigma > 0
         ? rawSigma
         : 0;
@@ -1295,7 +1324,7 @@ export class MaskedFilterPass {
       blockSize: stage.category === 'mosaic'
         ? (stage.params as { readonly blockSize?: number }).blockSize ?? 0
         : 0,
-      strength: stage.category === 'sharpen'
+      strength: stage.category === 'sharpen' || stage.category === 'texture' || stage.category === 'clarity'
         ? (stage.params as { readonly strength?: number }).strength ?? 0
         : 0,
       mode,

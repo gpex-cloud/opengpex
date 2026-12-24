@@ -96,7 +96,7 @@ import {
 /** Shared 28px row geometry — mirrors the mask/effect family rows. The
  * `group/filter` scope drives the trailing hover actions' reveal. */
 const ROW_CLASS =
-  'group/filter flex items-center gap-2 px-2 py-1 rounded-md transition-colors duration-100 h-[28px] select-none cursor-pointer bg-transparent hover:bg-black/[0.08] dark:hover:bg-[var(--bg-stage)]/60 ring-1 ring-inset ring-transparent';
+  'group/filter flex items-center gap-2 px-2 py-1 rounded-md transition-colors duration-100 h-[28px] select-none cursor-default bg-transparent hover:bg-black/[0.08] dark:hover:bg-[var(--bg-stage)]/60 ring-1 ring-inset ring-transparent';
 
 /** Hover-open delay before the floating panel appears (the family-row rhythm). */
 export const FILTER_PANEL_OPEN_DELAY_MS = 120;
@@ -260,11 +260,12 @@ export function FilterMemberRow({
         data-testid={`filter-actions-${instance.id}`}
         className={`flex items-center gap-0 transition-opacity ${actionClusterVisibilityClass(tintActive, 'filter')}`}
       >
-        <MaskTintButton
-          tintActive={tintActive}
-          onToggle={() => actions.fast.togglePinnedMaskTint(layerId, instance.id)}
-          disabled={!instance.mask}
-        />
+        {instance.mask && (
+          <MaskTintButton
+            tintActive={tintActive}
+            onToggle={() => actions.fast.togglePinnedMaskTint(layerId, instance.id)}
+          />
+        )}
         <ActionButton
           icon={enabled ? <Eye size={11} /> : <EyeOff size={11} className="text-rose-500" />}
           onClick={(e) => {

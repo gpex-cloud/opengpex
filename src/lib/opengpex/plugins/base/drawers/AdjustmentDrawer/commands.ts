@@ -1056,4 +1056,25 @@ export const ADJUSTMENT_COMMANDS = {
       ctx.actions.setStateSignal(SettingsPanelAPI.signals.open, true);
     },
   } as EditorCommand<void, void>,
+
+  openAdjustMaskPanel: {
+    id: P.CMD_OPEN_ADJUST_MASK_PANEL,
+    name: 'Open Adjustment Mask Panel',
+    execute: (
+      ctx: EditorContextValue,
+      payload: { layerId: string; maskId: string },
+    ) => {
+      if (!ctx.activeFrame) return;
+      const targetLayer = ctx.activeFrame.layers.byId[payload.layerId];
+      const targetMask = targetLayer?.adjustMasks?.find((m) => m.id === payload.maskId);
+      if (!targetMask || targetMask.category !== 'curves') return;
+
+      openDrawerWithTool(ctx, 'curves');
+      ctx.actions.setStateSignal(P.AdjustmentDrawerAPI.signals.jump, {
+        layerId: payload.layerId,
+        maskId: payload.maskId,
+        nonce: Date.now(),
+      });
+    },
+  } as EditorCommand<{ layerId: string; maskId: string }, void>,
 } as const;

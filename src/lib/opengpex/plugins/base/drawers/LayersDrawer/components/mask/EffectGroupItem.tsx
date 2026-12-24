@@ -54,7 +54,7 @@ import { MaskGroupPanel } from './MaskGroupPanel';
 
 /** Shared 28px row geometry — mirrors the mask family rows. */
 const ROW_CLASS =
-  'group/effect flex items-center gap-2 px-2 py-1 rounded-md transition-colors duration-100 h-[28px] select-none cursor-pointer bg-transparent hover:bg-black/[0.08] dark:hover:bg-[var(--bg-stage)]/60 ring-1 ring-inset ring-transparent';
+  'group/effect flex items-center gap-2 px-2 py-1 rounded-md transition-colors duration-100 h-[28px] select-none cursor-default bg-transparent hover:bg-black/[0.08] dark:hover:bg-[var(--bg-stage)]/60 ring-1 ring-inset ring-transparent';
 
 /** Hover-open delay before the floating panel appears (the MaskGroupItem rhythm). */
 export const EFFECT_PANEL_OPEN_DELAY_MS = 120;

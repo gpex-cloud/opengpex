@@ -2,6 +2,12 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.5.5
+
+- Filters: Three new single-dial filters — Texture brings out fine surface detail, Clarity adds punch to midtones while protecting highlights and shadows, and Dehaze removes or adds atmospheric haze — each live on the canvas as you drag.
+- Filters: Group buttons in the Filters drawer header now show a small dot while that group's dials hold non-default values, so applied filters stay visible from any group.
+- Adjustments: Curves masks in the Layers panel gain an "Open in Adjustments drawer" button — the Curves panel overlays that saved curve read-only in amber dashes until dismissed.
+
 ## 2.5.4
 
 - Color: New HSL colour mixer with eight bands and a target-adjustment tool — press any colour on the canvas and drag to shift its hue, saturation or brightness, with greys, pastels and highlights protected.

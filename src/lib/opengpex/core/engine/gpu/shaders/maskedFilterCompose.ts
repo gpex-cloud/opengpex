@@ -20,16 +20,17 @@
 /**
  * maskedFilterCompose.ts — Pointwise MASKED FILTER COMPOSE compute pass (the
  * final dispatch of one masked pixel-filter stage: `blur` / `sharpen` /
- * `mosaic` / `noise` / `vignette` / `motionBlur` from the non-destructive
- * `layer.filters` chain; the Gaussian stages reuse `shaders/gaussian`
- * verbatim).
+ * `mosaic` / `noise` / `vignette` / `motionBlur` / `clarity` / `texture` /
+ * `dehaze` from the non-destructive `layer.filters` chain; the Gaussian
+ * stages reuse `shaders/gaussian` verbatim).
  *
  * PASS SHAPE
  * ----------
  * A masked filter stage runs: ① an optional filtered-stage pass (the
- * separable Gaussian for blur and for sharpen's fixed-sigma unsharp input;
- * mosaic, noise, vignette and motionBlur have NO convolution stage — see
- * MODES below), then ② THIS compose, which blends the filtered result back
+ * separable Gaussian for blur and for the sharpen / texture / clarity
+ * fixed-sigma unsharp inputs; mosaic, noise, vignette, motionBlur and dehaze
+ * have NO convolution stage — see MODES below), then ② THIS compose, which
+ * blends the filtered result back
  * into the un-filtered base under the painted mask weight. The compose reads
  * its inputs POINTWISE (one `textureLoad` per texel per texture) and writes a
  * separate storage output, so a working texture is never both sampled and
@@ -160,6 +161,28 @@
  *   The accumulation runs PREMULTIPLIED (each tap's decoded linear rgb scales
  *   by its own alpha — the same fringe-safety contract the windowed Gaussian
  *   runs under) and un-premultiplies once; radius < 0.5 is the exact identity.
+ * - TEXTURE: the FINE band of the detail ladder (sigma 1.0 < sharpen 2.5 <
+ *   clarity 20) as an unsharp at the texture gain — the SAME relational
+ *   soft-limit limiter and its four invariants (see SHARPEN), with NO
+ *   midtone window: surface detail acts across the whole tonal range.
+ * - CLARITY: the LARGE band's unsharp at the clarity gain (1.0 — below the
+ *   sharpen/texture 2.0 because the large-radius deltas are far bigger),
+ *   confined to the MIDTONES: the detail signal is scaled by the perceptual
+ *   luma soft window `w_mid = smoothstep(0, 0.5, l) *
+ *   (1 - smoothstep(0.5, 1, l))` BEFORE the limiter (full at mid-grey, exact
+ *   zero at black and white), so highlights never frost and shadows never
+ *   mud. No global tonal remap — the base tone line belongs to the grade arm.
+ * - DEHAZE: a UNIFORM atmospheric veil in the perceptual domain, per texel.
+ *   One signed amount (aux0, -1..1, positive = dehaze) sets the veil depth
+ *   v = |amount| * DEHAZE_VEIL_CAP; dehaze subtracts an even gray veil
+ *   g(x) = (x - v) / (1 - v) (wider histogram, more saturation, lower
+ *   blacks), haze applies its exact inverse g(x) = x * (1 - v) + v. Alpha
+ *   protection mixes toward the veiled value by the texel alpha, THEN the
+ *   result clamps to [0, 1] — the mix-before-clamp order is a pinned
+ *   contract (the two orders disagree on semi-transparent texels). Amount 0
+ *   short-circuits to the exact base. NO reach: the veil is a pure per-texel
+ *   map (a full dark-channel-prior dehaze would need its own multi-pass
+ *   neighbourhood pipeline and replaces only this mode's internals).
  *
  * MASK
  * ----
@@ -210,6 +233,12 @@ export const MASKED_FILTER_COMPOSE_MODE_NOISE = 3;
 export const MASKED_FILTER_COMPOSE_MODE_VIGNETTE = 4;
 /** `mode` selector: directional box-average motion blur over the base. */
 export const MASKED_FILTER_COMPOSE_MODE_MOTION_BLUR = 5;
+/** `mode` selector: fine-band fixed-sigma unsharp over the whole tonal range. */
+export const MASKED_FILTER_COMPOSE_MODE_TEXTURE = 6;
+/** `mode` selector: large-band fixed-sigma unsharp confined to the midtones. */
+export const MASKED_FILTER_COMPOSE_MODE_CLARITY = 7;
+/** `mode` selector: uniform perceptual atmospheric veil (dehaze / add haze). */
+export const MASKED_FILTER_COMPOSE_MODE_DEHAZE = 8;
 
 /** `flags` bit: the BASE texture already holds linear light — skip the decode. */
 export const MASKED_FILTER_COMPOSE_FLAG_BASE_LINEAR = 1 << 0;
@@ -258,6 +287,46 @@ export const FILTER_SHARPEN_GAIN = 2.0;
  * preservation only needs consistent weights, not colorimetric accuracy.
  */
 export const FILTER_SHARPEN_LUMA_WEIGHTS = [0.2126, 0.7152, 0.0722] as const;
+
+// ─── Texture / Clarity / Dehaze constants (the presence-family operators) ────
+
+/**
+ * Fixed texture Gaussian sigma — the FINE band of the detail ladder
+ * texture (1.0) < sharpen (2.5) < clarity (20). Like sharpen, there is NO
+ * user radius: the texture frequency band must not fork per setting, and the
+ * reach maths reuse the ordinary sigma-to-radius convention.
+ */
+export const FILTER_TEXTURE_SIGMA = 1.0;
+
+/**
+ * Fixed clarity Gaussian sigma — the LARGE band of the detail ladder. Radius
+ * ceil(3 * 20) = 60 stays inside GAUSS_MAX_RADIUS (120), so the existing
+ * windowed separable Gaussian serves it with zero new convolution machinery.
+ */
+export const FILTER_CLARITY_SIGMA = 20;
+
+/**
+ * Texture unsharp gain applied on top of the strength slider. Numerically
+ * equal to the sharpen gain but a SEPARATE constant so the two families can
+ * calibrate independently (a golden pin guards each).
+ */
+export const FILTER_TEXTURE_GAIN = 2.0;
+
+/**
+ * Clarity unsharp gain — DELIBERATELY below the sharpen/texture 2.0: the
+ * large-radius detail signal carries far bigger absolute deltas than a fine
+ * band, so the same gain would overshoot. The soft-limit limiter consumes
+ * this gain in BOTH the non-negative guard denominator and the applied
+ * coefficient, so the guard boundary always matches the actual gain.
+ */
+export const FILTER_CLARITY_GAIN = 1.0;
+
+/**
+ * Dehaze veil depth cap: the uniform veil depth v = |amount| * cap saturates
+ * at this fraction of full scale at amount = 100%. A calibration constant —
+ * the golden pins it and real-use feedback can retune it.
+ */
+export const FILTER_DEHAZE_VEIL_CAP = 0.35;
 
 // ─── Add Noise constants (the deterministic grain contract) ──────────────────
 
@@ -359,7 +428,7 @@ export interface MaskedFilterComposeUniformParams {
   readonly maskBoundsH: number;
   /** Mosaic block size in px, >= 2 (unused by the other modes). */
   readonly blockSize: number;
-  /** Sharpen amount in [0,1] (unused by the other modes). */
+  /** Sharpen / texture / clarity amount in [0,1] (unused by the other modes). */
   readonly strength: number;
   /** One of the MASKED_FILTER_COMPOSE_MODE_* selectors. */
   readonly mode: number;
@@ -375,7 +444,8 @@ export interface MaskedFilterComposeUniformParams {
   /**
    * Mode payload A (float slot 20), packed verbatim — the CALL SITE owns the
    * mode-specific clamping. noise: amount 0..1. vignette: amount -1..1.
-   * motionBlur: direction x = cos(angle).
+   * motionBlur: direction x = cos(angle). dehaze: amount -1..1
+   * (positive = dehaze).
    */
   readonly aux0?: number;
   /**
@@ -565,17 +635,35 @@ export function mosaicBlockAnchor(
   };
 }
 
-/** Relational soft-limit unsharp on straight linear RGB (the sharpen inner math). */
-export function sharpenRgb(
+/** WGSL smoothstep semantics on the clamped parametrization (3t^2 - 2t^3). */
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * The relational soft-limit unsharp LIMITER, parameterized by the unsharp
+ * gain. `detail` is the (already windowed) detail signal d the limiter
+ * scales; the four invariants (soft luma budget / non-negative channels /
+ * uniform-region exact identity / hue conservation via ONE shared scalar)
+ * hold for any non-negative gain:
+ *   Y      = luma(base);  dY = luma(d)             (Rec.709 weights)
+ *   L      = L0 + K_REL * Y                        (brightness-aware budget)
+ *   sLimit = L / (L + |dY|)                        (soft limit in (0,1])
+ *   sNeg   = min over descending channels of base.ch / (gain * |d.ch|)
+ *   s      = min(sLimit, sNeg, 1);  out = base + strength * gain * s * d
+ * The gain parameterization is the hard contract: the non-negative guard
+ * denominator and the applied coefficient MUST share the SAME gain — clarity
+ * (gain 1.0) inheriting the sharpen guard (2.0) would over-protect shadows,
+ * and inheriting the sharpen coefficient would double the strength.
+ */
+function softLimitUnsharpRgb(
   baseRgb: readonly [number, number, number],
-  blurredRgb: readonly [number, number, number],
+  detailRgb: readonly [number, number, number],
   strength: number,
+  gain: number,
 ): [number, number, number] {
-  const d = [
-    baseRgb[0] - blurredRgb[0],
-    baseRgb[1] - blurredRgb[1],
-    baseRgb[2] - blurredRgb[2],
-  ];
+  const d = detailRgb;
   const w = FILTER_SHARPEN_LUMA_WEIGHTS;
   const y = w[0] * baseRgb[0] + w[1] * baseRgb[1] + w[2] * baseRgb[2];
   const dY = w[0] * d[0] + w[1] * d[1] + w[2] * d[2];
@@ -583,20 +671,139 @@ export function sharpenRgb(
   const sLimit = l / (l + Math.abs(dY));
   let sNeg = Infinity;
   if (d[0] < 0 && d[0] < -FILTER_MASK_ALPHA_EPS) {
-    sNeg = Math.min(sNeg, baseRgb[0] / (FILTER_SHARPEN_GAIN * -d[0]));
+    sNeg = Math.min(sNeg, baseRgb[0] / (gain * -d[0]));
   }
   if (d[1] < 0 && d[1] < -FILTER_MASK_ALPHA_EPS) {
-    sNeg = Math.min(sNeg, baseRgb[1] / (FILTER_SHARPEN_GAIN * -d[1]));
+    sNeg = Math.min(sNeg, baseRgb[1] / (gain * -d[1]));
   }
   if (d[2] < 0 && d[2] < -FILTER_MASK_ALPHA_EPS) {
-    sNeg = Math.min(sNeg, baseRgb[2] / (FILTER_SHARPEN_GAIN * -d[2]));
+    sNeg = Math.min(sNeg, baseRgb[2] / (gain * -d[2]));
   }
   const s = Math.min(sLimit, sNeg, 1);
-  const k = Math.min(1, Math.max(0, strength)) * FILTER_SHARPEN_GAIN * s;
+  const k = Math.min(1, Math.max(0, strength)) * gain * s;
   return [
     baseRgb[0] + k * d[0],
     baseRgb[1] + k * d[1],
     baseRgb[2] + k * d[2],
+  ];
+}
+
+/** Relational soft-limit unsharp on straight linear RGB (the sharpen inner math). */
+export function sharpenRgb(
+  baseRgb: readonly [number, number, number],
+  blurredRgb: readonly [number, number, number],
+  strength: number,
+): [number, number, number] {
+  return softLimitUnsharpRgb(
+    baseRgb,
+    [
+      baseRgb[0] - blurredRgb[0],
+      baseRgb[1] - blurredRgb[1],
+      baseRgb[2] - blurredRgb[2],
+    ],
+    strength,
+    FILTER_SHARPEN_GAIN,
+  );
+}
+
+/**
+ * Texture: the fixed FINE band's relational soft-limit unsharp — the same
+ * limiter algebra as sharpen at the texture gain, over the WHOLE tonal range
+ * (surface detail is tonal-agnostic; there is no midtone window — that
+ * protection is clarity's contract).
+ */
+export function textureRgb(
+  baseRgb: readonly [number, number, number],
+  blurredRgb: readonly [number, number, number],
+  strength: number,
+): [number, number, number] {
+  return softLimitUnsharpRgb(
+    baseRgb,
+    [
+      baseRgb[0] - blurredRgb[0],
+      baseRgb[1] - blurredRgb[1],
+      baseRgb[2] - blurredRgb[2],
+    ],
+    strength,
+    FILTER_TEXTURE_GAIN,
+  );
+}
+
+/**
+ * The clarity midtone soft window for one straight linear RGB texel: the
+ * perceptual (sRGB-encoded) Rec.709 luma runs through the grade
+ * highlights/shadows ramp pair — the shadow-side ramp
+ * `rampLow = smoothstep(0, 0.5, l)` and the highlight-side weight
+ * `wh = smoothstep(0.5, 1, l)` — and the midtone weight is the COMPLEMENT
+ * product `rampLow * (1 - wh)`: zero below and on the lower half of the ramp
+ * (shadows stay untouched), full at display mid-grey, half at the quarter
+ * points (l = 0.25 / 0.75), and EXACT zero at both black and white, so
+ * highlights stay un-frosted and shadows stay un-muddied (the pinned
+ * five-point curve w_mid(0/0.25/0.5/0.75/1) = 0/0.5/1/0.5/0). Exported for
+ * the golden tests.
+ */
+export function clarityMidtoneWeight(baseRgb: readonly [number, number, number]): number {
+  const enc = encodePerceptualRgb(baseRgb);
+  const w = FILTER_SHARPEN_LUMA_WEIGHTS;
+  const l = w[0] * enc[0] + w[1] * enc[1] + w[2] * enc[2];
+  const rampLow = smoothstep(0.0, 0.5, l);
+  const wh = smoothstep(0.5, 1.0, l);
+  return rampLow * (1 - wh);
+}
+
+/**
+ * Clarity: the fixed LARGE band's relational soft-limit unsharp confined to
+ * the MIDTONES. The detail signal is scaled by the midtone soft window FIRST
+ * (the windowed d' feeds every limiter expression, so all four invariants
+ * survive the scaled signal), then the limiter runs at the clarity gain. No
+ * global tonal remap: the window shapes the DETAIL signal only — the base's
+ * tone line belongs to the grade arm.
+ */
+export function clarityRgb(
+  baseRgb: readonly [number, number, number],
+  blurredRgb: readonly [number, number, number],
+  strength: number,
+): [number, number, number] {
+  const wMid = clarityMidtoneWeight(baseRgb);
+  return softLimitUnsharpRgb(
+    baseRgb,
+    [
+      (baseRgb[0] - blurredRgb[0]) * wMid,
+      (baseRgb[1] - blurredRgb[1]) * wMid,
+      (baseRgb[2] - blurredRgb[2]) * wMid,
+    ],
+    strength,
+    FILTER_CLARITY_GAIN,
+  );
+}
+
+/**
+ * Dehaze: the uniform atmospheric veil map on one straight linear RGB texel —
+ * the TS mirror of the WGSL dehaze_target. Perceptual domain: the texel is
+ * encoded first, the veil function applies per channel, the ALPHA PROTECTION
+ * mixes toward the veiled value by the texel alpha (`mix(x, g(x), alpha)` —
+ * semi-transparent texels take the move proportionally), and the CLAMP ORDER
+ * CONTRACT is mix FIRST / clamp SECOND (on semi-transparent texels the two
+ * orders disagree: x=0.1, v=0.35, alpha=0.5 mixes below zero and clamps to 0,
+ * while clamping first would land at 0.05). `amount` is normalized -1..1
+ * (positive = dehaze) and 0 short-circuits to the exact input — no
+ * encode/decode round trip.
+ */
+export function dehazeRgb(
+  rgbLinear: readonly [number, number, number],
+  alpha: number,
+  amount: number,
+): [number, number, number] {
+  const a = Math.min(1, Math.max(-1, amount));
+  if (a === 0) return [rgbLinear[0], rgbLinear[1], rgbLinear[2]];
+  const v = Math.abs(a) * FILTER_DEHAZE_VEIL_CAP;
+  const enc = encodePerceptualRgb(rgbLinear);
+  const veiled = enc.map((x) => (a > 0 ? (x - v) / (1 - v) : x * (1 - v) + v));
+  const mixed = enc.map((x, i) => x + (veiled[i] - x) * alpha);
+  return [
+    srgbToLinearChannel(Math.min(1, Math.max(0, mixed[0]))),
+    srgbToLinearChannel(Math.min(1, Math.max(0, mixed[1]))),
+    srgbToLinearChannel(Math.min(1, Math.max(0, mixed[2]))),
   ];
 }
 
@@ -773,12 +980,12 @@ export interface MaskedFilterTexelInput {
   /**
    * Lookup of the STORED base texel at any stage-texture coordinate. Required
    * by mosaic mode (the block centre read) and motion blur mode (the kernel
-   * taps); blur/sharpen/noise/vignette never call it.
+   * taps); blur/sharpen/texture/clarity/noise/vignette/dehaze never call it.
    */
   readonly sampleBase?: (x: number, y: number) => Texel;
   /** Mosaic block size in px, >= 2 (mosaic mode only). */
   readonly blockSize?: number;
-  /** Sharpen amount in [0,1] (sharpen mode only). */
+  /** Sharpen / texture / clarity amount in [0,1] (those modes only). */
   readonly strength?: number;
   /** Noise amplitude, normalized 0..1 (noise mode only). */
   readonly noiseAmount?: number;
@@ -792,6 +999,11 @@ export interface MaskedFilterTexelInput {
   readonly vignetteMidpoint?: number;
   /** Vignette transition softness, normalized 0..1 (vignette mode only). */
   readonly vignetteFeather?: number;
+  /**
+   * Dehaze veil amount, normalized -1..1 — positive DEHAZES, negative ADDS
+   * haze, 0 is the exact identity (dehaze mode only).
+   */
+  readonly dehazeAmount?: number;
   /** Motion blur direction x = cos(angle), clamped -1..1 (motion blur mode only). */
   readonly motionDirX?: number;
   /**
@@ -808,7 +1020,7 @@ export interface MaskedFilterTexelInput {
 
 /**
  * TS mirror of the WGSL `cs_masked_filter_compose` body for ONE texel: the
- * colour/gamut contract, the compose algebra, and all six modes
+ * colour/gamut contract, the compose algebra, and all nine modes
  * byte-for-byte. The golden tests re-derive every output from the contract's
  * definitions with independently written formulas.
  */
@@ -914,11 +1126,24 @@ export function evaluateMaskedFilterTexel(input: MaskedFilterTexelInput): Texel 
       input.baseIsLinear,
       input.sampleBase ?? (() => input.base),
     );
+  } else if (input.mode === MASKED_FILTER_COMPOSE_MODE_DEHAZE) {
+    // Perceptual-domain uniform veil (dehaze / add haze); the filtered stage
+    // is never read. Amount 0 short-circuits inside the helper.
+    targetRgb = dehazeRgb(baseRgb, baseA, input.dehazeAmount ?? 0);
   } else {
     const filteredRgb = unpremultiplyRgb(input.filtered, baseRgb);
-    targetRgb = input.mode === MASKED_FILTER_COMPOSE_MODE_SHARPEN
-      ? sharpenRgb(baseRgb, filteredRgb, input.strength ?? 0)
-      : filteredRgb;
+    if (input.mode === MASKED_FILTER_COMPOSE_MODE_SHARPEN) {
+      targetRgb = sharpenRgb(baseRgb, filteredRgb, input.strength ?? 0);
+    } else if (input.mode === MASKED_FILTER_COMPOSE_MODE_TEXTURE) {
+      // The fine band's unsharp — same limiter, texture gain, no window.
+      targetRgb = textureRgb(baseRgb, filteredRgb, input.strength ?? 0);
+    } else if (input.mode === MASKED_FILTER_COMPOSE_MODE_CLARITY) {
+      // The large band's unsharp with the midtone soft window applied to the
+      // detail signal before the limiter.
+      targetRgb = clarityRgb(baseRgb, filteredRgb, input.strength ?? 0);
+    } else {
+      targetRgb = filteredRgb;
+    }
   }
 
   const w = Math.min(1, Math.max(0, input.maskWeight));
@@ -964,12 +1189,13 @@ struct MaskedFilterComposeUniforms {
   mask_dims   : vec2<u32>,  // mask texture size
   mask_bounds_dims : vec2<f32>, // mask bounds rect size, same frame as mask_origin
   block_size  : f32,        // mosaic block size (>= 2)
-  strength    : f32,        // sharpen amount in [0,1]
+  strength    : f32,        // sharpen / texture / clarity amount in [0,1]
   mode        : u32,        // 0 blur, 1 sharpen, 2 mosaic, 3 noise,
-                            // 4 vignette, 5 motion blur
+                            // 4 vignette, 5 motion blur, 6 texture,
+                            // 7 clarity, 8 dehaze
   flags       : u32,        // bit0: base already linear (skip decode)
                             // bit1: mask weight from the alpha channel
-  aux0        : f32,        // mode payload A (noise amount / vignette amount / motion dir x)
+  aux0        : f32,        // mode payload A (noise amount / vignette amount / motion dir x / dehaze amount)
   aux1        : f32,        // mode payload B (noise mono flag / vignette midpoint / motion dir y)
   aux2        : f32,        // mode payload C (vignette feather / motion radius texels)
   aux3        : u32,        // mode payload D (noise instance seed u32)
@@ -1000,23 +1226,93 @@ fn filtered_rgb(f : vec4<f32>, fallback : vec3<f32>) -> vec3<f32> {
   return f.rgb / f.a;
 }
 
-// Relational soft-limit unsharp on straight linear rgb, hue-preserving via
-// ONE shared scalar. Constants are the single-pass calibration; the
-// non-negative guard divides by the gain so the bound holds at full amount.
-fn sharpen_rgb(c_src : vec3<f32>, c_blur : vec3<f32>) -> vec3<f32> {
-  let d = c_src - c_blur;
+// Relational soft-limit unsharp limiter on straight linear rgb, hue-preserving
+// via ONE shared scalar, PARAMETERIZED BY THE GAIN. The detail argument is the (already
+// windowed) detail signal the limiter scales; the non-negative guard divides
+// by the SAME gain the applied coefficient uses, so the guard boundary always
+// matches the actual gain — clarity (gain 1.0) inheriting the sharpen guard
+// (2.0) would over-protect shadows, and inheriting the sharpen coefficient
+// would double the strength. Constants are the single-pass calibration.
+fn unsharp_rgb(c_src : vec3<f32>, detail : vec3<f32>, gain : f32) -> vec3<f32> {
+  let d = detail;
   let w = vec3<f32>(${FILTER_SHARPEN_LUMA_WEIGHTS[0]}, ${FILTER_SHARPEN_LUMA_WEIGHTS[1]}, ${FILTER_SHARPEN_LUMA_WEIGHTS[2]});
   let y = dot(c_src, w);
   let d_y = dot(d, w);
   let l = ${FILTER_SHARPEN_L0} + ${FILTER_SHARPEN_K_REL} * y;
   let s_limit = l / (l + abs(d_y));
   var s_neg = 3.4e38;
-  if (d.r < 0.0) { s_neg = min(s_neg, c_src.r / max(${FILTER_SHARPEN_GAIN} * -d.r, 1e-12)); }
-  if (d.g < 0.0) { s_neg = min(s_neg, c_src.g / max(${FILTER_SHARPEN_GAIN} * -d.g, 1e-12)); }
-  if (d.b < 0.0) { s_neg = min(s_neg, c_src.b / max(${FILTER_SHARPEN_GAIN} * -d.b, 1e-12)); }
+  if (d.r < 0.0) { s_neg = min(s_neg, c_src.r / max(gain * -d.r, 1e-12)); }
+  if (d.g < 0.0) { s_neg = min(s_neg, c_src.g / max(gain * -d.g, 1e-12)); }
+  if (d.b < 0.0) { s_neg = min(s_neg, c_src.b / max(gain * -d.b, 1e-12)); }
   let s = min(s_limit, min(s_neg, 1.0));
-  let amount = clamp(u.strength, 0.0, 1.0) * ${FILTER_SHARPEN_GAIN} * s;
+  let amount = clamp(u.strength, 0.0, 1.0) * gain * s;
   return c_src + amount * d;
+}
+
+// Sharpen: the fixed-sigma band's unsharp at the sharpen gain (the legacy
+// entry point over the gain-parameterized limiter).
+fn sharpen_rgb(c_src : vec3<f32>, c_blur : vec3<f32>) -> vec3<f32> {
+  return unsharp_rgb(c_src, c_src - c_blur, ${FILTER_SHARPEN_GAIN});
+}
+
+// Texture: the FIXED FINE band's unsharp — the same limiter at the texture
+// gain, over the WHOLE tonal range (surface detail is tonal-agnostic; the
+// midtone window is clarity's contract, not this one).
+fn texture_target(c_src : vec3<f32>, c_blur : vec3<f32>) -> vec3<f32> {
+  return unsharp_rgb(c_src, c_src - c_blur, ${FILTER_TEXTURE_GAIN});
+}
+
+// Clarity: the FIXED LARGE band's unsharp confined to the MIDTONES by the
+// perceptual-luma soft window (the grade highlights/shadows ramp pair):
+//   l       = dot(linear_to_srgb(c_src), Rec.709)  (perceptual luma)
+//   ramp_low = smoothstep(0.0, 0.5, l)             (rises through the shadows)
+//   wh      = smoothstep(0.5, 1.0, l)              (highlights own above mid)
+//   w_mid   = ramp_low * (1.0 - wh)                (the COMPLEMENT product)
+// Full weight at mid-grey, half at the quarter points, EXACT zero at black
+// and white (the pinned five-point curve) — highlights never frost and
+// shadows never mud. The WINDOWED detail feeds the limiter, so all four
+// invariants survive the scaled signal. No global tonal remap: the window
+// shapes the DETAIL signal only — the base tone line belongs to the grade
+// arm.
+fn clarity_target(c_src : vec3<f32>, c_blur : vec3<f32>) -> vec3<f32> {
+  let enc = linear_to_srgb(c_src);
+  let l = dot(enc, vec3<f32>(${FILTER_SHARPEN_LUMA_WEIGHTS[0]}, ${FILTER_SHARPEN_LUMA_WEIGHTS[1]}, ${FILTER_SHARPEN_LUMA_WEIGHTS[2]}));
+  let wh = smoothstep(0.5, 1.0, l);
+  let ramp_low = smoothstep(0.0, 0.5, l);
+  let w_mid = ramp_low * (1.0 - wh);
+  return unsharp_rgb(c_src, (c_src - c_blur) * w_mid, ${FILTER_CLARITY_GAIN});
+}
+
+// Dehaze: a uniform atmospheric veil in the PERCEPTUAL domain (the same
+// domain decision as the noise / vignette operators). One signed amount a in
+// [-1, 1] (positive = dehaze), veil depth v = |a| * cap:
+//   dehaze g(x) = (x - v) / (1 - v)  — subtract an even gray veil: the
+//                                      histogram widens, channel spread (and
+//                                      with it saturation) grows, blacks sink.
+//   haze   g(x) = x * (1 - v) + v    — the exact inverse mix.
+// ALPHA PROTECTION (the vignette gain * alpha family convention):
+//   x' = mix(x, g(x), alpha) — semi-transparent texels take the move
+//   proportionally, and the result clamps to [0, 1].
+// CLAMP ORDER CONTRACT: mix FIRST, clamp SECOND. On semi-transparent texels
+// the two orders disagree (x = 0.1, v = 0.35, alpha = 0.5: mix-then-clamp
+// lands at 0, clamp-then-mix would land at 0.05); the TS mirror and the
+// golden pin this order. Amount 0 short-circuits to the exact base (no
+// encode/decode round trip).
+fn dehaze_target(c_src : vec3<f32>, alpha : f32) -> vec3<f32> {
+  let a = clamp(u.aux0, -1.0, 1.0);
+  if (a == 0.0) {
+    return c_src;
+  }
+  let v = abs(a) * ${FILTER_DEHAZE_VEIL_CAP};
+  let enc = linear_to_srgb(c_src);
+  var g = vec3<f32>(0.0);
+  if (a > 0.0) {
+    g = (enc - v) / (1.0 - v);
+  } else {
+    g = enc * (1.0 - v) + v;
+  }
+  let mixed = mix(enc, g, vec3<f32>(alpha));
+  return srgb_to_linear(clamp(mixed, vec3<f32>(0.0), vec3<f32>(1.0)));
 }
 
 // Mosaic: the base texel at the centre of the enclosing block. The grid is
@@ -1181,11 +1477,16 @@ fn cs_masked_filter_compose(@builtin(global_invocation_id) gid : vec3<u32>) {
   // base (weight-0 output is exactly this seed). The bare word is a WGSL
   // reserved keyword and fails to parse on device, hence target_rgb.
   var target_rgb = c_src;
-  if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_BLUR}u || u.mode == ${MASKED_FILTER_COMPOSE_MODE_SHARPEN}u) {
+  if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_BLUR}u || u.mode == ${MASKED_FILTER_COMPOSE_MODE_SHARPEN}u
+    || u.mode == ${MASKED_FILTER_COMPOSE_MODE_TEXTURE}u || u.mode == ${MASKED_FILTER_COMPOSE_MODE_CLARITY}u) {
     let f = textureLoad(filtered_tex, stage_xy - u.read_origin, 0);
     let c_f = filtered_rgb(f, c_src);
     if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_SHARPEN}u) {
       target_rgb = sharpen_rgb(c_src, c_f);
+    } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_TEXTURE}u) {
+      target_rgb = texture_target(c_src, c_f);
+    } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_CLARITY}u) {
+      target_rgb = clarity_target(c_src, c_f);
     } else {
       target_rgb = c_f;
     }
@@ -1197,6 +1498,8 @@ fn cs_masked_filter_compose(@builtin(global_invocation_id) gid : vec3<u32>) {
     target_rgb = vignette_target(c_src, base.a, stage_xy);
   } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_MOTION_BLUR}u) {
     target_rgb = motion_blur_target(c_src, base.a, stage_xy);
+  } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_DEHAZE}u) {
+    target_rgb = dehaze_target(c_src, base.a);
   }
 
   // Mask bounds: the painted weight is fetched through NORMALIZED bounds

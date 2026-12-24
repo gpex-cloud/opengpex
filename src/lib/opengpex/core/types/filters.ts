@@ -37,6 +37,9 @@ export const FILTER_CATEGORIES = [
   'noise',
   'vignette',
   'motionBlur',
+  'clarity',
+  'texture',
+  'dehaze',
 ] as const;
 
 /** Supported non-destructive pixel filter categories (derived). */
@@ -92,6 +95,36 @@ export interface MotionBlurFilterParams {
   distance: number;
 }
 
+/**
+ * Clarity filter parameters — midtone local contrast (large-radius unsharp
+ * masked into the midtones with highlight/shadow protection).
+ */
+export interface ClarityFilterParams {
+  /** Clarity strength multiplier (range 0..1). */
+  strength: number;
+}
+
+/**
+ * Texture filter parameters — fine-scale local contrast (small-radius unsharp
+ * over the whole tonal range).
+ */
+export interface TextureFilterParams {
+  /** Texture strength multiplier (range 0..1). */
+  strength: number;
+}
+
+/**
+ * Dehaze filter parameters — uniform atmospheric-veil model. Positive amounts
+ * remove an even gray veil (more contrast, more saturation, lower blacks);
+ * negative amounts add one (haze/fog mood).
+ */
+export interface DehazeFilterParams {
+  /**
+   * Veil amount in percent (range -100..100; positive = dehaze, 0 = identity).
+   */
+  amount: number;
+}
+
 /** Mapping from each pixel filter category to its strongly typed parameter shape. */
 export interface FilterParamsByCategory {
   blur: BlurFilterParams;
@@ -100,6 +133,9 @@ export interface FilterParamsByCategory {
   noise: NoiseFilterParams;
   vignette: VignetteFilterParams;
   motionBlur: MotionBlurFilterParams;
+  clarity: ClarityFilterParams;
+  texture: TextureFilterParams;
+  dehaze: DehazeFilterParams;
 }
 
 /** Union of all supported pixel filter parameter payloads. */
@@ -109,7 +145,10 @@ export type LayerFilterParams =
   | MosaicFilterParams
   | NoiseFilterParams
   | VignetteFilterParams
-  | MotionBlurFilterParams;
+  | MotionBlurFilterParams
+  | ClarityFilterParams
+  | TextureFilterParams
+  | DehazeFilterParams;
 
 /**
  * Spatial coverage mask for a single pixel filter instance.

@@ -26,7 +26,7 @@ import { useEditorState, usePluginCommands } from "@opengpex/editor/core/context
 import type { FiltersDrawerCommandsMap } from "./commands.d";
 import { DrawerHeader } from "@opengpex/editor/workspace/components/DrawerHeader";
 import SplitButton from "@opengpex/editor/widgets/SplitButton";
-import { FILTER_GROUPS, FiltersPanel } from "./panels/filters";
+import { FILTER_GROUPS, FiltersPanel, collectAdjustedFilterCategories } from "./panels/filters";
 import ActionGroup, { type ActionGroupItem } from "@opengpex/editor/widgets/ActionGroup";
 import { FiltersPrismIcon } from "./icon";
 import { useFilterGroupSwitch } from "./hooks";
@@ -88,16 +88,32 @@ const FILTER_GROUP_BUTTONS: {
  * segmented-control geometry, the neutral achromatic selection, and the
  * focus-ring suppression come from the same single home. Memoized
  * independently of `FiltersDrawerComponent` (same rationale as the grading
- * drawer's wrapper): only the active group changes re-render it.
+ * drawer's wrapper): only the active group / active layer changes re-render
+ * it.
+ *
+ * Presence dots: a button lights its amber corner dot when the selected
+ * layer's chain holds REAL panel-bound state in one of its categories —
+ * truth standard and aggregation in `collectAdjustedFilterCategories` (the
+ * same ActionGroup `hint` contract as the grading drawer: committed
+ * non-identity values only, disabled / identity instances never light).
  */
 const FilterGroupButtonGroup = React.memo(function FilterGroupButtonGroup() {
   const { activeGroup, selectGroup } = useFilterGroupSwitch();
+  const { activeLayer } = useEditorState();
+
+  const adjustedCategories = React.useMemo(
+    () => collectAdjustedFilterCategories(activeLayer),
+    [activeLayer],
+  );
 
   const items: ActionGroupItem<FilterGroupKey>[] = FILTER_GROUP_BUTTONS.map((btn) => ({
     key: btn.group,
     icon: btn.iconSmall,
     label: btn.label,
     active: activeGroup === btn.group,
+    hint: (FILTER_GROUPS.find((g) => g.id === btn.group)?.categories ?? []).some((category) =>
+      adjustedCategories.has(category),
+    ),
   }));
 
   return <ActionGroup items={items} onSelect={selectGroup} />;

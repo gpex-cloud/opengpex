@@ -87,11 +87,12 @@ import React, {
   useState,
 } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
+import { X } from "lucide-react";
 import { deriveChainHistogram } from "@opengpex/editor/core/color";
-import { usePluginCommands } from "@opengpex/editor/core/context";
+import { usePluginCommands, usePluginSignals } from "@opengpex/editor/core/context";
 import type { CurvesState } from "@opengpex/editor/core/types/models";
-import type { AdjustmentDrawerCommandsMap } from "../../commands.d";
-import type { CurveChannel } from "../../protocols";
+import type { AdjustmentDrawerCommandsMap, AdjustmentDrawerSignalsMap } from "../../commands.d";
+import type { AdjustMaskJumpState, CurveChannel } from "../../protocols";
 import { NumberField } from "@opengpex/editor/widgets/NumberField";
 import {
   curveToPathD,
@@ -176,7 +177,8 @@ export function CurvesPanel() {
     removeCurvePointCmd,
   } = usePluginCommands<AdjustmentDrawerCommandsMap>();
   const { activeLayer } = useAdjustmentDrawer();
-  const { grade: tailGrade } = useHotTailGrade('curves');
+  const { activeAdjustMaskSignal } = usePluginSignals<AdjustmentDrawerSignalsMap>();
+  const { grade: tailGrade, tailId } = useHotTailGrade('curves');
   const tailCurves = tailGrade.curves;
   // Drag-lifecycle preview seam (the gesture hook only transports begin/end;
   // the engage/clear decision lives in the shared hook): park the layer id on
@@ -219,6 +221,32 @@ export function CurvesPanel() {
   );
 
   const pathD = useMemo(() => curveToPathD(points), [points]);
+
+  // Read-only overlay for a historical curves mask jumped to from LayersDrawer.
+  // Only renders when the target mask belongs to the active layer, is a curves
+  // mask, and is NOT already the editable hot tail (whose curve is drawn above
+  // as the primary line).
+  // Pull `.value` outside `useMemo`: `usePluginSignals` returns a stable wrapper
+  // object whose `.value` is a lazy getter backed by `stateRef`, so depending on
+  // the wrapper object itself would never re-run the memo when the jump signal
+  // changes while CurvesPanel is already mounted.
+  const jump = activeAdjustMaskSignal?.value as AdjustMaskJumpState | null | undefined;
+  const inspectedEntry = useMemo(() => {
+    if (!jump || !activeLayer || jump.layerId !== activeLayer.id) return null;
+    const masks = activeLayer.adjustMasks ?? [];
+    const index = masks.findIndex((m) => m.id === jump.maskId);
+    if (index === -1) return null;
+    const mask = masks[index];
+    if (mask.category !== "curves" || !mask.grade.curves) return null;
+    if (tailId === mask.id) return null;
+    return { mask, index };
+  }, [jump, activeLayer, tailId]);
+
+  const inspectedPathD = useMemo(() => {
+    const channelPts = inspectedEntry?.mask.grade.curves?.[channel];
+    if (!channelPts || channelPts.length < 2) return null;
+    return curveToPathD(readPointsFor(inspectedEntry.mask.grade.curves, channel));
+  }, [inspectedEntry, channel]);
 
   // ── Selection binding & external-write invalidation ─────────────────────────
   // Conditional render-phase state adjustment (guarded, own-component only —
@@ -651,6 +679,35 @@ export function CurvesPanel() {
           )
         )}
 
+        {/* Read-only reference curve from an inspected historical mask
+            (opened via LayersDrawer's jump button). Drawn beneath the
+            editable curve with a distinct amber dashed stroke so the two
+            curves never read as one editable path. */}
+        {inspectedPathD && (
+          <g style={{ pointerEvents: "none" }}>
+            <path
+              d={inspectedPathD}
+              fill="none"
+              stroke="#d97706"
+              strokeWidth={1.5}
+              strokeDasharray="3 2"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              className="dark:hidden"
+            />
+            <path
+              d={inspectedPathD}
+              fill="none"
+              stroke="#fbbf24"
+              strokeWidth={1.5}
+              strokeDasharray="3 2"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              className="hidden dark:block"
+            />
+          </g>
+        )}
+
         {/* The curve itself — sampled by the same spline evaluator the runtime
             LUT uses so preview == final filter output.
 
@@ -710,6 +767,27 @@ export function CurvesPanel() {
           );
         })}
       </svg>
+
+      {/* Dismissible indicator while overlaying an inspected historical mask. */}
+      {inspectedEntry && (
+        <div className="flex items-center justify-between gap-1.5 text-[9px] text-amber-600 dark:text-amber-400 tracking-tight">
+          <span className="flex items-center gap-1.5 min-w-0 truncate">
+            <span className="w-2.5 border-t-[1.5px] border-dashed border-amber-600 dark:border-amber-400 shrink-0" />
+            <span className="truncate">
+              {`Overlay: #${inspectedEntry.index + 1} Curves (read-only)`}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => activeAdjustMaskSignal?.set(null)}
+            aria-label="Clear curve overlay"
+            title="Clear curve overlay"
+            className="p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 outline-none shrink-0"
+          >
+            <X size={10} />
+          </button>
+        </div>
+      )}
 
       {/* Selected-point In/Out numeric editing (PS Curves parity). The row is
           ALWAYS on screen: with no point selected both fields sit disabled at

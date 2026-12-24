@@ -194,7 +194,42 @@ export const SIGNAL_ACTIVE_GRADING_TOOL = 'signal.active_grading_tool';
  */
 export const SIGNAL_HSL_TAT = 'signal.hsl_tat';
 
+/**
+ * Jump target for inspecting a specific adjustment mask from another plugin
+ * (e.g. the LayersDrawer's "Open in Adjustments drawer" button on a curves
+ * mask row). `nonce` distinguishes fresh jumps from stale signals without
+ * needing effect-based state resets.
+ */
+export const SIGNAL_ACTIVE_ADJUST_MASK = 'signal.active_adjust_mask';
+
+/** Payload carried by {@link SIGNAL_ACTIVE_ADJUST_MASK}. */
+export interface AdjustMaskJumpState {
+  layerId: string;
+  maskId: string;
+  nonce: number;
+}
+
 // ─── Command IDs ───────────────────────────────────────────────────────────────
+
+/** Open this drawer and highlight a specific adjustment mask in its panel. */
+export const CMD_OPEN_ADJUST_MASK_PANEL = 'cmd.open_adjust_mask_panel';
+
+/**
+ * Cross-plugin API facade for AdjustmentDrawer (mirrors `EffectsDrawerAPI`).
+ * External plugins (such as LayersDrawer) import this facade instead of
+ * hardcoding command or signal id strings.
+ */
+export const AdjustmentDrawerAPI = {
+  uid: `${PLUGIN_AUTHOR}.${PLUGIN_ID}`,
+  signals: {
+    jump: `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${SIGNAL_ACTIVE_ADJUST_MASK}`,
+  },
+  commands: {
+    openAdjustMaskPanel: {
+      uid: `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_OPEN_ADJUST_MASK_PANEL}`,
+    } as { uid: string; _payload: { layerId: string; maskId: string } },
+  },
+} as const;
 
 /** Switch to a specific grading tool (payload: `{ tool: GradingTool }`). */
 export const CMD_SET_GRADING_TOOL = 'cmd.set_grading_tool';

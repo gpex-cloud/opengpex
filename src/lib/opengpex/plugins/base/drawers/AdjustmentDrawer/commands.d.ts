@@ -47,6 +47,7 @@ export interface AdjustmentDrawerCommandsMap {
   applyGradePresetCmd: CommandInstance<{ presetId: string; strength: number }>;
   updateGradePresetCmd: CommandInstance<{ presetId: string; strength: number }>;
   openSettingsCmd: CommandInstance;
+  openAdjustMaskPanelCmd: CommandInstance<{ layerId: string; maskId: string }>;
 }
 
 /** Type map for usePluginSignals<AdjustmentDrawerSignalsMap>() */
@@ -57,6 +58,10 @@ export interface AdjustmentDrawerSignalsMap {
     set: (val: unknown) => void;
   };
   hslTatSignal: {
+    value: unknown;
+    set: (val: unknown) => void;
+  };
+  activeAdjustMaskSignal: {
     value: unknown;
     set: (val: unknown) => void;
   };

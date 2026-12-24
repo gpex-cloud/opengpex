@@ -31,6 +31,8 @@
 import {
   asLocalRect,
   type BlurFilterParams,
+  type ClarityFilterParams,
+  type DehazeFilterParams,
   type FilterMask,
   type FilterParamsByCategory,
   type Layer,
@@ -41,6 +43,7 @@ import {
   type NoiseFilterParams,
   type FilterCategory,
   type SharpenFilterParams,
+  type TextureFilterParams,
   type VignetteFilterParams,
 } from '@opengpex/editor/core/types';
 
@@ -54,6 +57,9 @@ export const FILTER_CATEGORY_LABELS: Readonly<Record<FilterCategory, string>> = 
   noise: 'Add Noise',
   vignette: 'Vignette',
   motionBlur: 'Motion Blur',
+  clarity: 'Clarity',
+  texture: 'Texture',
+  dehaze: 'Dehaze',
 };
 
 /** Inclusive range and default value for Gaussian blur sigma (layer-logical px). */
@@ -102,6 +108,21 @@ export const MOTION_BLUR_ANGLE_DEFAULT = 0;
 export const MOTION_BLUR_DISTANCE_MIN = 0;
 export const MOTION_BLUR_DISTANCE_MAX = 120;
 export const MOTION_BLUR_DISTANCE_DEFAULT = 20;
+
+/** Inclusive range and default value for clarity strength multiplier (0..1). */
+export const CLARITY_STRENGTH_MIN = 0;
+export const CLARITY_STRENGTH_MAX = 1;
+export const CLARITY_STRENGTH_DEFAULT = 0.5;
+
+/** Inclusive range and default value for texture strength multiplier (0..1). */
+export const TEXTURE_STRENGTH_MIN = 0;
+export const TEXTURE_STRENGTH_MAX = 1;
+export const TEXTURE_STRENGTH_DEFAULT = 0.5;
+
+/** Inclusive range and default value for the dehaze veil amount (percent, signed). */
+export const DEHAZE_AMOUNT_MIN = -100;
+export const DEHAZE_AMOUNT_MAX = 100;
+export const DEHAZE_AMOUNT_DEFAULT = 0;
 
 function clampFinite(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -160,6 +181,21 @@ export function defaultMotionBlurFilterParams(): MotionBlurFilterParams {
   };
 }
 
+/** Default parameters for a clarity filter instance. */
+export function defaultClarityFilterParams(): ClarityFilterParams {
+  return { strength: CLARITY_STRENGTH_DEFAULT };
+}
+
+/** Default parameters for a texture filter instance. */
+export function defaultTextureFilterParams(): TextureFilterParams {
+  return { strength: TEXTURE_STRENGTH_DEFAULT };
+}
+
+/** Default parameters for a dehaze filter instance (the exact identity amount). */
+export function defaultDehazeFilterParams(): DehazeFilterParams {
+  return { amount: DEHAZE_AMOUNT_DEFAULT };
+}
+
 /** Default parameters for the requested pixel filter category. */
 export function defaultFilterParamsFor<C extends FilterCategory>(
   category: C,
@@ -170,6 +206,9 @@ export function defaultFilterParamsFor(category: FilterCategory): LayerFilterPar
   if (category === 'noise') return defaultNoiseFilterParams();
   if (category === 'vignette') return defaultVignetteFilterParams();
   if (category === 'motionBlur') return defaultMotionBlurFilterParams();
+  if (category === 'clarity') return defaultClarityFilterParams();
+  if (category === 'texture') return defaultTextureFilterParams();
+  if (category === 'dehaze') return defaultDehazeFilterParams();
   return defaultMosaicFilterParams();
 }
 
@@ -248,6 +287,36 @@ export function normalizeFilterParams(
       ),
     };
   }
+  if (category === 'clarity') {
+    return {
+      strength: clampFinite(
+        raw.strength,
+        CLARITY_STRENGTH_MIN,
+        CLARITY_STRENGTH_MAX,
+        CLARITY_STRENGTH_DEFAULT,
+      ),
+    };
+  }
+  if (category === 'texture') {
+    return {
+      strength: clampFinite(
+        raw.strength,
+        TEXTURE_STRENGTH_MIN,
+        TEXTURE_STRENGTH_MAX,
+        TEXTURE_STRENGTH_DEFAULT,
+      ),
+    };
+  }
+  if (category === 'dehaze') {
+    return {
+      amount: clampFinite(
+        raw.amount,
+        DEHAZE_AMOUNT_MIN,
+        DEHAZE_AMOUNT_MAX,
+        DEHAZE_AMOUNT_DEFAULT,
+      ),
+    };
+  }
   return {
     blockSize: clampFinite(
       raw.blockSize,
@@ -265,7 +334,8 @@ export function normalizeFilterParams(
  * - Pixel-unit parameters (`blur.sigma` in layer-logical px, `mosaic.blockSize`
  *   and `motionBlur.distance` rounded to integer px) scale proportionally
  *   with `scale`.
- * - Unitless parameters (such as `sharpen.strength`, `noise.*`, `vignette.*`)
+ * - Unitless parameters (such as `sharpen.strength`, `noise.*`, `vignette.*`,
+ *   `clarity.strength`, `texture.strength`, `dehaze.amount`)
  *   are preserved as-is and passed through normalization.
  * - Non-positive scales drive pixel-unit parameters toward or below zero, where
  *   `normalizeFilterParams` clamps them safely to each category's minimum bound.
@@ -312,6 +382,11 @@ export function scaleFilterParams(
  * - vignette: `amount === 0` makes the radial gain multiplier exactly 1 (the
  *   midpoint/feather geometry never engages — the weight multiplies amount).
  * - motionBlur: `distance === 0` is the sub-0.5-radius kernel identity.
+ * - clarity / texture: `strength === 0` scales the unsharp detail signal to
+ *   zero (the compose golden pins both as exact identities, mirroring
+ *   sharpen).
+ * - dehaze: `amount === 0` makes the veil depth exactly 0 — the veil function
+ *   degenerates to the identity before the encode/decode round trip.
  */
 export function isIdentityFilterParams(
   category: FilterCategory,
@@ -321,6 +396,9 @@ export function isIdentityFilterParams(
   if (category === 'noise') return (params as NoiseFilterParams).amount === 0;
   if (category === 'vignette') return (params as VignetteFilterParams).amount === 0;
   if (category === 'motionBlur') return (params as MotionBlurFilterParams).distance === 0;
+  if (category === 'clarity') return (params as ClarityFilterParams).strength === 0;
+  if (category === 'texture') return (params as TextureFilterParams).strength === 0;
+  if (category === 'dehaze') return (params as DehazeFilterParams).amount === 0;
   return false;
 }
 

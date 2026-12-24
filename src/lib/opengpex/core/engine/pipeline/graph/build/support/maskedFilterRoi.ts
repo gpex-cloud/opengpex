@@ -45,16 +45,22 @@
  *   • sharpen → the FIXED sigma window (`FILTER_SHARPEN_SIGMA`): the unsharp's
  *     blurred input always runs at that band, so its reach is that band's
  *     radius and never depends on the strength slider.
+ *   • clarity / texture → their OWN fixed sigma windows
+ *     (`FILTER_CLARITY_SIGMA` / `FILTER_TEXTURE_SIGMA`), the same convention
+ *     as sharpen: the blurred input always runs at the category's fixed band,
+ *     so the reach is that band's radius and never depends on the strength
+ *     slider.
  *   • mosaic  → ZERO convolution reach. The block value derives
  *     deterministically from the LAYER-LOCAL coordinate (grid anchored at
  *     layer-local origin, stage origin compensated in the shader), so a write
  *     ROI that covers part of a block still produces the exact full-block
  *     result — the legacy pixelate path relied on the same per-cell
  *     determinism and carried no convolution window either.
- *   • noise / vignette → ZERO reach (the same per-texel determinism class as
- *     mosaic): the noise value hashes the layer-local coordinate and the
- *     vignette weight reads the stage texel's radial position, so neither
- *     samples a neighbourhood.
+ *   • noise / vignette / dehaze → ZERO reach (the same per-texel determinism
+ *     class as mosaic): the noise value hashes the layer-local coordinate,
+ *     the vignette weight reads the stage texel's radial position, and the
+ *     dehaze veil is a pure per-texel tonal map, so none samples a
+ *     neighbourhood.
  *   • motionBlur → PER-EDGE pads (the one anisotropic stage): the box kernel
  *     reaches `ceil(r·|cosθ|)` texels along x and `ceil(r·|sinθ|)` texels
  *     along y, where r = `motionBlur.distance / 2` is the kernel's inner
@@ -78,7 +84,11 @@
 
 import type { MaskedFilterStageDesc } from '../../../scene/Scene';
 import { gaussianKernelRadius } from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
-import { FILTER_SHARPEN_SIGMA } from '@opengpex/editor/core/engine/gpu/shaders/maskedFilterCompose';
+import {
+  FILTER_CLARITY_SIGMA,
+  FILTER_SHARPEN_SIGMA,
+  FILTER_TEXTURE_SIGMA,
+} from '@opengpex/editor/core/engine/gpu/shaders/maskedFilterCompose';
 
 /** An integral texel rectangle (origin + size; x/y/w/h all integers >= 0 size). */
 export interface TexelRect {
@@ -168,12 +178,12 @@ export interface FilterStageReachEdges {
 
 /**
  * The convolution reach of one stage in STAGE TEXTURES, per EDGE: blur uses
- * the engine's sigma-to-radius convention on both axes, sharpen its fixed
- * band's radius, mosaic / noise / vignette have none, and motionBlur pads
- * each axis by its angular projection (`ceil(r·|cosθ|)` horizontal,
- * `ceil(r·|sinθ|)` vertical — the one anisotropic kernel). The returned pads
- * grow the READ ROI only — they must never grow the WRITE ROI (the compose
- * itself is pointwise per write texel).
+ * the engine's sigma-to-radius convention on both axes, sharpen / clarity /
+ * texture their fixed band's radius, mosaic / noise / vignette / dehaze have
+ * none, and motionBlur pads each axis by its angular projection
+ * (`ceil(r·|cosθ|)` horizontal, `ceil(r·|sinθ|)` vertical — the one
+ * anisotropic kernel). The returned pads grow the READ ROI only — they must
+ * never grow the WRITE ROI (the compose itself is pointwise per write texel).
  */
 export function filterStageReachEdgesTexels(
   stage: Pick<MaskedFilterStageDesc, 'category' | 'params'>,
@@ -189,6 +199,15 @@ export function filterStageReachEdgesTexels(
       // The unsharp's blurred input is ALWAYS the fixed-sigma Gaussian — its
       // reach does not depend on the strength slider.
       return { x: gaussianKernelRadius(FILTER_SHARPEN_SIGMA), y: gaussianKernelRadius(FILTER_SHARPEN_SIGMA) };
+    case 'clarity':
+    case 'texture':
+      // Same fixed-band convention as sharpen: the blurred input always runs
+      // at the category's own fixed sigma, so the reach is that band's radius.
+      {
+        const sigma = stage.category === 'clarity' ? FILTER_CLARITY_SIGMA : FILTER_TEXTURE_SIGMA;
+        const r = gaussianKernelRadius(sigma);
+        return { x: r, y: r };
+      }
     case 'motionBlur': {
       const raw = (stage.params as { readonly angle?: number; readonly distance?: number }).distance;
       // PS alignment: the user-facing distance is the TOTAL trail length, so
@@ -219,9 +238,11 @@ export function filterStageReachEdgesTexels(
     case 'mosaic':
     case 'noise':
     case 'vignette':
-      // No convolution window: mosaic block values and the noise / vignette
-      // contributions derive deterministically from the stage texel (and its
-      // layer-local coordinate) alone (see the module header).
+    case 'dehaze':
+      // No convolution window: mosaic block values, the noise / vignette
+      // contributions, and the dehaze veil map derive deterministically from
+      // the stage texel (and its layer-local coordinate) alone (see the
+      // module header).
       return { x: 0, y: 0 };
   }
 }

@@ -60,10 +60,10 @@
  *   drag = exactly one Undo step (the `beginFilterEdit` checkpoint).
  * - IDENTITY FALLBACK — the `updateParams` write policy's identity sweep
  *   runs on every parked write: a dial dragged back to its exact identity
- *   point (sharpen 0%, noise 0%, vignette amount 0, motionBlur distance 0)
- *   prunes the enabled instance, so birthing then dragging back to zero
- *   nets out to "chain never grew" inside one Undo step. Disabled
- *   instances survive unconditionally.
+ *   point (sharpen / clarity / texture 0%, noise 0%, vignette and dehaze
+ *   amount 0, motionBlur distance 0) prunes the enabled instance, so
+ *   birthing then dragging back to zero nets out to "chain never grew"
+ *   inside one Undo step. Disabled instances survive unconditionally.
  *
  * One-shot writes (typed numeric commits) dispatch the undoable core
  * commands (`adv.layer.filter.updateParams` / `add`) directly — each is its
@@ -85,6 +85,10 @@ import {
   BLUR_SIGMA_DEFAULT,
   BLUR_SIGMA_MAX,
   BLUR_SIGMA_MIN,
+  CLARITY_STRENGTH_DEFAULT,
+  DEHAZE_AMOUNT_DEFAULT,
+  DEHAZE_AMOUNT_MAX,
+  DEHAZE_AMOUNT_MIN,
   FILTER_CATEGORY_LABELS,
   MOTION_BLUR_ANGLE_DEFAULT,
   MOTION_BLUR_ANGLE_MAX,
@@ -99,6 +103,7 @@ import {
   NOISE_AMOUNT_MAX,
   NOISE_AMOUNT_MIN,
   SHARPEN_STRENGTH_DEFAULT,
+  TEXTURE_STRENGTH_DEFAULT,
   VIGNETTE_AMOUNT_DEFAULT,
   VIGNETTE_AMOUNT_MAX,
   VIGNETTE_AMOUNT_MIN,
@@ -186,6 +191,9 @@ export const FILTER_BIRTH_KEYS: Readonly<Record<FilterCategory, FilterRowKey>> =
   noise: 'amount',
   vignette: 'amount',
   motionBlur: 'distance',
+  clarity: 'strength',
+  texture: 'strength',
+  dehaze: 'amount',
 };
 
 /**
@@ -213,11 +221,15 @@ export function isBirthDialKey(category: FilterCategory, key: FilterRowKey): boo
  *   - noise      → Amount %:      NOISE_AMOUNT_*
  *   - vignette   → Amount / Midpoint / Feather: VIGNETTE_AMOUNT|MIDPOINT|FEATHER_*
  *   - motionBlur → Distance px / Angle °: MOTION_BLUR_DISTANCE|ANGLE_*
+ *   - clarity    → Strength %:    CLARITY_STRENGTH_* (0..1 stored, % shown)
+ *   - texture    → Strength %:    TEXTURE_STRENGTH_* (0..1 stored, % shown)
+ *   - dehaze     → Amount %:      DEHAZE_AMOUNT_* (signed, vignette notation)
  *
- * The sharpen row is the one display-scale conversion in the table: the
- * stored `strength` is a 0..1 fraction while the dial shows whole percent
- * (the exact convention the retouch rows use). `monochrome` (noise) has no
- * dial in the minimal set — births carry the core default luminance grain.
+ * The sharpen / clarity / texture rows are the display-scale conversions in
+ * the table: the stored `strength` is a 0..1 fraction while the dial shows
+ * whole percent (the exact convention the retouch rows use). `monochrome`
+ * (noise) has no dial in the minimal set — births carry the core default
+ * luminance grain.
  *
  * Row order follows the birth-dial ruling: each category's BIRTH dial (the
  * only dial that can drag an unborn category into existence — see
@@ -379,6 +391,63 @@ export const FILTER_PANEL_PARAM_SPECS: Readonly<
       defaultValue: MOTION_BLUR_ANGLE_DEFAULT,
     },
   ],
+  clarity: [
+    {
+      kind: 'numeric',
+      key: 'strength',
+      label: 'Strength',
+      ariaLabel: 'Clarity Strength',
+      // Sharpen's percent display convention: 0..1 stored fraction, whole
+      // percent shown; 0% is the exact identity.
+      sliderMin: 0,
+      sliderMax: 100,
+      sliderStep: 1,
+      valueMin: 0,
+      valueMax: 100,
+      precision: 0,
+      unit: '%',
+      numericField: true,
+      defaultValue: Math.round(CLARITY_STRENGTH_DEFAULT * 100),
+    },
+  ],
+  texture: [
+    {
+      kind: 'numeric',
+      key: 'strength',
+      label: 'Strength',
+      ariaLabel: 'Texture Strength',
+      // Sharpen's percent display convention: 0..1 stored fraction, whole
+      // percent shown; 0% is the exact identity.
+      sliderMin: 0,
+      sliderMax: 100,
+      sliderStep: 1,
+      valueMin: 0,
+      valueMax: 100,
+      precision: 0,
+      unit: '%',
+      numericField: true,
+      defaultValue: Math.round(TEXTURE_STRENGTH_DEFAULT * 100),
+    },
+  ],
+  dehaze: [
+    {
+      kind: 'numeric',
+      key: 'amount',
+      label: 'Amount',
+      ariaLabel: 'Dehaze Amount',
+      // Signed, vignette's notation: positive DEHAZES (removes the veil),
+      // negative adds haze. 0 is the exact identity.
+      sliderMin: DEHAZE_AMOUNT_MIN,
+      sliderMax: DEHAZE_AMOUNT_MAX,
+      sliderStep: 1,
+      valueMin: DEHAZE_AMOUNT_MIN,
+      valueMax: DEHAZE_AMOUNT_MAX,
+      precision: 0,
+      unit: '%',
+      numericField: true,
+      defaultValue: DEHAZE_AMOUNT_DEFAULT,
+    },
+  ],
 };
 
 /** Resolves one category's dial specs, keyed by row key, for `ParamSliderRow`. */
@@ -415,6 +484,40 @@ export function resolveCategoryMasklessBindings(
 }
 
 /**
+ * Which filter categories hold REAL panel-bound state on this layer — the
+ * presence-dot truth for the drawer header's group buttons (the
+ * AdjustmentDrawer's `collectAdjustedCategories` mirrored onto the filter
+ * chain, with one deliberate narrowing). A category qualifies when its
+ * MASKLESS (whole-image, `mask === undefined`) instance is ENABLED and sits
+ * off its identity point (`isIdentityFilterParams`) — the exact state the
+ * panel's dials bind and edit, so the dot reads "this group's dials hold
+ * real values" and never lies about it:
+ *
+ *   - a DISABLED maskless instance never counts (it renders nothing);
+ *   - an identity-point instance never counts (it also renders nothing);
+ *   - PAINTED RETOUCH applications (`mask !== undefined`) never count — the
+ *     2026-12-25 panel-bound ruling: the dot mirrors the PANEL's own state,
+ *     so a stroked local blur on an otherwise untouched layer leaves the
+ *     Blur button dark (the retouch overlay owns that state, not this
+ *     drawer's dials).
+ *
+ * blur / mosaic have no identity point in their clamped ranges, so any
+ * enabled maskless instance of theirs qualifies — the same "real state"
+ * standard as every other category.
+ */
+export function collectAdjustedFilterCategories(
+  layer: Pick<Layer, 'filters'> | undefined | null,
+): Set<FilterCategory> {
+  const adjusted = new Set<FilterCategory>();
+  for (const item of layer?.filters ?? []) {
+    if (!item.enabled || item.mask !== undefined) continue;
+    if (isIdentityFilterParams(item.category, item.params)) continue;
+    adjusted.add(item.category);
+  }
+  return adjusted;
+}
+
+/**
  * The displayed value for one dial: the binding instance's normalized
  * parameter (sharpen converts its 0..1 fraction to whole percent, the exact
  * inverse of the patch builder below). With no maskless binding yet, an
@@ -435,7 +538,10 @@ export function readFilterRowValue(
     category,
     instance.params,
   ) as unknown as Record<string, number>;
-  if (category === 'sharpen' && key === 'strength') {
+  if (
+    (category === 'sharpen' || category === 'clarity' || category === 'texture') &&
+    key === 'strength'
+  ) {
     return Math.round(params.strength * 100);
   }
   return params[key];
@@ -456,7 +562,10 @@ export function filterRowPatch(
   if (category === 'blur' && key === 'sigma') {
     return { sigma: clamp(value, BLUR_SIGMA_MIN, BLUR_SIGMA_MAX) };
   }
-  if (category === 'sharpen' && key === 'strength') {
+  if (
+    (category === 'sharpen' || category === 'clarity' || category === 'texture') &&
+    key === 'strength'
+  ) {
     return { strength: clamp(value, 0, 100) / 100 };
   }
   if (category === 'mosaic' && key === 'blockSize') {
@@ -467,6 +576,9 @@ export function filterRowPatch(
   }
   if (category === 'vignette' && key === 'amount') {
     return { amount: clamp(value, VIGNETTE_AMOUNT_MIN, VIGNETTE_AMOUNT_MAX) };
+  }
+  if (category === 'dehaze' && key === 'amount') {
+    return { amount: clamp(value, DEHAZE_AMOUNT_MIN, DEHAZE_AMOUNT_MAX) };
   }
   if (category === 'vignette' && key === 'midpoint') {
     return { midpoint: clamp(value, VIGNETTE_MIDPOINT_MIN, VIGNETTE_MIDPOINT_MAX) };
@@ -502,20 +614,25 @@ export interface FilterGroupSpec {
 }
 
 /**
- * The panel's display grouping: five thematic sections instead of six flat
- * category blocks. The drawer body renders ONE group at a time (the header
+ * The panel's display grouping: five thematic sections over the nine
+ * categories. The drawer body renders ONE group at a time (the header
  * button row is the navigation, mirroring the AdjustmentDrawer tool row), so
  * order here IS the header button order; the members and their inner order
  * are pinned by `filters.specs.test.ts` (anti-drift, the same contract as
  * the dial spec table above). Every core category appears EXACTLY once — no
  * folding, no hiding.
+ *
+ * The sharpen group lists the detail ladder FINE to COARSE (texture σ1.0 <
+ * sharpen σ2.5 < clarity σ20) — the same visual order the dials' effect
+ * scales read in; lensCorrection is the optical/atmospheric-defect family
+ * (vignette, dehaze).
  */
 export const FILTER_GROUPS: readonly FilterGroupSpec[] = [
   { id: 'blur', label: 'Blur', categories: ['blur', 'motionBlur'] },
-  { id: 'sharpen', label: 'Sharpen', categories: ['sharpen'] },
+  { id: 'sharpen', label: 'Sharpen', categories: ['sharpen', 'texture', 'clarity'] },
   { id: 'noise', label: 'Noise', categories: ['noise'] },
   { id: 'pixelate', label: 'Pixelate', categories: ['mosaic'] },
-  { id: 'lensCorrection', label: 'Lens Correction', categories: ['vignette'] },
+  { id: 'lensCorrection', label: 'Lens Correction', categories: ['vignette', 'dehaze'] },
 ];
 
 /**
@@ -571,42 +688,46 @@ function FilterCategoryBlock({
   const enabled = binding?.enabled !== false;
 
   return (
-    <div className="space-y-1">
+    <div className="flex flex-col gap-1.5">
       <div className="flex items-center gap-1">
         <span
-          className={`text-[9px] leading-none font-bold uppercase tracking-tight ${enabled ? "text-[var(--text-main)]" : "text-[var(--text-muted)]"}`}
+          className={`text-[10px] leading-none font-black uppercase tracking-[0.08em] ${enabled ? "text-[var(--text-main)]" : "text-[var(--text-muted)]"}`}
         >
           {FILTER_CATEGORY_LABELS[category]}
         </span>
       </div>
-      {FILTER_PANEL_PARAM_SPECS[category].map((spec) => (
-        <ParamSliderRow
-          key={spec.key}
-          spec={specs[spec.key]}
-          value={
-            fastValue?.key === spec.key
-              ? fastValue.value
-              : readFilterRowValue(
-                  category,
-                  spec.key,
-                  binding,
-                  specs[spec.key].defaultValue ?? 0,
-                  UNBORN_DIAL_VALUES[spec.key],
-                )
-          }
-          // Birth-dial gate: an unborn category locks its side dials (the
-          // numeric field rides the same `disabled` pathway inside
-          // ParamSliderRow); the birth dial stays live as the only entrance.
-          disabled={!binding && !isBirthDialKey(category, spec.key)}
-          accentColor={NEUTRAL_SLIDER_COLOR}
-          liveBuffer={false}
-          layout="stacked"
-          onDragStart={onDragStart}
-          onChange={(value, isLive) => onChange(spec.key, value, isLive === true)}
-          onDragEnd={onDragEnd}
-          onFieldCommit={(value) => onFieldCommit(spec.key, value)}
-        />
-      ))}
+      <div className="flex flex-col gap-2">
+        {FILTER_PANEL_PARAM_SPECS[category].map((spec) => (
+          <ParamSliderRow
+            key={spec.key}
+            spec={specs[spec.key]}
+            value={
+              fastValue?.key === spec.key
+                ? fastValue.value
+                : readFilterRowValue(
+                    category,
+                    spec.key,
+                    binding,
+                    specs[spec.key].defaultValue ?? 0,
+                    UNBORN_DIAL_VALUES[spec.key],
+                  )
+            }
+            // Birth-dial gate: an unborn category locks its side dials (the
+            // numeric field rides the same `disabled` pathway inside
+            // ParamSliderRow); the birth dial stays live as the only entrance.
+            disabled={!binding && !isBirthDialKey(category, spec.key)}
+            accentColor={NEUTRAL_SLIDER_COLOR}
+            liveBuffer={false}
+            layout="stacked"
+            rowClassName="flex flex-col gap-1"
+            labelClassName="block text-[9px] leading-none font-medium text-[var(--text-muted)] tracking-tight"
+            onDragStart={onDragStart}
+            onChange={(value, isLive) => onChange(spec.key, value, isLive === true)}
+            onDragEnd={onDragEnd}
+            onFieldCommit={(value) => onFieldCommit(spec.key, value)}
+          />
+        ))}
+      </div>
     </div>
   );
 }
@@ -745,12 +866,12 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
   }, []);
 
   return (
-    <div className="flex flex-col gap-2 px-2 pt-1 pb-1">
+    <div className="flex flex-col">
       {/* ONE group at a time: the header button row IS the navigation, so the
           body renders only the selected group's category blocks — repeating
           the group name as an inline heading would duplicate the button the
           user just clicked. The drawer-shell wrapper owns the group padding.
-          A hairline divider separates consecutive blocks (none before the
+          A soft hairline divider separates consecutive blocks (none before the
           first, the drawer-family idiom): groups carrying several categories
           — the Blur family today — read as distinct sections, and the same
           seam keeps the blocks visually apart should the body ever render
@@ -760,7 +881,7 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
           {index > 0 && (
             <div
               aria-hidden="true"
-              className="border-t border-[var(--border-subtle)] dark:border-white/10"
+              className="my-3 border-t border-[var(--border-subtle)]/70 dark:border-white/[0.06]"
             />
           )}
           <FilterCategoryBlock

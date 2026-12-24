@@ -23,12 +23,14 @@
 
 import React from "react";
 import {
+  ArrowUpRight,
   Eye,
   EyeOff,
   Trash2,
   Maximize2,
   Pencil,
 } from "lucide-react";
+import { AdjustmentDrawerAPI } from "@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/protocols";
 import ActionButton from "@opengpex/editor/widgets/ActionButton";
 import {
   useEditorState,
@@ -155,7 +157,7 @@ export const MaskItem = React.memo(
 
     return (
       <div
-        className={`relative flex items-center gap-2 px-2 py-1 rounded-md overflow-hidden transition-colors duration-100 h-[28px] group/mask select-none ${
+        className={`relative flex items-center gap-2 px-2 py-1 rounded-md overflow-hidden transition-colors duration-100 h-[28px] group/mask select-none cursor-default ${
           isEditing
             ? "bg-emerald-500/[0.12] ring-1 ring-inset ring-emerald-500/45"
             : "bg-transparent hover:bg-black/[0.08] dark:hover:bg-[var(--bg-stage)]/60 ring-1 ring-inset ring-transparent"
@@ -230,6 +232,23 @@ export const MaskItem = React.memo(
                   layerId,
                   maskId: mask.id,
                 });
+              }}
+              variant="glass"
+              size="sm"
+              className="w-5 h-5"
+            />
+          )}
+
+          {isAdjust && (mask as AdjustmentMask).category === "curves" && (
+            <ActionButton
+              icon={<ArrowUpRight size={11} />}
+              tooltip="Open in Adjustments drawer"
+              onClick={(e) => {
+                e.stopPropagation();
+                actions.executeCommand(
+                  AdjustmentDrawerAPI.commands.openAdjustMaskPanel.uid,
+                  { layerId, maskId: mask.id },
+                );
               }}
               variant="glass"
               size="sm"
