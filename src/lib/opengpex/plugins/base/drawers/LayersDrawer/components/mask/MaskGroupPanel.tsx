@@ -213,7 +213,7 @@ export const MaskGroupPanel = ({
           // Portal roots are pointer-events: none (inherited); opt back in.
           pointerEvents: "auto",
         }}
-        className="rounded-lg border border-[var(--border-light)] bg-[var(--bg-panel)] shadow-xl p-1 flex flex-col gap-0.5"
+        className="rounded-lg border border-[var(--border-light)] bg-[var(--bg-panel)] shadow-xl overflow-hidden flex flex-col"
       >
         {children}
       </div>

@@ -109,6 +109,11 @@ interface ActionDropdownProps {
    * command-style labels where the house look wants the shouty register.
    */
   uppercaseItems?: boolean;
+  /**
+   * Whether to keep inner padding and gaps inside the menu and submenu panels.
+   * Defaults to true; pass false for flush edge-to-edge menu items.
+   */
+  padding?: boolean;
 }
 
 export default function ActionDropdown({
@@ -126,6 +131,7 @@ export default function ActionDropdown({
   anchorRef,
   closeOnMouseLeave = false,
   uppercaseItems = false,
+  padding = true,
 }: ActionDropdownProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [coords, setCoords] = useState({ top: 0, bottom: 0, left: 0, width: 0 });
@@ -268,12 +274,12 @@ export default function ActionDropdown({
                 min-w-[130px] 
                 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-xl
                 border border-zinc-200 dark:border-white/10 
-                rounded-xl shadow-[0_20px_50px_rgba(0,0,0,0.3)] p-1
+                rounded-xl shadow-[0_20px_50px_rgba(0,0,0,0.3)] ${padding ? 'p-1' : 'p-0'}
               `}
               data-sampler-chrome=""
             >
               <div
-                className={`${cols > 1 ? 'grid gap-0.5' : 'flex flex-col gap-0.5'}${maxVisibleItems || maxListHeight ? ' custom-scrollbar' : ''}${uppercaseItems ? ' action-dropdown-uppercase uppercase' : ''}`}
+                className={`${cols > 1 ? 'grid' : 'flex flex-col'} ${padding ? 'gap-0.5' : 'gap-0'}${maxVisibleItems || maxListHeight ? ' custom-scrollbar' : ''}${uppercaseItems ? ' action-dropdown-uppercase uppercase' : ''}`}
                 style={{
                   // `auto` sizes each column to its own longest label instead
                   // of stretching every column to the grid-wide maximum —
@@ -305,6 +311,7 @@ export default function ActionDropdown({
                       <SubMenuOption
                         key={opt.value ?? `sub-${idx}`}
                         option={opt}
+                        padding={padding}
                         onSelect={(val) => { onSelect(val); setIsOpen(false); }}
                       />
                     );
@@ -318,14 +325,14 @@ export default function ActionDropdown({
                           if (opt.value) onSelect(opt.value);
                           setIsOpen(false);
                         }}
-                        className="w-full rounded-lg"
-                        roundedClassName="rounded-lg"
+                        className={`w-full ${padding ? 'rounded-lg' : 'rounded-none first:rounded-t-[11px] last:rounded-b-[11px]'}`}
+                        roundedClassName={padding ? 'rounded-lg' : 'rounded-none first:rounded-t-[11px] last:rounded-b-[11px]'}
                         confirmClassName="bg-rose-500/10 dark:bg-rose-400/10"
                         progressColor="bg-rose-500/25 dark:bg-rose-400/20"
                       >
                         <div
                           className={`
-                            flex items-center justify-between gap-3 w-full px-2 py-1.5 rounded-lg
+                            flex items-center justify-between gap-3 w-full px-2 py-1.5 ${padding ? 'rounded-lg' : 'rounded-none'}
                             text-[9px] font-black tracking-tight text-left cursor-pointer
                             transition-all
                             ${opt.variant === 'danger'
@@ -363,7 +370,7 @@ export default function ActionDropdown({
                         setIsOpen(false);
                       }}
                       className={`
-                        flex items-center justify-between gap-3 w-full px-2 py-1.5 rounded-lg
+                        flex items-center justify-between gap-3 w-full px-2 py-1.5 ${padding ? 'rounded-lg' : 'rounded-none first:rounded-t-[11px] last:rounded-b-[11px]'}
                         text-[9px] font-black tracking-tight text-left
                         transition-all active:scale-[0.98] cursor-pointer
                         ${opt.variant === 'danger'
@@ -408,7 +415,15 @@ export default function ActionDropdown({
 
 // ─── SubMenuOption (internal) ─────────────────────────────────────────────────
 
-function SubMenuOption({ option, onSelect }: { option: ActionOption; onSelect: (val: string) => void }) {
+function SubMenuOption({
+  option,
+  onSelect,
+  padding = true,
+}: {
+  option: ActionOption;
+  onSelect: (val: string) => void;
+  padding?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -439,10 +454,10 @@ function SubMenuOption({ option, onSelect }: { option: ActionOption; onSelect: (
       onMouseLeave={handleLeave}
     >
       <button
-        className="flex items-center justify-between gap-3 w-full px-2 py-1.5 rounded-lg
+        className={`flex items-center justify-between gap-3 w-full px-2 py-1.5 ${padding ? 'rounded-lg' : 'rounded-none'}
           text-[9px] font-black tracking-tight text-left
           transition-all cursor-pointer
-          text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/5 hover:text-zinc-900 dark:hover:text-zinc-100"
+          text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/5 hover:text-zinc-900 dark:hover:text-zinc-100`}
       >
         <div className="flex items-center gap-2">
           {option.icon && <span className="opacity-70 flex items-center justify-center scale-90">{option.icon}</span>}
@@ -463,8 +478,8 @@ function SubMenuOption({ option, onSelect }: { option: ActionOption; onSelect: (
               ${placement === 'right' ? 'left-full ml-1' : 'right-full mr-1'}
               bg-white/95 dark:bg-zinc-900/95 backdrop-blur-xl
               border border-zinc-200 dark:border-white/10
-              rounded-xl shadow-[0_20px_50px_rgba(0,0,0,0.3)] p-1
-              flex flex-col gap-0.5 z-[1]`}
+              rounded-xl shadow-[0_20px_50px_rgba(0,0,0,0.3)] ${padding ? 'p-1 gap-0.5' : 'p-0 gap-0 overflow-hidden'}
+              flex flex-col z-[1]`}
           >
             {option.children!.map(child => (
               // Native hover tooltip: the row label below stays on one line
@@ -478,7 +493,7 @@ function SubMenuOption({ option, onSelect }: { option: ActionOption; onSelect: (
                   if (child.value) onSelect(child.value);
                 }}
                 className={`
-                  flex items-center gap-2 w-full px-2 py-1.5 rounded-lg
+                  flex items-center gap-2 w-full px-2 py-1.5 ${padding ? 'rounded-lg' : 'rounded-none'}
                   text-[9px] font-black tracking-tight text-left
                   transition-all active:scale-[0.98] cursor-pointer
                   ${child.variant === 'danger'

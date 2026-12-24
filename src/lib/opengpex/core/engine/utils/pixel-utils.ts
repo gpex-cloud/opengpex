@@ -243,7 +243,7 @@ export async function trimTransparentMargins(
     const cx1 = Math.min(width, Math.round(clampRect.x + clampRect.w));
     const cy1 = Math.min(height, Math.round(clampRect.y + clampRect.h));
     if (cx1 > cx0 && cy1 > cy0 && left >= cx0 && top >= cy0
-        && left + trimW <= cx1 && top + trimH <= cy1) {
+      && left + trimW <= cx1 && top + trimH <= cy1) {
       left = cx0;
       top = cy0;
       trimW = cx1 - cx0;

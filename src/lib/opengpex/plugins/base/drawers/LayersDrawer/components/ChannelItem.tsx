@@ -63,24 +63,24 @@ export const ChannelItem = React.memo(function ChannelItem({
 }: ChannelItemProps) {
   return (
     <div
-      className={`group/channel relative flex items-center h-[32px] cursor-pointer transition-opacity
+      className={`group/channel relative flex items-center h-[36px] cursor-pointer transition-opacity
         ${!visible ? 'opacity-50' : 'opacity-100'}
       `}
       onClick={onSelect}
     >
-      {/* Background + ring */}
+      {/* Background + inset ring (self-contained inside the row box) */}
       <div
-        className={`absolute top-0 bottom-0 right-0 left-0 rounded-lg transition-all duration-200 pointer-events-none
+        className={`absolute inset-0 rounded-lg overflow-hidden transition-colors duration-100 pointer-events-none
           ${isActive
-            ? 'bg-[var(--bg-stage)] ring-1 ring-[var(--border-light)]'
-            : 'ring-1 ring-transparent group-hover/channel:bg-[var(--bg-stage)] group-hover/channel:ring-[var(--border-light)]'
+            ? 'bg-[var(--bg-stage)] ring-1 ring-inset ring-[var(--border-light)]'
+            : 'ring-1 ring-inset ring-transparent group-hover/channel:bg-[var(--bg-stage)] group-hover/channel:ring-[var(--border-light)]'
           }
         `}
       >
         {/* Active indicator bar (left edge) */}
         {isActive && (
           <div
-            className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r-full shadow-[0_0_8px_rgba(99,102,241,0.4)] transition-all duration-300"
+            className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r-full transition-opacity duration-150"
             style={{ backgroundColor: color || '#6366f1' }}
           />
         )}
@@ -90,11 +90,7 @@ export const ChannelItem = React.memo(function ChannelItem({
       <div className="relative z-10 flex-1 flex items-center h-full px-1.5 gap-2">
         {/* Channel color swatch (mimics LayerItem thumbnail) */}
         <div
-          className={`relative w-[24px] h-[24px] shrink-0 rounded-md border overflow-hidden flex items-center justify-center transition-all
-            ${isActive
-              ? 'border-[var(--border-light)] bg-[var(--bg-panel)] shadow-sm'
-              : 'border-[var(--border-subtle)] bg-[var(--bg-stage)]/40 group-hover/channel:border-[var(--border-light)] group-hover/channel:shadow-sm'
-            }
+          className={`relative w-[32px] h-[32px] shrink-0 rounded-[5px] overflow-hidden flex items-center justify-center transition-opacity duration-100
             ${!visible ? 'grayscale' : ''}
           `}
         >

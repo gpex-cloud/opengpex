@@ -155,12 +155,15 @@ export const MaskItem = React.memo(
 
     return (
       <div
-        className={`flex items-center gap-2 px-2 py-1 rounded-md transition-all h-[28px] group/mask select-none shadow-[0_1px_2px_rgba(0,0,0,0.02)] ${
+        className={`relative flex items-center gap-2 px-2 py-1 rounded-md overflow-hidden transition-colors duration-100 h-[28px] group/mask select-none ${
           isEditing
-            ? "bg-blue-500/10 border border-transparent ring-1 ring-[var(--border-light)]"
-            : "bg-[var(--bg-stage)]/30 hover:bg-[var(--bg-stage)]/60 border border-[var(--border-subtle)]/60 hover:border-[var(--border-light)]"
+            ? "bg-emerald-500/[0.12] ring-1 ring-inset ring-emerald-500/45"
+            : "bg-transparent hover:bg-black/[0.08] dark:hover:bg-[var(--bg-stage)]/60 ring-1 ring-inset ring-transparent"
         }`}
       >
+        {isEditing && (
+          <div className="absolute left-0 top-1 bottom-1 w-[2px] rounded-r-full bg-emerald-400 pointer-events-none" />
+        )}
         <div
           className={`w-[18px] h-[18px] rounded-sm flex items-center justify-center shrink-0 border ${badgeBorder} bg-black text-white text-[10px] font-black tracking-tighter transition-all ${dim} ${
             !enabled && isAdjust ? "grayscale" : ""
@@ -188,7 +191,7 @@ export const MaskItem = React.memo(
             {label}
           </span>
           {isEditing && (
-            <span className="text-[9px] font-semibold text-blue-500 shrink-0 leading-none">
+            <span className="text-[9px] font-semibold text-emerald-500 shrink-0 leading-none">
               Editing
             </span>
           )}

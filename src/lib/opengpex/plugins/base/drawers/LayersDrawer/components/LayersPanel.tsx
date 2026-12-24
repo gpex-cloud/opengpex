@@ -473,7 +473,7 @@ export function LayersPanel({
           style={{ maxHeight: listMaxHeight }}
         >
           <div
-            className={`pt-1 flex flex-col gap-0.5 ${isScrolling ? "pointer-events-none" : ""}`}
+            className={`pt-1 flex flex-col ${isScrolling ? "pointer-events-none" : ""}`}
           >
             {hostLayers.length === 0 ? (
               <div className="py-12 flex flex-col items-center justify-center border border-dashed border-[var(--border-subtle)] rounded-2xl bg-transparent mb-2">
@@ -489,12 +489,10 @@ export function LayersPanel({
                     (_, i) => (
                       <div
                         key={`placeholder-${i}`}
-                        className="h-[32px] rounded-lg border border-dashed border-[var(--border-subtle)] bg-transparent flex items-center px-2 gap-2 transition-colors shrink-0"
+                        className="my-[1px] h-[36px] rounded-lg border border-dashed border-[var(--border-subtle)] bg-transparent flex items-center px-[5px] gap-2 transition-colors shrink-0"
                       >
-                        <div className="w-[24px] h-[24px] rounded-md border border-dashed border-[var(--border-subtle)] bg-transparent shrink-0 flex items-center justify-center">
-                          <div className="w-1 h-1 rounded-full bg-[var(--border-light)] " />
-                        </div>
-                        <div className="flex-1 h-1.5 w-16 bg-[var(--border-light)] rounded-full" />
+                        <div className="w-[28px] h-[28px] mx-[2px] rounded-[4px] bg-black/[0.06] dark:bg-[var(--border-light)]/50 shrink-0" />
+                        <div className="flex-1 h-1.5 bg-black/[0.06] dark:bg-[var(--border-light)]/50 rounded-full" />
                       </div>
                     ),
                   )}
@@ -503,7 +501,7 @@ export function LayersPanel({
                   axis="y"
                   values={renderedDisplayLayers}
                   onReorder={handleReorder}
-                  className="flex flex-col gap-0.5"
+                  className="flex flex-col"
                 >
                   {renderedDisplayLayers.map((layer) => {
                     // ── Group layer: collapsed = a mask-group-style row;
@@ -559,7 +557,7 @@ export function LayersPanel({
                                       new Map([[layer.id, [...newChildren].reverse()]]),
                                     )
                                   }
-                                  className="pb-0.5 flex flex-col gap-0.5"
+                                  className="pb-0.5 flex flex-col"
                                 >
                                   {[...groupChildren].reverse().map((child) => renderChild(child))}
                                 </Reorder.Group>
@@ -668,7 +666,7 @@ function GroupReorderItem({
       value={layer}
       dragListener={false}
       dragControls={dragControls}
-      className="list-none [content-visibility:auto] [contain-intrinsic-size:auto_36px]"
+      className="list-none py-[1px] [content-visibility:auto] [contain-intrinsic-size:auto_38px]"
     >
       {renderContent(dragControls)}
     </Reorder.Item>

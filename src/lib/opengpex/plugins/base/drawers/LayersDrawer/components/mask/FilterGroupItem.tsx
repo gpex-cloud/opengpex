@@ -96,7 +96,7 @@ import {
 /** Shared 28px row geometry — mirrors the mask/effect family rows. The
  * `group/filter` scope drives the trailing hover actions' reveal. */
 const ROW_CLASS =
-  'group/filter flex items-center gap-2 px-2 py-1 rounded-md transition-all h-[28px] select-none cursor-pointer shadow-[0_1px_2px_rgba(0,0,0,0.02)] bg-[var(--bg-stage)]/30 hover:bg-[var(--bg-stage)]/60 border border-[var(--border-subtle)]/60 hover:border-[var(--border-light)]';
+  'group/filter flex items-center gap-2 px-2 py-1 rounded-md transition-colors duration-100 h-[28px] select-none cursor-pointer bg-transparent hover:bg-black/[0.08] dark:hover:bg-[var(--bg-stage)]/60 ring-1 ring-inset ring-transparent';
 
 /** Hover-open delay before the floating panel appears (the family-row rhythm). */
 export const FILTER_PANEL_OPEN_DELAY_MS = 120;

@@ -218,19 +218,20 @@ export const GroupCollapsedRow = React.memo(
       onHoverEnter, onHoverLeave,
     } = useGroupControls(props);
 
-    // Resting state matches a regular layer row (neutral, no tint); the
-    // amber wash appears only while a child layer is the active layer.
+    // Resting state matches a regular layer row (neutral, no tint). Group
+    // states stay in the indigo family so they never collide with clipping
+    // mask yellow, and use single-track ring-1 outlines to match layer rows.
     const borderClass = isActive
-      ? "bg-indigo-500/15 border border-indigo-500/35 ring-1 ring-indigo-500/20"
+      ? "bg-indigo-500/15 ring-1 ring-inset ring-indigo-500/45"
       : hasActiveChild
-        ? "bg-amber-500/10 border border-amber-500/25 hover:bg-amber-500/[0.14]"
-        : "border border-transparent hover:bg-[var(--bg-stage)]/60 hover:border-[var(--border-light)]";
+        ? "bg-indigo-500/[0.08] ring-1 ring-inset ring-indigo-500/25 hover:bg-indigo-500/[0.12]"
+        : "ring-1 ring-inset ring-transparent hover:bg-[var(--bg-stage)]/60 hover:ring-[var(--border-light)]";
 
     return (
       <div
         onMouseEnter={onHoverEnter}
         onMouseLeave={onHoverLeave}
-        className={`flex items-center gap-2 px-1.5 h-[32px] rounded-lg transition-all ${borderClass}`}
+        className={`flex items-center gap-2 px-1.5 h-[36px] rounded-lg transition-colors duration-100 ${borderClass}`}
       >
         <div
           onPointerDown={(e) => dragControls.start(e)}
@@ -296,10 +297,10 @@ export const GroupCapLine = React.memo(
     } = useGroupControls(props);
 
     const chipClass = hasActiveChild
-      ? "bg-amber-500/15 text-amber-500"
+      ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300"
       : isActive
-        ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300"
-        : "bg-amber-500/[0.08] text-[var(--text-main)]";
+        ? "bg-indigo-500/20 text-indigo-600 dark:text-indigo-300"
+        : "bg-black/[0.06] dark:bg-white/[0.08] text-[var(--text-main)]";
 
     return (
       // Collapse-on-click lives ONLY on the hairline segment right of the

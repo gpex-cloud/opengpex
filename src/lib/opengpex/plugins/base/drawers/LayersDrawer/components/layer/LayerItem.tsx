@@ -22,11 +22,10 @@
 "use client";
 
 import { getLayerKind } from '@opengpex/editor/core/layer/kinds';
-import React, { useRef, useEffect } from "react";
+import React, { useEffect } from "react";
 import { Eye, EyeOff, Lock, Unlock, Star, Paintbrush, PenTool, Image as ImageIcon, Folder } from "lucide-react";
 import { ClipMaskIcon, DoubleSquareIcon, HealIcon, MosaicIcon, SharpenIcon, StampIcon } from "@opengpex/editor/icons";
 import type { ClipDisplayInfo } from '@opengpex/editor/core/layer/cmask';
-import { Motion } from "@opengpex/editor/core/motion";
 import {
   Reorder,
   useDragControls,
@@ -130,7 +129,6 @@ export const LayerItem = React.memo(
       renameCmd,
     } = useLayerCommands();
 
-    const containerRef = useRef<HTMLDivElement>(null);
     const dragControls = useDragControls();
     const [isMasksExpanded, setIsMasksExpanded] = React.useState(true);
     const [isSubLayersExpanded, setIsSubLayersExpanded] = React.useState(false);
@@ -167,21 +165,6 @@ export const LayerItem = React.memo(
     // disabled instances still count, because the filter list keeps them
     // visible so they can be re-enabled.
     const { count: filtersLength, has: hasFilters } = filterStackSummary(layer);
-
-    useEffect(() => {
-      if (isActive && containerRef.current) {
-        Motion.to(containerRef.current, {
-          scale: 1.01,
-          duration: 0.3,
-          ease: "power2.out",
-        });
-      } else if (containerRef.current) {
-        Motion.to(containerRef.current, {
-          scale: 1,
-          duration: 0.2,
-        });
-      }
-    }, [isActive]);
 
     // A row can unmount while hovered (layer deleted, frame switch) — DOM
     // removal fires no mouseleave, so the volatile hover would stay stale and
@@ -221,11 +204,34 @@ export const LayerItem = React.memo(
         // session scales with rendered rows, and this is what removes it
         // without unmounting anything. contain-intrinsic-size's `auto`
         // remembers each row's real height after its first render.
-        className="[content-visibility:auto] [contain-intrinsic-size:auto_36px]"
+        className="relative [content-visibility:auto] [contain-intrinsic-size:auto_38px]"
       >
+        {clipInfo?.runPosition && (
+          <div
+            // Continuous soft-yellow card spanning the whole layer unit (main
+            // row plus any attached mask/effect/filter/sublayer rows). Because
+            // parent lists have no gap and each row unit sits inside this
+            // Reorder.Item, inset-0 fuses adjacent clip rows with no gaps or
+            // negative offsets that paint containment clips.
+            className={`absolute inset-0 pointer-events-none ${
+              isInActiveClipGroup
+                ? "bg-yellow-400/[0.11] dark:bg-yellow-400/[0.10]"
+                : "bg-yellow-400/[0.07] dark:bg-yellow-400/[0.06]"
+            } ${
+              clipInfo.runPosition === "top"
+                ? "rounded-t-lg"
+                : clipInfo.runPosition === "middle"
+                  ? "rounded-none"
+                  : "rounded-b-lg"
+            }`}
+          />
+        )}
         <motion.div
           layout="position"
-          className={`group/layer relative flex items-center h-[32px] cursor-pointer transition-opacity ${isScrolling ? "opacity-90" : "opacity-100"}`}
+          // Self-contained vertical slot (36px card + 1px top/bottom) so the
+          // row card — including inset outlines and left-edge indicator bar —
+          // paints strictly inside Reorder.Item's content-visibility box.
+          className={`group/layer relative py-[1px] cursor-pointer transition-opacity ${isScrolling ? "opacity-90" : "opacity-100"}`}
           onClick={() => {
             actions.setActiveLayer(activeFrameId, layer.id);
             const detail: LayerRowSelectedDetail = { frameId: activeFrameId, layerId: layer.id };
@@ -250,42 +256,18 @@ export const LayerItem = React.memo(
             actions.fast.setHover(null, false);
           }}
         >
-          {clipInfo?.runPosition && (
-            <div
-              // Continuous soft-yellow card always spanning every clip run
-              // (base + contiguous members) without wrapping Reorder.Item
-              // nodes in a nested container. Each slot extends 1px into the
-              // 2px list gap so adjacent rows fuse into one card.
-              className={`absolute left-0 right-0 pointer-events-none ${
-                isInActiveClipGroup
-                  ? "bg-yellow-400/10 dark:bg-yellow-400/[0.08]"
-                  : "bg-yellow-400/[0.07] dark:bg-yellow-400/[0.06]"
-              } ${
-                clipInfo.runPosition === "top"
-                  ? "top-0 -bottom-[1px] rounded-t-lg"
-                  : clipInfo.runPosition === "middle"
-                    ? "-top-[1px] -bottom-[1px] rounded-none"
-                    : "-top-[1px] bottom-0 rounded-b-lg"
-              }`}
-            />
-          )}
           <div
-            ref={containerRef}
-            className={`absolute top-0 bottom-0 right-0 left-0 rounded-lg transition-all duration-200 pointer-events-none
- ${
-   // Step light-mode selection one shade darker (bg-black/[0.12]) than the
-   // hover fill (bg-black/[0.09]) while dark mode keeps --bg-stage. Active
-   // rows inside a clip run retain their yellow tint.
-   isActive
-     ? isInActiveClipGroup
-       ? "bg-yellow-400/20 ring-1 ring-yellow-500/60 dark:bg-yellow-400/18 dark:ring-yellow-400/55"
-       : "bg-black/[0.12] dark:bg-[var(--bg-stage)] ring-1 ring-[var(--border-light)]"
-     // In light mode --bg-stage (#f1f1f1) matches the group surface
-     // (bg-black/[0.05]); step the light hover fill two shades darker so
-     // hovering a row inside a group remains clearly distinguishable.
-     : "ring-1 ring-transparent group-hover/layer:bg-black/[0.09] dark:group-hover/layer:bg-[var(--bg-stage)] group-hover/layer:ring-[var(--border-light)]"
- }
-`}
+            className={`relative z-10 flex items-center h-[36px] px-1.5 gap-2 rounded-lg overflow-hidden transition-colors duration-100 ${
+              // Step light-mode selection one shade darker (bg-black/[0.12])
+              // than hover (bg-black/[0.09]) while dark mode keeps --bg-stage.
+              // All outlines use ring-inset so the visual, layout, and clip
+              // boxes stay identical.
+              isActive
+                ? isInActiveClipGroup
+                  ? "bg-yellow-400/20 ring-1 ring-inset ring-yellow-500/55 dark:bg-yellow-400/18 dark:ring-yellow-400/55"
+                  : "bg-black/[0.12] dark:bg-[var(--bg-stage)] ring-1 ring-inset ring-[var(--border-light)]"
+                : "ring-1 ring-inset ring-transparent group-hover/layer:bg-black/[0.09] dark:group-hover/layer:bg-[var(--bg-stage)] group-hover/layer:ring-[var(--border-light)]"
+            }`}
           >
             {isActive && (() => {
               // Nature+type bar (three-way, same fields the clip/merge/retouch
@@ -294,38 +276,27 @@ export const LayerItem = React.memo(
               // committed pixels); violet = live geometry (vector/text/color —
               // content computed per-frame from geometry + ColorValue, no
               // committed pixels of its own — assetId rides the transparent-
-              // pixel placeholder). The placeholder's 8-bit identity must not
-              // read as "physical bitmap" here, same root as the FileInfo
-              // depth chip fix.
+              // pixel placeholder). Yellow is reserved exclusively for
+              // clipping-mask runs so live-geometry bars never collide with them.
               const isLiveGeometry = layer.nature !== 'logical' && layer.type !== 'image';
               const bar = layer.nature === 'logical'
-                ? "bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.4)]"
+                ? "bg-cyan-400"
                 : isLiveGeometry
-                  ? "bg-yellow-400 shadow-[0_0_8px_rgba(252,211,77,0.4)]"
-                  : "bg-pink-400 shadow-[0_0_8px_rgba(244,114,182,0.4)]";
+                  ? "bg-violet-400"
+                  : "bg-pink-400";
               return (
                 <div
-                  className={`absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full transition-all duration-300 ${bar} ${isScrolling ? "opacity-50" : "opacity-100"}`}
+                  className={`absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r-full pointer-events-none transition-opacity duration-150 ${bar} ${isScrolling ? "opacity-50" : "opacity-100"}`}
                 />
               );
             })()}
-          </div>
-
-          <div className="relative z-10 flex-1 min-w-0 flex items-center h-full px-1.5 gap-2">
             <div
               onPointerDown={(e) => {
                 onReorderDragStart?.(layer.id);
                 dragControls.start(e);
               }}
               style={{ touchAction: "none" }}
-              className={`relative w-[24px] h-[24px] shrink-0 rounded-md border overflow-hidden flex items-center justify-center transition-all cursor-grab active:cursor-grabbing hover:ring-2 hover:ring-[var(--border-light)] select-none
- ${
-   isActive
-     ? "border-[var(--border-light)] bg-[var(--bg-panel)] shadow-sm"
-     : "border-[var(--border-subtle)] bg-[var(--bg-stage)]/40 group-hover/layer:border-[var(--border-light)] group-hover/layer:shadow-sm"
- }
- ${!layer.visible ? "opacity-30 grayscale" : "opacity-100"}
-`}
+              className={`relative w-[32px] h-[32px] shrink-0 rounded-[5px] overflow-hidden flex items-center justify-center transition-opacity duration-100 cursor-grab active:cursor-grabbing select-none ${!layer.visible ? "opacity-30 grayscale" : "opacity-100"}`}
             >
               {clipInfo?.role === "base" ? (
                 // Clipping-base badge: while the layers directly above are
@@ -621,7 +592,7 @@ export const LayerItem = React.memo(
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: "auto", opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
-              className="ml-4 mr-1 mt-0.5 mb-1 pl-2.5 border-l-2 border-[var(--border-light)] flex flex-col gap-0.5 overflow-hidden"
+              className="relative ml-4 mt-0.5 mb-1 pl-2.5 border-l-2 border-[var(--border-light)] flex flex-col gap-0.5 overflow-hidden"
             >
               {childLayers.map((subLayer) => (
                 <SubLayerItem
@@ -639,7 +610,7 @@ export const LayerItem = React.memo(
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: "auto", opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
-              className="ml-1.5 mr-0.5 mt-0.5 mb-0.5 pl-1.5 border-l border-emerald-500/25 dark:border-emerald-500/40 flex flex-col gap-0.5 overflow-hidden"
+              className="relative ml-1.5 mb-0.5 pl-1.5 border-l border-emerald-500/25 dark:border-emerald-500/40 flex flex-col gap-0.5 overflow-hidden"
             >
               {planMaskGroups(layer).map(({ family, mode }) => {
                 const masks = familyMasks(layer, family);
@@ -675,7 +646,7 @@ export const LayerItem = React.memo(
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: "auto", opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
-              className="ml-1.5 mr-0.5 mt-0.5 mb-0.5 pl-1.5 border-l border-indigo-500/25 dark:border-indigo-500/40 flex flex-col gap-0.5 overflow-hidden"
+              className="relative ml-1.5 mb-0.5 pl-1.5 border-l border-indigo-500/25 dark:border-indigo-500/40 flex flex-col gap-0.5 overflow-hidden"
             >
               {/* The mask families' threshold, effects edition: a single
                   ENABLED instance renders flat, ≥2 collapse into the group
@@ -708,7 +679,7 @@ export const LayerItem = React.memo(
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: "auto", opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
-              className="ml-1.5 mr-0.5 mt-0.5 mb-0.5 pl-1.5 border-l border-sky-500/25 dark:border-sky-500/40 flex flex-col gap-0.5 overflow-hidden"
+              className="relative ml-1.5 mb-0.5 pl-1.5 border-l border-sky-500/25 dark:border-sky-500/40 flex flex-col gap-0.5 overflow-hidden"
             >
               {(() => {
                 const chain = getFilterChain(layer);

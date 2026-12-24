@@ -265,12 +265,15 @@ export const MaskGroupItem = ({ layerId, family, masks }: MaskGroupItemProps) =>
             openPanel();
           }
         }}
-        className={`flex items-center gap-2 px-2 py-1 rounded-md transition-all h-[28px] select-none cursor-pointer shadow-[0_1px_2px_rgba(0,0,0,0.02)] ${
+        className={`relative flex items-center gap-2 px-2 py-1 rounded-md overflow-hidden transition-colors duration-100 h-[28px] select-none cursor-pointer ${
           editingActive
-            ? "bg-emerald-500/10 border border-transparent ring-1 ring-[var(--border-light)]"
-            : "bg-[var(--bg-stage)]/30 hover:bg-[var(--bg-stage)]/60 border border-[var(--border-subtle)]/60 hover:border-[var(--border-light)]"
+            ? "bg-emerald-500/[0.12] ring-1 ring-inset ring-emerald-500/45"
+            : "bg-transparent hover:bg-black/[0.08] dark:hover:bg-[var(--bg-stage)]/60 ring-1 ring-inset ring-transparent"
         }`}
       >
+        {editingActive && (
+          <div className="absolute left-0 top-1 bottom-1 w-[2px] rounded-r-full bg-emerald-400 pointer-events-none" />
+        )}
         {/* Stacked-cards badge: the family badge sits on top and two ghost
             cards cascade toward the bottom-right at 45°, reading as "a stack
             of masks". The middle card is white and the back card black so

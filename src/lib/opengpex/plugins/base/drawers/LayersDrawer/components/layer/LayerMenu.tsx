@@ -371,6 +371,7 @@ export const LayerMenu = React.memo(
             </button>
           )}
           align="right"
+          padding={false}
           options={options}
           onSelect={handleSelect}
         />
