@@ -33,7 +33,7 @@ import { useColorOptions } from "./hooks";
 import {
   COLOR_OPTIONS_CRAFT2_SLOT,
   samplerStripTools,
-  samplerBarTools,
+  samplerDropdownTools,
   type SamplerTool,
   type SamplerToolStrategy,
 } from "./protocols";
@@ -119,16 +119,31 @@ export const ColorOptionsComponent = React.memo(
 
               // Canvas sampler SplitButton — compact, memorized between All Layers and Current Layer.
               // Selecting from dropdown updates the tool and immediately closes without occluding ColorPickerPro.
-              const samplerDropdownOptions: ActionOption[] = (
-                samplerStripTools() as SamplerToolStrategy[]
-              ).map((s) => {
+              // The menu carries EVERY available sampler tool. Canvas tools switch
+              // the memorized scope in place; `screen`-family tools (currently just
+              // the native screen picker) are momentary entry points — picking the
+              // row fires them once and closes the menu, and they can never become
+              // the primary face (their `sampleAllLayers` is null, so
+              // `activeSamplerTool` never holds them). A divider keeps the
+              // canvas/screen family break visible; the native row is absent where
+              // `window.EyeDropper` is missing (the tool's own availability gate).
+              const toDropdownOption = (s: SamplerToolStrategy): ActionOption => {
                 const Icon = s.icon;
                 return {
                   value: s.id,
                   label: s.label,
                   icon: <Icon size={13} />,
                 };
-              });
+              };
+              const canvasSamplerTools = samplerStripTools() as SamplerToolStrategy[];
+              const screenSamplerTools = samplerDropdownTools() as SamplerToolStrategy[];
+              const samplerDropdownOptions: ActionOption[] = [
+                ...canvasSamplerTools.map(toDropdownOption),
+                ...(screenSamplerTools.length
+                  ? [{ divider: true } satisfies ActionOption]
+                  : []),
+                ...screenSamplerTools.map(toDropdownOption),
+              ];
 
               groupItems.push({
                 key: "sample",
@@ -136,6 +151,7 @@ export const ColorOptionsComponent = React.memo(
                   <SplitButton
                     compact
                     borderless
+                    shape="pill"
                     active={isSampling}
                     value={activeSamplerTool}
                     onChange={(val) => {
@@ -148,37 +164,33 @@ export const ColorOptionsComponent = React.memo(
                 ),
               });
 
-              // Bar-surface sampler tools (`surface: 'bar'`) — currently just
-              // the native screen picker. It sits beside the pipette rather
-              // than inside the strip because it is a peer ENTRY POINT: it does
-              // not need canvas sampling to be running, and it is momentary, so
-              // it has no "active" state and is outside the Tab cycle. Hidden
-              // entirely where `window.EyeDropper` is missing (its own gate).
-              for (const s of samplerBarTools() as SamplerToolStrategy[]) {
-                const Icon = s.icon;
-                groupItems.push({
-                  key: `tool-${s.id}`,
-                  tooltip: s.label,
-                  onClick: () => samplerToolSetCmd?.execute({ tool: s.id }),
-                  icon: (
-                    <Icon
-                      size={13}
-                      className="text-zinc-800 dark:text-zinc-200 transition-colors group-hover:text-indigo-500"
-                    />
-                  ),
-                });
-              }
-
-              // Color swatch / pick color button
+              // Color swatch / pick color button — mirrors the fill button's
+              // colour treatment: quiet at rest (hollow slot), the current
+              // colour materializes on hover (chip fill + soft wash) and stays
+              // visible while its picker dropdown is open.
               groupItems.push({
                 key: "pick",
                 tooltip: "Pick Color",
                 onClick: () => setIsDropdownOpen(!isDropdownOpen),
                 icon: (
-                  <div
-                    className="w-4 h-4 rounded shadow-inner ring-1 ring-zinc-500 dark:ring-zinc-200 transition-transform active:scale-90"
-                    style={{ backgroundColor: currentColor.hex }}
-                  />
+                  <>
+                    {/* Subtle color glow background — same wash as the fill button */}
+                    <div
+                      className="absolute inset-0 opacity-0 group-hover:opacity-10 transition-opacity"
+                      style={{ backgroundColor: currentColor.hex }}
+                    />
+                    {/* Hollow swatch slot at rest matching the fill icon tone; fills on hover or while open */}
+                    <div className="relative w-3.5 h-3.5 rounded-[3px] border border-zinc-800 dark:border-zinc-200 transition-transform active:scale-90">
+                      <div
+                        className={`absolute inset-0 rounded-[2px] shadow-inner transition-opacity duration-150 ${
+                          isDropdownOpen
+                            ? "opacity-100"
+                            : "opacity-0 group-hover:opacity-100"
+                        }`}
+                        style={{ backgroundColor: currentColor.hex }}
+                      />
+                    </div>
+                  </>
                 ),
               });
 
@@ -191,7 +203,7 @@ export const ColorOptionsComponent = React.memo(
                   <>
                     {/* Subtle color glow background */}
                     <div
-                      className="absolute inset-0 opacity-0 group-hover:opacity-10 transition-opacity rounded-r-xl"
+                      className="absolute inset-0 opacity-0 group-hover:opacity-10 transition-opacity rounded-r-full"
                       style={{ backgroundColor: currentColor.hex }}
                     />
                     <PaintBucket

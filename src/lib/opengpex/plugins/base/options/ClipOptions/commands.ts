@@ -27,6 +27,13 @@ import { blobToImageData } from '@opengpex/editor/core/engine/utils/pixel-utils'
 import { clipComputeClient } from './workers/client';
 import * as P from './protocols';
 import type { ClipTool } from './protocols';
+import {
+  clearClipReturnTool,
+  closeReCanvasWithRestore,
+  restoreClipReturnTool,
+  saveClipReturnTool,
+  saveReCanvasReturnTool,
+} from './return-tool';
 
 
 /**
@@ -46,6 +53,7 @@ import type { ClipTool } from './protocols';
  * record, and with no undecided session it is a zero-cost no-op.)
  */
 export function exitClipMode(ctx: EditorContextValue): void {
+  clearClipReturnTool();
   ctx.actions.setInteraction({ interactionMode: 'pan', activeTool: null });
 }
 
@@ -180,11 +188,16 @@ export const CLIP_OPTIONS_COMMANDS = {
       if (ctx.scoped?.getSignal(P.SIGNAL_RE_CANVAS)) return;
 
       const inClip = ctx.state.interaction.interactionMode === 'clip';
-      ctx.actions.setInteraction(
-        inClip
-          ? { interactionMode: 'pan', activeTool: null }
-          : { interactionMode: 'clip', activeTool: { mode: 'clip' } },
-      );
+      if (inClip) {
+        if (!restoreClipReturnTool(ctx.actions)) {
+          ctx.actions.setInteraction({ interactionMode: 'pan', activeTool: null });
+        }
+        return;
+      }
+
+      const activeTool = ctx.state.interaction.activeTool;
+      saveClipReturnTool(activeTool && activeTool.mode !== 'clip' ? activeTool : null);
+      ctx.actions.setInteraction({ interactionMode: 'clip', activeTool: { mode: 'clip' } });
     },
     // Space re-rebound (2026-10-26 ruling): Space toggles selection mode and
     // enters with the frame's last-used tool (latestClipTool is unchanged by
@@ -323,7 +336,7 @@ export const CLIP_OPTIONS_COMMANDS = {
     category: 'Selection',
     execute: (ctx: EditorContextValue) => {
       if (ctx.scoped?.getSignal(P.SIGNAL_RE_CANVAS)) {
-        ctx.scoped.setSignal(P.SIGNAL_RE_CANVAS, false);
+        closeReCanvasWithRestore(ctx);
         return;
       }
       const mode = ctx.state.interaction.interactionMode;
@@ -422,14 +435,36 @@ export const CLIP_OPTIONS_COMMANDS = {
     execute: (ctx: EditorContextValue) => {
       const isActivating = !ctx.scoped?.getSignal(P.SIGNAL_RE_CANVAS);
 
-      if (isActivating && ctx.activeFrame) {
+      if (!isActivating) {
+        closeReCanvasWithRestore(ctx);
+        return;
+      }
+
+      // Re-Canvas only coexists with 'pan' and 'clip'. When entered from any
+      // other tool mode (e.g. craft/brush), remember the armed tool so closing
+      // Re-Canvas can restore it, and step back to 'pan' so the owning plugin
+      // tears down its active tool state cleanly.
+      const currentMode = ctx.state.interaction.interactionMode;
+      if (currentMode !== 'pan' && currentMode !== 'clip') {
+        const activeTool = ctx.state.interaction.activeTool;
+        saveReCanvasReturnTool(
+          activeTool && activeTool.mode !== 'pan' && activeTool.mode !== 'clip'
+            ? activeTool
+            : null,
+        );
+        ctx.actions.setInteraction({ interactionMode: 'pan', activeTool: null });
+      } else {
+        saveReCanvasReturnTool(null);
+      }
+
+      if (ctx.activeFrame) {
         ctx.actions.setCanvasClipBox(ctx.activeFrame.id, {
           ...ctx.activeFrame.canvasClipBox,
           type: 'rect'
         });
       }
 
-      ctx.scoped?.toggleSignal(P.SIGNAL_RE_CANVAS);
+      ctx.scoped?.setSignal(P.SIGNAL_RE_CANVAS, true);
     }
   } as EditorCommand<void, void>,
 
@@ -452,8 +487,10 @@ export const CLIP_OPTIONS_COMMANDS = {
       if (!box || box.w <= 0 || box.h <= 0) return;
       if (Math.round(box.w) === activeFrame.canvas.w && Math.round(box.h) === activeFrame.canvas.h) return;
       ctx.actions.adv.frame.resize.resizeCanvas.execute();
-      ctx.scoped?.setSignal(P.SIGNAL_RE_CANVAS, false);
-      exitClipMode(ctx);
+      const restored = closeReCanvasWithRestore(ctx);
+      if (!restored) {
+        exitClipMode(ctx);
+      }
     }
   } as EditorCommand<void, void>,
 
@@ -1034,10 +1071,9 @@ export const CLIP_INTERCEPTORS = {
   beforeExecute: (id: string, ctx: EditorContextValue): boolean => {
     if (!id.endsWith(P.CMD_RE_CANVAS_TOGGLE)) return false;
 
-    // Pressing Re-Canvas while it is already on collapses it back to plain
-    // clip mode (swallow the toggle).
+    // Pressing Re-Canvas while it is already on collapses it (swallow the toggle).
     if (ctx.scoped?.getSignal(P.SIGNAL_RE_CANVAS)) {
-      ctx.scoped?.setSignal(P.SIGNAL_RE_CANVAS, false);
+      closeReCanvasWithRestore(ctx);
       return true;
     }
 

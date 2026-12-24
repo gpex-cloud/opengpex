@@ -187,7 +187,6 @@ export const FiltersDrawerComponent = React.memo(function FiltersDrawerComponent
               onDropdownSelect={(value) => {
                 if (value === 'reset-all') handleResetAll();
               }}
-              className="p-1 text-[var(--text-muted)] hover:text-[var(--text-main)]"
             />
           </>
         }

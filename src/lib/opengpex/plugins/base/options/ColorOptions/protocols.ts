@@ -121,17 +121,19 @@ export type SamplerTool = 'all' | 'layer' | 'screen';
 export type SamplerFamily = 'canvas' | 'screen';
 
 /**
- * Where a tool's button lives — and, as a direct consequence, whether Tab
+ * Where a tool's entry lives — and, as a direct consequence, whether Tab
  * cycles it.
  *
  * - `'strip'` — inside the sampler's modal popover, which only exists WHILE
  *               canvas sampling is on. These are the tools Tab cycles.
- * - `'bar'`   — a permanent button in the option bar, next to the pipette.
- *               An independent entry point, not a mode of the canvas sampler,
- *               so it stays out of the cycle: `'screen'` is momentary, and a
- *               ring containing it could not be traversed without firing it.
+ * - `'dropdown'` — a row in the option-bar pipette's SplitButton menu, under
+ *               the canvas tools and past a family divider. An independent
+ *               entry point, not a mode of the canvas sampler, so it stays out
+ *               of the cycle: `'screen'` is momentary — picking the row fires
+ *               it once and closes the menu — and a ring containing it could
+ *               not be traversed without firing it.
  */
-export type SamplerSurface = 'strip' | 'bar';
+export type SamplerSurface = 'strip' | 'dropdown';
 
 export interface SamplerToolStrategy {
   readonly id: SamplerTool;
@@ -153,7 +155,7 @@ export interface SamplerToolStrategy {
   readonly exitsCanvasSampling: boolean;
   /**
    * Runtime availability gate. `'screen'` needs `window.EyeDropper`, which
-   * Safari and Firefox still lack — the bar hides the button rather than
+   * Safari and Firefox still lack — the dropdown omits the row rather than
    * offering one that silently does nothing.
    */
   readonly available?: () => boolean;
@@ -166,7 +168,7 @@ export interface SamplerToolStrategy {
 export const SAMPLER_TOOL_STRATEGIES: Record<SamplerTool, SamplerToolStrategy> = {
   'all':    { id: 'all',    label: 'Sample All Layers',    icon: PipetteAllIcon,   accent: 'amber',  family: 'canvas', surface: 'strip', sampleAllLayers: true,  exitsCanvasSampling: false },
   'layer':  { id: 'layer',  label: 'Sample Current Layer', icon: PipetteLayerIcon, accent: 'amber',  family: 'canvas', surface: 'strip', sampleAllLayers: false, exitsCanvasSampling: false },
-  'screen': { id: 'screen', label: 'Native Sampler',        icon: MonitorUp,        accent: 'indigo', family: 'screen', surface: 'bar',   sampleAllLayers: null,  exitsCanvasSampling: true,
+  'screen': { id: 'screen', label: 'Native Sampler',        icon: MonitorUp,        accent: 'indigo', family: 'screen', surface: 'dropdown', sampleAllLayers: null,  exitsCanvasSampling: true,
               available: () => typeof window !== 'undefined' && 'EyeDropper' in window },
 };
 
@@ -179,9 +181,9 @@ export const availableSamplerTools = (): SamplerToolStrategy[] =>
 export const samplerStripTools = (): SamplerToolStrategy[] =>
   availableSamplerTools().filter((s) => s.surface === 'strip');
 
-/** Option-bar tools (permanent buttons beside the pipette). */
-export const samplerBarTools = (): SamplerToolStrategy[] =>
-  availableSamplerTools().filter((s) => s.surface === 'bar');
+/** Pipette-dropdown tools (momentary entry points, e.g. the native screen picker). */
+export const samplerDropdownTools = (): SamplerToolStrategy[] =>
+  availableSamplerTools().filter((s) => s.surface === 'dropdown');
 
 /** Which canvas tool the persisted scope corresponds to. `'screen'` is never it. */
 export const samplerToolFromScope = (sampleAllLayers: boolean): SamplerTool =>

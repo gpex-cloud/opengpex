@@ -20,6 +20,7 @@
 import { EditorPlugin } from "@opengpex/editor/core/types";
 import { ClipOptionsMain, ClipSelectionActions } from "./components";
 import { CLIP_OPTIONS_COMMANDS, CLIP_INTERCEPTORS } from "./commands";
+import { clearClipReturnTool, clearReCanvasReturnTool } from "./return-tool";
 
 import * as P from "./protocols";
 import { Maximize } from "lucide-react";
@@ -77,6 +78,23 @@ export const plugin: EditorPlugin = {
     command: {
       beforeExecute: (id, ctx) => CLIP_INTERCEPTORS.beforeExecute(id, ctx),
     },
+  },
+  onAction: (action, state, actions) => {
+    if (action.type !== "SET_INTERACTION") return;
+    const payload = action.payload as { interactionMode?: string };
+    const nextMode = payload.interactionMode;
+    if (!nextMode) return;
+
+    if (nextMode !== "pan" && nextMode !== "clip") {
+      clearReCanvasReturnTool();
+      if (state.interaction.signals[P.ClipOptionsAPI.signals.reCanvas]) {
+        actions.setStateSignal(P.ClipOptionsAPI.signals.reCanvas, false);
+      }
+    }
+
+    if (nextMode !== "clip") {
+      clearClipReturnTool();
+    }
   },
   contributions: {
     ui: [

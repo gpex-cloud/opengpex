@@ -168,8 +168,8 @@ export default function SplitButton({
       }}
       className={`
         relative flex items-center justify-center
-        ${borderless ? 'h-full' : height} ${compact ? 'px-1.5' : 'w-6'} ${leftRadius}
-        ${active ? 'text-amber-500 bg-[var(--bg-stage)]' : 'text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-zinc-100 dark:hover:bg-white/8'}
+        ${borderless ? 'h-full' : height} ${compact ? (isPill ? 'pl-2 pr-0.5' : 'px-1.5') : 'w-6'} ${leftRadius}
+        ${active ? 'text-amber-500 bg-[var(--bg-stage)]' : borderless ? 'text-zinc-800 dark:text-zinc-200 hover:bg-[var(--bg-stage)]' : 'text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-zinc-100 dark:hover:bg-white/8'}
         ${primaryDead ? 'opacity-30 cursor-not-allowed' : 'active:scale-[0.96]'}
         transition-all duration-150
         cursor-pointer select-none outline-none focus:outline-none focus-visible:outline-none
@@ -185,7 +185,7 @@ export default function SplitButton({
   // outer border — matching the icon inset of ActionButton glass/sm (p-1), so
   // header rows ending in either control share the same optical right edge
   // against the panel's px-2 baseline. Compact reuses tight padding.
-  const chevronWidth = compact ? 'px-1 -ml-0.5' : 'w-3.5';
+  const chevronWidth = compact ? 'pl-0.5 pr-1.5' : 'w-3.5';
 
   const chevronTrigger = (
     <button
@@ -194,8 +194,8 @@ export default function SplitButton({
       className={`
         relative flex items-center justify-center
         ${borderless ? 'h-full' : height} ${chevronWidth} ${rightRadius}
-        text-[var(--text-muted)] hover:text-[var(--text-main)]
-        ${active ? 'text-amber-500/80 hover:text-amber-500 hover:bg-zinc-100 dark:hover:bg-white/8' : 'hover:bg-zinc-100 dark:hover:bg-white/8'}
+        ${active ? 'text-amber-500/80 hover:text-amber-500' : borderless ? 'text-zinc-800 dark:text-zinc-200' : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'}
+        ${borderless ? 'hover:bg-[var(--bg-stage)]' : 'hover:bg-zinc-100 dark:hover:bg-white/8'}
         ${compact ? 'opacity-60 hover:opacity-100' : ''}
         ${secondaryDead ? 'opacity-30 cursor-not-allowed' : 'active:scale-[0.96]'}
         transition-all duration-150
@@ -210,7 +210,12 @@ export default function SplitButton({
   // Tooltip anchors to the primary button only — hovering the dropdown chevron
   // must not surface the primary action's tooltip.
   const primaryWithTooltip = displayTooltip ? (
-    <Tooltip content={displayTooltip} position={tooltipPosition} display="inline-flex">
+    <Tooltip
+      content={displayTooltip}
+      position={tooltipPosition}
+      display="inline-flex"
+      containerClassName={borderless ? 'h-full' : undefined}
+    >
       {primaryButton}
     </Tooltip>
   ) : (
@@ -222,6 +227,7 @@ export default function SplitButton({
       ref={pillRef}
       className={`
         group/split inline-flex items-center select-none outline-none
+        ${borderless ? 'h-full' : ''}
         ${outerRadius} ${borderless ? '' : 'overflow-hidden border border-[var(--border-subtle)] hover:border-indigo-500/30'}
         transition-all duration-200
         ${disabled ? 'opacity-50 pointer-events-none' : ''}
@@ -240,6 +246,7 @@ export default function SplitButton({
         align={dropdownAlign}
         anchorRef={dropdownAlign === 'left' ? pillRef : undefined}
         disabled={disabled}
+        className={borderless ? 'h-full' : ''}
       />
     </div>
   );

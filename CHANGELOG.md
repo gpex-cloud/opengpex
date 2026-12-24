@@ -2,6 +2,11 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.5.6
+
+- Workspace: Entering selection mode or Re-Canvas from another tool now remembers that tool — leaving either returns you to where you were instead of dropping to the default, and picking a different tool yourself cancels the memory.
+- Color: The native screen sampler now lives inside the eyedropper button's dropdown menu, below the two canvas sampling modes, instead of standing alone in the toolbar.
+
 ## 2.5.5
 
 - Filters: Three new single-dial filters — Texture brings out fine surface detail, Clarity adds punch to midtones while protecting highlights and shadows, and Dehaze removes or adds atmospheric haze — each live on the canvas as you drag.

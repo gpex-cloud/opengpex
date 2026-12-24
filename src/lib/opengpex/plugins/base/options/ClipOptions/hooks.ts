@@ -25,6 +25,7 @@ import { useEditorState, useEditorServices, usePluginCommands, usePluginSignals,
 import { asLocalRect } from '@opengpex/editor/core/types';
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
 import { getActiveTarget } from './commands';
+import { restoreReCanvasReturnTool } from './return-tool';
 import { ClipEntryAPI } from '@opengpex/editor/plugins/base/overlays/ClipOverlay/protocols';
 import { isRegularTool as isRegularToolFn, isIrregularTool as isIrregularToolFn, CLIP_TOOL_STRATEGIES, DEFAULT_CLIP_TOOL_AA, resolveWandTolerance, WAND_TOLERANCE_DEFAULT } from './protocols';
 import type { ClipTool, ClipToolAAMap } from './protocols';
@@ -236,7 +237,10 @@ export const useClipOptionsCommands = () => {
         const finalBox = target.clampRect(nextBox);
         target.updateShape({ rect: finalBox });
       },
-            closeReCanvas: () => reCanvasActiveSignal?.set(false),
+      closeReCanvas: () => {
+        reCanvasActiveSignal?.set(false);
+        restoreReCanvasReturnTool(actions);
+      },
 
       // Feather display value — the signal is a derived session mirror (the
       // linkage effect above is its single writer); `persistFeather` writes
