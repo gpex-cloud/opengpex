@@ -37,11 +37,13 @@ import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 
 import { LayerFactory } from '@opengpex/editor/core/layer/factory';
 import * as P from './protocols';
-import { resolveEditableTail, toolCategory } from './utils-hotTail';
+import { resolveEditableTail, toolCategory, categoryTool } from './utils-hotTail';
+import { readActiveAdjustEdit } from './utils';
 import {
   writeArm,
   nextMasksForArm,
   readPanelArm,
+  applyGradient,
   mergeCurves,
   insertPointSorted,
 } from './grading/manual-apply';
@@ -67,6 +69,18 @@ import type {
 function setActiveTool(ctx: EditorContextValue, tool: GradingTool) {
   ctx.scoped!.setSignal(P.SIGNAL_ACTIVE_GRADING_TOOL, tool);
   ctx.actions.updatePluginConfig(`${P.PLUGIN_AUTHOR}.${P.PLUGIN_ID}`, { lastGradingTool: tool });
+}
+
+/**
+ * Drop the panels' edit-target signal — back to tail mode. Called by the
+ * chain-structural commands (resets, preset apply) that rebuild or remove
+ * the chain entries a target could point at, and by the layer-switch guard.
+ */
+function clearEditTarget(ctx: EditorContextValue) {
+  // Optional chain: minimal test-harness contexts may not carry the action API.
+  if (ctx.state?.interaction?.activeEdit?.owner === P.AdjustmentDrawerAPI.uid) {
+    ctx.actions.setActiveEdit?.(null);
+  }
 }
 
 /**
@@ -218,6 +232,8 @@ export const ADJUSTMENT_COMMANDS = {
         adjustMasks: undefined,
         ...clearEdgeFeatherPatch(activeLayer),
       });
+      // The chain is gone — nothing for an edit target to point at.
+      clearEditTarget(ctx);
     },
   } as EditorCommand<void, void>,
 
@@ -234,6 +250,23 @@ export const ADJUSTMENT_COMMANDS = {
       const signalTool = scoped!.getSignal(P.SIGNAL_ACTIVE_GRADING_TOOL, null) as P.ActiveGradingTool | null;
       const tool = P.resolveActiveGradingTool(signalTool, config);
       const category = toolCategory(tool);
+      // Ruling 2026-12-25: with an EDIT TARGET active on this panel's
+      // category, Reset deletes exactly THAT mask — the secondary-editing
+      // counterpart of "delete the adjustment layer" — instead of dropping
+      // the whole category (which stays the behaviour with no target).
+      const rawTarget = readActiveAdjustEdit(ctx.state);
+      if (
+        rawTarget &&
+        rawTarget.layerId === activeLayer.id &&
+        rawTarget.category === category &&
+        (activeLayer.adjustMasks ?? []).some((m) => m.id === rawTarget.maskId)
+      ) {
+        actions.updateLayer(activeFrame.id, activeLayer.id, {
+          adjustMasks: (activeLayer.adjustMasks ?? []).filter((m) => m.id !== rawTarget.maskId),
+        });
+        clearEditTarget(ctx);
+        return;
+      }
       // The presets tool spans several grade categories, so its reset is not
       // a single-category drop: it removes exactly the preset-owned masks
       // (`origin: 'preset'`) and keeps every hand-written grade intact
@@ -1023,6 +1056,9 @@ export const ADJUSTMENT_COMMANDS = {
       if (!preset) return; // Silently ignore unknown ids.
       const masks = buildPresetMasks(ctx, activeFrame, activeLayer, preset, payload.strength);
       if (!masks) return;
+      // Preset apply rebuilds the chain with fresh ids — any edit target
+      // would point at a removed entry, so drop it with the chain.
+      clearEditTarget(ctx);
       actions.updateLayer(activeFrame.id, activeLayer.id, {
         adjustMasks: masks.length ? masks : undefined,
       });
@@ -1042,6 +1078,9 @@ export const ADJUSTMENT_COMMANDS = {
       if (!preset) return;
       const masks = buildPresetMasks(ctx, activeFrame, activeLayer, preset, payload.strength);
       if (!masks) return;
+      // Preset apply rebuilds the chain with fresh ids — any edit target
+      // would point at a removed entry, so drop it with the chain.
+      clearEditTarget(ctx);
       actions.updateLayer(activeFrame.id, activeLayer.id, {
         adjustMasks: masks.length ? masks : undefined,
       });
@@ -1057,24 +1096,82 @@ export const ADJUSTMENT_COMMANDS = {
     },
   } as EditorCommand<void, void>,
 
-  openAdjustMaskPanel: {
+  openAdjustMaskPanelCmd: {
     id: P.CMD_OPEN_ADJUST_MASK_PANEL,
     name: 'Open Adjustment Mask Panel',
-    execute: (
-      ctx: EditorContextValue,
-      payload: { layerId: string; maskId: string },
-    ) => {
-      if (!ctx.activeFrame) return;
-      const targetLayer = ctx.activeFrame.layers.byId[payload.layerId];
-      const targetMask = targetLayer?.adjustMasks?.find((m) => m.id === payload.maskId);
-      if (!targetMask || targetMask.category !== 'curves') return;
-
-      openDrawerWithTool(ctx, 'curves');
-      ctx.actions.setStateSignal(P.AdjustmentDrawerAPI.signals.jump, {
-        layerId: payload.layerId,
-        maskId: payload.maskId,
-        nonce: Date.now(),
-      });
+    execute: (ctx: EditorContextValue, payload: { layerId: string; maskId: string }) => {
+      const { activeFrame } = ctx;
+      if (!activeFrame) return;
+      const layer = activeFrame.layers.byId[payload.layerId];
+      const mask = layer?.adjustMasks?.find((m) => m.id === payload.maskId);
+      if (!layer || !mask) return;
+      // Secondary editing: open the drawer ON the entry's category panel with
+      // the entry as the edit target — the panel then displays and writes
+      // THAT mask's grade (PS adjustment-layer semantics; historical entries
+      // are editable in place, chain order untouched). The gradient overlay,
+      // when the entry carries one, is projected by the drawer's editing-
+      // session effect (armed iff the target is active AND carries a
+      // gradient) — arming is deliberately NOT done here: one owner, one
+      // projection.
+      openDrawerWithTool(ctx, categoryTool(mask.category));
+      // Entry checkpoint: snapshot the chain BEFORE the first in-session
+      // (noundo) write lands, so the editing session forms its own undo step
+      // instead of fusing with the previous unrelated edit.
+      ctx.actions.history.commitCheckpoint(activeFrame.id);
+      ctx.actions.setActiveEdit(
+        P.makeAdjustEditFocus({
+          layerId: payload.layerId,
+          maskId: payload.maskId,
+          category: mask.category,
+          nonce: Date.now(),
+        }),
+      );
     },
   } as EditorCommand<{ layerId: string; maskId: string }, void>,
+
+  applyGradientCmd: {
+    id: P.CMD_APPLY_GRADIENT,
+    name: 'Apply Gradient',
+    undoable: true,
+    execute: (ctx: EditorContextValue, payload: P.ApplyGradientPayload) => {
+      const maskId = applyGradient(ctx, payload.category, payload.gradient, payload.maskId);
+      // A write WITHOUT maskId is the arm row's CREATE click — entering the
+      // editing session on the resolved carrier is part of that click's
+      // contract: the overlay's show/hide owner is the editing state, so the
+      // gradient button turns the session ON (the drawer projects the overlay
+      // from the target). An in-session stroke release carries maskId (the
+      // session already targets the entry) and a DELETION (gradient
+      // undefined, the toggle-off ruling) — neither may move the target.
+      if (!payload.maskId && maskId && payload.gradient && ctx.activeLayer) {
+        ctx.actions.setActiveEdit(
+          P.makeAdjustEditFocus({
+            layerId: ctx.activeLayer.id,
+            maskId,
+            category: payload.category,
+            nonce: Date.now(),
+          }),
+        );
+      }
+      return maskId;
+    },
+  } as EditorCommand<P.ApplyGradientPayload, string | null>,
+
+  previewGradientCmd: {
+    id: P.CMD_PREVIEW_GRADIENT,
+    name: 'Preview Gradient',
+    execute: (ctx: EditorContextValue, payload: P.ApplyGradientPayload) => {
+      const { activeFrame, activeLayer, actions } = ctx;
+      if (!activeFrame || !activeLayer || !payload.maskId) return;
+      const masks = activeLayer.adjustMasks ?? [];
+      let found = false;
+      const next = masks.map((m) => {
+        if (m.id !== payload.maskId) return m;
+        found = true;
+        return { ...m, gradient: payload.gradient };
+      });
+      if (!found) return;
+      actions.fast.overrideLayer(activeFrame.id, activeLayer.id, { adjustMasks: next });
+    },
+  } as EditorCommand<P.ApplyGradientPayload, void>,
+
 } as const;

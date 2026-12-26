@@ -597,39 +597,49 @@ export interface MaskedFilterChainParams {
 export type { MaskedFilterStageCoverage };
 
 /**
- * The SHARED confinement predicate for adjustment-mask blur coverage — the
- * single source of truth for WHICH masked-filter stages carry a baked
- * coverage shape, consumed by every side that must enumerate the SAME set in
- * the SAME order:
+ * The SHARED coverage-weight predicate — the single source of truth for
+ * WHICH masked-filter stages carry a baked coverage weight, consumed by
+ * every side that must enumerate the SAME set in the SAME order:
  *   • this Pass (`coverageStageOrdinal` — the index into
  *     `coverageMask.views`);
  *   • the bake arm in `prepareMaskedFilterCoverage.ts` (which array layer
  *     each stage's shape bakes into, and how many views the layer gets);
- *   • the scene translator (`adjustments.ts`) deciding which blur stage
- *     carries the scene `coverage` field at all.
- * Sharing the predicate is what makes the indices cannot drift: a disabled
- * stage, a non-blur stage, or a blur whose shape carries no rings consumes no
- * view slot on the Pass side and no array layer on the bake side alike.
+ *   • the scene translators (`adjustments.ts` for the blur lane,
+ *     `translators/filters.ts` for gradient-bearing business instances)
+ *     deciding which stage carries the scene `coverage` field at all.
  *
- * The σ=0 exclusion the design doc mentions is unrepresentable here by
- * construction: the adjustment translator only emits a blur stage when the
- * grade's σ is non-zero, so every stage that reaches the scene is a real
- * blur.
+ * CATEGORY-AGNOSTIC since the gradient batch: the compose's weight-source
+ * branch keys on `stage.coverage` alone, so a gradient-confined sharpen /
+ * mosaic / noise / vignette / motionBlur stage consumes a bake slot exactly
+ * like an adjustment-blur stage. Sharing the predicate is what makes the
+ * indices unable to drift: a disabled stage or a coverage with no term
+ * consumes no view slot on the Pass side and no array layer on the bake side
+ * alike.
+ *
+ * (The former name, `isConfinedBlurStage`, described the enumeration's
+ * historical blur-only population — a gradient-bearing business instance of
+ * ANY category now joins the same views array.)
  */
-export function isConfinedBlurStage(
+export function isCoverageWeightStage(
   stage: MaskedFilterStageDesc,
 ): stage is MaskedFilterStageDesc & { readonly coverage: MaskedFilterStageCoverage } {
-  if (!stage.enabled || stage.category !== 'blur') return false;
+  if (!stage.enabled) return false;
   const coverage = stage.coverage;
-  return coverage !== undefined && coverage.rings.length > 0;
+  // A coverage CONFINES when it carries at least one term: polygon rings or
+  // a parametric gradient (the bake multiplies whatever terms are present).
+  // It is the exact "has at least one term" condition the shared translator
+  // extraction emits a coverage under, so the two enumerations cannot drift.
+  return coverage !== undefined
+    && ((coverage.rings?.length ?? 0) > 0 || coverage.gradient !== undefined);
 }
 
 /**
  * The running ordinal of the stage at `stageIndex` among the chain's ENABLED
  * coverage-bearing stages (declaration order) — the index into
  * `coverageMask.views`. The bake enumerates the SAME shared predicate
- * ({@link isConfinedBlurStage}), so a disabled or non-coverage stage between
- * two coverage stages consumes no view slot and the indices stay aligned.
+ * ({@link isCoverageWeightStage}), so a disabled or non-coverage stage
+ * between two coverage stages consumes no view slot and the indices stay
+ * aligned.
  */
 function coverageStageOrdinal(
   stages: readonly MaskedFilterStageDesc[],
@@ -637,7 +647,7 @@ function coverageStageOrdinal(
 ): number {
   let ordinal = 0;
   for (let i = 0; i < stageIndex; i++) {
-    if (isConfinedBlurStage(stages[i])) ordinal++;
+    if (isCoverageWeightStage(stages[i])) ordinal++;
   }
   return ordinal;
 }

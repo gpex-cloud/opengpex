@@ -109,15 +109,6 @@ export const plugin: EditorPlugin = {
       defaultValue: null,
       scope: "public",
     },
-    {
-      id: P.SIGNAL_ACTIVE_ADJUST_MASK,
-      name: "Active Adjustment Mask",
-      // Cross-plugin jump target set by LayersDrawer's mask inspect button:
-      // `{ layerId, maskId, nonce } | null`. Public so external surfaces can
-      // ask the Curves panel to overlay a specific historical mask.
-      defaultValue: null,
-      scope: "public",
-    },
   ],
 
   // --- 6. Extra UI Contributions ---

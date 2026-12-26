@@ -37,7 +37,7 @@
  * (`widgets/hooks`, `core/helpers`).
  */
 
-import type { LayerFilterParams } from '@opengpex/editor/core/types';
+import type { LayerFilterParams, GradientCoverage } from '@opengpex/editor/core/types';
 
 /**
  * `LayerFilterParams` is re-exported for the auto-generated `commands.d.ts`
@@ -136,6 +136,36 @@ export const SIGNAL_ACTIVE_FILTER_GROUP = 'signal.active_filter_group';
 
 /** Switch the visible display group (payload: `{ group: FilterGroupKey }`). */
 export const CMD_SET_FILTER_GROUP = 'cmd.set_filter_group';
+
+/**
+ * Commit a gradient coverage term onto ONE filter instance — the shared
+ * GradientOverlay gesture's write on the filter side (the carrier-entry
+ * semantic, NOT a mask-family member). Payload vocabulary is
+ * consumer-owned; the gesture plugin merges the drawn gradient in.
+ */
+export const CMD_APPLY_FILTER_GRADIENT = 'cmd.apply_filter_gradient';
+
+/** Full uid of the FiltersDrawer plugin (used as `interaction.activeEdit.owner`). */
+export const FILTERS_DRAWER_UID = `${PLUGIN_AUTHOR}.${PLUGIN_ID}`;
+
+/** Full uid of {@link CMD_APPLY_FILTER_GRADIENT} (the arm-row commit intent). */
+export const APPLY_FILTER_GRADIENT_UID = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_APPLY_FILTER_GRADIENT}`;
+
+/**
+ * Volatile fast-preview gradient write on ONE filter instance (no undo, no
+ * Redux dispatch — parked via `fast.overrideLayer` during drags).
+ */
+export const CMD_PREVIEW_FILTER_GRADIENT = 'cmd.preview_filter_gradient';
+
+/** Full uid of {@link CMD_PREVIEW_FILTER_GRADIENT} (the arm-row preview intent). */
+export const PREVIEW_FILTER_GRADIENT_UID = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_PREVIEW_FILTER_GRADIENT}`;
+
+/** Payload of {@link CMD_APPLY_FILTER_GRADIENT}. */
+export interface ApplyFilterGradientPayload {
+  instanceId: string;
+  /** The coverage term to write; `undefined` REMOVES it (the arm row's toggle-off). */
+  gradient?: GradientCoverage;
+}
 
 /**
  * Default display group on a fresh session. Blur fronts the drawer (the

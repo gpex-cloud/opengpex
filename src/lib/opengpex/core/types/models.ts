@@ -258,11 +258,103 @@ export interface GradeState {
  * which the panel edits in place while the same category stays active — see
  * the adjustment drawer commands.
  */
+/**
+ * Linear gradient coverage — the geometry of an ACR-style Linear Gradient
+ * mask, in layer-local px. The drag defines a start point (FULL effect) and
+ * an end point (ZERO effect); the weight field is the projection onto that
+ * segment's axis:
+ *
+ *   t = clamp(dot(p − p0, p1 − p0) / |p1 − p0|², 0, 1),  w = 1 − t
+ *
+ * which is `1` over the ENTIRE half-plane before the start perpendicular
+ * (t clamps to 0) and `0` beyond the end perpendicular (t clamps to 1) — the
+ * support is unbounded, so coverage bakes for a linear gradient always
+ * window to the full layer. The falloff is deliberately the pure linear ramp
+ * (no smoothstep): the ACR curve is unverified, so the contract is defined
+ * here, not copied. `falloff` exists so a future curve value can join
+ * WITHOUT reshaping the type; absent means the contract default `'linear'`.
+ */
+export interface LinearGradientCoverage {
+  readonly kind: 'linear';
+  /** Segment start (layer-local px) — full effect. */
+  readonly x0: number;
+  readonly y0: number;
+  /** Segment end (layer-local px) — zero effect. */
+  readonly x1: number;
+  readonly y1: number;
+  /** Transition midpoint along p0 -> p1 in [0.05, 0.95]. Absent = 0.5. */
+  readonly midpoint?: number;
+  /** Falloff curve along the axis. Absent = `'linear'` (`w = 1 − t`). */
+  readonly falloff?: 'linear';
+  /** Invert the coverage weight (`w = 1 − w`). Absent = false. */
+  readonly inverted?: boolean;
+}
+
+/**
+ * Radial gradient coverage — an ACR-style Radial Gradient mask, in
+ * layer-local px. The weight is the elliptical normalized distance
+ *
+ *   d = length(R(−angleDeg) · (p − c) / (rx, ry))
+ *   t = clamp((d − plateau) / (1 − plateau), 0, 1),  w = 1 − t
+ *
+ * so `plateau` is the full-effect centre fraction of the radius (0 = decay
+ * starts at the centre, →1 = hard-edged ellipse) and `inverted` flips the
+ * field to full effect OUTSIDE the ellipse (support unbounded — full-layer
+ * bake window, same as the linear case). The rotation enters only the
+ * distance field, so the iso-weight contours stay rotated ellipses.
+ */
+export interface RadialGradientCoverage {
+  readonly kind: 'radial';
+  /** Ellipse centre (layer-local px). */
+  readonly cx: number;
+  readonly cy: number;
+  /** Semi-axis before rotation (layer-local px). */
+  readonly rx: number;
+  readonly ry: number;
+  /** Ellipse rotation in degrees (clockwise, y-down document space). */
+  readonly angleDeg: number;
+  /** Full-effect centre fraction of the radius, 0..1. Absent = 0. */
+  readonly plateau?: number;
+  /** Full effect outside the ellipse instead of inside. Absent = false. */
+  readonly inverted?: boolean;
+}
+
+/** The two parametric gradient coverage geometries of an adjust-family mask. */
+export type GradientCoverage = LinearGradientCoverage | RadialGradientCoverage;
+
 export interface AdjustmentMask {
   id: string;
   category: GradeCategory;
-  /** Frozen selection snapshot (layer-local); absent = whole-layer coverage. */
+  /**
+   * Frozen selection snapshot (layer-local ring set); absent = no polygon
+   * term in the coverage. Unlike a vector mask the coverage never clips
+   * alpha: it only blends original vs graded colour. The polygon's own
+   * feather ramps its edge; the mask-level `feather` field below feathers
+   * THIS snapshot only.
+   */
   shape?: LocalPolygon;
+  /**
+   * Parametric gradient coverage (layer-local px, `GradientCoverage` linear
+   * or radial field); absent = no gradient term. PRESENCE SEMANTICS: the
+   * coverage weight of a mask is the PRODUCT of every term it carries —
+   *   shape only        → w = w_polygon
+   *   gradient only     → w = w_gradient
+   *   shape + gradient  → w = w_polygon × w_gradient (selection ∩ gradient,
+   *                       the ACR Intersect / PS paint-gradient-into-a-masked-
+   *                       adjustment semantics)
+   *   neither           → whole-layer coverage
+   * so the two fields are ADDITIVE DIMENSIONS of one coverage, not
+   * alternatives. The GPU bake multiplies the terms into one weight texture.
+   *
+   * `feather` is NOT read for the gradient term (the gradient's own falloff
+   * IS the feather; radial softness = `plateau`). A gradient-bearing entry
+   * REMAINS the editable hot tail of its category — slider writes patch its
+   * arm and preserve the gradient (the re-scope model: the confined entry is
+   * the panel session's entity); the gradient GEOMETRY is re-edited through
+   * the handle overlay, and disabling the entry is the escape hatch that
+   * cold-starts the panel for a new same-category step.
+   */
+  gradient?: GradientCoverage;
   grade: GradeState;
   enabled: boolean;
   /** Feather radius (px) applied to the coverage edge. */

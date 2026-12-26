@@ -59,6 +59,8 @@ import { VmaskCache, vmaskBakeTransform } from './prepareVmaskSources';
 import type { VectorSubMask } from '../../scene/Scene';
 import type { MaskedFilterStageCoverage } from '../composite/MaskedFilterPass';
 import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
+import { gradientCoverageSupportRect } from '@opengpex/editor/core/geometry/operators/gradient';
+import { prepareGradientCoverageBake } from './prepareGradientCoverage';
 
 /**
  * SHARED cache for FROZEN-SELECTION coverage — the frozen selection snapshots
@@ -81,10 +83,11 @@ export const CONFINEMENT_SOURCE_STROKE = 'stroke:';
 export const CONFINEMENT_SOURCE_ADJUST = 'adjust:';
 /**
  * Masked-filter coverage namespace of the shared frozen-selection cache — the
- * baked coverage shapes of a layer's coverage-bearing masked-filter stages
- * (today the BLUR lane: `maskedFilters` blur stages with a scene coverage
- * shape; the shared predicate `isConfinedBlurStage` in `MaskedFilterPass.ts`
- * enumerates the set). The consumer-view name mirrors `adjust:` owning the
+ * baked coverage terms of a layer's coverage-bearing masked-filter stages
+ * (every category: adjustment blur stages with a scene coverage shape AND
+ * gradient-bearing business filter instances of any category; the shared
+ * predicate `isCoverageWeightStage` in `MaskedFilterPass.ts` enumerates the
+ * set). The consumer-view name mirrors `adjust:` owning the
  * whole grade arm: `masked-filter:` owns every masked-filter coverage lane,
  * so future filter coverage flavors join it without a new namespace. Distinct
  * from `adjust:` so the grade arm's per-frame sweep can never evict
@@ -107,8 +110,18 @@ export interface CoverageBearingStage {
 
 /**
  * Union bake window of all coverage-bearing stages (layer-local px, clamped
- * to the layer): the rings' bounding box expanded by the largest feather ramp
- * plus an AA margin. Falls back to the full layer when no ring has area.
+ * to the layer). THE WINDOW CONTRACT: a window is the union of the stages'
+ * SUPPORT rects, and a stage's support is the INTERSECTION of its terms'
+ * supports — the weight is the product of the terms, so it can only be
+ * non-zero where every term is non-zero:
+ *  • rings term — the rings' bounding box expanded by the feather ramp plus
+ *    an AA margin;
+ *  • gradient term — `gradientCoverageSupportRect`: the ellipse bounding box
+ *    for a normal radial, UNBOUNDED (no constraint) for a linear gradient or
+ *    an inverted radial;
+ *  • a term-less stage (defensive: the translation never emits one) or a
+ *    stage whose every term is unbounded pins the window to the FULL LAYER —
+ *    clipping an unbounded support would cut off its full-weight region.
  * `texture_2d_array` layers share one size, hence ONE window per layer — both
  * coverage consumers (grade and masked-filter) bake over this window.
  */
@@ -120,26 +133,60 @@ export function resolveCoverageBakeWindow(
   const full = { x: 0, y: 0, w: layerWidth, h: layerHeight };
   let margin = 2;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  let anyRing = false;
+  let anySupport = false;
   for (const st of stages) {
-    if (!st.coverage) continue;
-    margin = Math.max(margin, Math.ceil(st.coverage.featherPx * 3) + 2);
-    for (const ring of st.coverage.rings) {
-      if (ring.length < 3) continue;
-      for (const p of ring) {
-        anyRing = true;
-        x0 = Math.min(x0, p[0]);
-        y0 = Math.min(y0, p[1]);
-        x1 = Math.max(x1, p[0]);
-        y1 = Math.max(y1, p[1]);
+    const cov = st.coverage;
+    if (!cov) continue;
+    // Per-stage support rect (exclusive x1/y1), starting from the full layer
+    // and narrowed by every BOUNDED term.
+    let sx0 = 0, sy0 = 0, sx1 = layerWidth, sy1 = layerHeight;
+    let bounded = false;
+    const rings = cov.rings;
+    if (rings && rings.length > 0) {
+      margin = Math.max(margin, Math.ceil(cov.featherPx * 3) + 2);
+      let rx0 = Infinity, ry0 = Infinity, rx1 = -Infinity, ry1 = -Infinity;
+      let anyRing = false;
+      for (const ring of rings) {
+        if (ring.length < 3) continue;
+        for (const p of ring) {
+          anyRing = true;
+          rx0 = Math.min(rx0, p[0]);
+          ry0 = Math.min(ry0, p[1]);
+          rx1 = Math.max(rx1, p[0]);
+          ry1 = Math.max(ry1, p[1]);
+        }
+      }
+      if (anyRing) {
+        sx0 = Math.max(sx0, Math.floor(rx0 - margin));
+        sy0 = Math.max(sy0, Math.floor(ry0 - margin));
+        sx1 = Math.min(sx1, Math.ceil(rx1 + margin));
+        sy1 = Math.min(sy1, Math.ceil(ry1 + margin));
+        bounded = true;
       }
     }
+    if (cov.gradient) {
+      const g = gradientCoverageSupportRect(cov.gradient);
+      if (g) {
+        sx0 = Math.max(sx0, g.x);
+        sy0 = Math.max(sy0, g.y);
+        sx1 = Math.min(sx1, g.x + g.w);
+        sy1 = Math.min(sy1, g.y + g.h);
+        bounded = true;
+      }
+    }
+    if (!bounded) return full;
+    if (sx1 <= sx0 || sy1 <= sy0) continue;
+    anySupport = true;
+    x0 = Math.min(x0, sx0);
+    y0 = Math.min(y0, sy0);
+    x1 = Math.max(x1, sx1);
+    y1 = Math.max(y1, sy1);
   }
-  if (!anyRing) return full;
-  const x = Math.max(0, Math.floor(x0 - margin));
-  const y = Math.max(0, Math.floor(y0 - margin));
-  const w = Math.min(layerWidth, Math.ceil(x1 + margin)) - x;
-  const h = Math.min(layerHeight, Math.ceil(y1 + margin)) - y;
+  if (!anySupport) return full;
+  const x = Math.max(0, Math.floor(x0));
+  const y = Math.max(0, Math.floor(y0));
+  const w = Math.min(layerWidth, Math.ceil(x1)) - x;
+  const h = Math.min(layerHeight, Math.ceil(y1)) - y;
   if (w <= 0 || h <= 0) return full;
   return { x, y, w, h };
 }
@@ -206,6 +253,62 @@ export function prepareFrozenSelectionBake(
   confinementCache.setPxScale(transform.pxScaleX, transform.pxScaleY);
   confinementCache.setOrigin(transform.originX, transform.originY);
   return confinementCache.prepare(encoder, ctx, key, subMasks, maskW, maskH).texture;
+}
+
+
+/**
+ * Bake (or reuse) ONE confined stage's coverage texture — the shared
+ * per-stage bake of BOTH consumers (grade arm + masked-filter arm). Composes
+ * the stage's terms into a single rgba8unorm texture whose alpha is the
+ * effective weight `w_polygon × w_gradient`:
+ *  • rings only — the plain polygon bake (the historical path, unchanged);
+ *  • gradient only — the gradient fill over the neutral white polygon term;
+ *  • both — the polygon bake, then the gradient fill multiplied over it.
+ * `slotKey` names the stage slot (`${lanePrefix}${layerId}:${i}`) in BOTH
+ * caches (separate maps, same key vocabulary); `seen` accumulates every slot
+ * touched this frame so the caller's per-lane sweeps keep both caches LRU'd
+ * against the same set.
+ */
+export function prepareCoverageStageBake(
+  encoder: GPUCommandEncoder,
+  ctx: BuildContext,
+  slotKey: string,
+  cov: MaskedFilterStageCoverage,
+  contentKey: string,
+  maskW: number,
+  maskH: number,
+  transform: { readonly pxScaleX: number; readonly pxScaleY: number; readonly originX: number; readonly originY: number },
+  seen: Set<string>,
+): GPUTexture {
+  // The slot key joins the caller's seen set UNCONDITIONALLY: both sweeps
+  // (polygon cache + gradient cache) run against the SAME set at end of
+  // frame, and a gradient-only stage never produces a polygon bake — without
+  // this the gradient bake would be swept (destroyed) the very frame its
+  // dispatch was recorded, before the submit, and never survive to cache.
+  seen.add(slotKey);
+  const polygonTexture = cov.rings && cov.rings.length > 0
+    ? prepareFrozenSelectionBake(
+      encoder, ctx, slotKey,
+      [{ rings: cov.rings, featherPx: cov.featherPx, inverted: false, antiAliased: cov.antiAliased, distBiasPx: 0 }],
+      maskW, maskH, transform,
+    )
+    : undefined;
+  if (!cov.gradient) {
+    // No gradient term: the polygon bake IS the final texture. A term-less
+    // coverage (defensive — the translation never emits one) must read as
+    // whole-layer weight 1, which the degenerate linear fill (p0 = p1 ⇒
+    // t = 0 ⇒ w = 1) produces through the same shader — never the polygon
+    // path with empty rings (that fill would write 0).
+    if (polygonTexture) return polygonTexture;
+    return prepareGradientCoverageBake(
+      encoder, ctx, slotKey, contentKey,
+      { kind: 'linear', x0: 0, y0: 0, x1: 0, y1: 0 },
+      maskW, maskH, transform, undefined,
+    );
+  }
+  return prepareGradientCoverageBake(
+    encoder, ctx, slotKey, contentKey, cov.gradient, maskW, maskH, transform, polygonTexture,
+  );
 }
 
 /**

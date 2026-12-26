@@ -99,6 +99,8 @@ import type { LevelsState } from "@opengpex/editor/core/types/models";
 import type { AdjustmentDrawerCommandsMap } from "../../commands.d";
 import { NumberField } from "@opengpex/editor/widgets/NumberField";
 import { clamp, histogramToPathD } from "../helpers";
+import { GradientArmRow } from "@opengpex/editor/plugins/base/overlays/GradientOverlay/components/GradientArmRow";
+import { AdjustmentDrawerAPI } from "../../protocols";
 import {
   gammaToTrackFraction,
   GRAPH_VB_H,
@@ -217,7 +219,7 @@ export function LevelsPanel() {
     autoLevelsCmd,
   } = usePluginCommands<AdjustmentDrawerCommandsMap>();
   const { activeLayer } = useAdjustmentDrawer();
-  const { grade: tailGrade } = useHotTailGrade('levels');
+  const { grade: tailGrade, tail } = useHotTailGrade('levels');
   const { histogram: srcHistogram, loading: histLoading } = useLayerHistogram();
   // Drag-lifecycle preview seam (the gesture hook only transports begin/end;
   // the engage/clear decision lives in the shared hook): park the layer id on
@@ -865,6 +867,7 @@ export function LevelsPanel() {
       <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)] tracking-tight mt-0.5">
         <span>Drag triangles · type to fine-tune · Auto clips 0.1 / 99.9%</span>
       </div>
+      <GradientArmRow armKey="levels" resolveGradient={() => tail?.gradient} commit={{ cmdUid: AdjustmentDrawerAPI.commands.applyGradient.uid, base: { category: "levels" } }} commitOnCreate />
     </div>
   );
 }

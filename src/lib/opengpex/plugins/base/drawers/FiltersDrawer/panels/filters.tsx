@@ -127,6 +127,9 @@ import {
 import { useDragEditGesture } from "@opengpex/editor/widgets/hooks/useDragEditGesture";
 import type { FiltersDrawerCommandsMap } from "../commands.d";
 import type { FilterGroupKey } from "../protocols";
+import { APPLY_FILTER_GRADIENT_UID, FILTERS_DRAWER_UID, PREVIEW_FILTER_GRADIENT_UID } from "../protocols";
+import { GradientArmRow } from "@opengpex/editor/plugins/base/overlays/GradientOverlay/components/GradientArmRow";
+import { GradientOverlayAPI, type GradientDrawState } from "@opengpex/editor/plugins/base/overlays/GradientOverlay/protocols";
 import { useFilterPreviewCallback } from "../hooks";
 
 // ─── Dial spec table (panel-owned) ────────────────────────────────────────────
@@ -485,9 +488,9 @@ export function resolveCategoryMasklessBindings(
 
 /**
  * Which filter categories hold REAL panel-bound state on this layer — the
- * presence-dot truth for the drawer header's group buttons (the
- * AdjustmentDrawer's `collectAdjustedCategories` mirrored onto the filter
- * chain, with one deliberate narrowing). A category qualifies when its
+ * presence-dot truth for the drawer header's group buttons (the filter
+ * chain's analogue of the adjustment header's hot-tail-only dots, with one
+ * deliberate narrowing). A category qualifies when its
  * MASKLESS (whole-image, `mask === undefined`) instance is ENABLED and sits
  * off its identity point (`isIdentityFilterParams`) — the exact state the
  * panel's dials bind and edit, so the dot reads "this group's dials hold
@@ -653,7 +656,30 @@ export function resolveVisibleGroup(group: FilterGroupKey): FilterGroupSpec {
  * quantity is not "better" or "worse", so no judgment tint — zinc-400 reads
  * consistently on both the dark and the light track).
  */
-const NEUTRAL_SLIDER_COLOR = "#a1a1aa";
+
+/**
+ * The dial accent tint, direction-semantic (ruling 2026-12-26 — the filters
+ * dials read DIRECTION, not judgment): green when the value sits right of
+ * its identity (the default), amber when left of it, gray within the ±0.1
+ * identity band. From-zero params (blur σ, block size, … — sliderMin ≥ 0 and
+ * identity at the left end) can only nudge rightward, so they read green
+ * while lifted and gray at rest; a bipolar param (if one ever joins) gets
+ * both directions for free from the same comparison.
+ */
+function accentForFilterValue(
+  spec: ResolvedNumericParamSpec<FilterRowKey>,
+  value: number,
+): string {
+  // The ORIGIN is the dial's own resting value — the panel's birth/display
+  // value (`UNBORN_DIAL_VALUES`, e.g. blur σ rests at 0), falling back to the
+  // spec default for dials with a nonzero neutral point (vignette midpoint
+  // rests at 50). NOT the core `*_DEFAULT` constants: a panel dial's neutral
+  // point is where it sits before the user drags, and blur's is 0 — so
+  // dragging σ out reads green the whole way, never amber.
+  const identity = UNBORN_DIAL_VALUES[spec.key] ?? spec.defaultValue ?? 0;
+  if (Math.abs(value - identity) < 0.1) return "#666666";
+  return value > identity ? "#10b981" : "#f59e0b"; // emerald-500 : amber-500
+}
 
 /**
  * One category block: header row (label only) with its dials below. The
@@ -671,6 +697,7 @@ function FilterCategoryBlock({
   category,
   binding,
   fastValue,
+  gradientArm,
   onDragStart,
   onChange,
   onDragEnd,
@@ -679,6 +706,8 @@ function FilterCategoryBlock({
   category: FilterCategory;
   binding: LayerFilterInstance | undefined;
   fastValue: { key: FilterRowKey; value: number } | null;
+  /** The gradient arm row (inline cluster), rendered on the name row's right. */
+  gradientArm?: React.ReactNode;
   onDragStart: () => void;
   onChange: (key: FilterRowKey, value: number, isLive: boolean) => void;
   onDragEnd: () => void;
@@ -695,6 +724,8 @@ function FilterCategoryBlock({
         >
           {FILTER_CATEGORY_LABELS[category]}
         </span>
+        <span className="flex-1 min-w-0" />
+        {gradientArm}
       </div>
       <div className="flex flex-col gap-2">
         {FILTER_PANEL_PARAM_SPECS[category].map((spec) => (
@@ -712,11 +743,22 @@ function FilterCategoryBlock({
                     UNBORN_DIAL_VALUES[spec.key],
                   )
             }
+            accentColor={accentForFilterValue(
+              specs[spec.key],
+              fastValue?.key === spec.key
+                ? fastValue.value
+                : readFilterRowValue(
+                    category,
+                    spec.key,
+                    binding,
+                    specs[spec.key].defaultValue ?? 0,
+                    UNBORN_DIAL_VALUES[spec.key],
+                  ),
+            )}
             // Birth-dial gate: an unborn category locks its side dials (the
             // numeric field rides the same `disabled` pathway inside
             // ParamSliderRow); the birth dial stays live as the only entrance.
             disabled={!binding && !isBirthDialKey(category, spec.key)}
-            accentColor={NEUTRAL_SLIDER_COLOR}
             liveBuffer={false}
             layout="stacked"
             rowClassName="flex flex-col gap-1"
@@ -735,7 +777,7 @@ function FilterCategoryBlock({
 // ─── Panel ────────────────────────────────────────────────────────────────────
 
 export function FiltersPanel({ group }: { group: FilterGroupKey }) {
-  const { activeLayer } = useEditorState();
+  const { activeLayer, activeFrame, state } = useEditorState();
   const { actions } = useEditorServices();
   const { beginFilterEditCmd, fastUpdateFilterCmd, commitFilterCmd } =
     usePluginCommands<FiltersDrawerCommandsMap>();
@@ -769,6 +811,30 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
     key: FilterRowKey;
     value: number;
   } | null>(null);
+
+  // ── Gradient-session guard (the filter analogue of the adjustment drawer's
+  // target guards): only touch an arm owned by this drawer, and when a craft
+  // tool takes over the canvas, its target instance disappears (member-row
+  // trash / undo), or the user switches layers, withdraw both the arm and our
+  // activeEdit focus.
+  React.useEffect(() => {
+    const arm = state.getStateSignal<GradientDrawState | null>(GradientOverlayAPI.signals.gradientDraw, null);
+    if (!arm || arm.commit.cmdUid !== APPLY_FILTER_GRADIENT_UID) return;
+    const layer = activeFrame?.layers.byId[arm.layerId];
+    const instanceId = (arm.commit.base as { instanceId?: string } | undefined)?.instanceId;
+    if (
+      state.interaction.interactionMode === "craft" ||
+      !layer ||
+      arm.layerId !== activeLayer?.id ||
+      (instanceId !== undefined && !layer.filters?.some((i) => i.id === instanceId))
+    ) {
+      actions.setStateSignal(GradientOverlayAPI.signals.gradientDraw, null);
+      if (state.interaction.activeEdit?.owner === FILTERS_DRAWER_UID) {
+        actions.setActiveEdit(null);
+      }
+    }
+  }, [activeFrame, activeLayer, actions, state]);
+
 
   const handleDragStart = useCallback(
     (category: FilterCategory) => () => {
@@ -865,6 +931,20 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Withdraw a filter-owned gradient overlay whenever another owner takes
+  // the shared single-slot `interaction.activeEdit` focus (e.g. Adjustment
+  // mask edit or Bitmap mask pencil edit).
+  useEffect(() => {
+    const arm = state.getStateSignal<GradientDrawState | null>(
+      GradientOverlayAPI.signals.gradientDraw,
+      null,
+    );
+    if (!arm || arm.commit.cmdUid !== APPLY_FILTER_GRADIENT_UID) return;
+    if (state.interaction.activeEdit?.owner !== FILTERS_DRAWER_UID) {
+      actions.setStateSignal(GradientOverlayAPI.signals.gradientDraw, null);
+    }
+  }, [state, actions]);
+
   return (
     <div className="flex flex-col">
       {/* ONE group at a time: the header button row IS the navigation, so the
@@ -884,10 +964,47 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
               className="my-3 border-t border-[var(--border-subtle)]/70 dark:border-white/[0.06]"
             />
           )}
+          {/* The gradient arm cluster renders ALWAYS (non-vignette): gray
+              and inert while the category is unborn (no carrier entry to
+              write a gradient onto), live once the birth dial creates the
+              instance. sessionExit: the filter gradient session is armed
+              HERE (no projection above it), so the row renders its own
+              exit chip — the back button that ends the session (gradient
+              stays) and re-enters it over the committed geometry. */}
           <FilterCategoryBlock
             category={category}
             binding={bindings[category]}
             fastValue={fastDrag?.category === category ? fastDrag : null}
+            gradientArm={
+              category !== 'vignette' ? (
+                <GradientArmRow
+                  inline
+                  disabled={!bindings[category]}
+                  armKey={bindings[category]?.id ?? category}
+                  sessionExit
+                  resolveGradient={() => bindings[category]?.gradient}
+                  commit={{
+                    cmdUid: APPLY_FILTER_GRADIENT_UID,
+                    base: { instanceId: bindings[category]?.id },
+                    previewCmdUid: PREVIEW_FILTER_GRADIENT_UID,
+                  }}
+                  onArm={() => {
+                    if (!activeLayer || !bindings[category]) return;
+                    actions.setActiveEdit({
+                      owner: FILTERS_DRAWER_UID,
+                      target: bindings[category].id,
+                      payload: { layerId: activeLayer.id },
+                      boundMode: "pan",
+                    });
+                  }}
+                  onDisarm={() => {
+                    if (state.interaction.activeEdit?.owner === FILTERS_DRAWER_UID) {
+                      actions.setActiveEdit(null);
+                    }
+                  }}
+                />
+              ) : undefined
+            }
             onDragStart={handleDragStart(category)}
             onChange={handleChange(category)}
             onDragEnd={handleDragEnd(category)}

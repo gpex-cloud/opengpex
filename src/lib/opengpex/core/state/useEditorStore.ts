@@ -389,6 +389,29 @@ export function useEditorStore() {
       updateUI: (patch: Partial<UIConfig>) => enhancedDispatch({ type: 'UPDATE_UI', payload: patch }),
       updateViewSize: (size: { w: number; h: number }) => enhancedDispatch({ type: 'UPDATE_VIEW_SIZE', payload: size }),
       setInteraction: (patch: Partial<EditorData['interaction']>) => enhancedDispatch({ type: 'SET_INTERACTION', payload: patch }),
+      setActiveEdit: (focus: EditorData['interaction']['activeEdit']) => {
+        const current = stateRef.current.interaction;
+        if (focus === null && current.activeEdit?.returnTool) {
+          const rt = current.activeEdit.returnTool;
+          enhancedDispatch({
+            type: 'SET_INTERACTION',
+            payload: {
+              activeEdit: null,
+              interactionMode: rt.mode,
+              activeTool: rt,
+              ...(rt.signalKey && rt.signalValue !== undefined
+                ? { signals: { [rt.signalKey]: rt.signalValue } }
+                : {}),
+            },
+          });
+          return;
+        }
+        const nextPayload =
+          focus?.boundMode && current.interactionMode !== focus.boundMode
+            ? { activeEdit: focus, interactionMode: focus.boundMode }
+            : { activeEdit: focus };
+        enhancedDispatch({ type: 'SET_INTERACTION', payload: nextPayload });
+      },
       setStateSignal: (key: string, value: InteractionSignalValue) => enhancedDispatch({ type: 'SET_INTERACTION', payload: { signals: { [key]: value } } }),
       toggleStateSignal: (key: string) => enhancedDispatch({ type: 'TOGGLE_INTERACTION_SIGNAL', payload: key }),
       withSignal: async <T>(key: string, task: () => Promise<T>): Promise<T> => {
@@ -634,6 +657,7 @@ export function useEditorStore() {
           adjustMask: {
             toggle: advRef(P.ADV_LAYER_ADJUST_MASK_TOGGLE, (payload: { frameId?: string; layerId: string; maskId: string }) => executeCommand(P.ADV_LAYER_ADJUST_MASK_TOGGLE, payload)),
             remove: advRef(P.ADV_LAYER_ADJUST_MASK_REMOVE, (payload: { frameId?: string; layerId: string; maskId: string }) => executeCommand(P.ADV_LAYER_ADJUST_MASK_REMOVE, payload)),
+            removeAll: advRef(P.ADV_LAYER_ADJUST_MASK_REMOVE_ALL, (payload: { layerId: string }) => executeCommand(P.ADV_LAYER_ADJUST_MASK_REMOVE_ALL, payload)),
           },
           effect: {
             toggle: advRef(P.ADV_LAYER_EFFECT_TOGGLE, (payload: { frameId?: string; layerId: string; instanceId: string; enabled: boolean }) => executeCommand(P.ADV_LAYER_EFFECT_TOGGLE, payload)),

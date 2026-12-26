@@ -109,6 +109,7 @@ import {
   EFFECT_INNER_UNIFORM_BUFFER_SIZE,
 } from '../shaders/effectInnerCompose';
 import { VMASK_WGSL, VMASK_UNIFORM_SIZE } from '../shaders/vmask';
+import { GRADIENT_WGSL, GRADIENT_UNIFORM_SIZE } from '../shaders/gradientCoverage';
 import { BMASK_COMBINE_WGSL, BMASK_COMBINE_UNIFORM_SIZE } from '../shaders/bmaskCombine';
 import {
   buildMaskedFilterComposeWgsl,
@@ -1127,6 +1128,40 @@ export class PipelineCache {
       entryPoint: 'cs_main',
       bindGroupLayout: this.getVmaskBindGroupLayout(),
       pipelineLayout: this.getVmaskPipelineLayout(),
+    });
+  }
+
+  getGradientCoverageBindGroupLayout(): GPUBindGroupLayout {
+    return this.getOrCreateBindGroupLayout('gradient-coverage', 'Gradient Coverage Bind Group Layout', [
+      {
+        binding: 0,
+        visibility: GPUShaderStage.COMPUTE,
+        buffer: { type: 'uniform', hasDynamicOffset: false, minBindingSize: GRADIENT_UNIFORM_SIZE },
+      },
+      // The stage's already-baked polygon term (the 1x1 white dummy view when
+      // the stage has no rings term — always bound, module-scoped rule).
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      {
+        binding: 2,
+        visibility: GPUShaderStage.COMPUTE,
+        storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '2d' },
+      },
+    ]);
+  }
+
+  getGradientCoveragePipelineLayout(): GPUPipelineLayout {
+    return this.getOrCreatePipelineLayout('gradient-coverage', 'Gradient Coverage Pipeline Layout', [this.getGradientCoverageBindGroupLayout()]);
+  }
+
+  getGradientCoveragePipeline(): GPUComputePipeline {
+    return this.getOrCreateComputePipeline({
+      cacheKey: 'gradient-coverage',
+      label: 'Gradient Coverage',
+      moduleKey: 'gradient-coverage',
+      wgsl: GRADIENT_WGSL,
+      entryPoint: 'cs_main',
+      bindGroupLayout: this.getGradientCoverageBindGroupLayout(),
+      pipelineLayout: this.getGradientCoveragePipelineLayout(),
     });
   }
 

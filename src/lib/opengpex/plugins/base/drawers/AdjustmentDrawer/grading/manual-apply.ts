@@ -32,6 +32,7 @@
 import type {
   AdjustmentState,
   AdjustmentMask,
+  GradientCoverage,
   GradeCategory,
   GradeState,
   Layer,
@@ -48,13 +49,34 @@ import { GRADE_ARM_KEY, createAdjustMask } from '@opengpex/editor/core/layer/ama
 import { LayerFactory } from '@opengpex/editor/core/layer/factory';
 import type { EditorContextValue } from '@opengpex/editor/core/types';
 import type { CurveChannel } from '../protocols';
+import { readActiveAdjustEdit } from '../utils';
 import { resolveEditableTail, projectSelectionToLayer } from '../utils-hotTail';
 import { isIdentityGrade } from '@opengpex/editor/core/helpers/adjustments';
 
 /**
- * The grade value a panel should display: the EDITABLE hot tail's arm when one
- * exists (same category, same layer, coverage matching the current selection),
- * otherwise `undefined` — the panel then starts from its defaults.
+ * The mask the panels are CURRENTLY editing (the edit-target signal), when it
+ * is valid for `layer`: same layer, entry still on the chain (ANY category —
+ * callers match their own category). `undefined` = tail mode — writes then
+ * fall through to the ordinary hot-tail rules. A stale signal (deleted mask,
+ * other layer) is inert by construction, never wrong-wired.
+ */
+export function readEditTargetMask(
+  ctx: EditorContextValue,
+  layer: Layer,
+): AdjustmentMask | undefined {
+  // Optional chains: minimal test-harness contexts may carry no state store.
+  const raw = readActiveAdjustEdit(ctx.state);
+  if (!raw || raw.layerId !== layer.id) return undefined;
+  return (layer.adjustMasks ?? []).find((m) => m.id === raw.maskId);
+}
+
+/**
+ * The grade value a panel should read-modify-write against: the EDIT TARGET's
+ * arm when one is active for this category (secondary editing), else the
+ * EDITABLE hot tail's arm (same category, same layer, coverage matching the
+ * current selection), otherwise `undefined` — the panel then starts from its
+ * defaults. MUST mirror `useHotTailGrade`'s resolution order or read-modify-
+ * write commands would build on a different baseline than the panel displays.
  */
 export function readPanelArm(
   ctx: EditorContextValue,
@@ -62,8 +84,12 @@ export function readPanelArm(
 ): GradeArm | undefined {
   const { activeFrame, activeLayer } = ctx;
   if (!activeFrame || !activeLayer) return undefined;
-  const tail = resolveEditableTail(ctx.geometry, activeFrame, activeLayer, category);
-  return tail?.grade[GRADE_ARM_KEY[category]];
+  const target = readEditTargetMask(ctx, activeLayer);
+  const carrier =
+    target && target.category === category
+      ? target
+      : resolveEditableTail(ctx.geometry, activeFrame, activeLayer, category);
+  return carrier?.grade[GRADE_ARM_KEY[category]];
 }
 
 /** Any category's parameter arm (the panels narrow by their own category). */
@@ -86,8 +112,10 @@ export function capBlocked(ctx: EditorContextValue): boolean {
 
 /**
  * Compute the next `adjustMasks` array for a write of one category's arm:
- * the EDITABLE hot tail is patched in place; otherwise a NEW single-category
- * mask is appended, carrying the frozen selection snapshot when one is active.
+ * the EDIT TARGET is patched in place when one is active (secondary editing
+ * of a historical entry — PS adjustment-layer semantics); otherwise the
+ * EDITABLE hot tail is patched; otherwise a NEW single-category mask is
+ * appended, carrying the frozen selection snapshot when one is active.
  * A soft selection edge births a soft mask edge: the snapshot's `feather`
  * radius (px) is inherited onto the new mask's mask-level `feather` field.
  * Returns `undefined` (no write) when the append hits the per-layer cap.
@@ -100,10 +128,20 @@ export function nextMasksForArm(
   arm: GradeArm,
 ): AdjustmentMask[] | undefined {
   const masks = layer.adjustMasks ?? [];
-  const tail = resolveEditableTail(ctx.geometry, frame, layer, category);
+  // The raw target is read CATEGORY-AGNOSTIC because the sweep exemption
+  // below must protect the targeted entry even when this write belongs to a
+  // different category's panel; the patch branch matches the category.
+  const rawTarget = readEditTargetMask(ctx, layer);
+  const target = rawTarget && rawTarget.category === category ? rawTarget : undefined;
+  const tail = target ? undefined : resolveEditableTail(ctx.geometry, frame, layer, category);
   const key = GRADE_ARM_KEY[category];
   let next: AdjustmentMask[];
-  if (tail) {
+  if (target) {
+    // Secondary editing: the write lands on the targeted chain entry IN
+    // PLACE — chain order (render order), coverage, gradient and feather are
+    // all preserved; only the grade arm is rewritten.
+    next = masks.map((m) => (m.id === target.id ? { ...m, grade: { ...m.grade, [key]: arm } } : m));
+  } else if (tail) {
     next = masks.map((m) => (m.id === tail.id ? { ...m, grade: { ...m.grade, [key]: arm } } : m));
   } else {
     if (masks.length >= MAX_ADJUSTMENT_MASKS_PER_LAYER) {
@@ -137,7 +175,23 @@ export function nextMasksForArm(
   // so a disabled entry is user state too — pruning it would silently undo
   // that decision (the renderer already skips disabled masks, so keeping
   // one is a pure visual no-op).
-  const pruned = next.filter((m) => m.enabled === false || !isIdentityGrade(m.grade));
+  //
+  // TWO carve-outs (ruling 2026-12-25):
+  //  - GRADIENT-bearing masks survive: a drawn gradient is user-authored
+  //    geometry that is NOT re-derivable from any live selection — it is the
+  //    panel session's entity (gradient-first workflow: draw the mask, then
+  //    adjust into it), not residue.
+  //  - The EDIT TARGET survives: an entry under active editing is session
+  //    state — zeroing every slider records the zeros instead of deleting
+  //    the entry out from under the user.
+  const editTargetId = rawTarget?.id;
+  const pruned = next.filter(
+    (m) =>
+      m.enabled === false ||
+      !isIdentityGrade(m.grade) ||
+      !!m.gradient ||
+      m.id === editTargetId,
+  );
   return pruned;
 }
 
@@ -162,17 +216,147 @@ export function writeArm(
 ): void {
   const { activeFrame, activeLayer, actions } = ctx;
   if (!activeFrame || !activeLayer) return;
-  const tail = clipFeather === undefined
-    ? undefined
-    : resolveEditableTail(ctx.geometry, activeFrame, activeLayer, category);
+  // Feather rides the EDIT TARGET when one is active for this category
+  // (secondary editing patches that entry's coverage properties), else the
+  // editable hot tail.
+  const target = readEditTargetMask(ctx, activeLayer);
+  const featherMask =
+    target && target.category === category
+      ? target
+      : clipFeather === undefined
+        ? undefined
+        : resolveEditableTail(ctx.geometry, activeFrame, activeLayer, category);
   const masks = nextMasksForArm(ctx, activeFrame, activeLayer, category, arm);
   if (!masks) return;
-  const next = tail
-    ? masks.map((m) => (m.id === tail.id ? { ...m, feather: Math.max(0, clipFeather!) } : m))
+  const next = featherMask
+    ? masks.map((m) => (m.id === featherMask.id ? { ...m, feather: Math.max(0, clipFeather!) } : m))
     : masks;
   actions.updateLayer(activeFrame.id, activeLayer.id, {
     adjustMasks: next.length ? next : undefined,
   });
+}
+
+// ─── Gradient coverage writes (the carrier-entry semantic) ────────────────────────────────────────────
+
+/**
+ * Commit a gradient coverage term onto the adjustment chain — the write side
+ * of the gradient-mask canvas gesture. The gradient term is a COVERAGE
+ * property of the mask record (like the Clip Feather slider), never a grade
+ * member, so this rides the same adjustMasks Redux channel. Write-target
+ * resolution order:
+ *
+ *  • `maskId` present (handle re-edit) — patch THAT mask's `gradient` term
+ *    in place; unknown id is a silent no-op (the row was deleted mid-drag).
+ *  • otherwise the category's EDIT TARGET — secondary editing patches the
+ *    targeted entry's gradient, keeping its grade arm untouched.
+ *  • otherwise the EDITABLE hot tail: its grade arm stays exactly as the
+ *    user built it and gains/replaces the `gradient` term ("this panel's
+ *    current adjustment now applies along the gradient"). Drawing again on a
+ *    gradient-bearing tail REPLACES its gradient (the re-scope model); to
+ *    open a new same-category step, disable the entry first.
+ *  • otherwise (cold arm) — GRADIENT-FIRST birth: a new mask with an
+ *    identity grade and just the gradient term (ruling 2026-12-25; the ACR
+ *    draw-mask-first workflow). The mask survives the identity sweep via its
+ *    gradient carve-out, IS the editable tail afterwards (no selection →
+ *    shape match trivially holds), so subsequent slider writes patch it.
+ *
+ * REMOVAL (`gradient: undefined`) — the arm rows' toggle-off: the same
+ * carrier resolution strips the term instead of writing one, and the chain
+ * then runs the SAME identity sweep a grade write runs (an entry left with
+ * an identity grade and no gradient renders nothing and is pure
+ * LayersDrawer noise; the edit target survives as always). A removal on a
+ * cold arm has no carrier to strip — a no-op.
+ *
+ * The mask-level `feather` field is NOT touched: the gradient's own falloff
+ * is the feather (contract on `AdjustmentMask`). The active selection is
+ * never consulted on the gradient path — a tail carrying a frozen shape
+ * keeps it, and the product coverage becomes shape ∩ gradient (the
+ * selection-intersection composition); the HUD hint for that case is the
+ * gesture's job, not this function's.
+ *
+ * @returns the id of the carrier entry the write landed on (the masked
+ * entry for a maskId patch, the resolved target/tail, or the newborn
+ * gradient-first mask); `null` = no-op (no active layer, unknown maskId,
+ * nothing to remove on a cold removal).
+ */
+export function applyGradient(
+  ctx: EditorContextValue,
+  category: GradeCategory,
+  gradient: GradientCoverage | undefined,
+  maskId?: string,
+): string | null {
+  const { activeFrame, activeLayer, actions } = ctx;
+  if (!activeFrame || !activeLayer) return null;
+  const masks = activeLayer.adjustMasks ?? [];
+
+  if (maskId) {
+    let hit = false;
+    let next = masks.map((m) => {
+      if (m.id !== maskId) return m;
+      hit = true;
+      return { ...m, gradient };
+    });
+    if (!hit) return null;
+    if (!gradient) next = sweepAfterGradientRemoval(ctx, activeLayer, next);
+    actions.updateLayer(activeFrame.id, activeLayer.id, {
+      adjustMasks: next.length ? next : undefined,
+    });
+    return maskId;
+  }
+
+  // Edit target first, then the hot tail — same carrier the grade writes use.
+  const target = readEditTargetMask(ctx, activeLayer);
+  const carrier =
+    target && target.category === category
+      ? target
+      : resolveEditableTail(ctx.geometry, activeFrame, activeLayer, category);
+  if (carrier) {
+    let next = masks.map((m) => (m.id === carrier.id ? { ...m, gradient } : m));
+    if (!gradient) next = sweepAfterGradientRemoval(ctx, activeLayer, next);
+    actions.updateLayer(activeFrame.id, activeLayer.id, {
+      adjustMasks: next.length ? next : undefined,
+    });
+    return carrier.id;
+  }
+
+  // A removal on a cold arm has no carrier to strip — nothing to write.
+  if (!gradient) return null;
+
+  // Gradient-first birth on a cold arm: identity grade + the gradient term.
+  if (masks.length >= MAX_ADJUSTMENT_MASKS_PER_LAYER) {
+    capBlocked(ctx);
+    return null;
+  }
+  const mask = createAdjustMask(category, {} as GradeState);
+  mask.id = LayerFactory.newAdjustMaskId();
+  mask.gradient = gradient;
+  actions.updateLayer(activeFrame.id, activeLayer.id, {
+    adjustMasks: [...masks, mask],
+  });
+  return mask.id;
+}
+
+/**
+ * The identity sweep for the gradient-REMOVAL path — the same predicate a
+ * grade write runs (`nextMasksForArm`): disabled / non-identity /
+ * gradient-bearing / edit-target entries survive; an entry whose only term
+ * was the stripped gradient and whose grade is identity is pure residue and
+ * is pruned.
+ */
+function sweepAfterGradientRemoval(
+  ctx: EditorContextValue,
+  layer: Layer,
+  masks: AdjustmentMask[],
+): AdjustmentMask[] {
+  const rawTarget = readEditTargetMask(ctx, layer);
+  const editTargetId = rawTarget?.id;
+  return masks.filter(
+    (m) =>
+      m.enabled === false ||
+      !isIdentityGrade(m.grade) ||
+      !!m.gradient ||
+      m.id === editTargetId,
+  );
 }
 
 // ─── Curves helpers ────────────────────────────────────────────────────────────

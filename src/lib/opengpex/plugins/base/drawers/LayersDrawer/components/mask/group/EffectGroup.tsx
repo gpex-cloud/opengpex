@@ -50,7 +50,7 @@ import { useEditorServices } from '@opengpex/editor/core/context';
 // plugin's XxxAPI carries the registered uid; the consumer dispatches by
 // `actions.executeCommand(uid)` — never a hand-typed id string.
 import { EffectsDrawerAPI } from '@opengpex/editor/plugins/base/drawers/LayerEffectsDrawer/protocols';
-import { MaskGroupPanel } from './MaskGroupPanel';
+import { GroupPopover } from './GroupPopover';
 
 /** Shared 28px row geometry — mirrors the mask family rows. */
 const ROW_CLASS =
@@ -138,7 +138,7 @@ export function EffectMemberRow({
   );
 }
 
-export function EffectGroupItem({
+export function EffectGroup({
   layerId,
   instances,
   chain,
@@ -234,7 +234,7 @@ export function EffectGroupItem({
       </div>
 
       {open && anchorRect && (
-        <MaskGroupPanel
+        <GroupPopover
           testId="effect-group-panel"
           anchorRect={anchorRect}
           remeasureKey={instances.length}
@@ -254,7 +254,7 @@ export function EffectGroupItem({
           {instances.map((instance) => (
             <EffectMemberRow key={instance.id} layerId={layerId} instance={instance} ordinal={effectInstanceOrdinal(chain, instance.id)} />
           ))}
-        </MaskGroupPanel>
+        </GroupPopover>
       )}
     </>
   );

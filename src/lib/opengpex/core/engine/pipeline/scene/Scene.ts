@@ -43,7 +43,7 @@
  * @module core/gpu/scene/Scene
  */
 
-import type { Rect, LayerBlendMode, GamutId, StrokeTipShape, FilterCategory, LayerFilterParams } from '@opengpex/editor/core/types';
+import type { Rect, LayerBlendMode, GamutId, StrokeTipShape, FilterCategory, LayerFilterParams, GradientCoverage } from '@opengpex/editor/core/types';
 import type { TextLayout } from '@opengpex/editor/core/engine/text/textLayout';
 import type { SdfSolverOutline } from '@opengpex/editor/core/engine/pipeline/graph/build/vectorRenderers/sdfPolygonSolver';
 
@@ -987,23 +987,20 @@ export type AdjustmentDesc =
  * One stage of a layer's grade chain. `adjustments` is evaluated in the fixed
  * in-stage order of `adjust.ts` (a panel-written stage holds ONE kind; a
  * migrated legacy stage may hold several, exactly reproducing the old single
- * pass). `coverage` is the FROZEN selection snapshot the stage is confined to —
- * polygon rings in crop-local px (same re-base as `vmask` sub-masks). The
- * build bakes every covered stage of a layer into one `texture_2d_array`
- * (one array layer per covered stage, over the union window of their
- * bounding boxes) and the shaders blend `mix(colour, graded, coverage)`:
- * inside the polygon the grade applies, outside the original passes
- * through, and the layer's ALPHA IS NEVER CLIPPED. Absent ⇒ whole-layer
- * coverage, which the shader takes as a constant 1 without sampling.
+ * pass). `coverage` is the FROZEN coverage geometry the stage is confined
+ * to — the multi-term snapshot of `MaskedFilterStageCoverage` (polygon rings
+ * and/or a parametric gradient, crop-local px, same re-base as `vmask`
+ * sub-masks). The build bakes every covered stage of a layer into one
+ * `texture_2d_array` (one array layer per covered stage, over the union
+ * window of their support rects) and the shaders blend
+ * `mix(colour, graded, coverage)`: inside the coverage the grade applies,
+ * outside the original passes through, and the layer's ALPHA IS NEVER
+ * CLIPPED. Absent ⇒ whole-layer coverage, which the shader takes as a
+ * constant 1 without sampling.
  */
 export interface AdjustStageDesc {
   readonly adjustments: readonly AdjustmentDesc[];
-  readonly coverage?: {
-    readonly rings: readonly (readonly (readonly [number, number])[])[];
-    readonly antiAliased: boolean;
-    /** Coverage edge feather σ in px (0 = hard edge, AA only). */
-    readonly featherPx: number;
-  };
+  readonly coverage?: MaskedFilterStageCoverage;
 }
 
 /**
@@ -1038,22 +1035,29 @@ export interface MaskedFilterMaskDesc {
 }
 
 /**
- * The spatial-coverage shape of an adjustment blur stage — the layer-local
- * geometric snapshot of the adjustment mask's frozen selection (`shape`)
- * confining the blur. Pure scene data: rings are crop-space logical px and
- * there is NO GPU reference here — the sampleable weight texture is baked
- * from this shape by `prepareMaskedFilterCoverage` and reaches the executor
- * separately as the chain's `coverageMask` binding, so this field only
- * DECLARES the confinement (which stages bake, in which order, over which
- * geometry).
+ * The spatial-coverage terms of one confined stage — the layer-local frozen
+ * coverage geometry of the originating adjustment mask. A stage's effective
+ * weight is the PRODUCT of every term it carries:
+ *   rings only        → w = w_polygon
+ *   gradient only     → w = w_gradient
+ *   rings + gradient  → w = w_polygon × w_gradient (selection ∩ gradient)
+ * and the bake multiplies the terms into one weight texture slice. Pure
+ * scene data: rings are crop-space logical px, the gradient carries plain
+ * layer-local px numbers, and there is NO GPU reference here — the
+ * sampleable weight texture is baked from these terms by
+ * `prepareMaskedFilterCoverage` (blur lane) / `prepareAdjustCoverage` (grade
+ * lane) and reaches the executor separately, so this field only DECLARES
+ * the confinement (which stages bake, in which order, over which geometry).
  */
 export interface MaskedFilterStageCoverage {
-  /** Even-odd rings in layer-local crop-space logical px. */
-  readonly rings: readonly (readonly (readonly [number, number])[])[];
-  /** Anti-aliased edge sampling flag (frozen with the snapshot). */
+  /** Even-odd rings term in layer-local crop-space logical px; absent = no polygon term. */
+  readonly rings?: readonly (readonly (readonly [number, number])[])[];
+  /** Anti-aliased edge sampling flag of the rings term (frozen with the snapshot). */
   readonly antiAliased: boolean;
-  /** Coverage edge feather σ in px (0 = hard edge, AA only). */
+  /** Coverage edge feather σ in px of the rings term (0 = hard edge, AA only). */
   readonly featherPx: number;
+  /** Parametric gradient term (`GradientCoverage`, layer-local px); absent = no gradient term. */
+  readonly gradient?: GradientCoverage;
 }
 
 /**
@@ -1089,11 +1093,11 @@ export interface MaskedFilterStageDesc {
   /** Painted coverage mask confining the filter; absent = whole-layer. */
   readonly mask?: MaskedFilterMaskDesc;
   /**
-   * Layer-local geometric snapshot of the adjustment-mask shape confining
-   * this blur (adjustment blur stages only; never paired with `mask` — a
-   * coverage stage composes through the baked `coverageMask` weight, not a
-   * painted bitmap). Absent = no scene confinement: a blur falls to the
-   * maskless whole-layer direct-out lane.
+   * Layer-local coverage terms (polygon rings and/or a parametric gradient,
+   * multiplied in the bake) confining this blur (adjustment blur stages
+   * only; never paired with `mask` — a coverage stage composes through the
+   * baked `coverageMask` weight, not a painted bitmap). Absent = no scene
+   * confinement: a blur falls to the maskless whole-layer direct-out lane.
    */
   readonly coverage?: MaskedFilterStageCoverage;
 }

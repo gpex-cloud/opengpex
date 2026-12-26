@@ -41,7 +41,7 @@
  *   pure UI + state writer and does NOT know about the render backend.
  */
 
-import type { CurvePoints, CurvesState, LevelsState, ChannelMixState, ColorBalanceState, AdjustmentState, HslBandsState, HslBandTrio } from '@opengpex/editor/core/types/models';
+import type { CurvePoints, CurvesState, LevelsState, ChannelMixState, ColorBalanceState, AdjustmentState, GradientCoverage, HslBandsState, HslBandTrio, GradeCategory } from '@opengpex/editor/core/types/models';
 import type { GradePreset } from '@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/grading/presets/preset-chain';
 
 /**
@@ -195,21 +195,78 @@ export const SIGNAL_ACTIVE_GRADING_TOOL = 'signal.active_grading_tool';
 export const SIGNAL_HSL_TAT = 'signal.hsl_tat';
 
 /**
- * Jump target for inspecting a specific adjustment mask from another plugin
- * (e.g. the LayersDrawer's "Open in Adjustments drawer" button on a curves
- * mask row). `nonce` distinguishes fresh jumps from stale signals without
- * needing effect-based state resets.
+ * The adjustment panels' EDIT TARGET (the A1 editing-context model): the
+ * chain entry the panels currently read and write, overriding the hot-tail
+ * default. Set by the LayersDrawer mask rows' pencil affordance (any
+ * adjustment entry — historical entries are editable, the PS
+ * adjustment-layer mental model); cleared by clicking the same pencil again,
+ * by switching the active LAYER, and by chain-structural commands (preset
+ * apply / resets). Switching grading tools KEEPS the target: returning to
+ * the entry's category resumes editing it.
+ *
+ * Rulings (2026-12-25):
+ *  - Reset with an active target deletes THAT mask (Reset All deletes every
+ *    adjust mask of the layer, as before).
+ *  - Zeroing every slider keeps the mask at its zeroed values: the edit
+ *    target is EXEMPT from the identity sweep while it is the target (an
+ *    entry under active editing is session state, not residue).
+ *  - A disabled entry may still be edited (its row renders dimmed and the
+ *    renderer skips it, but its values stay user-editable).
+ *
+ * EVERY read validates the payload against the live layer (layer match,
+ * category match, entry exists) — a stale focus is inert by construction,
+ * never wrong-wired. `null` = tail mode (the default).
  */
-export const SIGNAL_ACTIVE_ADJUST_MASK = 'signal.active_adjust_mask';
 
-/** Payload carried by {@link SIGNAL_ACTIVE_ADJUST_MASK}. */
-export interface AdjustMaskJumpState {
+/** Payload representing an adjustment-mask edit target stored in `interaction.activeEdit`. */
+export interface AdjustEditTargetState {
   layerId: string;
   maskId: string;
+  /** The entry's grade category (the panel that edits it). */
+  category: GradeCategory;
   nonce: number;
 }
 
+/** Build the interaction.activeEdit value representing one adjustment-mask edit target. */
+export function makeAdjustEditFocus(target: AdjustEditTargetState): {
+  owner: string;
+  target?: string;
+  payload?: unknown;
+  boundMode?: 'pan';
+} {
+  return {
+    owner: AdjustmentDrawerAPI.uid,
+    target: target.maskId,
+    payload: { layerId: target.layerId, category: target.category, nonce: target.nonce },
+    boundMode: 'pan',
+  };
+}
+
 // ─── Command IDs ───────────────────────────────────────────────────────────────
+
+/**
+ * Commit a gradient coverage term onto this drawer's chain: re-scope the
+ * category's editable hot tail onto the gradient (draw mode), or patch the
+ * gradient term of one specific mask (handle re-edit mode). The canvas
+ * gesture itself lives in the GradientOverlay plugin — this drawer only
+ * arms it and owns the write command.
+ */
+export const CMD_APPLY_GRADIENT = 'cmd.apply_gradient';
+
+/**
+ * Volatile fast-preview gradient write on an existing adjustment mask (no
+ * undo, no Redux dispatch — parked via `fast.overrideLayer` during drags).
+ */
+export const CMD_PREVIEW_GRADIENT = 'cmd.preview_gradient';
+
+/** Payload of {@link CMD_APPLY_GRADIENT}. */
+export interface ApplyGradientPayload {
+  category: GradeCategory;
+  /** The coverage term to write; `undefined` REMOVES it (the arm row's toggle-off). */
+  gradient?: GradientCoverage;
+  /** Present in re-edit mode: patch THIS mask instead of the editable tail. */
+  maskId?: string;
+}
 
 /** Open this drawer and highlight a specific adjustment mask in its panel. */
 export const CMD_OPEN_ADJUST_MASK_PANEL = 'cmd.open_adjust_mask_panel';
@@ -221,13 +278,16 @@ export const CMD_OPEN_ADJUST_MASK_PANEL = 'cmd.open_adjust_mask_panel';
  */
 export const AdjustmentDrawerAPI = {
   uid: `${PLUGIN_AUTHOR}.${PLUGIN_ID}`,
-  signals: {
-    jump: `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${SIGNAL_ACTIVE_ADJUST_MASK}`,
-  },
   commands: {
     openAdjustMaskPanel: {
       uid: `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_OPEN_ADJUST_MASK_PANEL}`,
     } as { uid: string; _payload: { layerId: string; maskId: string } },
+    applyGradient: {
+      uid: `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_APPLY_GRADIENT}`,
+    } as { uid: string; _payload: ApplyGradientPayload },
+    previewGradient: {
+      uid: `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_PREVIEW_GRADIENT}`,
+    } as { uid: string; _payload: ApplyGradientPayload },
   },
 } as const;
 

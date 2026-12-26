@@ -37,27 +37,26 @@ import ActionButton from "@opengpex/editor/widgets/ActionButton";
 import EditableLabel from "@opengpex/editor/widgets/EditableLabel";
 import ImageAsset from "@opengpex/editor/widgets/ImageAsset";
 import Tooltip from "@opengpex/editor/widgets/Tooltip";
-import { Layer, Dimensions } from "@opengpex/editor/core/types";
+import { Layer, Dimensions, VectorMask, BitmapMask, AdjustmentMask } from "@opengpex/editor/core/types";
 import { LayersDrawerAPI, type LayerRowSelectedDetail } from "../../protocols";
 import { SubLayerItem } from "./SubLayerItem";
-import { MaskItem } from "../mask/MaskItem";
-import {
-  MaskGroupItem,
-  familyMasks,
-  planMaskGroups,
-} from "../mask/MaskGroupItem";
-import type { MaskFamily } from "../mask/MaskGroupItem";
+import { VectorMaskItem } from "../mask/item/VectorMaskItem";
+import { BitmapMaskItem } from "../mask/item/BitmapMaskItem";
+import { AdjustMaskItem } from "../mask/item/AdjustMaskItem";
+import { MaskGroup } from "../mask/group/MaskGroup";
+import { familyMasks, planMaskGroups } from "../mask/group/maskGroupPlan";
+import type { MaskFamily } from "../mask/group/maskGroupPlan";
 import { LayerMenu } from "./LayerMenu";
 import { hasLayerAdjustments } from "../../utils";
 import { getEffectChain, sortEffectInstancesForRender } from '@opengpex/editor/core/layer/effects';
-import { EffectGroupItem, EffectMemberRow } from '../mask/EffectGroupItem';
+import { EffectGroup, EffectMemberRow } from '../mask/group/EffectGroup';
 import { effectInstanceOrdinal } from '@opengpex/editor/core/layer/effects';
 import {
-  FilterGroupItem,
+  FilterGroup,
   FilterMemberRow,
   filterStackSummary,
   planFilterGroup,
-} from '../mask/FilterGroupItem';
+} from '../mask/group/FilterGroup';
 import { getFilterChain, filterInstanceOrdinal } from '@opengpex/editor/core/layer/filters';
 import { useLayerCommands } from "../../hooks";
 
@@ -616,7 +615,7 @@ export const LayerItem = React.memo(
                 const masks = familyMasks(layer, family);
                 if (mode === "group") {
                   return (
-                    <MaskGroupItem
+                    <MaskGroup
                       key={family}
                       layerId={layer.id}
                       family={family as MaskFamily}
@@ -624,15 +623,14 @@ export const LayerItem = React.memo(
                     />
                   );
                 }
-                return (
-                  <MaskItem
-                    key={masks[0].id}
-                    layerId={layer.id}
-                    family={family as MaskFamily}
-                    mask={masks[0]}
-                    index={0}
-                  />
-                );
+                const first = masks[0];
+                if (family === "vector") {
+                  return <VectorMaskItem key={first.id} layerId={layer.id} mask={first as VectorMask} />;
+                }
+                if (family === "bitmap") {
+                  return <BitmapMaskItem key={first.id} layerId={layer.id} mask={first as BitmapMask} />;
+                }
+                return <AdjustMaskItem key={first.id} layerId={layer.id} mask={first as AdjustmentMask} />;
               })}
             </motion.div>
           )}
@@ -659,7 +657,7 @@ export const LayerItem = React.memo(
                   return <EffectMemberRow layerId={layer.id} instance={enabled[0]} ordinal={effectInstanceOrdinal(chain, enabled[0].id)} />;
                 }
                 if (enabled.length >= 2) {
-                  return <EffectGroupItem layerId={layer.id} instances={enabled} chain={chain} />;
+                  return <EffectGroup layerId={layer.id} instances={enabled} chain={chain} />;
                 }
                 return null;
               })()}
@@ -694,7 +692,7 @@ export const LayerItem = React.memo(
                   );
                 }
                 if (plan === 'group') {
-                  return <FilterGroupItem layerId={layer.id} instances={[...chain]} />;
+                  return <FilterGroup layerId={layer.id} instances={[...chain]} />;
                 }
                 return null;
               })()}

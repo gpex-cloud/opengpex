@@ -274,6 +274,45 @@ export const FILTER_COMMANDS = {
       );
     },
   } as EditorCommand<{ layerId: string; categories: FilterCategory[] }, void>,
+
+  // ─── Gradient coverage (the shared GradientOverlay gesture's write) ─────
+  //
+  // Patches ONE filter instance's `gradient` term in place — the same
+  // carrier-entry semantic the adjustment entries carry (a coverage field on
+  // the record, never a mask-family member). Unknown instance id = silent
+  // no-op (the row was deleted mid-gesture).
+  applyFilterGradientCmd: {
+    id: P.CMD_APPLY_FILTER_GRADIENT,
+    name: 'Apply Filter Gradient',
+    undoable: true,
+    execute: (ctx: EditorContextValue, payload: P.ApplyFilterGradientPayload) => {
+      const { activeFrame, activeLayer, actions } = ctx;
+      if (!activeFrame || !activeLayer) return;
+      const next = getFilterChain(activeLayer).map((item) =>
+        item.id === payload.instanceId ? { ...item, gradient: payload.gradient } : item,
+      );
+      if (!next.some((item) => item.id === payload.instanceId)) return;
+      actions.updateLayer(activeFrame.id, activeLayer.hostId ?? activeLayer.id, { filters: next });
+    },
+  } as EditorCommand<P.ApplyFilterGradientPayload, void>,
+
+  previewFilterGradientCmd: {
+    id: P.CMD_PREVIEW_FILTER_GRADIENT,
+    name: 'Preview Filter Gradient',
+    execute: (ctx: EditorContextValue, payload: P.ApplyFilterGradientPayload) => {
+      const { activeFrame, activeLayer, actions } = ctx;
+      if (!activeFrame || !activeLayer) return;
+      const chain = getFilterChain(activeLayer);
+      let found = false;
+      const next = chain.map((item) => {
+        if (item.id !== payload.instanceId) return item;
+        found = true;
+        return { ...item, gradient: payload.gradient };
+      });
+      if (!found) return;
+      actions.fast.overrideLayer(activeFrame.id, activeLayer.hostId ?? activeLayer.id, { filters: next });
+    },
+  } as EditorCommand<P.ApplyFilterGradientPayload, void>,
 };
 
 export default FILTER_COMMANDS;

@@ -48,11 +48,13 @@ import { vmaskBakeTransform } from './prepareVmaskSources';
 import {
   CONFINEMENT_SOURCE_ADJUST,
   confinementContentToken,
-  prepareFrozenSelectionBake,
+  prepareCoverageStageBake,
   resolveCoverageBakeWindow,
   sweepFrozenSelectionNamespace,
 } from './prepareConfinedSources';
-import type { VectorSubMask } from '../../scene/Scene';
+import { sweepGradientCoverageCache } from './prepareGradientCoverage';
+import { gradientContentToken } from '@opengpex/editor/core/geometry/operators/gradient';
+import { hasStageCoverage } from '../support/adjustUniform';
 import type { AdjustCoverageBinding } from '../support/adjustBindGroup';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import { engineContentCache } from '@opengpex/editor/core/engine/gpu/resources/EngineContentCache';
@@ -101,7 +103,11 @@ export function prepareAdjustCoverage(
   for (const layer of compiled.scene.layers) {
     const stages = layer.adjustStages;
     if (!stages) continue;
-    const covered = stages.filter((st) => st.coverage && st.coverage.rings.length > 0);
+    // The covered enumeration MUST equal packAdjustChain's coverage_layer
+    // assignment stage-for-stage (any divergence shifts every later stage's
+    // array slice and cross-wires the masks) — both sides run the SAME
+    // shared predicate, so they cannot drift.
+    const covered = stages.filter(hasStageCoverage);
     if (covered.length === 0) continue;
 
     const logicalW = Math.max(1, layer.width ?? 1);
@@ -135,12 +141,17 @@ export function prepareAdjustCoverage(
     covered.forEach((st, i) => {
       const cov = st.coverage!;
       const key = `${CONFINEMENT_SOURCE_ADJUST}${layer.id}:${i}`;
-      const subMasks: VectorSubMask[] = [
-        { rings: cov.rings, featherPx: cov.featherPx, inverted: false, antiAliased: cov.antiAliased, distBiasPx: 0 },
-      ];
-      bakes.push(prepareFrozenSelectionBake(encoder, ctx, key, subMasks, maskW, maskH, t));
-      seen.add(key);
-      keyParts.push(`${confinementContentToken(cov.rings)}:${cov.featherPx}:${cov.antiAliased ? 1 : 0}`);
+      // The stage's content token covers BOTH terms: the rings digest +
+      // edge scalars, and the gradient parameter digest (a `-` slot when a
+      // term is absent). Any term edit flips the gather key and re-gathers.
+      keyParts.push(
+        cov.rings
+          ? `${confinementContentToken(cov.rings)}:${cov.featherPx}:${cov.antiAliased ? 1 : 0}`
+          : '-',
+        cov.gradient ? gradientContentToken(cov.gradient) : '-',
+      );
+      const contentKey = `${maskW}x${maskH}|${keyParts[keyParts.length - 2]}|${keyParts[keyParts.length - 1]}`;
+      bakes.push(prepareCoverageStageBake(encoder, ctx, key, cov, contentKey, maskW, maskH, t, seen));
     });
 
     const key = keyParts.join('|');
@@ -171,5 +182,6 @@ export function prepareAdjustCoverage(
     seenLayers.add(layer.id);
   }
   sweepFrozenSelectionNamespace(seen, CONFINEMENT_SOURCE_ADJUST);
+  sweepGradientCoverageCache(seen, CONFINEMENT_SOURCE_ADJUST);
   adjustCoverageArrays.sweep(seenLayers);
 }

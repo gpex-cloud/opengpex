@@ -51,6 +51,8 @@ import type { ColorBalanceState } from "@opengpex/editor/core/types/models";
 import type { AdjustmentDrawerCommandsMap } from "../commands.d";
 import { DEFAULT_COLOR_BALANCE_STATE } from "../protocols";
 import { useDragEditGesture, useFilterPreviewCallback, useHotTailGrade } from "../hooks";
+import { GradientArmRow } from "@opengpex/editor/plugins/base/overlays/GradientOverlay/components/GradientArmRow";
+import { AdjustmentDrawerAPI } from "../protocols";
 import FancySvgSlider from "@opengpex/editor/widgets/FancySvgSlider";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
@@ -90,12 +92,15 @@ const AXIS_META: {
 // ─── Utilities ─────────────────────────────────────────────────────────────────
 
 function readBalance(current: ColorBalanceState | undefined): ColorBalanceState {
+  // Member-level fallbacks (not just a top-level `?? DEFAULT`): the arm may
+  // be a PARTIAL object at runtime — the gradient-first birth writes
+  // `createAdjustMask(category, {})`, whose arm is `{}`.
   const src = current ?? DEFAULT_COLOR_BALANCE_STATE;
   return {
-    shadows: [src.shadows[0], src.shadows[1], src.shadows[2]],
-    midtones: [src.midtones[0], src.midtones[1], src.midtones[2]],
-    highlights: [src.highlights[0], src.highlights[1], src.highlights[2]],
-    preserveLuminosity: src.preserveLuminosity,
+    shadows: src.shadows ?? DEFAULT_COLOR_BALANCE_STATE.shadows,
+    midtones: src.midtones ?? DEFAULT_COLOR_BALANCE_STATE.midtones,
+    highlights: src.highlights ?? DEFAULT_COLOR_BALANCE_STATE.highlights,
+    preserveLuminosity: src.preserveLuminosity ?? DEFAULT_COLOR_BALANCE_STATE.preserveLuminosity,
   };
 }
 
@@ -106,7 +111,7 @@ export function ColorBalancePanel() {
     beginColorBalanceEditCmd,
     updateColorBalanceCmd,
   } = usePluginCommands<AdjustmentDrawerCommandsMap>();
-  const { grade: tailGrade } = useHotTailGrade('colorBalance');
+  const { grade: tailGrade, tail } = useHotTailGrade('colorBalance');
   // Drag-lifecycle preview seam (the gesture hook only transports begin/end;
   // the engage/clear decision lives in the shared hook): park the layer id on
   // the volatile preview flag while a drag is in flight on a layer carrying an
@@ -259,6 +264,7 @@ export function ColorBalancePanel() {
         />
         Preserve Luminosity
       </label>
+      <GradientArmRow armKey="colorBalance" resolveGradient={() => tail?.gradient} commit={{ cmdUid: AdjustmentDrawerAPI.commands.applyGradient.uid, base: { category: "colorBalance" } }} commitOnCreate />
     </div>
   );
 }

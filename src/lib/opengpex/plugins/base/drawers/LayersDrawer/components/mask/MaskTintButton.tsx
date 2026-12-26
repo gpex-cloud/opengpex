@@ -36,7 +36,7 @@
  * mask-coverage-tint colour table), expressed as the closest Tailwind token
  * of each family hue at the same shade: the FilterMask rubylith pink is the
  * default (filter rows never pass a prop), while bitmap rows thread their own
- * sub-family hue through `activeColor` — erase blue, restore green — via the
+ * sub-family hue through `activeColor` — erase pink, restore blue — via the
  * pure {@link maskFamilyTintActiveColor} helper. The UI never redefines a
  * render colour; it only picks the token that reads as the same hue.
  */

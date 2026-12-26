@@ -23,8 +23,8 @@ import { useMemo, useState, useEffect, useRef, useCallback } from 'react';
 import { useEditorState, useEditorServices, usePluginCommands } from '@opengpex/editor/core/context';
 import { Layer, Frame } from '@opengpex/editor/core/types';
 import type { LayersDrawerCommandsMap } from './commands.d';
-import { calcFullLayerStack, computeMergeStatus, type MergeStatus } from './utils';
-import { MASK_EDITING_KEY, type MaskEditingSignal } from './protocols';
+import { calcFullLayerStack, computeMergeStatus, readBitmapMaskEdit, type MergeStatus } from './utils';
+import { LAYERS_DRAWER_UID } from './protocols';
 import { CraftContainerAPI } from '../CraftContainer/protocols';
 
 /**
@@ -136,7 +136,7 @@ export function useMaskEdit() {
     const { actions } = useEditorServices();
 
     // Read current mask editing target signal
-    const maskEditing = state.interaction.signals[MASK_EDITING_KEY] as MaskEditingSignal;
+    const maskEditing = readBitmapMaskEdit(state);
 
     // Keep a ref for maskEditing to avoid stale closures in toggle callback
     const maskEditingRef = useRef(maskEditing);
@@ -144,7 +144,7 @@ export function useMaskEdit() {
 
     /**
      * Enter mask edit mode:
-     * 1. Write MASK_EDITING_KEY signal for target mask
+     * 1. Claim `interaction.activeEdit` for the target bitmap mask
      * 2. Activate eraser craft tool (directly, no intermediate deactivate)
      */
     const enterMaskEdit = useCallback((layerId: string, maskId: string) => {
@@ -160,22 +160,27 @@ export function useMaskEdit() {
         const mask = layer?.bitmapMasks?.find((m) => m.id === maskId);
         if (layer && mask && mask.inverted === true) return;
 
-        actions.setStateSignal(MASK_EDITING_KEY, { layerId, maskId });
+        actions.setActiveEdit({
+          owner: LAYERS_DRAWER_UID,
+          target: maskId,
+          payload: { layerId },
+        });
         actions.setStateSignal(CraftContainerAPI.signals.activeCraft, 'eraser');
     }, [activeFrame, actions]);
 
     /**
      * Exit mask edit mode:
-     * 1. Clear MASK_EDITING_KEY signal
+     * 1. Release `interaction.activeEdit` if still owned by LayersDrawer
      * 2. Deactivate craft tool (return to pan mode)
-     * Note: No guard on maskEditing — idempotent clear is safe and avoids stale closure bugs.
      */
     const exitMaskEdit = useCallback(() => {
         if (!activeFrame) return;
-        actions.setStateSignal(MASK_EDITING_KEY, null);
+        if (state.interaction.activeEdit?.owner === LAYERS_DRAWER_UID) {
+            actions.setActiveEdit(null);
+        }
         // Return to pan mode (CraftDrawer will auto-clear activeCraft on mode change)
         actions.setInteraction({ interactionMode: 'pan' });
-    }, [activeFrame, actions]);
+    }, [activeFrame, actions, state]);
 
     /**
      * Toggle mask edit: enters if not editing this mask, exits if already editing it.
@@ -209,7 +214,7 @@ export function useMaskEditMonitor() {
     const { state, activeFrame } = useEditorState();
     const { actions } = useEditorServices();
 
-    const maskEditing = state.interaction.signals[MASK_EDITING_KEY] as MaskEditingSignal;
+    const maskEditing = readBitmapMaskEdit(state);
     const interactionMode = state.interaction.interactionMode;
     const activeCraft = state.interaction.signals[CraftContainerAPI.signals.activeCraft] as string | null;
 
@@ -252,10 +257,12 @@ export function useMaskEditMonitor() {
 
         function doExit() {
             if (!maskEditing || !activeFrame) return;
-            // Clear editing signal
-            actions.setStateSignal(MASK_EDITING_KEY, null);
+            // Clear editing focus only if it still belongs to LayersDrawer.
+            if (state.interaction.activeEdit?.owner === LAYERS_DRAWER_UID) {
+                actions.setActiveEdit(null);
+            }
         }
-    }, [maskEditing, interactionMode, activeCraft, activeFrame, actions]);
+    }, [maskEditing, interactionMode, activeCraft, activeFrame, actions, state]);
 }
 
 // ─── useMergeSelected ─────────────────────────────────────────────────────────────

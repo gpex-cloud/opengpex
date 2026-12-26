@@ -438,13 +438,13 @@ export function useEditorServices() {
 
   // Create a stable scoped executeCommand (only depends on pluginScope?.uid, unchanged after mounting)
   const scopedExecuteCommand = useMemo(() => {
-    return <P = unknown, R = unknown>(id: string, payload?: P): R => {
+    return <P = unknown, R = unknown>(id: string, payload?: P, options?: { noundo?: boolean }): R => {
       const ctx = contextRef.current!;
       const uid = pluginScope?.uid;
       const targetId = (uid && ctx.plugins.getCommand(id))
         ? id
         : `${uid || ""}.${id}`;
-      return ctx.actions.executeCommand(targetId, payload);
+      return ctx.actions.executeCommand(targetId, payload, options);
     };
   }, [pluginScope?.uid]);
 

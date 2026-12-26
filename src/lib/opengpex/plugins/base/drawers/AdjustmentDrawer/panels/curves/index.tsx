@@ -70,7 +70,9 @@
  *   dragging. The row is always on screen — with no point selected both
  *   fields sit disabled at "-". Reset / undo / preset / layer switch clear
  *   the selection (see `selection` below) so the fields never show stale
- *   values.
+ *   values; with nothing explicitly selected the fields fall back to the
+ *   data-derived point (`deriveFallbackSelection`), so a panel switch or a
+ *   full page reload still shows the edited point instead of "-".
  *
  * - This panel does NOT dispatch to `AsyncFilterCache` or the engine worker —
  *   that's the render engine's job. We only
@@ -87,15 +89,15 @@ import React, {
   useState,
 } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { X } from "lucide-react";
 import { deriveChainHistogram } from "@opengpex/editor/core/color";
-import { usePluginCommands, usePluginSignals } from "@opengpex/editor/core/context";
+import { usePluginCommands } from "@opengpex/editor/core/context";
 import type { CurvesState } from "@opengpex/editor/core/types/models";
-import type { AdjustmentDrawerCommandsMap, AdjustmentDrawerSignalsMap } from "../../commands.d";
-import type { AdjustMaskJumpState, CurveChannel } from "../../protocols";
+import type { AdjustmentDrawerCommandsMap } from "../../commands.d";
+import type { CurveChannel } from "../../protocols";
 import { NumberField } from "@opengpex/editor/widgets/NumberField";
 import {
   curveToPathD,
+  deriveFallbackSelection,
   findHitIndex,
   insertLocalPreview,
   movePointConstrained,
@@ -106,6 +108,8 @@ import {
   VB_W,
 } from "./geometry";
 import { clamp01, histogramToPathD } from "../helpers";
+import { GradientArmRow } from "@opengpex/editor/plugins/base/overlays/GradientOverlay/components/GradientArmRow";
+import { AdjustmentDrawerAPI } from "../../protocols";
 import {
   useAdjustmentDrawer,
   useDragEditGesture,
@@ -158,8 +162,9 @@ const CHANNEL_TABS: {
  * state adjustment, the pattern React documents for derived state). Any
  * curves REFERENCE change the panel didn't author — Reset button, undo /
  * redo, preset, layer switch — then fails the binding and drops the
- * selection, so the In/Out fields fall back to "-" instead of showing stale
- * values (e.g. 255/255 for an endpoint after Reset).
+ * selection, so the In/Out fields never show stale values —
+ * they fall back to the data-derived point (`deriveFallbackSelection`),
+ *   which is "-" again once the curve is reset to identity.
  */
 interface SelectionAnchor {
   index: number;
@@ -177,8 +182,7 @@ export function CurvesPanel() {
     removeCurvePointCmd,
   } = usePluginCommands<AdjustmentDrawerCommandsMap>();
   const { activeLayer } = useAdjustmentDrawer();
-  const { activeAdjustMaskSignal } = usePluginSignals<AdjustmentDrawerSignalsMap>();
-  const { grade: tailGrade, tailId } = useHotTailGrade('curves');
+  const { grade: tailGrade, tail } = useHotTailGrade('curves');
   const tailCurves = tailGrade.curves;
   // Drag-lifecycle preview seam (the gesture hook only transports begin/end;
   // the engage/clear decision lives in the shared hook): park the layer id on
@@ -202,7 +206,10 @@ export function CurvesPanel() {
   /**
    * Currently selected control point (PS Curves parity): its In/Out values
    * are shown as editable number fields below the graph. See `SelectionAnchor`
-   * for how the anchor survives authored writes but dies on reset / undo.
+   * for how the anchor survives authored writes but dies on reset / undo;
+   * when no anchor survives, the fields describe the data-derived fallback
+   * point instead (`deriveFallbackSelection`), so they keep showing real
+   * values across panel switches and full page reloads.
    */
   const [selectionState, setSelection] = useState<SelectionAnchor | null>(null);
 
@@ -222,31 +229,10 @@ export function CurvesPanel() {
 
   const pathD = useMemo(() => curveToPathD(points), [points]);
 
-  // Read-only overlay for a historical curves mask jumped to from LayersDrawer.
-  // Only renders when the target mask belongs to the active layer, is a curves
-  // mask, and is NOT already the editable hot tail (whose curve is drawn above
-  // as the primary line).
-  // Pull `.value` outside `useMemo`: `usePluginSignals` returns a stable wrapper
-  // object whose `.value` is a lazy getter backed by `stateRef`, so depending on
-  // the wrapper object itself would never re-run the memo when the jump signal
-  // changes while CurvesPanel is already mounted.
-  const jump = activeAdjustMaskSignal?.value as AdjustMaskJumpState | null | undefined;
-  const inspectedEntry = useMemo(() => {
-    if (!jump || !activeLayer || jump.layerId !== activeLayer.id) return null;
-    const masks = activeLayer.adjustMasks ?? [];
-    const index = masks.findIndex((m) => m.id === jump.maskId);
-    if (index === -1) return null;
-    const mask = masks[index];
-    if (mask.category !== "curves" || !mask.grade.curves) return null;
-    if (tailId === mask.id) return null;
-    return { mask, index };
-  }, [jump, activeLayer, tailId]);
-
-  const inspectedPathD = useMemo(() => {
-    const channelPts = inspectedEntry?.mask.grade.curves?.[channel];
-    if (!channelPts || channelPts.length < 2) return null;
-    return curveToPathD(readPointsFor(inspectedEntry.mask.grade.curves, channel));
-  }, [inspectedEntry, channel]);
+  // (The former read-only "jump overlay" for a historical curves mask was
+  // retired with secondary editing: the LayersDrawer pencil now loads the
+  // entry as the panels' EDIT TARGET, so the jumped-to curve IS the editable
+  // curve drawn below — no reference ghost anymore.)
 
   // ── Selection binding & external-write invalidation ─────────────────────────
   // Conditional render-phase state adjustment (guarded, own-component only —
@@ -265,7 +251,9 @@ export function CurvesPanel() {
     setSelection(null);
     selection = null;
   }
-  const selected: number | null = selection?.index ?? null;
+  // Explicit selection wins; when none survived (fresh mount, undo, channel
+// switch, page reload) the fields describe the data-derived fallback point.
+const selected: number | null = selection?.index ?? deriveFallbackSelection(points);
   const selectedPoint = selected !== null ? points[selected] : null;
 
   // Histogram background, derived through the WHOLE grade chain's
@@ -679,35 +667,6 @@ export function CurvesPanel() {
           )
         )}
 
-        {/* Read-only reference curve from an inspected historical mask
-            (opened via LayersDrawer's jump button). Drawn beneath the
-            editable curve with a distinct amber dashed stroke so the two
-            curves never read as one editable path. */}
-        {inspectedPathD && (
-          <g style={{ pointerEvents: "none" }}>
-            <path
-              d={inspectedPathD}
-              fill="none"
-              stroke="#d97706"
-              strokeWidth={1.5}
-              strokeDasharray="3 2"
-              strokeLinejoin="round"
-              strokeLinecap="round"
-              className="dark:hidden"
-            />
-            <path
-              d={inspectedPathD}
-              fill="none"
-              stroke="#fbbf24"
-              strokeWidth={1.5}
-              strokeDasharray="3 2"
-              strokeLinejoin="round"
-              strokeLinecap="round"
-              className="hidden dark:block"
-            />
-          </g>
-        )}
-
         {/* The curve itself — sampled by the same spline evaluator the runtime
             LUT uses so preview == final filter output.
 
@@ -768,29 +727,8 @@ export function CurvesPanel() {
         })}
       </svg>
 
-      {/* Dismissible indicator while overlaying an inspected historical mask. */}
-      {inspectedEntry && (
-        <div className="flex items-center justify-between gap-1.5 text-[9px] text-amber-600 dark:text-amber-400 tracking-tight">
-          <span className="flex items-center gap-1.5 min-w-0 truncate">
-            <span className="w-2.5 border-t-[1.5px] border-dashed border-amber-600 dark:border-amber-400 shrink-0" />
-            <span className="truncate">
-              {`Overlay: #${inspectedEntry.index + 1} Curves (read-only)`}
-            </span>
-          </span>
-          <button
-            type="button"
-            onClick={() => activeAdjustMaskSignal?.set(null)}
-            aria-label="Clear curve overlay"
-            title="Clear curve overlay"
-            className="p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 outline-none shrink-0"
-          >
-            <X size={10} />
-          </button>
-        </div>
-      )}
-
       {/* Selected-point In/Out numeric editing (PS Curves parity). The row is
-          ALWAYS on screen: with no point selected both fields sit disabled at
+          ALWAYS on screen: with no point selected or derivable, both fields sit disabled at
           "-". Values are 0–255 like PS; typing commits through a one-Undo
           mini-gesture. Fields live-update while the point is being dragged. */}
       <div className="flex items-stretch gap-1">
@@ -823,6 +761,7 @@ export function CurvesPanel() {
         <span>Drag to shape · click to add · right-click to remove</span>
         <span>{points.length} pts</span>
       </div>
+      <GradientArmRow armKey="curves" resolveGradient={() => tail?.gradient} commit={{ cmdUid: AdjustmentDrawerAPI.commands.applyGradient.uid, base: { category: "curves" } }} commitOnCreate />
     </div>
   );
 }

@@ -41,21 +41,28 @@ function activateCraft(ctx: EditorContextValue, craft: CraftType) {
 
   // Restore is a sub-mode of eraser, so clicking eraser while in restore also deactivates.
   if (current === craft || (craft === 'eraser' && current === 'restore')) {
-    ctx.scoped!.setSignal(P.SIGNAL_ACTIVE_CRAFT, null);
-    ctx.actions.setInteraction({ interactionMode: 'pan', activeTool: null });
+    ctx.actions.setInteraction({
+      interactionMode: 'pan',
+      activeTool: null,
+      signals: { [signalKey]: null },
+    });
     return;
   }
 
-  ctx.scoped!.setSignal(P.SIGNAL_ACTIVE_CRAFT, craft);
   ctx.actions.setInteraction({
     interactionMode: 'craft',
     activeTool: { mode: 'craft', signalKey, signalValue: craft },
+    signals: { [signalKey]: craft },
   });
 }
 
 function deactivate(ctx: EditorContextValue) {
-  ctx.scoped!.setSignal(P.SIGNAL_ACTIVE_CRAFT, null);
-  ctx.actions.setInteraction({ interactionMode: 'pan', activeTool: null });
+  const signalKey = P.CraftContainerAPI.signals.activeCraft;
+  ctx.actions.setInteraction({
+    interactionMode: 'pan',
+    activeTool: null,
+    signals: { [signalKey]: null },
+  });
 }
 
 // ─── Cross-Tool Parameter & Activation Commands ────────────────────────────────

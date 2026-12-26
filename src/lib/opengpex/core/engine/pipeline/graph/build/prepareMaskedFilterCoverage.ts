@@ -25,10 +25,11 @@
  * (`prepareConfinedSources.ts`). Future masked-filter coverage flavors join
  * this module rather than growing beside the grade arm.
  *
- * Today it bakes ONE lane, the BLUR coverage: every coverage-bearing masked-
- * filter BLUR stage (`maskedFilters` blur stages with a coverage shape — the
- * shared predicate `isConfinedBlurStage` in `MaskedFilterPass.ts` enumerates
- * the set) of every scene layer is baked over the layer's UNION window into
+ * Today it bakes the COVERAGE lane: every coverage-bearing masked-filter
+ * stage (adjustment blur stages with a coverage shape AND gradient-bearing
+ * business filter instances of any category — the shared category-agnostic
+ * predicate `isCoverageWeightStage` in `MaskedFilterPass.ts` enumerates the
+ * set) of every scene layer is baked over the layer's UNION window into
  * the shared frozen-selection cache and gathered into ONE `texture_2d_array`
  * per layer, exposed as per-stage 2d views + the union window + a freshness
  * `bakeKey` (`MaskedFilterCoverageBinding` — the shape the masked-filter
@@ -42,7 +43,7 @@
  * evict the other's bakes. The view contract is the index-safety crux:
  * `views[i]` is the bake of the chain's i-th ENABLED coverage-bearing blur
  * stage (declaration order — the same enumeration as the Pass's
- * `coverageStageOrdinal`, guaranteed by the shared `isConfinedBlurStage`
+ * `coverageStageOrdinal`, guaranteed by the shared `isCoverageWeightStage`
  * predicate), so the indices cannot drift.
  *
  * Rendered BEFORE the filtered-source preparation, alongside the grade
@@ -62,12 +63,13 @@ import { vmaskBakeTransform } from './prepareVmaskSources';
 import {
   CONFINEMENT_SOURCE_MASKED_FILTER,
   confinementContentToken,
-  prepareFrozenSelectionBake,
+  prepareCoverageStageBake,
   resolveCoverageBakeWindow,
   sweepFrozenSelectionNamespace,
 } from './prepareConfinedSources';
-import type { VectorSubMask } from '../../scene/Scene';
-import { isConfinedBlurStage } from '../composite/MaskedFilterPass';
+import { sweepGradientCoverageCache } from './prepareGradientCoverage';
+import { gradientContentToken } from '@opengpex/editor/core/geometry/operators/gradient';
+import { isCoverageWeightStage } from '../composite/MaskedFilterPass';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import { engineContentCache } from '@opengpex/editor/core/engine/gpu/resources/EngineContentCache';
 
@@ -92,7 +94,7 @@ interface MaskedFilterCoverageEntry {
  * produces it). `views[i]` is the bake of the chain's i-th ENABLED
  * coverage-bearing blur stage (declaration order — the same enumeration as
  * the Pass's `coverageStageOrdinal`, guaranteed by the shared
- * `isConfinedBlurStage` predicate), so the indices cannot drift.
+ * `isCoverageWeightStage` predicate), so the indices cannot drift.
  */
 export interface MaskedFilterCoverageBinding {
   /** One 2d view per coverage-bearing blur stage (array layer i of the bake). */
@@ -126,8 +128,8 @@ const maskedFilterCoverageArrays = engineContentCache.namespace<MaskedFilterCove
 
 /**
  * Bake the masked-filter chain's coverage lane for every scene layer into
- * `out`: each layer's coverage-bearing blur stages (enumerated by the SHARED
- * `isConfinedBlurStage` predicate — the same set and order the Pass's
+ * `out`: each layer's coverage-bearing stages (enumerated by the SHARED
+ * `isCoverageWeightStage` predicate — the same set and order the Pass's
  * `coverageStageOrdinal` counts) bake over the layer's union window and
  * gather into one array texture with one 2d view per array layer.
  *
@@ -149,7 +151,7 @@ export function prepareMaskedFilterCoverage(
   for (const layer of compiled.scene.layers) {
     const stages = layer.maskedFilters;
     if (!stages) continue;
-    const covered = stages.filter(isConfinedBlurStage);
+    const covered = stages.filter(isCoverageWeightStage);
     if (covered.length === 0) continue;
 
     const logicalW = Math.max(1, layer.width ?? 1);
@@ -179,20 +181,24 @@ export function prepareMaskedFilterCoverage(
     const t = vmaskBakeTransform(window, window.w, window.h, maskW, maskH);
 
     const bakes: GPUTexture[] = [];
-    // The gather key: bake dims + window origin, then every stage's rings
-    // content token, feather and AA flag IN ORDINAL POSITION — any shape,
-    // feather, AA or chain-order edit flips the key (and the consumer's
-    // `cov:${bakeKey}` mask axis with it), an unchanged chain keeps it.
+    // The gather key: bake dims + window origin, then every stage's coverage
+    // content IN ORDINAL POSITION — the rings digest + edge scalars and the
+    // gradient parameter digest (a `-` slot when a term is absent). Any
+    // shape, feather, gradient or chain-order edit flips the key (and the
+    // consumer's `cov:${bakeKey}` mask axis with it), an unchanged chain
+    // keeps it.
     const keyParts: string[] = [`${maskW}x${maskH}@${window.x},${window.y}`];
     covered.forEach((st, i) => {
       const cov = st.coverage;
       const key = `${CONFINEMENT_SOURCE_MASKED_FILTER}${layer.id}:${i}`;
-      const subMasks: VectorSubMask[] = [
-        { rings: cov.rings, featherPx: cov.featherPx, inverted: false, antiAliased: cov.antiAliased, distBiasPx: 0 },
-      ];
-      bakes.push(prepareFrozenSelectionBake(encoder, ctx, key, subMasks, maskW, maskH, t));
-      seen.add(key);
-      keyParts.push(`${confinementContentToken(cov.rings)}:${cov.featherPx}:${cov.antiAliased ? 1 : 0}`);
+      keyParts.push(
+        cov.rings
+          ? `${confinementContentToken(cov.rings)}:${cov.featherPx}:${cov.antiAliased ? 1 : 0}`
+          : '-',
+        cov.gradient ? gradientContentToken(cov.gradient) : '-',
+      );
+      const contentKey = `${maskW}x${maskH}|${keyParts[keyParts.length - 2]}|${keyParts[keyParts.length - 1]}`;
+      bakes.push(prepareCoverageStageBake(encoder, ctx, key, cov, contentKey, maskW, maskH, t, seen));
     });
 
     const key = keyParts.join('|');
@@ -239,5 +245,6 @@ export function prepareMaskedFilterCoverage(
     seenLayers.add(layer.id);
   }
   sweepFrozenSelectionNamespace(seen, CONFINEMENT_SOURCE_MASKED_FILTER);
+  sweepGradientCoverageCache(seen, CONFINEMENT_SOURCE_MASKED_FILTER);
   maskedFilterCoverageArrays.sweep(seenLayers);
 }

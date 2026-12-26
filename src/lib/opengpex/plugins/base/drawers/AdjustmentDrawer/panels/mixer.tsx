@@ -78,6 +78,8 @@ import {
 } from "../protocols";
 import type { ChannelMixOutput, ChannelMixPresetId } from "../protocols";
 import { useDragEditGesture, useFilterPreviewCallback, useHotTailGrade } from "../hooks";
+import { GradientArmRow } from "@opengpex/editor/plugins/base/overlays/GradientOverlay/components/GradientArmRow";
+import { AdjustmentDrawerAPI } from "../protocols";
 import FancySvgSlider from "@opengpex/editor/widgets/FancySvgSlider";
 import ActionDropdown from "@opengpex/editor/widgets/ActionDropdown";
 import type { ActionOption } from "@opengpex/editor/widgets/ActionDropdown";
@@ -117,14 +119,15 @@ const OUTPUT_META: Record<ChannelMixOutput, { label: string; hex: string }> = {
  * mutating layer state directly would defeat React's referential equality.
  */
 function readMix(current: ChannelMixState | undefined): ChannelMixState {
+  // Member-level fallbacks (not just a top-level `?? DEFAULT`): the arm may
+  // be a PARTIAL object at runtime — the gradient-first birth writes
+  // `createAdjustMask(category, {})`, whose arm is `{}`.
   const src = current ?? DEFAULT_CHANNEL_MIX_STATE;
   return {
-    red: [src.red[0], src.red[1], src.red[2]],
-    green: [src.green[0], src.green[1], src.green[2]],
-    blue: [src.blue[0], src.blue[1], src.blue[2]],
-    constant: src.constant
-      ? [src.constant[0], src.constant[1], src.constant[2]]
-      : [0, 0, 0],
+    red: src.red ?? DEFAULT_CHANNEL_MIX_STATE.red,
+    green: src.green ?? DEFAULT_CHANNEL_MIX_STATE.green,
+    blue: src.blue ?? DEFAULT_CHANNEL_MIX_STATE.blue,
+    constant: src.constant ?? DEFAULT_CHANNEL_MIX_STATE.constant,
   };
 }
 
@@ -215,7 +218,7 @@ export function ChannelMixerPanel() {
     updateChannelMixCmd,
     applyChannelMixPresetCmd,
   } = usePluginCommands<AdjustmentDrawerCommandsMap>();
-  const { grade: tailGrade } = useHotTailGrade('channelMix');
+  const { grade: tailGrade, tail } = useHotTailGrade('channelMix');
   // Drag-lifecycle preview seam (the gesture hook only transports begin/end;
   // the engage/clear decision lives in the shared hook): park the layer id on
   // the volatile preview flag while a drag is in flight on a layer carrying an
@@ -511,6 +514,7 @@ export function ChannelMixerPanel() {
           {rowSumPercent}%
         </span>
       </div>
+      <GradientArmRow armKey="channelMix" resolveGradient={() => tail?.gradient} commit={{ cmdUid: AdjustmentDrawerAPI.commands.applyGradient.uid, base: { category: "channelMix" } }} commitOnCreate />
     </div>
   );
 }

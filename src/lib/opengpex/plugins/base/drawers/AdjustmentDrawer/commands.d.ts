@@ -8,7 +8,7 @@
  */
 
 import type { CommandInstance, InteractionSignalValue, CurvePoints } from '@opengpex/editor/core/types';
-import type { GradingTool, CurveChannel, LevelsPatch, ChannelMixPatch, ChannelMixPresetId, AdjustmentsPatch, ColorBalancePatch, HslBandWritePayload, HslBandFastPayload } from './protocols';
+import type { GradingTool, CurveChannel, LevelsPatch, ChannelMixPatch, ChannelMixPresetId, AdjustmentsPatch, ColorBalancePatch, HslBandWritePayload, HslBandFastPayload, ApplyGradientPayload } from './protocols';
 
 /** Type map for usePluginCommands<AdjustmentDrawerCommandsMap>() */
 export interface AdjustmentDrawerCommandsMap {
@@ -48,6 +48,8 @@ export interface AdjustmentDrawerCommandsMap {
   updateGradePresetCmd: CommandInstance<{ presetId: string; strength: number }>;
   openSettingsCmd: CommandInstance;
   openAdjustMaskPanelCmd: CommandInstance<{ layerId: string; maskId: string }>;
+  applyGradientCmd: CommandInstance<ApplyGradientPayload, string | null>;
+  previewGradientCmd: CommandInstance<ApplyGradientPayload, void>;
 }
 
 /** Type map for usePluginSignals<AdjustmentDrawerSignalsMap>() */
@@ -58,10 +60,6 @@ export interface AdjustmentDrawerSignalsMap {
     set: (val: unknown) => void;
   };
   hslTatSignal: {
-    value: unknown;
-    set: (val: unknown) => void;
-  };
-  activeAdjustMaskSignal: {
     value: unknown;
     set: (val: unknown) => void;
   };

@@ -85,9 +85,11 @@ export interface ActionGroupItem<K extends string = string> {
   inferred?: boolean;
   /** Opt-in tone for the ACTIVE state: 'inverted' renders the engaged chip
    * in the inverted scheme (light theme -> dark chip, dark theme -> light
-   * pair) — a strong "this tool owns the pointer" signal. Consumers that
-   * omit it keep the neutral fill + ring, so existing drawers are untouched. */
-  activeTone?: 'inverted';
+   * pair) — a strong "this tool owns the pointer" signal. 'pink' renders the
+   * engaged chip in the pink wash+ring scheme — "this panel is in a
+   * secondary-editing session". Consumers that omit it keep the neutral fill
+   * + ring, so existing drawers are untouched. */
+  activeTone?: 'inverted' | 'pink';
   /** Opt-in presence hint: this panel's arm holds REAL (non-identity) state
    * on the selected layer — a small amber dot in the button's corner. The
    * caller owns the truth: the flag must derive from actual committed
@@ -132,7 +134,9 @@ export default function ActionGroup<K extends string = string>({
         // from the selected layer) wears the quiet neutral fill, reading as
         // "related, not engaged".
         const scheme = active
-          ? activeTone === 'inverted'
+          ? activeTone === 'pink'
+            ? "text-pink-600 bg-pink-500/[0.16] dark:text-pink-400 dark:bg-pink-500/[0.22] ring-1 ring-inset ring-pink-500/50 dark:ring-pink-400/40"
+            : activeTone === 'inverted'
             ? "text-zinc-100 bg-zinc-700 dark:text-zinc-800 dark:bg-zinc-200"
             : "text-[var(--text-main)] bg-zinc-200 dark:bg-white/10 ring-1 ring-inset ring-zinc-400/60 dark:ring-white/25"
           : inferred

@@ -25,7 +25,6 @@ import {
 } from '@opengpex/editor/core/types';
 import { scaleFilterParams } from '../filters';
 import { LayerUtils } from '../utils';
-import { scalePolygon } from '@opengpex/editor/core/geometry/operators/polygon';
 import { scaleStrokes } from '@opengpex/editor/core/brush/scale-strokes';
 import { getResizingScalers } from '../contributions/resizingScaler';
 import { highDepthCache, type HighDepthSource } from '../../engine/sources/HighDepthCache';
@@ -344,8 +343,15 @@ export function createResampleOperations(
                 ...(a.edgeFeather !== undefined ? { edgeFeather: a.edgeFeather * featherScale } : {}),
               };
             }
+            // Both coverage terms scale independently, through the injected
+            // geometry service (the polygon scaler and the parametric gradient
+            // scaler are sibling operators on the service face; a mask may
+            // carry either or both — multiply semantics).
             if (m.shape) {
-              next.shape = scalePolygon(m.shape, { x: 0, y: 0 }, scaleX, scaleY);
+              next.shape = geometry.polygon.scalePolygon(m.shape, { x: 0, y: 0 }, scaleX, scaleY);
+            }
+            if (m.gradient) {
+              next.gradient = geometry.gradient.scaleGradient(m.gradient, scaleX, scaleY);
             }
             if (m.feather !== undefined) next.feather = m.feather * featherScale;
             return next;

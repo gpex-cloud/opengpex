@@ -8,7 +8,7 @@
  */
 
 import type { CommandInstance, InteractionSignalValue, FilterCategory } from '@opengpex/editor/core/types';
-import type { FilterGroupKey, FilterParamsPatch } from './protocols';
+import type { FilterGroupKey, FilterParamsPatch, ApplyFilterGradientPayload } from './protocols';
 
 /** Type map for usePluginCommands<FiltersDrawerCommandsMap>() */
 export interface FiltersDrawerCommandsMap {
@@ -19,6 +19,8 @@ export interface FiltersDrawerCommandsMap {
   commitFilterCmd: CommandInstance;
   resetFiltersCmd: CommandInstance;
   resetFilterGroupCmd: CommandInstance<{ layerId: string; categories: FilterCategory[] }>;
+  applyFilterGradientCmd: CommandInstance<ApplyFilterGradientPayload>;
+  previewFilterGradientCmd: CommandInstance<ApplyFilterGradientPayload>;
 }
 
 /** Type map for usePluginSignals<FiltersDrawerSignalsMap>() */

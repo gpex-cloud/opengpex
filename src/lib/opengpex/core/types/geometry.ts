@@ -25,6 +25,7 @@ import {
   WorldShape, LocalShape, Shape,
   LocalPolygon, WorldPolygon, PolygonFlags
 } from './primitives';
+import type { GradientCoverage } from './models';
 
 /**
  * A polygon's content box measured ALONG a caller-supplied orientation
@@ -694,6 +695,23 @@ export interface GeometryService {
     isBoundingRing: (ring: readonly Point2D[], boundingW: number, boundingH: number) => boolean;
     /** Computes axis-aligned bounding box of a multi-ring point set (no brand). */
     computePolygonBounds: (rings: Point2D[][]) => Rect;
+  };
+
+  /**
+   * Parametric gradient coverage service: the `GradientCoverage` geometry of
+   * an adjust-family mask (linear/radial falloff fields). Parallel to
+   * `polygon.*` for the parametric family — the CPU maths live in
+   * `operators/gradient.ts`, and the GPU bake mirrors them in WGSL.
+   */
+  gradient: {
+    /**
+     * Scales a gradient coverage's px coordinates by per-axis factors — the
+     * layer-resize transform of the parametric coverage term (the same
+     * "every px-quantity scales" rule `polygon.scalePolygon` applies to
+     * rings). `angleDeg`, `plateau` and `inverted` are dimensionless and
+     * ride through; exact under a uniform scale at any angle.
+     */
+    scaleGradient: (g: GradientCoverage, sx: number, sy: number) => GradientCoverage;
   };
 }
 

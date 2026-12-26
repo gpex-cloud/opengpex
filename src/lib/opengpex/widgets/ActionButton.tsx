@@ -43,21 +43,30 @@ interface ActionButtonProps {
    */
   plain?: boolean;
   className?: string; // Additional classes for the outer wrapper
+  /**
+   * Glass variant only: replaces the icon tint classes (base + hover). The
+   * icon lives in an inner div whose own color utilities would otherwise
+   * always beat any `text-*` the caller puts on `className`, so a caller
+   * that needs a specific icon tone (state-colored row buttons) swaps the
+   * whole tint string here instead. Omitted = the stock zinc→indigo tint.
+   */
+  iconClassName?: string;
 }
 
-export default function ActionButton({ 
-  onClick, 
-  disabled, 
-  loading, 
-  icon, 
-  label, 
+export default function ActionButton({
+  onClick,
+  disabled,
+  loading,
+  icon,
+  label,
   tooltip,
   tooltipPosition = 'top',
   tooltipAlign = 'center',
   size = 'md',
   variant = 'solid',
   plain = false,
-  className = "" 
+  className = "",
+  iconClassName
 }: ActionButtonProps) {
   const isGlass = variant === 'glass';
 
@@ -136,8 +145,8 @@ export default function ActionButton({
           <>
             {icon && (
               <div className={`transition-all duration-300 drop-shadow-sm
-                ${isGlass 
-                  ? 'text-zinc-500 dark:text-zinc-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 group-hover:scale-110' 
+                ${isGlass
+                  ? `${iconClassName ?? 'text-zinc-500 dark:text-zinc-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-400'} group-hover:scale-110`
                   : 'text-indigo-400 group-hover:text-white'}
               `}>
                 {icon}
@@ -159,7 +168,17 @@ export default function ActionButton({
   );
 
   if (tooltip) {
-    return <Tooltip content={tooltip} position={tooltipPosition} align={tooltipAlign} containerClassName={className}>{buttonContent}</Tooltip>;
+    return (
+      <Tooltip
+        content={tooltip}
+        position={tooltipPosition}
+        align={tooltipAlign}
+        display="inline-flex"
+        containerClassName={className}
+      >
+        {buttonContent}
+      </Tooltip>
+    );
   }
 
   // The glass/solid button has NO size classes of its own (the caller's

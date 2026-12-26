@@ -79,7 +79,9 @@ import {
 } from "../protocols";
 import type { HslBandName, HslBandParam, HslTatSignalValue } from "../protocols";
 import { useDragEditGesture, useFilterPreviewCallback, useHotTailGrade } from "../hooks";
-import { bandCssColor } from "../tat/tatMath";
+import { bandCssColor, deriveHslBandSelection } from "../tat/tatMath";
+import { GradientArmRow } from "@opengpex/editor/plugins/base/overlays/GradientOverlay/components/GradientArmRow";
+import { AdjustmentDrawerAPI } from "../protocols";
 import type { HslBandsState } from "@opengpex/editor/core/types/models";
 import FancySvgSlider from "@opengpex/editor/widgets/FancySvgSlider";
 
@@ -122,14 +124,25 @@ export function HslPanel() {
   const { hslTatSignal } = usePluginSignals<AdjustmentDrawerSignalsMap>();
   const { state, activeLayer } = useEditorState();
   const { actions } = useEditorServices();
-  const { grade: tailGrade } = useHotTailGrade('hsl');
+  const { grade: tailGrade, tail } = useHotTailGrade('hsl');
   // Drag-lifecycle preview seam (the gesture hook only transports begin/end;
   // the engage/clear decision lives in the shared hook).
   const setFilterPreview = useFilterPreviewCallback();
   const gesture = useDragEditGesture(beginHslBandsEditCmd, setFilterPreview);
 
-  // Edit target: volatile tab-state (default 'red'), never persisted.
-  const [selectedBand, setSelectedBand] = useState<HslBandName>("red");
+  // Edit target: volatile tab-state, never persisted. The pick rides the
+  // RESOLVED entry (`tail.id` — the edit target or the editable hot tail),
+  // so switching entries drops a stale pick with no effect at all, and the
+  // INITIAL selection derives from the entry's data: the band actually
+  // carrying values is selected on open (the chips used to hardcode red and
+  // never showed the band being edited, in tail AND target mode alike).
+  // Explicit chip clicks win over the derivation; red stays the cold-start
+  // default for an identity entry. (`selectedBand` composes AFTER
+  // `lockedBand` below — pick wins, then a live TAT lock, then data.)
+  const [pick, setPick] = useState<{ entryId: string | undefined; band: HslBandName } | null>(null);
+  const entryId = tail?.id;
+  const pickedBand = pick && pick.entryId === entryId ? pick.band : null;
+  const derivedBand = useMemo(() => deriveHslBandSelection(tailGrade.hsl), [tailGrade]);
 
   // The band the TAT overlay locked onto (overlay-owned field — read only):
   // highlights that chip so the user can see which band a canvas drag drives.
@@ -137,13 +150,24 @@ export function HslPanel() {
   const lockedBand = tatSignal?.lockedBand ?? null;
   const armedParam = tatSignal?.armedParam ?? DEFAULT_ARMED_PARAM;
 
+  const selectedBand = pickedBand ?? lockedBand ?? derivedBand ?? "red";
+
   // The edit target FOLLOWS the TAT lock (see the selection-semantics doc
   // above): the overlay clears `lockedBand` on release, so selection — not a
   // transient highlight — is what makes the hit band stay visibly picked and
   // puts the three sliders on the band the user just drove on the canvas.
-  useEffect(() => {
-    if (lockedBand) setSelectedBand(lockedBand);
-  }, [lockedBand]);
+  // The lock lands in the PICK (entry-scoped), so it survives the release.
+  // Folded during RENDER rather than in an effect: comparing against the last
+  // lock seen lets the pick land on the very render that carries the lock,
+  // with no cascading extra pass and identical entry-switch semantics.
+  const [lastLock, setLastLock] = useState<{ band: HslBandName | null; entryId: string | undefined }>({
+    band: null,
+    entryId: undefined,
+  });
+  if (lockedBand !== lastLock.band || entryId !== lastLock.entryId) {
+    setLastLock({ band: lockedBand, entryId });
+    if (lockedBand) setPick({ entryId, band: lockedBand });
+  }
 
   // TAT mode is the single source of truth for the button state.
   const isTat = state.interaction.interactionMode === "tat";
@@ -297,7 +321,7 @@ export function HslPanel() {
           type="button"
           role="tab"
           aria-selected={selected}
-          onClick={() => setSelectedBand(band)}
+          onClick={() => setPick({ entryId, band })}
           title={`${band} band`}
           className={`relative h-5 flex-1 rounded-md transition-all outline-none focus:outline-none ${
             selected
@@ -318,7 +342,7 @@ export function HslPanel() {
         </button>
       );
     }),
-    [selectedBand, lockedBand, adjustedBands],
+    [selectedBand, lockedBand, adjustedBands, entryId],
   );
 
   // ─── Render ────────────────────────────────────────────────────────────────
@@ -383,6 +407,7 @@ export function HslPanel() {
           </span>
         )}
       </div>
+      <GradientArmRow armKey="hsl" resolveGradient={() => tail?.gradient} commit={{ cmdUid: AdjustmentDrawerAPI.commands.applyGradient.uid, base: { category: "hsl" } }} commitOnCreate />
     </div>
   );
 }

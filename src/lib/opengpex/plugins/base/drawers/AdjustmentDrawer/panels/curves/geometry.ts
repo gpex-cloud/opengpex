@@ -206,3 +206,36 @@ export function insertLocalPreview(
   }
   return { pts: next, index: insertedAt };
 }
+
+// ─── Fallback selection ────────────────────────────────────────────────────────
+
+/**
+ * Deviation above which a control point counts as "deliberately moved" from
+ * the identity line. 1/255 is one code value at the 0–255 precision the In/Out
+ * fields display; anything at or below it reads as an untouched curve.
+ */
+export const FALLBACK_SELECTION_EPS = 1 / 255;
+
+/**
+ * Data-derived fallback selection for the In/Out fields: when no point is
+ * explicitly selected, describe the control point that deviates most from
+ * the identity line (y = x) — the point the user most plausibly edited. A
+ * pure function of the current points, so the fields survive panel switches
+ * AND full page reloads with no persisted UI state at all: the same curve
+ * data always yields the same point, wherever it is displayed from. An
+ * identity (or near-identity) curve yields `null`, keeping the fields at
+ * "-" exactly as before. Ties keep the lowest index (points are x-sorted),
+ * which makes the choice deterministic.
+ */
+export function deriveFallbackSelection(pts: CurvePoints): number | null {
+  let best = -1;
+  let bestDev = FALLBACK_SELECTION_EPS;
+  for (let i = 0; i < pts.length; i++) {
+    const dev = Math.abs(pts[i][1] - pts[i][0]);
+    if (dev > bestDev) {
+      bestDev = dev;
+      best = i;
+    }
+  }
+  return best >= 0 ? best : null;
+}

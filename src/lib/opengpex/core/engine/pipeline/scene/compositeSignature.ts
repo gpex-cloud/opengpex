@@ -183,16 +183,18 @@ function maskedFiltersSig(
     bounds: st.mask
       ? [st.mask.bounds.x, st.mask.bounds.y, st.mask.bounds.w, st.mask.bounds.h]
       : null,
-    // A coverage-bearing adjustment blur's confinement shape (layer-local
-    // rings + feather + AA flag — plain numbers, deterministic JSON): a shape
-    // or feather edit flips the |mflt: token and re-composites. A coverage
-    // stage never carries a painted `mask`, so its bounds stay null and the
-    // |mfltm: `${id}:-` branch is untouched.
+    // A coverage-bearing adjustment blur's confinement terms (layer-local
+    // rings + feather + AA flag, plus the parametric gradient field — plain
+    // numbers, deterministic JSON): a shape, feather or gradient edit flips
+    // the |mflt: token and re-composites. A coverage stage never carries a
+    // painted `mask`, so its bounds stay null and the |mfltm: `${id}:-`
+    // branch is untouched.
     coverage: st.coverage
       ? {
         rings: st.coverage.rings,
         antiAliased: st.coverage.antiAliased,
         featherPx: st.coverage.featherPx,
+        gradient: st.coverage.gradient ?? null,
       }
       : null,
   }));

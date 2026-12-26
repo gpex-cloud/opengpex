@@ -115,6 +115,29 @@ export function translateLayerFilters(
       continue;
     }
 
+    if (instance.gradient) {
+      // A gradient coverage term IS the instance's confinement — the same
+      // dual-term scene coverage the adjustment entries carry (gradient here;
+      // rings+gradient multiply for the adjustment entries). MUTUALLY
+      // EXCLUSIVE with the painted mask: a gradient wins over a committed
+      // mask on the same instance (the two-state model carries ONE
+      // confinement per stage), while a live mid-stroke override above wins
+      // over both. Neutral edge scalars: the gradient's own falloff is the
+      // feather (contract on the carrier field).
+      stages.push({
+        instanceId: instance.id,
+        category: instance.category,
+        params: normalizeFilterParams(instance.category, instance.params),
+        enabled: true,
+        coverage: {
+          antiAliased: true,
+          featherPx: 0,
+          gradient: instance.gradient,
+        },
+      });
+      continue;
+    }
+
     const committedMask = instance.mask;
     if (!committedMask) {
       // B2 whole-image semantics: an enabled instance born without a mask

@@ -487,17 +487,100 @@ export function editorReducer(state: EditorData, action: EditorAction): EditorDa
       if (state.ui.viewportDim.w === action.payload.w && state.ui.viewportDim.h === action.payload.h) return state;
       return { ...state, ui: { ...state.ui, viewportDim: action.payload } };
 
-    case 'SET_INTERACTION':
+    case 'SET_INTERACTION': {
+      const hasActiveEdit = 'activeEdit' in action.payload;
+      const incomingEdit = action.payload.activeEdit;
+      const prevEdit = state.interaction.activeEdit;
+      const prevMode = state.interaction.interactionMode;
+      const currentActiveTool = state.interaction.activeTool;
+
+      let nextMode = action.payload.interactionMode;
+      let nextActiveEdit = hasActiveEdit ? incomingEdit : prevEdit;
+      let restoredTool: NonNullable<InteractionState['activeTool']> | undefined;
+
+      // Forward boundMode rule: claiming an activeEdit focus bound to a
+      // specific interactionMode atomically moves the editor into that mode
+      // and captures the prior armed tool so closing the edit can restore it.
+      if (hasActiveEdit && incomingEdit?.boundMode) {
+        const effectiveMode = nextMode ?? prevMode;
+        const inheritedReturnTool =
+          incomingEdit.returnTool === undefined &&
+          prevEdit?.boundMode === incomingEdit.boundMode
+            ? prevEdit.returnTool
+            : undefined;
+        if (prevMode !== incomingEdit.boundMode) {
+          const capturedTool =
+            currentActiveTool && currentActiveTool.mode === prevMode
+              ? currentActiveTool
+              : undefined;
+          const returnTool = incomingEdit.returnTool ?? inheritedReturnTool ?? capturedTool;
+          nextMode = incomingEdit.boundMode;
+          if (returnTool !== undefined) {
+            nextActiveEdit = { ...incomingEdit, returnTool };
+          }
+        } else {
+          if (effectiveMode !== incomingEdit.boundMode) {
+            nextMode = incomingEdit.boundMode;
+          }
+          if (inheritedReturnTool) {
+            nextActiveEdit = { ...incomingEdit, returnTool: inheritedReturnTool };
+          }
+        }
+      } else if (
+        hasActiveEdit &&
+        incomingEdit == null &&
+        nextMode === undefined &&
+        prevEdit?.returnTool
+      ) {
+        // Explicit exit (setActiveEdit(null)): restore the captured returnTool.
+        restoredTool = prevEdit.returnTool;
+        nextMode = restoredTool.mode;
+      } else if (!hasActiveEdit && nextMode !== undefined && nextActiveEdit?.boundMode) {
+        // Reverse boundMode rule: switching interactionMode away from the
+        // mode an activeEdit focus is bound to atomically releases that focus
+        // without restoring its old returnTool.
+        if (nextActiveEdit.boundMode !== nextMode) {
+          nextActiveEdit = null;
+        }
+      }
+
+      // Clear a stale armed-tool snapshot when switching modes without
+      // supplying a replacement, so later mode transitions never observe a
+      // snapshot from an unrelated previous mode.
+      const shouldClearStaleTool =
+        !restoredTool &&
+        nextMode !== undefined &&
+        !('activeTool' in action.payload) &&
+        currentActiveTool != null &&
+        currentActiveTool.mode !== nextMode;
+
+      const restoredSignals =
+        restoredTool?.signalKey && restoredTool.signalValue !== undefined
+          ? { [restoredTool.signalKey]: restoredTool.signalValue }
+          : undefined;
+
       return {
         ...state,
         interaction: {
           ...state.interaction,
           ...action.payload,
-          signals: action.payload.signals
-            ? { ...(state.interaction.signals || {}), ...action.payload.signals }
-            : (state.interaction.signals || {})
+          ...(nextMode !== undefined ? { interactionMode: nextMode } : {}),
+          ...(hasActiveEdit || nextActiveEdit !== prevEdit
+            ? { activeEdit: nextActiveEdit }
+            : {}),
+          ...(restoredTool ? { activeTool: restoredTool } : {}),
+          ...(shouldClearStaleTool ? { activeTool: null } : {}),
+          signals:
+            action.payload.signals || restoredSignals
+              ? {
+                  ...(state.interaction.signals || {}),
+                  ...(restoredSignals || {}),
+                  ...(action.payload.signals || {}),
+                }
+              : (state.interaction.signals || {})
         }
       };
+    }
 
     case 'TOGGLE_INTERACTION_SIGNAL': {
       const key = action.payload;

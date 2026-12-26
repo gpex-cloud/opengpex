@@ -20,13 +20,12 @@
 'use client';
 
 import React, { useMemo } from 'react';
-import { AlertTriangle, ChevronDown, Layers, Frame, FileJson, Dices, Lasso } from 'lucide-react';
+import { ChevronDown, FileJson, Dices } from 'lucide-react';
 import ActionDropdown from '@opengpex/editor/widgets/ActionDropdown';
 import ComfyNumberInput from '@opengpex/editor/widgets/ComfyNumberInput';
 import FancyTextArea from '@opengpex/editor/widgets/FancyTextArea';
-import FunctionTabs from '@opengpex/editor/widgets/FunctionTabs';
 import Tooltip from '@opengpex/editor/widgets/Tooltip';
-import type { ExposedParam, TextConfig, NumberConfig, PromptConfig, ComboConfig, UserWorkflow, InputSource } from '../protocols';
+import type { ExposedParam, TextConfig, NumberConfig, PromptConfig, ComboConfig, UserWorkflow } from '../protocols';
 
 // ─── Object Info Types ─────────────────────────────────────────────────────────
 
@@ -332,135 +331,3 @@ function ExposedParamControl({ param, value, isRandomSeed, onChange, onToggleRan
 }
 
 // ─── Input Source Selector ─────────────────────────────────────────────────────
-
-export interface InputSourceSelectorProps {
-  inputSource: InputSource;
-  /**
-   * Whether a frame currently exists. Kept in the props contract because both
-   * hosts pass it, but no longer consumed by the renderer: the readiness
-   * status banner it used to feed was removed in favor of per-tab tooltips.
-   */
-  hasFrame: boolean;
-  disabled?: boolean;
-  onChangeSource: (src: InputSource) => void;
-  /**
-   * Whether the host drawer can actually consume the 'selection-mask' source.
-   * Defaults to false so a host that has no mask-upload wiring (AIBridge's
-   * edit API) never sees the option at all; only hosts whose runtime uploads
-   * a selection mask and injects it into the workflow's mask node opt in.
-   */
-  allowSelection?: boolean;
-  /** Whether the active frame currently carries a non-empty selection. */
-  hasSelection?: boolean;
-  /**
-   * Whether the active workflow contains a mask node the selection can be
-   * injected into. Defaults to true; false is honest — the runtime skips the
-   * mask upload entirely when the workflow has no LoadImageMask node, so the
-   * selection would silently do nothing.
-   */
-  workflowHasMaskNode?: boolean;
-  /**
-   * AIBridge-side capability warning: the active endpoint's provider cannot
-   * accept an inpainting mask, so a selection-mask run is doomed before it
-   * starts. Rendered as a second amber line while the Selection source is
-   * active; ComfyBridge callers omit it and keep the hint behavior untouched.
-   */
-  providerLacksMaskWarning?: string;
-}
-
-/** Hint line shown under the input-source selector, paired with a visual tone. */
-export interface InputSourceHint {
-  text: string;
-  /** 'warning' renders amber with an alert icon; 'info' stays muted. */
-  tone: 'warning' | 'info';
-}
-
-/**
- * Resolve the hint line shown under the input-source selector, or null when
- * no caveat applies. Kept pure and exported so the hint logic is pinned by
- * tests without rendering React. Tones carry severity: a missing selection is
- * a neutral "do this first" nudge, while a workflow without a mask node means
- * the selection will be silently ignored and must stand out as a warning.
- */
-export function resolveInputSourceHint(inputSource: InputSource, hasSelection: boolean, workflowHasMaskNode: boolean): InputSourceHint | null {
-  if (inputSource === 'selection-mask' && !hasSelection) {
-    return { text: 'Make a selection on the canvas first.', tone: 'info' };
-  }
-  if (inputSource === 'selection-mask' && hasSelection && !workflowHasMaskNode) {
-    return { text: 'This workflow has no mask node — the selection will be ignored.', tone: 'warning' };
-  }
-  return null;
-}
-
-/**
- * Segmented toggle for choosing img2img input: Active Layer vs Merged Frame,
- * plus an opt-in "Selection" third segment gated by `allowSelection`.
- * Uses FunctionTabs size="sm" for compact styling consistent with the design system.
- * What each source feeds the workflow is explained by a per-tab tooltip instead
- * of a status banner, which used to sit below the tabs and waste panel height.
- * A hint line still appears whenever the current selection-mask choice
- * carries a caveat the run would hit (no selection yet, or the workflow has
- * no mask node to receive it); the latter renders as an amber warning.
- */
-export function InputSourceSelector({ inputSource, disabled, onChangeSource, allowSelection = false, hasSelection = false, workflowHasMaskNode = true, providerLacksMaskWarning }: InputSourceSelectorProps) {
-  const options = [
-    { value: 'active-layer' as InputSource, label: 'Layer', icon: <Layers size={10} />, tooltip: 'from active layer', tooltipAlign: 'start' as const, tooltipPosition: 'bottom' as const },
-    { value: 'merged-frame' as InputSource, label: 'Frame', icon: <Frame size={10} />, tooltip: 'from whole frame', tooltipAlign: 'center' as const, tooltipPosition: 'bottom' as const },
-    // The selection segment is capability-gated: only hosts whose runtime
-    // uploads a selection mask into the workflow's mask node may show it.
-    // Without a live selection it stays disabled, because running with it
-    // would just fail with the same "no selection" error the runtime raises.
-    ...(allowSelection
-      ? [{ value: 'selection-mask' as InputSource, label: 'Selection', icon: <Lasso size={10} />, tooltip: 'Active layer + selection as mask', tooltipAlign: 'end' as const, tooltipPosition: 'bottom' as const, disabled: !hasSelection }]
-      : []),
-  ];
-
-  const hint = resolveInputSourceHint(inputSource, hasSelection, workflowHasMaskNode);
-
-  return (
-    <div className="flex flex-col gap-1.5">
-      <FunctionTabs
-        options={options}
-        value={inputSource}
-        onChange={onChangeSource}
-        disabled={disabled}
-        size="sm"
-        className="h-7"
-      />
-
-      {/* Hint line — spells out the reason for a disabled or ineffective
-          selection-mask choice, which tooltips alone cannot surface. The
-          warning tone (workflow has no mask node) renders amber with an alert
-          icon because the selection would be silently ignored; the info tone
-          (make a selection first) stays muted. */}
-      {hint && (
-        <div className="flex items-center gap-1">
-          {hint.tone === 'warning' && <AlertTriangle size={10} className="text-amber-600 dark:text-amber-400 shrink-0" />}
-          <span
-            className={
-              hint.tone === 'warning'
-                ? 'text-[8px] font-bold text-amber-600 dark:text-amber-400 pl-1 leading-relaxed'
-                : 'text-[8px] font-bold text-[var(--text-muted)] pl-1 leading-relaxed'
-            }
-          >
-            {hint.text}
-          </span>
-        </div>
-      )}
-
-      {/* Host capability warning (AIBridge only): the Selection source is
-          active but the endpoint's provider has no mask support, so the run
-          would fail with the same message the runtime guard raises. Rendered
-          with the hint's warning styling; both lines can coexist (no
-          selection yet + incapable provider), stacking compactly. */}
-      {providerLacksMaskWarning && inputSource === 'selection-mask' && (
-        <div className="flex items-center gap-1">
-          <AlertTriangle size={10} className="text-amber-600 dark:text-amber-400 shrink-0" />
-          <span className="text-[8px] font-bold text-amber-600 dark:text-amber-400 pl-1 leading-relaxed">
-            {providerLacksMaskWarning}
-          </span>
-        </div>
-      )}
-    </div>
-  );
-}

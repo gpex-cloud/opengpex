@@ -31,8 +31,10 @@ import Tooltip from '@opengpex/editor/widgets/Tooltip';
 import { usePluginSelfBusy, useEditorState } from '@opengpex/editor/core/context';
 import { ComfyBridgeIcon } from '../icon';
 import { useComfyBridgeState } from '../hooks';
-import type { RunTarget } from '../protocols';
-import { WorkflowSelector, InputSourceSelector } from './workflower';
+import type { RunTarget , InputSource } from '../protocols';
+import { WorkflowSelector } from './workflower';
+
+import { InputSourceSelector } from './InputSource';
 import { ExecutionProgressPanel } from './progresser';
 import { ComfyBridgeHistory } from './history';
 
@@ -467,10 +469,8 @@ export const ComfyBridgeDrawer = React.memo(function ComfyBridgeDrawer() {
           {activeWorkflow?.mode === 'img2img' && (
             <InputSourceSelector
               inputSource={config.inputSource || 'active-layer'}
-              hasFrame={frameExists}
               disabled={isRunning}
-              onChangeSource={(src) => updateConfig({ inputSource: src })}
-              allowSelection={true}
+              onChangeSource={(src: InputSource) => updateConfig({ inputSource: src })}
               hasSelection={hasSelection}
               workflowHasMaskNode={workflowHasMaskNode}
             />

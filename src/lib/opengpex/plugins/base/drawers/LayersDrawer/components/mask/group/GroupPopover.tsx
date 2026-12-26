@@ -70,7 +70,7 @@ export function computePanelPosition(
   return { left, top };
 }
 
-interface MaskGroupPanelProps {
+interface GroupPopoverProps {
   anchorRect: DOMRect;
   /**
    * The member rows. The panel is CONTENT-AGNOSTIC — the mask families pass
@@ -84,7 +84,7 @@ interface MaskGroupPanelProps {
    * the height). Omitted → only the initial attach and anchor moves remeasure.
    */
   remeasureKey?: number;
-  /** When true auto-close is suppressed (a bitmap member is being edited). */
+  /** When true auto-close is suppressed (a member row's editing session is active). */
   editingActive?: boolean;
   /** testid hook (the mask panel keeps the historical id; the effects panel passes its own). */
   testId?: string;
@@ -118,7 +118,7 @@ interface MaskGroupPanelProps {
  * is an infinite render loop. Hence useCallback with no dependencies, and
  * anchorRect read through a ref instead of the closure.
  */
-export const MaskGroupPanel = ({
+export const GroupPopover = ({
   anchorRect,
   children,
   remeasureKey,
@@ -127,7 +127,7 @@ export const MaskGroupPanel = ({
   onPointerEnter,
   onPointerLeave,
   onClose,
-}: MaskGroupPanelProps) => {
+}: GroupPopoverProps) => {
   const panelRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
@@ -167,8 +167,9 @@ export const MaskGroupPanel = ({
 
   // Auto-close triggers: layer list scroll (captured from any ancestor),
   // a pointer press outside the panel, or Escape. All of them are suspended
-  // while a bitmap member is being edited — the user is painting on the
-  // canvas (outside presses) and must not lose the editing entry point.
+  // while a member's editing session is active — the user may be painting on
+  // the canvas or adjusting sliders in the panel's drawer (both land as
+  // outside presses) and must not lose the editing entry point.
   // The row's own click toggle remains the explicit way out.
   useEffect(() => {
     if (editingActive) return;

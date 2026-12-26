@@ -44,6 +44,7 @@ import {
   scalePolygon, rotatePolygon, solveGizmoResizeScale, measureGizmoResizeAnchor, computeRotationBox, toScreenRotationBox,
   ellipsePathToLocalPolygon, polygonToShape, deriveEdgeDisplayMode, rasterizeRingsToMask
 } from './operators/polygon';
+import { scaleGradient } from './operators/gradient';
 import {
   shapeToPoint2D, point2dToLocalShape, point2dToLocalPolygon,
   invertRings, isBoundingRing, computePolygonBounds as computePolygonBoundsP2D,
@@ -257,6 +258,9 @@ export function createGeometryService(): GeometryService {
       invertRings: (rings: Point2D[][], boundingW: number, boundingH: number) => invertRings(rings, boundingW, boundingH),
       isBoundingRing: (ring: readonly Point2D[], boundingW: number, boundingH: number) => isBoundingRing(ring, boundingW, boundingH),
       computePolygonBounds: (rings: Point2D[][]) => computePolygonBoundsP2D(rings),
+    },
+    gradient: {
+      scaleGradient: (g, sx, sy) => scaleGradient(g, sx, sy),
     },
     getScale: (frame: Frame, camera?: CameraState) => (camera || frame.camera).k,
     asWorldRect: (r: Rect) => asWorldRect(r),

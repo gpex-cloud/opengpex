@@ -24,7 +24,8 @@ import { useEditorServices, useEditorState } from '@opengpex/editor/core/context
 import { EDITOR_Z_INDEX } from '@opengpex/editor/core/helpers/config';
 import { useEraserOverlayState, useBrushCursorTracking, useBrushParams } from './hooks';
 import { useStrokePreviewFastSync, useMaskFocusOverlayFastSync } from './useFastSync';
-import { MASK_EDITING_KEY, MASK_FOCUS_KEY, type MaskEditingSignal } from '../../drawers/LayersDrawer/protocols';
+import { readActiveEdit } from '@opengpex/editor/core/state/activeEdit';
+import { LayersDrawerAPI, MASK_FOCUS_KEY } from '../../drawers/LayersDrawer/protocols';
 import { EraserIcon } from '@opengpex/editor/icons';
 
 // ─── EraserOverlayMain ─────────────────────────────────────────────────────────
@@ -276,7 +277,11 @@ const MaskFocusOverlay = React.memo(function MaskFocusOverlay() {
   const { activeFrame, state } = useEditorState();
   const { assets } = useEditorServices();
 
-  const maskEditing = state.interaction.signals[MASK_EDITING_KEY] as MaskEditingSignal;
+  const editFocus = readActiveEdit<{ layerId?: string }>(state, LayersDrawerAPI.uid);
+  const maskEditing =
+    editFocus?.target && editFocus.payload?.layerId
+      ? { layerId: editFocus.payload.layerId, maskId: editFocus.target }
+      : null;
   const maskFocus = state.interaction.signals[MASK_FOCUS_KEY] as boolean ?? true;
 
   // Resolve layer & mask

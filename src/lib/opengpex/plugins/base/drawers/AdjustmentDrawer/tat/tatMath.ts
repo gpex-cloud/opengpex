@@ -58,6 +58,7 @@ import { linearToSrgb } from '@opengpex/editor/core/color/trc';
 import { classifyBand, rgbToHsl, hslToRgb, HSL_BAND_CENTERS } from '@opengpex/editor/core/color/hslBands';
 import { HSL_BAND_KEYS } from '../protocols';
 import type { HslBandName, HslBandParam } from '../protocols';
+import type { HslBandsState } from '@opengpex/editor/core/types/models';
 
 /** Slider domain of every HSL mixer row (and of the TAT drag). */
 export const TAT_VALUE_MIN = -100;
@@ -158,4 +159,31 @@ export function sampledHueInChainDomain(
   // The chain's TRC wrap: linear_to_srgb is the WGSL pair's TS twin, so the
   // hue `classifyBand` sees here is byte-for-byte the hue `adj_hsl_bands` sees.
   return rgbToHsl([linearToSrgb(lr), linearToSrgb(lg), linearToSrgb(lb)]).h;
+}
+
+/**
+ * Data-derived fallback for the HSL panel's chip selection: the band actually
+ * carrying values — the one the user most plausibly came back to adjust. The
+ * magnitude is the band's L1 sum across the trio (|hue|+|saturation|+|lightness|),
+ * and ANY non-zero trio counts (the ±100 mixer domain has no sub-step noise:
+ * a 1-unit value is as deliberate as a 40-unit one — unlike the curves
+ * panel's 1/255 code-value epsilon, there is no display quantisation to
+ * discount). Ties keep the earliest band in table order, which makes the
+ * choice deterministic. An identity (or absent) state yields `null` — the
+ * panel then falls back to its cold-start default band.
+ */
+export function deriveHslBandSelection(bands: HslBandsState | undefined): HslBandName | null {
+  if (!bands) return null;
+  let best: HslBandName | null = null;
+  let bestMag = 0;
+  for (const band of HSL_BAND_KEYS) {
+    const t = bands[band];
+    if (!t) continue;
+    const mag = Math.abs(t.hue ?? 0) + Math.abs(t.saturation ?? 0) + Math.abs(t.lightness ?? 0);
+    if (mag > bestMag) {
+      bestMag = mag;
+      best = band;
+    }
+  }
+  return best;
 }

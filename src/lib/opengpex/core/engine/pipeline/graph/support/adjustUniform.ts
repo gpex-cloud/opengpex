@@ -165,23 +165,27 @@ export function packAdjustUniform(
         }
       } else if (a.kind === 'channelMix') {
         const m = a.matrix;
+        const c = a.constant ?? [0, 0, 0];
         matrix = mulAdjustMat3([m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]] as Mat9, matrix);
         constant = [
-          constant[0] + a.constant[0],
-          constant[1] + a.constant[1],
-          constant[2] + a.constant[2],
+          constant[0] + c[0],
+          constant[1] + c[1],
+          constant[2] + c[2],
         ];
         matrixTouched = true;
       } else if (a.kind === 'colorBalance') {
-        out[12] = a.shadows[0] * CB_STRENGTH;
-        out[13] = a.shadows[1] * CB_STRENGTH;
-        out[14] = a.shadows[2] * CB_STRENGTH;
-        out[16] = a.midtones[0] * CB_STRENGTH;
-        out[17] = a.midtones[1] * CB_STRENGTH;
-        out[18] = a.midtones[2] * CB_STRENGTH;
-        out[20] = a.highlights[0] * CB_STRENGTH;
-        out[21] = a.highlights[1] * CB_STRENGTH;
-        out[22] = a.highlights[2] * CB_STRENGTH;
+        const shadows = a.shadows ?? [0, 0, 0];
+        const midtones = a.midtones ?? [0, 0, 0];
+        const highlights = a.highlights ?? [0, 0, 0];
+        out[12] = shadows[0] * CB_STRENGTH;
+        out[13] = shadows[1] * CB_STRENGTH;
+        out[14] = shadows[2] * CB_STRENGTH;
+        out[16] = midtones[0] * CB_STRENGTH;
+        out[17] = midtones[1] * CB_STRENGTH;
+        out[18] = midtones[2] * CB_STRENGTH;
+        out[20] = highlights[0] * CB_STRENGTH;
+        out[21] = highlights[1] * CB_STRENGTH;
+        out[22] = highlights[2] * CB_STRENGTH;
         out[30] = a.preserveLuminosity ? 1 : 0;
         flags |= ADJUST_FLAG_COLOR_BALANCE;
       } else if (a.kind === 'hsl') {
@@ -249,6 +253,21 @@ export interface PackAdjustChainOptions {
 }
 
 /**
+ * Whether a grade stage declares a coverage — the ONE predicate both the
+ * covered enumeration (`prepareAdjustCoverage`'s per-stage bake, one array
+ * slice per qualifying stage in chain order) and the uniform packing
+ * (`packAdjustChain`'s coverage_layer assignment below) run. The two MUST
+ * agree stage-for-stage: the bake's slice index i IS the shader's
+ * `coverage_layer` for the i-th qualifying stage, so any divergence
+ * cross-wires every later stage's mask. The translation guarantees a
+ * coverage always carries at least one term, so field presence is the whole
+ * predicate.
+ */
+export function hasStageCoverage(stage: AdjustStageDesc): boolean {
+  return stage.coverage !== undefined;
+}
+
+/**
  * Pack a layer's whole grade chain into the `AdjustChain` uniform layout
  * (`ADJUST_UNIFORM_FLOATS` slots): header (stage_count, window) followed by
  * one packed `AdjustStage` per stage. Stages past `ADJUST_MAX_STAGES` are not
@@ -295,7 +314,7 @@ export function packAdjustChain(
         if (hasCurves) flags |= ADJUST_FLAG_CURVES;
       }
       if (lut3d && options.lut3dResident?.(lut3d.lutId)) flags |= ADJUST_FLAG_LUT3D;
-      if (stage.coverage && options.coverageWindow) {
+      if (hasStageCoverage(stage) && options.coverageWindow) {
         packed[ADJUST_SLOT_COVERAGE_LAYER] = coverageLayer++;
       } else {
         flags |= ADJUST_FLAG_FULL_COVERAGE;

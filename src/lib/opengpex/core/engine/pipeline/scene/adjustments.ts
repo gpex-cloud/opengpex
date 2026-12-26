@@ -37,12 +37,13 @@
  *     order and never interleaved between grade stages:
  *       - `blur` → one `MaskedFilterStageDesc` (`amask-<mask.id>`, category
  *         `blur`, RAW σ) in `blurStages` — executed by `MaskedFilterPass`
- *         AFTER the grade bake. A mask WITHOUT a shape emits a MASKLESS stage
- *         (the whole-layer direct-out path); a mask WITH a frozen selection
- *         shape carries the scene `coverage` snapshot and composes through
- *         the baked coverage weight instead (the shared
- *         `isConfinedBlurStage` predicate enumerates exactly this set on the
- *         bake arm and the Pass, so the two never drift);
+ *         AFTER the grade bake. A mask WITHOUT any coverage term emits a
+ *         MASKLESS stage (the whole-layer direct-out path); a mask WITH a
+ *         coverage term (frozen selection shape and/or gradient) carries the
+ *         scene `coverage` snapshot and composes through the baked coverage
+ *         weight instead (the shared `isCoverageWeightStage` predicate in
+ *         `MaskedFilterPass.ts` enumerates exactly this set on the bake arm
+ *         and the Pass, so the two never drift);
  *       - `edgeFeather` → one σ value pushed to `edgeFeathers` — executed by
  *         `EdgeFeatherPass` (feather-all before blur-all).
  *     The blur σ bypasses `normalizeFilterParams` (the business-filter
@@ -63,6 +64,7 @@ import type {
   ChannelMixState,
   ColorBalanceState,
   CurvesState,
+  GradientCoverage,
   GradeState,
   HslBandsState,
   Layer,
@@ -163,12 +165,16 @@ function translateBasic(a: AdjustmentState | undefined, out: AdjustmentDesc[]): 
 
 function translateLevels(l: LevelsState | undefined, out: AdjustmentDesc[]): TableRow | undefined {
   if (!l || isIdentityLevels(l)) return undefined;
+  // Member-level identity fallbacks: a PARTIAL arm (one member deviates,
+  // the rest missing — the gradient-first birth's `{}` shape grows these)
+  // passes the hardened identity read above, so the missing members must
+  // resolve to their neutral values, never NaN.
   const canonical = {
-    inputBlack: q(l.inputBlack),
-    inputWhite: q(l.inputWhite),
-    gamma: q(l.gamma),
-    outputBlack: q(l.outputBlack),
-    outputWhite: q(l.outputWhite),
+    inputBlack: q(l.inputBlack ?? 0),
+    inputWhite: q(l.inputWhite ?? 255),
+    gamma: q(l.gamma ?? 1),
+    outputBlack: q(l.outputBlack ?? 0),
+    outputWhite: q(l.outputWhite ?? 255),
   };
   const lutId = `levels-${hashString(JSON.stringify(canonical))}`;
   out.push({ kind: 'levels', lutId });
@@ -194,20 +200,28 @@ function translateCurves(c: CurvesState | undefined, out: AdjustmentDesc[]): Tab
 
 function translateChannelMix(m: ChannelMixState | undefined, out: AdjustmentDesc[]): void {
   if (!m || isIdentityChannelMix(m)) return;
+  // Per-member identity fallbacks for PARTIAL arms (same rationale as the
+  // levels translation above).
   out.push({
     kind: 'channelMix',
-    matrix: [...qTriple(m.red), ...qTriple(m.green), ...qTriple(m.blue)],
+    matrix: [
+      ...qTriple(m.red ?? [1, 0, 0]),
+      ...qTriple(m.green ?? [0, 1, 0]),
+      ...qTriple(m.blue ?? [0, 0, 1]),
+    ],
     constant: m.constant ? qTriple(m.constant) : [0, 0, 0],
   });
 }
 
 function translateColorBalance(cb: ColorBalanceState | undefined, out: AdjustmentDesc[]): void {
   if (!cb || isIdentityColorBalance(cb)) return;
+  // Per-member zero fallbacks for PARTIAL arms (same rationale as the
+  // channelMix translation above).
   out.push({
     kind: 'colorBalance',
-    shadows: qTriple(cb.shadows),
-    midtones: qTriple(cb.midtones),
-    highlights: qTriple(cb.highlights),
+    shadows: qTriple(cb.shadows ?? [0, 0, 0]),
+    midtones: qTriple(cb.midtones ?? [0, 0, 0]),
+    highlights: qTriple(cb.highlights ?? [0, 0, 0]),
     preserveLuminosity: cb.preserveLuminosity,
   });
 }
@@ -256,27 +270,42 @@ function translateGradeArms(g: GradeState): ArmTranslation {
 type MaskShape = NonNullable<Layer['adjustMasks']>[number]['shape'];
 
 /**
- * Extract a stage coverage shape from an adjustment mask's frozen selection
- * snapshot — the SINGLE shape→rings extraction BOTH the grade arm
- * (`adjustStages`) and the blur arm (`blurStages`) run, so a shape / feather
- * edit re-confines the two lanes identically. `undefined` when the mask is
- * shapeless or its rings are empty: whole-layer semantics on the grade lane,
- * the maskless direct-out lane on the blur lane. This condition is exactly
- * the coverage term of the shared confinement predicate `isConfinedBlurStage`
- * (`MaskedFilterPass.ts`); at the blur emit point the predicate's remaining
- * terms hold by construction (`enabled` is always true there and the category
- * is literal `'blur'` behind the σ≠0 gate), so a blur stage emitted with a
- * coverage here is precisely a stage the bake arm and the Pass enumerate.
+ * Extract a stage coverage from an adjustment mask's frozen coverage terms —
+ * the SINGLE shape→coverage extraction BOTH the grade arm (`adjustStages`)
+ * and the blur arm (`blurStages`) run, so a shape / feather / gradient edit
+ * re-confines the two lanes identically. The returned descriptor carries
+ * every term the mask has: the polygon snapshot's rings (absent when the
+ * mask is shapeless or its rings are empty) and the parametric gradient
+ * field verbatim (absent when the mask has none); `undefined` only when
+ * NEITHER term exists — whole-layer semantics on the grade lane, the
+ * maskless direct-out lane on the blur lane. This "has at least one term"
+ * condition is exactly the coverage term of the shared weight predicate
+ * `isCoverageWeightStage` (`MaskedFilterPass.ts`); at the blur emit point
+ * the predicate's remaining terms hold by construction (disabled masks
+ * never reach the loop and the stage emits with `enabled: true` behind the
+ * σ≠0 gate), so a blur stage emitted with a coverage here is precisely a
+ * stage the bake arm and the Pass enumerate.
+ *
+ * Term semantics (contracted on `AdjustmentMask`): the effective coverage is
+ * the PRODUCT of the terms — rings × gradient is the selection ∩ gradient
+ * composition. The mask-level `feather` belongs to the RINGS term only; a
+ * gradient-only mask carries neutral edge scalars and never reads it.
  */
 function maskShapeCoverage(
   shape: MaskShape,
   feather: number | undefined,
+  gradient: GradientCoverage | undefined,
 ): MaskedFilterStageCoverage | undefined {
-  if (!shape || shape.rings.length === 0) return undefined;
+  const hasRings = shape !== undefined && shape.rings.length > 0;
+  const rings = hasRings
+    ? shape.rings.map((ring) => ring.map((p) => [p.x, p.y] as const))
+    : undefined;
+  if (!rings && !gradient) return undefined;
   return {
-    rings: shape.rings.map((ring) => ring.map((p) => [p.x, p.y] as const)),
-    antiAliased: shape.antiAliased !== false,
-    featherPx: q(feather ?? 0),
+    ...(rings ? { rings } : {}),
+    antiAliased: hasRings ? shape.antiAliased !== false : true,
+    featherPx: hasRings ? q(feather ?? 0) : 0,
+    ...(gradient ? { gradient } : {}),
   };
 }
 
@@ -329,7 +358,7 @@ export function translateLayerAdjustments(layer: AdjustmentInputs): LayerAdjustm
     // The frozen selection snapshot shared by BOTH neighbourhood lanes: the
     // grade stage's confinement and the blur stage's confinement are the same
     // shape (extracted once, identically).
-    const shapeCoverage = maskShapeCoverage(mask.shape, mask.feather);
+    const shapeCoverage = maskShapeCoverage(mask.shape, mask.feather, mask.gradient);
 
     if (stages.length < ADJUST_MAX_STAGES) {
       const arms = translateGradeArms(g);

@@ -44,6 +44,7 @@ export const EDITOR_Z_INDEX = {
     PLAYBACK: 250,        // L2 component step: animation playback surface (sibling canvas above stage content, below ants)
     OVERLAY: 300,         // L3: STAGE_OVERLAY slot — marching ants, brush canvas surface, text editor
     GUIDES: 310,          // L3 component step: SmartGuides snap lines (one step above the ants, DOM order independent)
+    VIEWPORT_TOOL: 320,   // L3 component step: tool-arm overlays mounted on the VIEWPORT_OVERLAY slot that draw over the document (gradient gesture guides + handles) — own seat, never shared with the ants slot
     FEEDBACK: 400,        // L4: stage-level displacement/angle chip
     PLUGIN_CANVAS: 700,   // L7: 700–999 canvas plugin autonomy band (former DEVELOPER_ZONE)
   },
@@ -85,7 +86,8 @@ export const EDITOR_Z_INDEX = {
   },
   // Segment 6 · TOP (6000–6999) — must beat everything conventional
   TOP: {
-    FULLSCREEN_CAPTURE: 6900, // L9: colour-sampler fullscreen capture — absolute top
+    FULLSCREEN_CAPTURE: 6900, // L9: colour-sampler fullscreen capture — body-mounted, above the whole app
+    ACTIVE_TOOL_OVERLAY: 6910, // L9 component step: the ACTIVE tool's body-mounted overlay (the HSL targeted-adjustment reticle today) — an active tool outranks the passive capture dim when both are up; the active tool is unique, so the seat never collides
   },
 } as const;
 

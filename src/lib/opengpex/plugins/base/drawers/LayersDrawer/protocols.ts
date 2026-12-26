@@ -50,8 +50,9 @@ export const CMD_OPACITY_SHORTCUT = 'cmd.opacity_shortcut';
 
 // ─── Mask Edit Signal ──────────────────────────────────────────────────────────
 
-/** Signal key for mask editing target (stored in interaction.signals) */
-export const MASK_EDITING_KEY = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.signal.mask_editing`;
+
+/** Full uid of the LayersDrawer plugin (used as `interaction.activeEdit.owner`). */
+export const LAYERS_DRAWER_UID = `${PLUGIN_AUTHOR}.${PLUGIN_ID}`;
 
 /** Signal key for mask focus highlight overlay toggle */
 export const MASK_FOCUS_KEY = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.signal.mask_focus`;
@@ -84,8 +85,8 @@ export interface LayerRowSelectedDetail {
 }
 
 export const LayersDrawerAPI = {
+  uid: LAYERS_DRAWER_UID,
   signals: {
-    maskEditing: MASK_EDITING_KEY,
     maskFocus: MASK_FOCUS_KEY,
     showSubLayers: `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${SHOW_SUB_LAYERS_KEY}` as const,
   },

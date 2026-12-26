@@ -44,6 +44,7 @@ import type {
   FilterMaskOverrideMap,
 } from '@opengpex/editor/core/types';
 import { snapCanvasRect } from '@opengpex/editor/core/geometry/operators/snapping';
+import { translateGradient } from '@opengpex/editor/core/geometry/operators/gradient';
 import { resolveLayerGeometry } from '@opengpex/editor/core/engine/pipeline/graph/support/layerGeometry';
 import { translatePathData } from '@opengpex/editor/core/geometry/operators/shape';
 import { shapeToPoint2D } from '@opengpex/editor/core/geometry/operators/point2d';
@@ -1015,11 +1016,12 @@ export class SceneAssembler {
       const { luts: lutPlan, blurStages: adjBlurStages, edgeFeathers: adjEdgeFeathers, ...adjustmentResult } = translateLayerAdjustments(latestLayer);
       const adjVx = shape?.rect.x ?? 0;
       const adjVy = shape?.rect.y ?? 0;
-      // Rings re-base shared by BOTH coverage lanes: the grade stages' and the
-      // blur stages' rings live in the layer-local frame where visibleShape
-      // rect lives, and the GPU mask space is crop-local, so an off-origin
-      // fragment shifts both identically (identity at vx=vy=0 — the array is
-      // passed through by reference, as before).
+      // Coverage re-base shared by BOTH coverage lanes: the grade stages' and
+      // the blur stages' coverage geometry lives in the layer-local frame
+      // where visibleShape rect lives, and the GPU mask space is crop-local,
+      // so an off-origin fragment shifts every term identically — the rings
+      // points AND the gradient's px coordinates (identity at vx=vy=0 — the
+      // array is passed through by reference, as before).
       const rebaseCoverageRings = <T extends { readonly coverage?: MaskedFilterStageCoverage }>(
         stages: T[] | undefined,
       ): T[] | undefined =>
@@ -1030,7 +1032,12 @@ export class SceneAssembler {
                 ...st,
                 coverage: {
                   ...st.coverage,
-                  rings: st.coverage.rings.map((ring) => ring.map((p) => [p[0] - adjVx, p[1] - adjVy] as const)),
+                  ...(st.coverage.rings
+                    ? { rings: st.coverage.rings.map((ring) => ring.map((p) => [p[0] - adjVx, p[1] - adjVy] as const)) }
+                    : {}),
+                  ...(st.coverage.gradient
+                    ? { gradient: translateGradient(st.coverage.gradient, -adjVx, -adjVy) }
+                    : {}),
                 },
               }
               : st,

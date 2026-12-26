@@ -45,6 +45,12 @@ export type InteractionSignalValue = string | number | boolean | null | { [key: 
 
 export type InteractionMode = 'pan' | 'clip' | 'craft' | (string & {});
 
+/**
+ * Runtime-only single-slot exclusive edit focus. Core never interprets
+ * `owner`, `target`, or `payload`; plugins write their own UID and entry ID
+ * as plain data so at most one sub-editor holds focus across the editor.
+ */
+
 export interface InteractionState {
   isInteracting: boolean;
   hoveredLayerId?: string | null;
@@ -66,6 +72,33 @@ export interface InteractionState {
    * `interaction` stays session runtime state.
    */
   activeTool?: { mode: InteractionMode; signalKey?: string; signalValue?: string } | null;
+  /**
+   * Runtime-only single-slot exclusive edit focus shared across plugins (never
+   * persisted). Replacing it atomically ends the previous owner's focus.
+   * Shape mirrors `activeTool` above: an inline anonymous object, core never
+   * interprets the members (plugins write their own UID and entry ID as plain
+   * data).
+   */
+  activeEdit?: {
+    /** Owning plugin UID (e.g. AdjustmentDrawer / FiltersDrawer / LayersDrawer). */
+    owner: string;
+    /** Optional item/entry ID within the owner for intra-plugin mutual exclusion. */
+    target?: string;
+    /** Optional opaque owner-scoped context (e.g. layerId, category). */
+    payload?: unknown;
+    /**
+     * Optional interaction mode this edit focus is bound to. Claiming a focus
+     * with `boundMode` atomically moves `interactionMode` to it; switching
+     * `interactionMode` away from it atomically clears `activeEdit`.
+     */
+    boundMode?: InteractionMode;
+    /**
+     * Optional snapshot of the tool that was active before this focus switched
+     * `interactionMode` to `boundMode`. Explicitly clearing `activeEdit` to
+     * `null` restores this tool atomically.
+     */
+    returnTool?: { mode: InteractionMode; signalKey?: string; signalValue?: string } | null;
+  } | null;
 }
 
 export interface UIConfig {

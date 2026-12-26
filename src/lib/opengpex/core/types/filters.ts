@@ -23,6 +23,7 @@
  */
 
 import type { LocalRect } from './primitives';
+import type { GradientCoverage } from './models';
 
 /**
  * Ordered list of supported pixel filter categories — THE single source of
@@ -186,4 +187,13 @@ export interface LayerFilterInstance {
   params: LayerFilterParams;
   /** Optional coverage mask confining the filter to specific regions. */
   mask?: FilterMask;
+  /**
+   * Parametric gradient coverage term (layer-local px, `GradientCoverage`)
+   * confining the filter along a linear/radial falloff — the same
+   * coverage-semantic field the adjustment-mask entries carry (NOT a mask
+   * family member; never clips alpha). MUTUALLY EXCLUSIVE with `mask` in the
+   * translation: a gradient term wins over a painted mask on the same
+   * instance (the translator emits one coverage/confinement per stage).
+   */
+  gradient?: GradientCoverage;
 }

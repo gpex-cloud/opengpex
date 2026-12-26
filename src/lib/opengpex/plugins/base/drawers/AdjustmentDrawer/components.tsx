@@ -21,8 +21,8 @@
 
 import React from "react";
 import { motion } from "framer-motion";
-import { ChartSpline, NotebookText, RotateCcw as ResetIcon, Settings } from "lucide-react";
-import { useEditorState, usePluginCommands } from "@opengpex/editor/core/context";
+import { ChartSpline, Check, NotebookText, RotateCcw as ResetIcon, Settings } from "lucide-react";
+import { useEditorState, useEditorServices, usePluginCommands } from "@opengpex/editor/core/context";
 import type { AdjustmentDrawerCommandsMap } from "./commands.d";
 import SplitButton from "@opengpex/editor/widgets/SplitButton";
 import { DrawerHeader } from "@opengpex/editor/workspace/components/DrawerHeader";
@@ -37,9 +37,12 @@ import { HslPanel } from "./panels/hsl";
 import { PresetsPanel } from "./panels/presets/PresetsPanel";
 
 import { useAdjustmentDrawer, useGradingToolSwitch, useHotTailGrade } from "./hooks";
-import { collectAdjustedCategories, toolCategory } from "./utils-hotTail";
+import { collectHotTailAdjustedCategories, toolCategory, categoryTool, resolvePanelEditBanner } from "./utils-hotTail";
 import { findSelectedPresetId } from "./grading/presets/preset-chain";
-import type { GradingTool } from "./protocols";
+import { AdjustmentDrawerAPI, type GradingTool } from "./protocols";
+import { GradientOverlayAPI, type GradientDrawState } from "@opengpex/editor/plugins/base/overlays/GradientOverlay/protocols";
+import { readActiveAdjustEdit, summarizeAdjustMask } from "./utils";
+import ActionButton from "@opengpex/editor/widgets/ActionButton";
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
 
@@ -128,16 +131,19 @@ const GRADING_BUTTONS: {
  */
 const GradingPanelButtonGroup = React.memo(function GradingPanelButtonGroup() {
   const { activeTool, selectTool } = useGradingToolSwitch();
-  const { activeLayer } = useEditorState();
+  const { activeFrame, activeLayer, state } = useEditorState();
+  const { geometry } = useEditorServices();
 
-  // Presence dots: a button lights its amber corner dot when the selected
-  // layer's chain holds a NON-identity arm of that category (truth standard
-  // and aggregation in `collectAdjustedCategories` — the same "whole chain,
-  // committed values only" rule as the HSL panel's chip dots). The presets
-  // button never carries one: it launches looks, it doesn't hold an arm.
+  // Presence dots — HOT-TAIL-ONLY truth (ruling 2026-12-26): a button lights
+  // its amber corner dot when the chain's EDITABLE tail is that category's
+  // live entry carrying a NON-identity arm ("this panel would edit real
+  // committed values right now"). Historical entries never light a dot —
+  // their values live on the LayersDrawer rows, not on the header — so at
+  // most ONE button carries a dot. The presets button never carries one: it
+  // launches looks, it doesn't hold an arm.
   const adjustedCategories = React.useMemo(
-    () => collectAdjustedCategories(activeLayer),
-    [activeLayer],
+    () => collectHotTailAdjustedCategories(geometry, activeFrame, activeLayer),
+    [geometry, activeFrame, activeLayer],
   );
   // Presets accent: the button's icon goes BLUE while a preset-derived chain
   // is live on the layer (`fromPreset` masks present — the same lookup the
@@ -147,6 +153,13 @@ const GradingPanelButtonGroup = React.memo(function GradingPanelButtonGroup() {
     () => findSelectedPresetId(activeLayer?.adjustMasks) !== null,
     [activeLayer],
   );
+  // Secondary-editing tone: while an edit target is active on this layer,
+  // the target category's panel button wears the pink wash — the same
+  // "session open" signal the row pencil carries (unscoped uid read; the
+  // store subscription through `useEditorState` keeps it reactive).
+  const editTarget = activeLayer ? readActiveAdjustEdit(state) : null;
+  const editingCategory =
+    editTarget && editTarget.layerId === activeLayer?.id ? editTarget.category : null;
   const items: ActionGroupItem<GradingTool>[] = GRADING_BUTTONS.map((btn) => ({
     key: btn.tool,
     icon: btn.iconSmall,
@@ -154,6 +167,7 @@ const GradingPanelButtonGroup = React.memo(function GradingPanelButtonGroup() {
     active: activeTool === btn.tool,
     hint: btn.tool !== "presets" && adjustedCategories.has(toolCategory(btn.tool)),
     accented: btn.tool === "presets" && presetApplied,
+    activeTone: btn.tool !== "presets" && editingCategory === toolCategory(btn.tool) ? "pink" : undefined,
   }));
 
   return <ActionGroup items={items} onSelect={selectTool} />;
@@ -178,9 +192,99 @@ const GradingPanelButtonGroup = React.memo(function GradingPanelButtonGroup() {
  * For Step 4 it invokes `resetActivePanel` — resetting only the visible
  * sub-panel's layer state, which is the more conservative default.
  */
+/**
+ * Monotonic nonce source for the gradient arm writes — module-level so no
+ * component render scope ever stamps an impure value (the react-hooks purity
+ * rule the arm rows follow), and so the session-projection effect can
+ * recognise the arms IT wrote (see {@link AdjustmentDrawerComponent}).
+ */
+let gradientArmNonceSeq = 0;
+const nextGradientArmNonce = () => ++gradientArmNonceSeq;
+
+/**
+ * The shared gradient-overlay arm uid (the signal this drawer's editing
+ * session projects itself onto — see the session-projection effect below).
+ */
+const GRADIENT_DRAW_UID = GradientOverlayAPI.signals.gradientDraw;
+
 export const AdjustmentDrawerComponent = React.memo(function AdjustmentDrawerComponent() {
   const { activeTool, activeLayer } = useAdjustmentDrawer();
   const { resetActivePanelCmd, resetAllGradingCmd, openSettingsCmd } = usePluginCommands<AdjustmentDrawerCommandsMap>();
+  const { actions } = useEditorServices();
+  const { state } = useEditorState();
+  const editTarget = readActiveAdjustEdit(state);
+  // The in-panel editing banner: names the entry being edited and offers the
+  // in-panel way out (confirm = clear the target; everything downstream —
+  // overlay withdrawal, pencil tone, panel fallback — follows from that one
+  // signal write). Null in tail mode.
+  const bannerMask = resolvePanelEditBanner(editTarget, activeLayer, activeTool);
+
+  // ── Session projection: the gradient overlay's lifecycle ────────────────
+  // Mutual exclusion lives in `state.interaction.activeEdit`: any other owner
+  // writing activeEdit immediately clears `editTarget` above, so this effect
+  // only projects our own edit target onto `gradientDraw` and withdraws the
+  // arm when our target clears (or loses its gradient). No nonce refs, no
+  // foreign-session yielding, and no self-heal resurrection.
+  React.useEffect(() => {
+    const target =
+      editTarget && activeLayer && editTarget.layerId === activeLayer.id
+        ? (activeLayer.adjustMasks ?? []).find((m) => m.id === editTarget.maskId)
+        : undefined;
+    const gradient = target?.gradient;
+    const arm = state.getStateSignal<GradientDrawState | null>(GRADIENT_DRAW_UID, null);
+    const ours =
+      !!arm && arm.commit.cmdUid === AdjustmentDrawerAPI.commands.applyGradient.uid;
+    if (target && gradient) {
+      if (
+        ours &&
+        arm.layerId === activeLayer!.id &&
+        arm.maskId === target.id &&
+        arm.editGradient === gradient
+      ) {
+        return;
+      }
+      actions.setStateSignal(GRADIENT_DRAW_UID, {
+        kind: gradient.kind,
+        mode: 'edit',
+        layerId: activeLayer!.id,
+        armKey: categoryTool(target.category),
+        maskId: target.id,
+        editGradient: gradient,
+        preset: true,
+        sticky: true,
+        commit: {
+          cmdUid: AdjustmentDrawerAPI.commands.applyGradient.uid,
+          base: { category: target.category, maskId: target.id },
+          previewCmdUid: AdjustmentDrawerAPI.commands.previewGradient.uid,
+        },
+        nonce: nextGradientArmNonce(),
+      } as unknown as Parameters<typeof actions.setStateSignal>[1]);
+      return;
+    }
+    if (ours) {
+      actions.setStateSignal(GRADIENT_DRAW_UID, null);
+    }
+  }, [editTarget, activeLayer, actions, state]);
+
+  // Layer-switch / deleted-target guard: editing a mask is bound to its live
+  // entry on the active layer.
+  React.useEffect(() => {
+    if (!editTarget) return;
+    const stillExists =
+      !!activeLayer &&
+      editTarget.layerId === activeLayer.id &&
+      (activeLayer.adjustMasks ?? []).some((m) => m.id === editTarget.maskId);
+    if (!stillExists) {
+      actions.setActiveEdit(null);
+    }
+  }, [editTarget, activeLayer, actions]);
+
+  // Panel-switch guard: editing a mask is bound to its category panel.
+  React.useEffect(() => {
+    if (!editTarget || !activeLayer) return;
+    if (categoryTool(editTarget.category) === activeTool) return;
+    actions.setActiveEdit(null);
+  }, [activeTool, editTarget, activeLayer, actions]);
 
   const handleResetPanel = React.useCallback(() => {
     resetActivePanelCmd?.execute();
@@ -240,6 +344,28 @@ export const AdjustmentDrawerComponent = React.memo(function AdjustmentDrawerCom
         </motion.div>
       ) : (
         <motion.div layout="position" className="flex flex-col">
+          {bannerMask && (
+            // The card wears the ActionGroup's editing pink (activeTone pink
+            // treatment); the confirm check alone stays amber.
+            <div className="flex items-center justify-between gap-1 rounded-md bg-pink-500/[0.16] ring-1 ring-inset ring-pink-500/50 dark:bg-pink-500/[0.22] dark:ring-pink-400/40 px-2 py-1 mb-1.5">
+              <span className="text-[9px] font-bold text-pink-600 dark:text-pink-400 truncate leading-none tracking-tight">
+                {`Editing: ${summarizeAdjustMask(bannerMask)} — sliders write here`}
+              </span>
+              <ActionButton
+                icon={<Check size={11} />}
+                tooltip="Close editing (back to the latest step)"
+                tooltipAlign="end"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  actions.setActiveEdit(null);
+                }}
+                variant="glass"
+                size="sm"
+                className="w-5 h-5 shrink-0"
+                iconClassName="text-amber-600 dark:text-amber-400"
+              />
+            </div>
+          )}
           <ChainStatusLine tool={activeTool} />
           {activeTool === "presets" && <PresetsPanel />}
           {activeTool === "basic" && <BasicPanel />}

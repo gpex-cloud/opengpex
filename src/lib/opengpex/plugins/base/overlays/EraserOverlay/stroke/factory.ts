@@ -32,7 +32,8 @@ import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { BrushOverlayAPI, type BrushOverlayConfig } from '../../BrushOverlay/protocols';
 import { tipShapeFromCraftKeys } from '../../BrushOverlay/panel';
 import { LEGACY_CRAFT_DRAWER_CONFIG_KEY, resolveBrushConfig } from '../../BrushOverlay/panel/useBrushPanel';
-import { LayersDrawerAPI, type MaskEditingSignal } from '../../../drawers/LayersDrawer/protocols';
+import { readActiveEdit } from '@opengpex/editor/core/state/activeEdit';
+import { LayersDrawerAPI } from '../../../drawers/LayersDrawer/protocols';
 import { DEFAULT_BRUSH_SIZE } from '../protocols';
 import { MaskStrokeSession } from './session';
 import type { MaskSessionRecordDesc } from './session';
@@ -106,7 +107,11 @@ function createMaskSession(
   }
   const targetLayer = targetLayerInfo.layer;
 
-  const maskEditing = e.state.interaction.signals[LayersDrawerAPI.signals.maskEditing] as MaskEditingSignal;
+  const editFocus = readActiveEdit<{ layerId?: string }>(e.state, LayersDrawerAPI.uid);
+  const maskEditing =
+    editFocus?.target && editFocus.payload?.layerId
+      ? { layerId: editFocus.payload.layerId, maskId: editFocus.target }
+      : null;
   const hasFocusedMask = maskEditing && maskEditing.layerId === targetLayer.id;
 
   const enabledMasks = targetLayer.bitmapMasks?.filter(m => m.enabled) ?? [];

@@ -2,6 +2,12 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.6.0
+
+- Masks: Adjustments and filters can now be faded with a gradient — drag a linear or radial falloff on the canvas and the effect eases out along it, with a draggable midpoint to rebalance the fade.
+- Masks: Mask editing now holds a single focus — starting to edit another mask hands the canvas over and retires the previous editor, so two editors can no longer fight over the same strokes.
+- AI Bridge: Both AI drawers gain an input source picker — generate from the active layer, the merged frame, or the active layer with the selection acting as an inpainting mask.
+
 ## 2.5.6
 
 - Workspace: Entering selection mode or Re-Canvas from another tool now remembers that tool — leaving either returns you to where you were instead of dropping to the default, and picking a different tool yourself cancels the memory.

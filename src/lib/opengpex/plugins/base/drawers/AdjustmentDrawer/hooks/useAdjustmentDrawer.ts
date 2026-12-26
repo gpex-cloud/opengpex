@@ -32,6 +32,7 @@ import type { AdjustmentDrawerCommandsMap, AdjustmentDrawerSignalsMap } from '..
 import type { ActiveGradingTool, GradingTool, AdjustmentDrawerConfig } from '../protocols';
 import { writeFilterPreviewFlag } from '@opengpex/editor/core/state/volatile/stations/filter';
 import { resolveActiveGradingTool } from '../protocols';
+import { readActiveAdjustEdit } from '../utils';
 import { resolveEditableTail } from '../utils-hotTail';
 
 const EMPTY_GRADE: GradeState = {};
@@ -41,17 +42,24 @@ const EMPTY_GRADE: GradeState = {};
 /**
  * useHotTailGrade — the grade a panel of `category` should display and edit.
  *
- * `grade` is the EDITABLE hot tail's parameter bundle (see `utils-hotTail.ts`):
- * the chain's last mask when it is enabled, of this category, and its
- * coverage matches the current selection — otherwise an empty bundle, which
- * the panel renders as its defaults (cold start: the next write appends a
- * new mask). `committedCount` is how many masks of this category the layer
- * already carries, so the panel can tell the user that earlier steps exist
- * in the chain (their values cannot be folded into one slider — the
- * composition of two brightness curves is not a brightness curve). `tail`
- * exposes the full editable mask record for panels that need mask-level
- * fields (e.g. the frozen `shape` presence and the mask-level `feather` the
- * Mask Feather row reads) — `undefined` = cold start.
+ * Resolution order:
+ *  1. The EDIT TARGET (the LayersDrawer pencil's secondary-editing session):
+ *     when the target is on this layer and of this category, the panel
+ *     displays and edits THAT chain entry (PS adjustment-layer semantics —
+ *     historical entries are editable in place; chain order untouched).
+ *     A disabled entry still loads: its row is dimmed and the renderer skips
+ *     it, but its values stay user-editable.
+ *  2. The EDITABLE hot tail (see `utils-hotTail.ts`): the chain's last mask
+ *     when it is enabled, of this category, and its coverage matches the
+ *     current selection.
+ *  3. Otherwise an empty bundle — the panel renders its defaults (cold
+ *     start: the next write appends a new mask).
+ *
+ * `committedCount` is how many masks of this category the layer already
+ * carries. `tail` exposes the full resolved mask record for panels that need
+ * mask-level fields (e.g. the frozen `shape` presence, the mask-level
+ * `feather` the Mask Feather row reads, the `gradient` the GradientArmRow
+ * re-arms) — `undefined` = cold start.
  */
 export function useHotTailGrade(category: GradeCategory): {
   grade: GradeState;
@@ -59,14 +67,21 @@ export function useHotTailGrade(category: GradeCategory): {
   committedCount: number;
   tail: AdjustmentMask | undefined;
 } {
-  const { activeFrame, activeLayer } = useEditorState();
+  const { activeFrame, activeLayer, state } = useEditorState();
   const { geometry } = useEditorServices();
+  const editTarget = readActiveAdjustEdit(state);
   return useMemo(() => {
     if (!activeFrame || !activeLayer) return { grade: EMPTY_GRADE, tailId: undefined, committedCount: 0, tail: undefined };
-    const tail = resolveEditableTail(geometry, activeFrame, activeLayer, category);
+    // Edit target first — validated against the live layer (layer match,
+    // entry exists, category match); a stale signal is inert by construction.
+    const targetMask =
+      editTarget && editTarget.layerId === activeLayer.id && editTarget.category === category
+        ? (activeLayer.adjustMasks ?? []).find((m) => m.id === editTarget.maskId)
+        : undefined;
+    const tail = targetMask ?? resolveEditableTail(geometry, activeFrame, activeLayer, category);
     const committedCount = (activeLayer.adjustMasks ?? []).filter((m) => m.category === category).length;
     return { grade: tail?.grade ?? EMPTY_GRADE, tailId: tail?.id, committedCount, tail };
-  }, [activeFrame, activeLayer, geometry, category]);
+  }, [activeFrame, activeLayer, geometry, category, editTarget]);
 }
 
 

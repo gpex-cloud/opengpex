@@ -509,7 +509,7 @@ export function TatTool() {
   const bandIndex = lockedBand ? HSL_BAND_KEYS.indexOf(lockedBand) : -1;
 
   return createPortal(
-    <div className="fixed inset-0 select-none pointer-events-none" style={{ zIndex: EDITOR_Z_INDEX.TOP.FULLSCREEN_CAPTURE }}>
+    <div className="fixed inset-0 select-none pointer-events-none" style={{ zIndex: EDITOR_Z_INDEX.TOP.ACTIVE_TOOL_OVERLAY }}>
       {/* Bullseye reticle over the document (or while a drag is held). The
           concentric-ring target — the classic TAT mark — is deliberately a
           DIFFERENT shape family from the eyedropper's fine crosshair: this

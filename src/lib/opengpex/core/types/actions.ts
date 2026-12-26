@@ -128,12 +128,19 @@ export interface EditorActions {
   updateUI: (patch: Partial<UIConfig>) => void;
   updateViewSize: (size: { w: number; h: number }) => void;
   setInteraction: (patch: Partial<InteractionState>) => void;
+  setActiveEdit: (focus: InteractionState['activeEdit']) => void;
   setStateSignal: (key: string, value: InteractionSignalValue) => void;
   toggleStateSignal: (key: string) => void;
   withSignal: <T>(key: string, task: () => Promise<T>) => Promise<T>;
   notifyHUD: (message: string, type?: 'info' | 'success' | 'error', subtitle?: string) => void;
 
-  executeCommand: <P = unknown, R = unknown>(id: string, payload?: P) => R;
+  executeCommand: <P = unknown, R = unknown>(
+    id: string,
+    payload?: P,
+    /** Runtime dispatch options: `noundo` suppresses the undo checkpoint for
+     *  one invocation inside an already-checkpointed interaction window. */
+    options?: { noundo?: boolean },
+  ) => R;
 
   registerShortcut: (shortcut: EditorShortcut) => void;
   unregisterShortcut: (id: string) => void;
@@ -275,6 +282,7 @@ export interface EditorActions {
       adjustMask: {
         toggle: AdvCommandRef<{ frameId?: string; layerId: string; maskId: string }>;
         remove: AdvCommandRef<{ frameId?: string; layerId: string; maskId: string }>;
+        removeAll: AdvCommandRef<{ layerId: string }>;
       };
       // Layer render effects (A8). Only the chain toggle lives here — it
       // mutates document state. The effects drawer's openEffectInstancePanel

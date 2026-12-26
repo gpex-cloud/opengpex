@@ -73,6 +73,8 @@ import FunctionTabs from "@opengpex/editor/widgets/FunctionTabs";
 import type { AdjustmentDrawerCommandsMap } from "../commands.d";
 import { DEFAULT_ADJUSTMENTS_STATE } from "../protocols";
 import { useAdjustmentDrawer, useDragEditGesture, useFilterPreviewCallback, useHotTailGrade } from "../hooks";
+import { GradientArmRow } from "@opengpex/editor/plugins/base/overlays/GradientOverlay/components/GradientArmRow";
+import { AdjustmentDrawerAPI } from "../protocols";
 
 // ─── Slider descriptors ────────────────────────────────────────────────────────
 
@@ -427,7 +429,11 @@ function readAdjustments(
   // baseline writes masks carrying ONLY the fields the user touched (e.g.
   // `{ blur: 4 }`), so any other field can be absent. normalizeHueDeg
   // (undefined) would fold to NaN; the hue identity is 0.
-  return { ...src, hueRotate: normalizeHueDeg(src.hueRotate ?? 0) };
+  return {
+    ...DEFAULT_ADJUSTMENTS_STATE,
+    ...src,
+    hueRotate: normalizeHueDeg(src.hueRotate ?? 0),
+  };
 }
 
 
@@ -839,7 +845,11 @@ export function BasicPanel() {
         ))}
       </div>
 
-
+      {/* Gradient Mask — the coverage-property row (same band as Clip
+          Feather): arms the canvas gesture that re-scopes this panel's
+          editable tail onto a drawn linear/radial gradient. Rendered ONCE
+          after the slider list, outside the per-slider fragment. */}
+      <GradientArmRow armKey="basic" resolveGradient={() => tailMask?.gradient} commit={{ cmdUid: AdjustmentDrawerAPI.commands.applyGradient.uid, base: { category: "basic" } }} commitOnCreate />
     </div>
   );
 }

@@ -58,40 +58,30 @@
  *    filters). Escape / an outside pointerdown / layer-list scroll / clicking
  *    the group row again remain the other dismissal paths, owned by the
  *    MaskGroupPanel's outside-press handling.
- *  - Clicking a row SELECTS the instance: it selects the host layer, sets the
- *    retouch sub-mode to the instance's category (a tool-preference config
- *    write, not a document mutation), activates the retouch tool, and
- *    publishes the `signal.active_filter_instance` jump payload
- *    `{ layerId, instanceId, nonce }`. Selection never creates or resurrects
- *    an instance — it is signals and preferences only. The RetouchPanel dials
- *    whichever record its painted-application resolution owns for that
- *    category on the newly active layer (the most recent instance carrying a
- *    `mask`), so the jump lands exactly when the clicked instance is that
- *    application; a maskless whole-image panel binding is never a retouch
- *    dial target.
+ *  - Row clicks are deliberately INERT (ruling 2026-12-26): a list row that
+ *    silently switched the active tool read as an accidental mode change, so
+ *    the retired jump-to-retouch select is gone — the tint / eye / trash
+ *    buttons are this row's entire interaction surface, and per-instance dial
+ *    editing lives in the Retouch tool's own binding (the newest painted
+ *    application per category), not here.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, Trash2 } from 'lucide-react';
 import ActionButton from '@opengpex/editor/widgets/ActionButton';
-import type { Layer, LayerFilterInstance, InteractionSignalValue } from '@opengpex/editor/core/types';
+import type { Layer, LayerFilterInstance } from '@opengpex/editor/core/types';
 import {
   getFilterChain,
   filterInstanceOrdinal,
   filterInstanceLabel,
 } from '@opengpex/editor/core/layer/filters';
-import { useEditorState, useEditorServices } from '@opengpex/editor/core/context';
+import { useEditorServices } from '@opengpex/editor/core/context';
 import { useMaskTintActive, useAnyMaskTintActive } from '@opengpex/editor/core/state/volatile';
-// Cross-plugin invocation per the facade spec: the producing plugin's API
-// carries the registered uid; the consumer dispatches by
-// `actions.executeCommand(uid)` — never a hand-typed id string.
-import { CraftContainerAPI } from '@opengpex/editor/plugins/base/drawers/CraftContainer/protocols';
-import { RetouchOverlayAPI } from '@opengpex/editor/plugins/base/overlays/RetouchOverlay/protocols';
-import { MaskGroupPanel } from './MaskGroupPanel';
+import { GroupPopover } from './GroupPopover';
 import {
   MaskTintButton,
   actionClusterVisibilityClass,
-} from './MaskTintButton';
+} from '../MaskTintButton';
 
 /** Shared 28px row geometry — mirrors the mask/effect family rows. The
  * `group/filter` scope drives the trailing hover actions' reveal. */
@@ -129,57 +119,6 @@ export function planFilterGroup(
   return count === 1 ? 'flat' : 'group';
 }
 
-// ─── Row-level select (jump-to-retouch) ──────────────────────────────────────
-
-/**
- * The exact action sequence a filter row click performs, extracted so tests
- * can assert the dispatch order against recorded action spies. Pure
- * orchestration over the injected `actions` — no store access of its own:
- *
- *  1. select the host layer (the retouch panel's tail resolution reads the
- *     ACTIVE layer, so the jump must land there first),
- *  2. publish the jump signal `{ layerId, instanceId, nonce }`,
- *  3. dial the retouch sub-mode to the instance's category (a persisted tool
- *     preference — the panel reads the mode from its config slice),
- *  4. activate the retouch tool, but only when it is not active yet:
- *     CraftContainer's setCraft command TOGGLES, and a jump from inside the
- *     retouch tool must not switch the tool off.
- */
-export function dispatchFilterInstanceSelect(
-  actions: {
-    setActiveLayer: (frameId: string, layerId: string | null) => void;
-    setStateSignal: (key: string, value: InteractionSignalValue) => void;
-    updatePluginConfig: (pluginId: string, patch: Record<string, unknown>) => void;
-    executeCommand: <P>(id: string, payload?: P) => unknown;
-  },
-  opts: {
-    frameId: string | undefined;
-    layerId: string;
-    instanceId: string;
-    category: LayerFilterInstance['category'];
-    /** CraftContainer's currently active craft, null when no tool is active. */
-    activeCraft: string | null | undefined;
-  },
-): void {
-  // A jump without a frame has nowhere to land — the panel's tail resolution
-  // reads the active layer of the ACTIVE frame.
-  if (!opts.frameId) return;
-  actions.setActiveLayer(opts.frameId, opts.layerId);
-  actions.setStateSignal(RetouchOverlayAPI.signals.activeFilterInstance, {
-    layerId: opts.layerId,
-    instanceId: opts.instanceId,
-    nonce: Date.now(),
-  });
-  actions.updatePluginConfig(RetouchOverlayAPI.configKey, {
-    retouchToolMode: opts.category,
-  });
-  if (opts.activeCraft !== 'retouch') {
-    actions.executeCommand(CraftContainerAPI.commands.setCraft.uid, {
-      craft: 'retouch',
-    });
-  }
-}
-
 // ─── Member row ───────────────────────────────────────────────────────────────
 
 /**
@@ -197,7 +136,6 @@ export function FilterMemberRow({
   /** 1-based within-category ordinal (the core vocabulary's naming authority). */
   ordinal: number;
 }) {
-  const { activeFrame, state } = useEditorState();
   const { actions } = useEditorServices();
 
   const enabled = instance.enabled;
@@ -215,27 +153,10 @@ export function FilterMemberRow({
   // one boolean snapshot — the row re-renders only when its own gate flips.
   const tintActive = useMaskTintActive(layerId, instance.id);
 
-  const select = useCallback(() => {
-    dispatchFilterInstanceSelect(actions, {
-      frameId: activeFrame?.id,
-      layerId,
-      instanceId: instance.id,
-      category: instance.category,
-      activeCraft: state.interaction.signals[CraftContainerAPI.signals.activeCraft] as
-        | string
-        | null
-        | undefined,
-    });
-  }, [actions, activeFrame, layerId, instance.id, instance.category, state]);
-
   return (
     <div
       className={ROW_CLASS}
       data-testid={`filter-row-${instance.id}`}
-      onClick={(e) => {
-        e.stopPropagation();
-        select();
-      }}
     >
       {/* Family badge, letter "F" — the MaskItem member badge with the
           filters letter and the sky family tint. */}
@@ -301,7 +222,7 @@ export function FilterMemberRow({
  * keeping each row's within-category ordinal computed against the original
  * chain order so labels never renumber.
  */
-export function FilterGroupItem({
+export function FilterGroup({
   layerId,
   instances,
 }: {
@@ -438,7 +359,7 @@ export function FilterGroupItem({
       </div>
 
       {open && anchorRect && (
-        <MaskGroupPanel
+        <GroupPopover
           testId="filter-group-panel"
           anchorRect={anchorRect}
           remeasureKey={instances.length}
@@ -463,7 +384,7 @@ export function FilterGroupItem({
               ordinal={filterInstanceOrdinal(instances, instance.id)}
             />
           ))}
-        </MaskGroupPanel>
+        </GroupPopover>
       )}
     </>
   );

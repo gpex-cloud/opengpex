@@ -52,8 +52,8 @@ import FancyTextArea from "@opengpex/editor/widgets/FancyTextArea";
 import { useAIBridgeState } from "./hooks";
 import { usePluginSelfBusy, useEditorState } from "@opengpex/editor/core/context";
 import { AIMode, AIModelInfo, ModelModality, AI_MODE_META, AIEndpoint, supportsGenerativeFill, PROVIDER_LACKS_MASK_WARNING } from "./protocols";
-import { InputSourceSelector } from "@opengpex/editor/plugins/base/drawers/ComfyBridgeDrawer/components/workflower";
 import { AIBridgeHistory } from "./panels/history";
+import { InputSourceSelector } from "./panels/InputSourceSelector";
 
 type DrawerTab = "generate" | "history";
 const MODE_ICONS: Record<AIMode, React.ReactNode> = {
@@ -607,17 +607,14 @@ export const AIGenerationDrawer = React.memo(function AIGenerationDrawer() {
             </div>
 
             {/* Input Source Selector (Edit + Describe) — placed at the
-                bottom, matching ComfyBridgeDrawer's layout. AIBridge has no
-                workflow concept, so workflowHasMaskNode stays at its default
-                (true). AIBridge consumes the emitted source directly: the
-                shared selector only offers and emits 'selection-mask' when
-                allowSelection is on and hasSelection is true. */}
+                bottom. AIBridge's own selector: the Selection segment is
+                always offered (disabled without a live selection), and the
+                provider capability warning renders while Selection is the
+                active source. */}
             {needsSourceImage && (
               <InputSourceSelector
                 inputSource={inputSource}
-                hasFrame={Boolean(activeFrame)}
                 disabled={isGenerating}
-                allowSelection={true}
                 hasSelection={hasSelection}
                 providerLacksMaskWarning={providerLacksMask ? PROVIDER_LACKS_MASK_WARNING : undefined}
                 onChangeSource={setInputSource}

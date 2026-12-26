@@ -90,9 +90,11 @@ export const ADV_LAYER_BITMAP_MASK_CLEAR = 'adv.layer.bitmapMask.clear_all';
 export const ADV_LAYER_CLIP_MASK_TOGGLE = 'adv.layer.clipMask.toggle';
 export const ADV_LAYER_CLIP_MASK_RELEASE_GROUP = 'adv.layer.clipMask.release_group';
 
-// Adjustment masks (the grade chain) — toggle / remove one entry.
+// Adjustment masks (the grade chain) — toggle / remove one entry, or clear
+// the whole chain in one undo step (the group row's stack delete).
 export const ADV_LAYER_ADJUST_MASK_TOGGLE = 'adv.layer.adjustMask.toggle';
 export const ADV_LAYER_ADJUST_MASK_REMOVE = 'adv.layer.adjustMask.remove';
+export const ADV_LAYER_ADJUST_MASK_REMOVE_ALL = 'adv.layer.adjustMask.removeAll';
 
 // Layer render effects (A8) — toggle one chain entry's enabled flag. This is
 // the ONLY effect command in the adv namespace: it mutates document state

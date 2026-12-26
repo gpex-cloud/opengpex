@@ -447,6 +447,26 @@ export const CONTRACT_GROUPS: TranslatorContractGroup[] = [
     ],
   },
 
+  {
+    id: 'G8',
+    name: 'Parametric gradient coverage field (linear/radial falloff weights)',
+    domain: 'grade/mask',
+    backend: 'dual',
+    cache: 'gradient coverage bake key (prepareAdjustCoverage per-stage key parts)',
+    sites: [
+      {
+        file: 'core/geometry/operators/gradient.ts',
+        symbol: 'gradientCoverageWeight',
+        role: 'contract-authority',
+      },
+      {
+        file: 'core/engine/gpu/shaders/gradientCoverage.ts',
+        symbol: 'cs_main',
+        role: 'counterpart',
+      },
+    ],
+  },
+
   // ── SH-* shader operator families (WGSL coverage ledger) ──
 
   {
@@ -825,6 +845,20 @@ export const MANUAL_TWINS: ManualTwinPair[] = [
       'plugin capsule probe rides the same on-edge generosity via pointSegmentDistanceSq ' +
       'and HIT_TOLERANCE_PX exported from void-probe.ts. Geometry changes on the GPU side ' +
       'must update the probe the same way.',
+  },
+  {
+    id: 'TWIN-GRADIENT-FALLOFF',
+    gpuSide: { file: 'core/engine/gpu/shaders/gradientCoverage.ts', symbol: 'gradient_falloff_weight' },
+    tsSide: { file: 'core/geometry/operators/gradient.ts', symbol: 'gradientCoverageWeight' },
+    lockstep:
+      'The exact linear/radial falloff contract of the parametric gradient coverage ' +
+      '(axis projection with the segment-length-squared denominator; rotated elliptical ' +
+      'normalized distance with the plateau ramp and the plateau-near-1 hard step; the ' +
+      '1e-3 minimum radius/length clamps; the inverted complement). The TS side is the ' +
+      'CPU authority (golden oracle tests); the WGSL side bakes the texel weights the ' +
+      'coverage compositors sample. Same clamps, same epsilon, same branch structure on ' +
+      'both sides — a formula change on either side must land on both, or the baked ' +
+      'weights and the CPU grid diverge.',
   },
 ];
 

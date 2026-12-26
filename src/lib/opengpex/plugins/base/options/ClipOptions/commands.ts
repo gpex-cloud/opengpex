@@ -149,6 +149,13 @@ function activateClipTool(
   const current = (ctx.activeFrame?.latestClipTool as ClipTool | undefined) ?? 'rect';
   const tool = resolveTool(current, wasInClip);
   if (!wasInClip) {
+    const activeTool = ctx.state.interaction.activeTool;
+    const currentMode = ctx.state.interaction.interactionMode;
+    saveClipReturnTool(
+      activeTool && activeTool.mode === currentMode && activeTool.mode !== 'clip'
+        ? activeTool
+        : null,
+    );
     ctx.actions.setInteraction({ interactionMode: 'clip', activeTool: { mode: 'clip' } });
   }
   ctx.actions.executeCommand(
@@ -195,8 +202,13 @@ export const CLIP_OPTIONS_COMMANDS = {
         return;
       }
 
+      const currentMode = ctx.state.interaction.interactionMode;
       const activeTool = ctx.state.interaction.activeTool;
-      saveClipReturnTool(activeTool && activeTool.mode !== 'clip' ? activeTool : null);
+      saveClipReturnTool(
+        activeTool && activeTool.mode === currentMode && activeTool.mode !== 'clip'
+          ? activeTool
+          : null,
+      );
       ctx.actions.setInteraction({ interactionMode: 'clip', activeTool: { mode: 'clip' } });
     },
     // Space re-rebound (2026-10-26 ruling): Space toggles selection mode and
@@ -448,7 +460,10 @@ export const CLIP_OPTIONS_COMMANDS = {
       if (currentMode !== 'pan' && currentMode !== 'clip') {
         const activeTool = ctx.state.interaction.activeTool;
         saveReCanvasReturnTool(
-          activeTool && activeTool.mode !== 'pan' && activeTool.mode !== 'clip'
+          activeTool &&
+            activeTool.mode === currentMode &&
+            activeTool.mode !== 'pan' &&
+            activeTool.mode !== 'clip'
             ? activeTool
             : null,
         );

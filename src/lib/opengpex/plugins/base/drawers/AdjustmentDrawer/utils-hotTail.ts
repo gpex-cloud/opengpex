@@ -20,10 +20,20 @@
 'use client';
 
 /**
- * utils-hotTail.ts — The HOT TAIL rules of the adjustment drawer, pure and shared
- * by the commands (write side) and the panels (read side).
+ * utils-hotTail.ts — the adjustment drawer's SHARED PURE READ-SIDE module,
+ * consumed by the commands (write side) and the panels/hooks (read side)
+ * alike. Three rule families live here:
  *
- * THE MODEL. A layer's grade is an ordered chain of adjustment masks
+ * 1. THE HOT TAIL (below): which chain entry a panel of category C displays
+ *    and edits — the last mask of the chain when it is enabled, of that
+ *    category, and coverage-matched against the current selection.
+ * 2. THE CATEGORY ↔ TOOL MAPPING and the chain-entry summaries/predicates
+ *    derived from it (`collectHotTailAdjustedCategories`'s presence dots,
+ *    `resolvePanelEditBanner`'s editing banner).
+ * 3. THE SELECTION SNAPSHOT geometry helpers the writes need
+ *    (`projectSelectionToLayer`, `selectionMatchesShape`).
+ *
+ * THE HOT-TAIL MODEL. A layer's grade is an ordered chain of adjustment masks
  * (`Layer.adjustMasks`); every panel commit is one single-category entry
  * appended to the chain, and the chain order is the render order. The one
  * exception is the HOT TAIL: while the user keeps working in the same
@@ -33,10 +43,10 @@
  * absolute-value slider stacked on itself would double the effect).
  *
  * The hot tail is DERIVED FROM DATA, never stored: the last mask of the chain
- * is the hot tail of category C iff it is enabled, its category is C, and
- * its coverage matches the current selection state (both whole-layer, or
- * both the same frozen polygon). Leaving the layer and coming back keeps the
- * tail editable (Photoshop: returning to an adjustment layer still edits it);
+ * is the hot tail of category C iff it is enabled, its category is C, and its
+ * coverage matches the current selection state (both whole-layer, or both the
+ * same frozen polygon). Leaving the layer and coming back keeps the tail
+ * editable (Photoshop: returning to an adjustment layer still edits it);
  * committing another category, changing or clearing the selection, or
  * disabling the tail freezes it — the next commit appends.
  *
@@ -48,6 +58,7 @@ import type {
   Frame,
   GeometryService,
   GradeCategory,
+  GradeState,
   Layer,
   LocalPolygon,
 } from '@opengpex/editor/core/types';
@@ -72,40 +83,68 @@ export function toolCategory(tool: GradingTool): GradeCategory {
 }
 
 /**
- * Which grade categories hold REAL state on this layer — the presence-dot
- * truth for the header's panel buttons. A category qualifies when at least
- * one ENABLED chain mask carries a NON-identity arm of that category,
- * aggregated across the whole chain (the same standard as the HSL chip
- * dots): an earlier committed mask keeps its category lit, a tail the user
- * zeroed back goes dark, disabled masks and all-identity arms never count.
- *
- * The basic arm is tested with `isIdentityBasicColor` — the PANEL-visible
- * scalars — because blur/edgeFeather are not sliders in this drawer: a
- * blur-only mask must not light the Basic button while every slider reads
- * its default.
+ * Whether one category's grade arm sits at its identity — the per-category
+ * dispatch behind the presence-dot truth. The basic arm tests
+ * `isIdentityBasicColor` (the PANEL-visible scalars) because blur/edgeFeather
+ * are not sliders in this drawer: a blur-only mask must never light a dot.
  */
-export function collectAdjustedCategories(layer: Layer | undefined | null): Set<GradeCategory> {
-  const adjusted = new Set<GradeCategory>();
-  for (const mask of layer?.adjustMasks ?? []) {
-    if (!mask.enabled) continue;
-    const g = mask.grade;
-    let identity = true;
-    switch (mask.category) {
-      case 'basic': identity = isIdentityBasicColor(g.adjustments); break;
-      case 'levels': identity = isIdentityLevels(g.levels); break;
-      case 'curves': identity = isIdentityCurves(g.curves); break;
-      case 'channelMix': identity = isIdentityChannelMix(g.channelMix); break;
-      case 'colorBalance': identity = isIdentityColorBalance(g.colorBalance); break;
-      case 'hsl': identity = isIdentityHslBands(g.hsl); break;
-    }
-    if (!identity) adjusted.add(mask.category);
+function isCategoryIdentity(category: GradeCategory, grade: GradeState): boolean {
+  switch (category) {
+    case 'basic': return isIdentityBasicColor(grade.adjustments);
+    case 'levels': return isIdentityLevels(grade.levels);
+    case 'curves': return isIdentityCurves(grade.curves);
+    case 'channelMix': return isIdentityChannelMix(grade.channelMix);
+    case 'colorBalance': return isIdentityColorBalance(grade.colorBalance);
+    case 'hsl': return isIdentityHslBands(grade.hsl);
   }
+}
+
+/**
+ * The presence-dot truth for the header's panel buttons — scoped to the
+ * EDITABLE HOT TAIL ONLY (ruling 2026-12-26, replacing the whole-chain
+ * aggregation): a button lights its dot when the chain's editable tail IS
+ * that category's live entry AND carries a non-identity arm — "this panel
+ * would edit real committed values right now". Historical entries never
+ * light a dot (their values live on the LayersDrawer rows, not on the
+ * header), which also means at most ONE button carries a dot: only the
+ * chain's last mask can be the editable tail. An identity or disabled tail,
+ * a coverage mismatch, or an empty chain all read dark.
+ */
+export function collectHotTailAdjustedCategories(
+  geometry: GeometryService,
+  frame: Frame | undefined | null,
+  layer: Layer | undefined | null,
+): Set<GradeCategory> {
+  const adjusted = new Set<GradeCategory>();
+  const masks = layer?.adjustMasks ?? [];
+  if (!frame || !layer || masks.length === 0) return adjusted;
+  const tail = resolveEditableTail(geometry, frame, layer, masks[masks.length - 1].category);
+  if (!tail || isCategoryIdentity(tail.category, tail.grade)) return adjusted;
+  adjusted.add(tail.category);
   return adjusted;
 }
 
 /** Grade category → grading tool (panel id). */
 export function categoryTool(category: GradeCategory): GradingTool {
   return category === 'channelMix' ? 'mixer' : category;
+}
+
+/**
+ * The chain entry the CURRENT panel's edit banner should name: the edit
+ * target when it is live on this layer, of THIS panel's category, and its
+ * entry still exists on the chain. A stale target is inert by construction
+ * on every read path — here it must not show either. `null` = no banner
+ * (tail mode: the panel edits the latest step, nothing to announce).
+ */
+export function resolvePanelEditBanner(
+  editTarget: { layerId: string; maskId: string; category: GradeCategory } | null | undefined,
+  activeLayer: Layer | undefined | null,
+  activeTool: GradingTool,
+): AdjustmentMask | null {
+  if (!editTarget || !activeLayer) return null;
+  if (editTarget.layerId !== activeLayer.id) return null;
+  if (categoryTool(editTarget.category) !== activeTool) return null;
+  return (activeLayer.adjustMasks ?? []).find((m) => m.id === editTarget.maskId) ?? null;
 }
 
 /**
@@ -179,6 +218,14 @@ export function resolveEditableTail(
   // must match the current selection. A disabled tail never counts (a hidden
   // entry must not be edited silently); a coverage mismatch means the user
   // re-confined — cold start, the next write appends a new mask.
+  //
+  // A GRADIENT-bearing tail stays EDITABLE: after the gradient re-scope the
+  // tail IS this panel session's entity ("this adjustment now applies along
+  // the gradient"), so further slider writes keep patching it in place — the
+  // tail-patch path rewrites only the grade arm and preserves the gradient
+  // term. To open a NEW same-category step, disable the entry first (a
+  // disabled tail is always cold); a changed selection cold-starts through
+  // the ordinary shape-match rule below.
   if (!tail.enabled || tail.category !== category) return undefined;
   const selection = projectSelectionToLayer(geometry, frame, layer);
   return selectionMatchesShape(selection, tail.shape) ? tail : undefined;

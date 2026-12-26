@@ -66,4 +66,20 @@ export const LayerAdjustMaskCommands = {
       ctx.actions.updateLayer(frame.id, layer.id, { adjustMasks: next.length ? next : undefined });
     },
   } as EditorCommand<{ frameId?: string; layerId: string; maskId: string }, void>,
+
+  // The group row's stack delete: the WHOLE grade chain goes in ONE undoable
+  // step (the filter family's removeAll shape). Empty-chain no-op keeps the
+  // byte-stable discipline (no write at all).
+  removeAllAdjustMasks: {
+    id: P.ADV_LAYER_ADJUST_MASK_REMOVE_ALL,
+    name: 'Remove All Adjustment Masks',
+    undoable: true,
+    execute: (ctx: EditorContextValue, payload: { layerId: string }): void => {
+      if (!payload?.layerId) return;
+      const frame = findFrameOfLayer(ctx, payload.layerId);
+      const layer = frame?.layers.byId[payload.layerId];
+      if (!frame || !layer?.adjustMasks?.length) return;
+      ctx.actions.updateLayer(frame.id, layer.id, { adjustMasks: undefined });
+    },
+  } as EditorCommand<{ layerId: string }, void>,
 };

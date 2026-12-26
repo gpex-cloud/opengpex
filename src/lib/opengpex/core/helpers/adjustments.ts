@@ -34,11 +34,9 @@ import type {
   ColorBalanceState,
   CurvesState,
   GradeState,
-  HslBandTrio,
   HslBandsState,
   LevelsState,
 } from '@opengpex/editor/core/types';
-import { HSL_BAND_NAMES, type HslBandName } from '@opengpex/editor/core/color/hslBands';
 
 
 /** Basic COLOUR scalars at defaults (brightness/contrast/saturation=100, hue=0,
@@ -86,19 +84,28 @@ export function isIdentityCurves(c: CurvesState | undefined): boolean {
 
 export function isIdentityLevels(l: LevelsState | undefined): boolean {
   if (!l) return true;
+  // Missing members read as identity: grade arms may be EMPTY objects ({}),
+  // e.g. the gradient-first birth (`createAdjustMask(category, {})`) — the
+  // state model defines absent = the member's neutral value.
   return (
-    l.inputBlack === 0 &&
-    l.inputWhite === 255 &&
-    l.gamma === 1 &&
-    l.outputBlack === 0 &&
-    l.outputWhite === 255
+    (l.inputBlack ?? 0) === 0 &&
+    (l.inputWhite ?? 255) === 255 &&
+    (l.gamma ?? 1) === 1 &&
+    (l.outputBlack ?? 0) === 0 &&
+    (l.outputWhite ?? 255) === 255
   );
 }
 
 export function isIdentityChannelMix(m: ChannelMixState | undefined): boolean {
   if (!m) return true;
-  const eq = (v: readonly [number, number, number], t: [number, number, number]) =>
-    v[0] === t[0] && v[1] === t[1] && v[2] === t[2];
+  // A missing member tuple compares as its IDENTITY value (`v ?? t`) — grade
+  // arms may be EMPTY objects ({}), e.g. the gradient-first birth
+  // (`createAdjustMask(category, {})`), and absent = the member's neutral
+  // value by the state model.
+  const eq = (v: readonly [number, number, number] | undefined, t: readonly [number, number, number]) => {
+    const w = v ?? t;
+    return w[0] === t[0] && w[1] === t[1] && w[2] === t[2];
+  };
   return (
     eq(m.red, [1, 0, 0]) &&
     eq(m.green, [0, 1, 0]) &&
@@ -109,7 +116,10 @@ export function isIdentityChannelMix(m: ChannelMixState | undefined): boolean {
 
 export function isIdentityColorBalance(cb: ColorBalanceState | undefined): boolean {
   if (!cb) return true;
-  const isZero = (v: readonly [number, number, number]) => v[0] === 0 && v[1] === 0 && v[2] === 0;
+  // A missing trio reads as zero (identity): grade arms may be EMPTY objects
+  // ({}), e.g. the gradient-first birth (`createAdjustMask(category, {})`) —
+  // the state model defines absent = the member's neutral value.
+  const isZero = (v?: readonly [number, number, number]) => !v || (v[0] === 0 && v[1] === 0 && v[2] === 0);
   return isZero(cb.shadows) && isZero(cb.midtones) && isZero(cb.highlights);
 }
 
