@@ -65,7 +65,128 @@ export const initialState: EditorData = {
   history: {
     byFrameId: {}
   },
+  editCounter: {},
 };
+
+/**
+ * Frame fields whose writes NEVER represent a document-content change, so
+ * patching only these must not bump the frame's edit counter:
+ * - `camera`: viewport state (pan/zoom/rotate) — deliberately excluded from
+ *   undo tracking as well (see `reconcileFrameState`).
+ * - `thumbnail`: derived display cache written by the file loader after the
+ *   real ingest write (which already bumped) — the cache itself is not an
+ *   edit.
+ * - `latestClipTool`: UI tool memory mirrored onto the frame, also excluded
+ *   from undo tracking.
+ */
+const NON_DOCUMENT_FRAME_FIELDS: ReadonlySet<string> = new Set([
+  'camera',
+  'thumbnail',
+  'latestClipTool',
+]);
+
+/**
+ * Resolve the frame ids whose edit counter the given action must bump, or an
+ * empty array when the action never represents a document-content change.
+ * `prev` supplies the dispatch-time context the payload alone cannot carry
+ * (the active frame targeted by undo/redo).
+ *
+ * The counted set is the complete family of state-accepted writes that alter
+ * a frame's document content: layer CRUD/reorder, frame geometry and aspect,
+ * clip box, per-frame undo/redo restorations, and whole-frame replacement.
+ * Everything else (viewport, focus, history bookkeeping, UI, interaction
+ * state) yields no targets.
+ */
+function editCounterTargets(prev: EditorData, action: EditorAction): string[] {
+  switch (action.type) {
+    case 'ADD_LAYER':
+    case 'UPDATE_LAYER':
+    case 'BATCH_UPDATE_LAYER':
+    case 'REMOVE_LAYERS':
+    case 'REORDER_LAYERS':
+    case 'SET_LAYERS':
+    case 'SET_CANVAS_CLIP_BOX':
+    case 'SET_IMAGE_ASPECT':
+    case 'SET_CANVAS_ASPECT':
+      return [action.payload.frameId];
+
+    case 'UPDATE_FRAME': {
+      // A patch restricted to non-document fields (camera/thumbnail/tool
+      // memory) is not an edit. An empty patch carries no change either.
+      const keys = Object.keys(action.payload.patch);
+      if (keys.length > 0 && keys.every(k => NON_DOCUMENT_FRAME_FIELDS.has(k))) return [];
+      return [action.payload.id];
+    }
+
+    case 'BATCH_UPDATE_FRAME': {
+      // Per-frame decision: a batch mixing document and non-document patches
+      // bumps only the frames whose patches actually touch document content.
+      const targets: string[] = [];
+      for (const [frameId, patch] of Object.entries(action.payload.patches)) {
+        const keys = Object.keys(patch);
+        if (keys.length > 0 && keys.every(k => NON_DOCUMENT_FRAME_FIELDS.has(k))) continue;
+        targets.push(frameId);
+      }
+      return targets;
+    }
+
+    case 'HISTORY_UNDO':
+    case 'HISTORY_REDO':
+      // Undo/redo restores a DIFFERENT document state — it is a content
+      // change for dirty-detection purposes even though it manipulates the
+      // undo stack. Monotonic bumping also breaks the past-length collision
+      // where undo-then-re-edit would return the stack to its baseline
+      // length and read as "in sync" with genuinely different content.
+      return [prev.activeFrameId ?? ''];
+
+    case 'REPLACE_FRAME':
+      // Whole-frame replacement swaps in different document content (the
+      // overwrite-download path). Bumping keeps any pre-existing sync record
+      // honest: a replaced frame that keeps a stale baseline would falsely
+      // read as "synced" despite diverged content.
+      return [action.payload.frameId];
+
+    default:
+      return [];
+  }
+}
+
+/**
+ * Central edit-counter bookkeeping for the editor reducer: after the core
+ * switch has produced the next state, bump the targeted frames' counters by
+ * exactly one when the action represents a document-content change.
+ *
+ * Guards:
+ * - `next === prev`: the core switch returned the same reference (a rejected
+ *   write: missing frame/layer, empty undo stack) — a no-op is not an edit.
+ * - Frame existence in `next`: never resurrects a counter entry for a frame
+ *   the action removed.
+ *
+ * Centralizing here (instead of sprinkling `+1` through the switch) keeps the
+ * counted-action list auditable in one place and guarantees a bump happens
+ * exactly once per accepted write, regardless of how many internal fields the
+ * case rewrote.
+ */
+function bumpEditCounter(next: EditorData, prev: EditorData, action: EditorAction): EditorData {
+  if (next === prev) return next;
+
+  const frameIds = editCounterTargets(prev, action);
+  if (frameIds.length === 0) return next;
+
+  const counters = { ...(next.editCounter ?? {}) };
+  let bumped = false;
+  for (const frameId of frameIds) {
+    if (!frameId || !next.frames.byId[frameId]) continue;
+    counters[frameId] = (counters[frameId] ?? 0) + 1;
+    bumped = true;
+  }
+  return bumped ? { ...next, editCounter: counters } : next;
+}
+
+export function editorReducer(state: EditorData, action: EditorAction): EditorData {
+  const next = editorReducerCore(state, action);
+  return bumpEditCounter(next, state, action);
+}
 
 /**
  * Re-seed the armed tool from its persisted mirror (`ui.activeTool`) during
@@ -93,7 +214,12 @@ function seedPersistedTool(
   };
 }
 
-export function editorReducer(state: EditorData, action: EditorAction): EditorData {
+/**
+ * Core state-machine switch. Exported name is reserved for the wrapped
+ * `editorReducer` above, which layers the centralized edit-counter bookkeeping
+ * on top of everything this switch produces.
+ */
+function editorReducerCore(state: EditorData, action: EditorAction): EditorData {
   switch (action.type) {
     case 'SET_LOADED':
       return { ...state, isLoaded: action.payload };
@@ -117,6 +243,12 @@ export function editorReducer(state: EditorData, action: EditorAction): EditorDa
             ...state.history.byFrameId,
             [frame.id]: { past: [], future: [], checkpoint: null }
           }
+        },
+        // New frame starts its edit-counter ledger at zero — the baseline every
+        // later write bumps (sync consumers seed their baseline from this).
+        editCounter: {
+          ...state.editCounter,
+          [frame.id]: 0
         }
       };
     }
@@ -177,17 +309,23 @@ export function editorReducer(state: EditorData, action: EditorAction): EditorDa
       const nextByFrameId = { ...state.history.byFrameId };
       idsToRemove.forEach(id => delete nextByFrameId[id]);
 
+      // 2.5 Per-frame edit-counter cleanup: same lifecycle as the history
+      // ledger — the frames are gone, so their counters must not leak.
+      const nextEditCounters = { ...state.editCounter };
+      idsToRemove.forEach(id => delete nextEditCounters[id]);
+
       return {
         ...state,
         frames: { byId: nextById, order: nextOrder },
         activeFrameId: nextActiveFrameId,
-        history: { byFrameId: nextByFrameId }
+        history: { byFrameId: nextByFrameId },
+        editCounter: nextEditCounters
       };
     }
 
 
     case 'CLEAR_ALL_DATA': {
-      return { ...state, frames: { byId: {}, order: [] }, activeFrameId: null, history: { byFrameId: {} } };
+      return { ...state, frames: { byId: {}, order: [] }, activeFrameId: null, history: { byFrameId: {} }, editCounter: {} };
     }
 
     case 'REORDER_FRAMES': {
@@ -952,6 +1090,11 @@ export function editorReducer(state: EditorData, action: EditorAction): EditorDa
             )
           : state.pluginConfig,
         history: finalHistory,
+        // Edit counters ride the restored snapshot verbatim; a legacy snapshot
+        // without the field starts every frame at zero. Deliberately NOT
+        // reset by HISTORY_RESET / SET_HISTORY / HISTORY_TRUNCATE — those
+        // reshape the undo stacks, not the document content the counters count.
+        editCounter: payload.editCounter ?? {},
         isLoaded: true,
         confirm: null,
         interaction: seedPersistedTool(state.interaction, payload.ui?.activeTool),

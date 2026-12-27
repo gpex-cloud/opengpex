@@ -139,6 +139,23 @@ export interface EditorData {
   choice: { isVisible: boolean; title: string; options: Array<{ id: string; label: string; description?: string; icon?: string; iconGradient?: string; primary?: boolean }>; helpText?: string; switchConfig?: { label: string; description?: string; defaultValue?: boolean } } | null;
   interaction: InteractionState;
   history: GlobalHistoryState;
+  /**
+   * Per-frame monotonically increasing physical-edit counter, keyed by
+   * frameId. Bumped exactly once per state-accepted write that changes a
+   * frame's document content (layers, geometry, clip box, aspect, undo/redo
+   * restorations, frame replacement). Deliberately OUTSIDE
+   * `history.byFrameId`: the undo stack's length is a byproduct of
+   * checkpoint-diff bookkeeping (cold checkpoints absorb the first edit,
+   * gestures coalesce, `MAX_HISTORY_STEPS` saturates), so it can never serve
+   * as a change counter — consumers that need "did this frame change since a
+   * baseline" (cloud sync dirty detection) read this instead.
+   *
+   * Viewport-only writes (`UPDATE_CAMERA`), focus changes
+   * (`SET_ACTIVE_LAYER`), history bookkeeping (`SIGNAL_COMMIT`,
+   * `HISTORY_RESET`, `HISTORY_TRUNCATE`) and UI/interaction actions do NOT
+   * bump it. Persisted with the project so baselines survive a reload.
+   */
+  editCounter: Record<string, number>;
 }
 
 export interface EditorState extends EditorData {

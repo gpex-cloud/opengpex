@@ -45,8 +45,20 @@ export interface SaveResult {
 export interface SyncRecord {
   version: number;
   savedAt: string;
-  /** history.past.length at the time of last save/download */
-  savedHistoryLength: number;
+  /**
+   * The frame's `editCounter[frameId]` value at the moment the cloud
+   * copy was written (save or download). The counter is a monotonically
+   * increasing physical-edit counter maintained by the core reducer, so
+   * dirty detection is `currentCounter !== savedCounter` — it never rides the
+   * undo stack, whose length lags/absorbs edits depending on checkpoint and
+   * gesture-coalescing state.
+   *
+   * Records written before this field existed carry only the retired
+   * `savedHistoryLength`; readers treat a missing `savedCounter` as "unknown
+   * baseline" and report dirty (the safe direction — re-saving is
+   * idempotent and rewrites the record with a real counter value).
+   */
+  savedCounter: number;
 }
 
 export { CORE_VERSION as APP_VERSION } from '@opengpex/editor/core/plugin/version';

@@ -51,10 +51,14 @@ export function clearSyncRecord(frameId: string): void {
   } catch { /* noop */ }
 }
 
-export function hasUnsavedChanges(frameId: string, historyPastLength: number): boolean {
+export function hasUnsavedChanges(frameId: string, currentEditCounter: number): boolean {
   const record = loadSyncRecord(frameId);
   if (!record) return false;
-  return historyPastLength !== record.savedHistoryLength;
+  // Legacy record (pre-counter format, carries only the retired
+  // savedHistoryLength): the baseline is unrepresentable in counter terms, so
+  // report dirty and let the next save rewrite the record with a real value.
+  if (record.savedCounter === undefined) return true;
+  return currentEditCounter !== record.savedCounter;
 }
 
 // ─── Command Payloads ────────────────────────────────────────────────────────

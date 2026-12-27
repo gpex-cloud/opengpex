@@ -96,12 +96,14 @@ export const useCloudMenu = () => {
   const [syncTick, setSyncTick] = useState(0);
   const bumpSyncTick = useCallback(() => setSyncTick(t => t + 1), []);
 
-  // ─── Sync Status (History-based Dirty Detection) ────────────────
-  // Use active frame's history.past.length as the dirty-check signal source.
-  // Only true user edit operations (SIGNAL_COMMIT) will change history.past.length,
-  // internal system operations (import, thumbnail update, re-render) will not.
-  const activeFrameHistory = activeFrame ? state.history.byFrameId[activeFrame.id] : null;
-  const activeHistoryPastLength = activeFrameHistory?.past?.length ?? 0;
+  // ─── Sync Status (Edit-Counter-based Dirty Detection) ───────────
+  // The dirty signal is the active frame's per-frame edit counter — a
+  // monotonically increasing count the core reducer bumps on every
+  // state-accepted document write. Unlike history.past.length it cannot
+  // absorb the first edit after a cold checkpoint, coalesce gestures, or
+  // saturate at MAX_HISTORY_STEPS, and undo/redo keep it monotonic so an
+  // undo-then-re-edit never collides with the saved baseline.
+  const activeFrameEditCounter = activeFrame ? (state.editCounter?.[activeFrame.id] ?? 0) : 0;
 
   const syncStatus: SyncStatus = useMemo(() => {
     if (!isSignedIn) return 'OFFLINE';
@@ -110,9 +112,9 @@ export const useCloudMenu = () => {
     const record = loadSyncRecord(activeFrame.id);
     if (!record) return 'NEVER_SAVED';
 
-    return hasUnsavedChanges(activeFrame.id, activeHistoryPastLength) ? 'LOCAL_AHEAD' : 'SYNCED';
+    return hasUnsavedChanges(activeFrame.id, activeFrameEditCounter) ? 'LOCAL_AHEAD' : 'SYNCED';
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeFrame, isSignedIn, activeHistoryPastLength, syncTick]);
+  }, [activeFrame, isSignedIn, activeFrameEditCounter, syncTick]);
 
   // Populate lastSaveResult from localStorage when frame changes,
   // and validate that the cloud file still exists (handles remote deletion / stale records).
@@ -148,7 +150,15 @@ export const useCloudMenu = () => {
     if (!activeFrame || savePhase === 'PACKING' || savePhase === 'UPLOADING') return;
 
     // Prevent unnecessary save when already synced (no local changes since last save)
-    if (!hasUnsavedChanges(activeFrame.id, state.history.byFrameId[activeFrame.id]?.past?.length ?? 0) && loadSyncRecord(activeFrame.id)) return;
+    if (!hasUnsavedChanges(activeFrame.id, state.editCounter?.[activeFrame.id] ?? 0) && loadSyncRecord(activeFrame.id)) return;
+
+    // Baseline the counter BEFORE the async save starts. The upload window is
+    // not an edit boundary — the packing/packing commands dispatch no
+    // document writes — and capturing the callback-fresh value here keeps
+    // the record immune to the stale-closure problem a post-await read
+    // would have. If the user edits DURING the upload, the live counter moves
+    // past this baseline and the status correctly reports LOCAL_AHEAD.
+    const savedCounter = state.editCounter?.[activeFrame.id] ?? 0;
 
     try {
       const result = await saveToCloudCmd.execute({
@@ -156,12 +166,11 @@ export const useCloudMenu = () => {
         onPhaseChange: setSavePhase,
       });
 
-      // Record sync state: snapshot current frame's history length as baseline
-      const historyPastLength = state.history.byFrameId[activeFrame.id]?.past?.length ?? 0;
+      // Record sync state: the counter snapshot taken before the upload began
       saveSyncRecord(activeFrame.id, {
         version: result.version,
         savedAt: new Date().toISOString(),
-        savedHistoryLength: historyPastLength,
+        savedCounter,
       });
 
       setLastSaveResult({
@@ -182,7 +191,7 @@ export const useCloudMenu = () => {
       actions.notifyHUD(`⚠️ ${message}`, 'error');
       setTimeout(() => setSavePhase('IDLE'), 3000);
     }
-  }, [activeFrame, savePhase, saveToCloudCmd, state.history, bumpSyncTick, actions]);
+  }, [activeFrame, savePhase, saveToCloudCmd, state.editCounter, bumpSyncTick, actions]);
 
   // ─── Cloud Gallery ────────────────────────────────────────────
   const handleOpenBrowser = useCallback(() => {
@@ -213,12 +222,28 @@ export const useCloudMenu = () => {
       if (result) {
         setShowBrowser(false);
 
-        // Establish SyncRecord for newly downloaded frame
-        // import triggers resetHistory -> past.length = 0, so savedHistoryLength = 0
+        // Establish SyncRecord for the downloaded frame, baselined on the
+        // frame's edit counter. The import dispatches (ADD_FRAME or
+        // REPLACE_FRAME) have been enqueued by the unpack command, but this
+        // closure still holds the PRE-import state snapshot — which is
+        // exactly what the baseline needs, deterministically:
+        //   • new frame (ADD_FRAME): the reducer initializes its counter at 0
+        //     and this snapshot has no entry for it → baseline 0.
+        //   • overwrite (REPLACE_FRAME): the reducer bumps the replaced
+        //     frame's counter by exactly one, and this snapshot still holds
+        //     the pre-replace value → baseline = pre + 1.
+        // Reading a "fresher" counter here would race React's commit (the
+        // store's state ref syncs in a passive effect, after this
+        // continuation), so the deterministic arithmetic is used instead.
+        // result.id === file.fileLocalId in both paths (the hydrated frame
+        // keeps the manifest's frameLocalId); the fileLocalId-guarded
+        // existence check only decides whether the replace bump applies.
+        const hadLocalFrame = !!file.fileLocalId && !!state.frames.byId[file.fileLocalId];
+        const preCounter = file.fileLocalId ? (state.editCounter?.[file.fileLocalId] ?? 0) : 0;
         saveSyncRecord(result.id, {
           version: file.version,
           savedAt: new Date().toISOString(),
-          savedHistoryLength: 0,
+          savedCounter: hadLocalFrame ? preCounter + 1 : 0,
         });
 
         setLastSaveResult({
@@ -235,7 +260,7 @@ export const useCloudMenu = () => {
     } catch (err) {
       console.error('[CloudSync] Open failed:', err);
     }
-  }, [openFromCloudCmd, actions]);
+  }, [openFromCloudCmd, actions, state.frames, state.editCounter]);
 
   // ─── Conflict resolution ────────────────────────────────────────
   const handleConfirmOverwrite = useCallback(() => {

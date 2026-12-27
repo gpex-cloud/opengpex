@@ -31,6 +31,12 @@ interface ProjectMeta {
   activeFrameId: string | null;
   pluginConfig: Record<string, Record<string, unknown>>;
   ui: UIConfig;
+  /**
+   * Per-frame monotonically increasing physical-edit counters. Optional in
+   * the type because snapshots written before the field existed lack it —
+   * readers fall back to an empty map (every frame at counter 0).
+   */
+  editCounter?: Record<string, number>;
 }
 
 /**
@@ -212,7 +218,8 @@ export class StateStorage {
               ? state.interaction.activeTool
               : undefined,
         },
-        isLoaded: true
+        isLoaded: true,
+        editCounter: state.editCounter ?? {}
       };
 
       // 4.5 Flush salvage re-encodes BEFORE the shard write (persistence
@@ -284,6 +291,9 @@ export class StateStorage {
           history: hydratedHistory,
           pluginConfig: meta.pluginConfig,
           ui: meta.ui,
+          // Legacy snapshots predate the counter ledger — empty map reads as
+          // counter 0 for every frame until the next write bumps it.
+          editCounter: meta.editCounter ?? {},
           isLoaded: true
         } as EditorData;
       }
