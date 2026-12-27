@@ -50,7 +50,8 @@ import { LayerFactory } from '@opengpex/editor/core/layer/factory';
 import type { EditorContextValue } from '@opengpex/editor/core/types';
 import type { CurveChannel } from '../protocols';
 import { readActiveAdjustEdit } from '../utils';
-import { resolveEditableTail, projectSelectionToLayer } from '../utils-hotTail';
+import { selectionShapeToLayerLocal } from '@opengpex/editor/core/helpers/selection';
+import { resolveEditableTail } from '../utils-hotTail';
 import { isIdentityGrade } from '@opengpex/editor/core/helpers/adjustments';
 
 /**
@@ -148,7 +149,7 @@ export function nextMasksForArm(
       capBlocked(ctx);
       return undefined;
     }
-    const shape = projectSelectionToLayer(frame, layer);
+    const shape = selectionShapeToLayerLocal(frame, layer);
     const mask = createAdjustMask(category, arm as GradeState);
     // Manual write path: no `origin` tag — absence means user-owned, so preset
     // applications and presets-panel resets never delete hand-written grades.

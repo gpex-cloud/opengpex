@@ -1129,6 +1129,55 @@ export function computeRotationBox(poly: LocalPolygon, angleRad = 0): RotationBo
 }
 
 /**
+ * Structural equality for ONE pair of `LocalPolygon` values (rings,
+ * anti-aliasing, feather, and ssdep mode). Both omitted/undefined inputs
+ * compare equal; exactly one omitted never does.
+ */
+function isSamePolygonPair(
+  a: LocalPolygon | undefined,
+  b: LocalPolygon | undefined,
+  epsilon = 0,
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  if ((a.antiAliased !== false) !== (b.antiAliased !== false)) return false;
+  if ((a.feather ?? 0) !== (b.feather ?? 0)) return false;
+  if ((a.ssdepMode ?? false) !== (b.ssdepMode ?? false)) return false;
+  if (a.rings.length !== b.rings.length) return false;
+  for (let i = 0; i < a.rings.length; i++) {
+    const ra = a.rings[i];
+    const rb = b.rings[i];
+    if (ra.length !== rb.length) return false;
+    for (let j = 0; j < ra.length; j++) {
+      if (epsilon > 0) {
+        if (Math.abs(ra[j].x - rb[j].x) > epsilon || Math.abs(ra[j].y - rb[j].y) > epsilon) return false;
+      } else if (ra[j].x !== rb[j].x || ra[j].y !== rb[j].y) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Structural equality across an ARBITRARY number of `LocalPolygon` values
+ * (rings, anti-aliasing, feather, and ssdep mode): `true` only when EVERY
+ * element is identical to the first. Fewer than two elements (including an
+ * empty array and all-undefined entries) are trivially identical; a mix of
+ * defined and undefined entries is not.
+ */
+export function isPolygonsIdentical(
+  polys: readonly (LocalPolygon | undefined)[],
+  epsilon = 0,
+): boolean {
+  const first = polys[0];
+  for (let i = 1; i < polys.length; i++) {
+    if (!isSamePolygonPair(first, polys[i], epsilon)) return false;
+  }
+  return true;
+}
+
+/**
  * toScreenRotationBox: the local→screen conversion of a measured rotation
  * box (`computeRotationBox`) into the HUD framework's screen-space
  * anchor contract (`ScreenRotationBox`). Three steps:

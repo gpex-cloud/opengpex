@@ -194,7 +194,13 @@ export function GradientTool() {
         const b = project(g.x1, g.y1);
         const dx = a.x - b.x;
         const dy = a.y - b.y;
-        const len = Math.hypot(dx, dy) || 1;
+        const len = Math.hypot(dx, dy);
+        // Hide while the segment is degenerate (e.g. fresh-draw press where
+        // p0 == p1) so the button never parks directly under the pointer.
+        if (len < 4) {
+          btn.style.display = 'none';
+          return;
+        }
         const offset = 26;
         // Extend outward past p0 along the arm axis and align the arrow icon.
         const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI + 90;
@@ -202,6 +208,10 @@ export function GradientTool() {
         btn.style.top = `${a.y + (dy / len) * offset}px`;
         btn.style.transform = `translate(-50%, -50%) rotate(${angleDeg}deg)`;
       } else {
+        if (g.rx < 1 || g.ry < 1) {
+          btn.style.display = 'none';
+          return;
+        }
         const rimRight = project(g.cx + g.rx, g.cy);
         btn.style.left = `${rimRight.x + 24}px`;
         btn.style.top = `${rimRight.y}px`;

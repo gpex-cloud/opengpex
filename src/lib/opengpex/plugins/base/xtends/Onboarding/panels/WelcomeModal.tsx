@@ -20,7 +20,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { X, Zap, ArrowUpRight, Eye, LayoutGrid, Brush } from "lucide-react";
+import { X, Zap, ArrowUpRight, Blend, Brush, SquareDashed, Sparkles } from "lucide-react";
 
 // ─── WelcomeModal ─────────────────────────────────────────────────────────────
 
@@ -93,7 +93,7 @@ export function WelcomeModal({
                     What&apos;s New in OpenGPEX
                   </h2>
                   <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/25">
-                    v2.4
+                    v2.6
                   </span>
                 </div>
                 <p className="text-[11.5px] text-indigo-400 font-medium">
@@ -116,39 +116,52 @@ export function WelcomeModal({
               <Brush size={14} className="text-indigo-400 shrink-0 mt-0.5" />
               <div>
                 <span className="font-semibold text-[var(--text-main)]">
-                  12 New Brushes &amp; Paint Dynamics
+                  Dodge, Burn, Sponge &amp; Red Eye
                 </span>
                 {" — "}
-                a new Paint category brings Chalk, Watercolor, Sponge, Bristle
-                and more, while brushes gain Flow, Wet Edges, Texture, Noise,
-                Transfer and Color Dynamics controls in a regrouped panel.
+                four new toning brushes join the retouch panel: lift shadows or
+                darken highlights, boost or tame saturation, and clear flash
+                red-eye — each with its own dials, and Protect Tones keeps hues
+                while you tone.
               </div>
             </div>
 
             <div className="flex items-start gap-2.5">
-              <Eye size={14} className="text-indigo-400 shrink-0 mt-0.5" />
+              <SquareDashed size={14} className="text-indigo-400 shrink-0 mt-0.5" />
               <div>
                 <span className="font-semibold text-[var(--text-main)]">
-                  Pixel-Faithful Retouch Previews
+                  Filters Follow Your Selection
                 </span>
                 {" — "}
-                Blur, Sharpen, Mosaic, Clone and Heal now preview through the
-                same engine that renders the final result — what you see while
-                holding the stroke is exactly what you get on release, at any
-                zoom, and Clone drags faster too.
+                draw a selection before touching a filter dial and the effect
+                lives only inside it — a new or different selection later adds
+                its own separate filter, so differently-scoped looks stack.
               </div>
             </div>
 
             <div className="flex items-start gap-2.5">
-              <LayoutGrid size={14} className="text-indigo-400 shrink-0 mt-0.5" />
+              <Blend size={14} className="text-indigo-400 shrink-0 mt-0.5" />
               <div>
                 <span className="font-semibold text-[var(--text-main)]">
-                  Mosaic, Redesigned
+                  Gradient-Faded Effects
                 </span>
                 {" — "}
-                Mosaic is now square blocks aligned to the pixel grid: square
-                ends, straight strokes locked to an axis while you hold the
-                key, and a dedicated Block Size control.
+                adjustments and filters can fade along a linear or radial
+                falloff you drag directly on the canvas, with a midpoint you
+                can rebalance.
+              </div>
+            </div>
+
+            <div className="flex items-start gap-2.5">
+              <Sparkles size={14} className="text-indigo-400 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-semibold text-[var(--text-main)]">
+                  AI Generation Inside Selections
+                </span>
+                {" — "}
+                both AI drawers generate straight into your current selection,
+                land results as a new layer, branch frame, or new frame, and
+                pick their input source — active layer or merged frame.
               </div>
             </div>
 

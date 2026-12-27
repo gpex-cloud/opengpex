@@ -62,7 +62,7 @@ import type {
   Layer,
   LocalPolygon,
 } from '@opengpex/editor/core/types';
-import { getClipBox } from '@opengpex/editor/core/helpers/selection';
+import { selectionShapeToLayerLocal } from '@opengpex/editor/core/helpers/selection';
 import {
   isIdentityBasicColor,
   isIdentityColorBalance,
@@ -152,49 +152,20 @@ export function resolvePanelEditBanner(
  * a single click or collinear points would otherwise freeze an empty mask
  * that silently confines the grade to nothing).
  */
-export function projectSelectionToLayer(
-  frame: Frame,
-  layer: Layer,
-): LocalPolygon | undefined {
-  const selection = getClipBox(frame);
-  if (!selection) return undefined;
-  const layerPoly = geometry.polygon.frameLocalToLayerLocal(selection, frame, layer);
-  const ringArea = (ring: readonly { x: number; y: number }[]) => {
-    let a = 0;
-    for (let i = 0; i < ring.length; i++) {
-      const p = ring[i];
-      const q = ring[(i + 1) % ring.length];
-      a += p.x * q.y - q.x * p.y;
-    }
-    return Math.abs(a) / 2;
-  };
-  const totalArea = layerPoly.rings.reduce((sum, ring) => sum + ringArea(ring), 0);
-  if (!(totalArea > 0.5)) return undefined;
-  return layerPoly;
-}
+export { selectionShapeToLayerLocal };
 
 const SHAPE_EPS = 1e-3;
 
 /**
- * Whether a mask's frozen shape matches a (projected) selection: both absent,
- * or ring-for-ring, point-for-point equal within `SHAPE_EPS` px.
+ * Whether a mask's frozen shape matches a (projected) selection — delegates to
+ * `geometry.polygon.isPolygonsIdentical` so rings, vertices, and edge flags
+ * (`feather`, `antiAliased`, `ssdepMode`) compare under one canonical rule.
  */
 export function selectionMatchesShape(
   selection: LocalPolygon | undefined,
   shape: LocalPolygon | undefined,
 ): boolean {
-  if (!selection && !shape) return true;
-  if (!selection || !shape) return false;
-  if (selection.rings.length !== shape.rings.length) return false;
-  for (let r = 0; r < selection.rings.length; r++) {
-    const a = selection.rings[r];
-    const b = shape.rings[r];
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-      if (Math.abs(a[i].x - b[i].x) > SHAPE_EPS || Math.abs(a[i].y - b[i].y) > SHAPE_EPS) return false;
-    }
-  }
-  return true;
+  return geometry.polygon.isPolygonsIdentical([selection, shape], SHAPE_EPS);
 }
 
 /**
@@ -224,6 +195,6 @@ export function resolveEditableTail(
   // disabled tail is always cold); a changed selection cold-starts through
   // the ordinary shape-match rule below.
   if (!tail.enabled || tail.category !== category) return undefined;
-  const selection = projectSelectionToLayer(frame, layer);
+  const selection = selectionShapeToLayerLocal(frame, layer);
   return selectionMatchesShape(selection, tail.shape) ? tail : undefined;
 }

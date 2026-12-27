@@ -612,6 +612,7 @@ export interface GeometryService {
      * with offset points and bounding rect. Used by the selection-move handler.
      */
     translatePolygon: (poly: LocalPolygon, dx: number, dy: number) => LocalPolygon;
+    isPolygonsIdentical: (polys: readonly (LocalPolygon | undefined)[], epsilon?: number) => boolean;
     /**
      * Scales all rings of a LocalPolygon by (sx, sy) around an anchor point.
      * Returns a new polygon with recomputed bounding rect. Used by the

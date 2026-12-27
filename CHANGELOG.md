@@ -2,6 +2,13 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.6.2
+
+- Retouch: Four new toning brushes join the panel — Dodge brightens, Burn darkens, Sponge boosts or tames saturation, and Red Eye clears flash red-eye — each with its own dials, and Dodge and Burn gain a Protect Tones switch that keeps colours true while toning.
+- Filters: A filter born while a selection is active now confines itself to that selection; a new or different selection later births its own separate instance, so differently-scoped looks stack instead of overwriting each other.
+- Workspace: The craft panel no longer empties when you momentarily leave craft mode (for example pressing Space to pan).
+- Brushes: The texture paint brush "Sponge" is renamed "Sea Sponge" to make room for the new Sponge retouch tool.
+
 ## 2.6.1
 
 - Workspace: Internal engineering cleanup — nothing visible changes in this release.

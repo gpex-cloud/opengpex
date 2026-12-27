@@ -22,7 +22,7 @@
  * chain definitions stored on `Layer.filters`.
  */
 
-import type { LocalRect } from './primitives';
+import type { LocalPolygon, LocalRect } from './primitives';
 import type { GradientCoverage } from './models';
 
 /**
@@ -296,4 +296,15 @@ export interface LayerFilterInstance {
    * instance (the translator emits one coverage/confinement per stage).
    */
   gradient?: GradientCoverage;
+  /**
+   * Frozen selection snapshot (layer-local ring set; the same field shape the
+   * adjustment-mask entries carry). Attached when a whole-image filter is
+   * BORN under an active selection: the polygon term confines the filter to
+   * that selection for the instance's lifetime and wins over a painted mask
+   * in the translation (a parametric term composes through the baked
+   * coverage weight, not the painted bitmap), while a gradient term on the
+   * same instance MULTIPLIES with it (selection ∩ gradient, the same
+   * product the adjustment entries compose).
+   */
+  shape?: LocalPolygon;
 }

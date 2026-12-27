@@ -17,8 +17,9 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-import type { Frame, LocalPolygon, LocalShape, Dimensions } from '@opengpex/editor/core/types';
-import {asLocalShape} from '@opengpex/editor/core/types';
+import type { Frame, Layer, LocalPolygon, LocalShape, Dimensions } from '@opengpex/editor/core/types';
+import { asLocalShape } from '@opengpex/editor/core/types';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * getRegularClipShape — convenience wrapper over `getClipBox` that returns
@@ -162,3 +163,31 @@ export function getDefaultCanvasClipBox(dim: Dimensions, anchor: ClipBoxAnchor =
 
 
 // ─── Selection Convergence ──────────────────────────────────────────────────────
+
+/**
+ * Project the frame's active selection (`frame.confinement`) into `layer`'s
+ * local coordinate space via `geometry.polygon.frameLocalToLayerLocal`.
+ * Returns `undefined` when no selection is active, the polygon carries no
+ * rings, or its projected total area is degenerate (`<= 0.5`).
+ */
+export function selectionShapeToLayerLocal(
+  frame: Frame,
+  layer: Layer,
+): LocalPolygon | undefined {
+  const selection = getClipBox(frame);
+  if (
+    !selection ||
+    selection.rect.w <= 0 ||
+    selection.rect.h <= 0 ||
+    selection.rings.length === 0
+  ) {
+    return undefined;
+  }
+  const layerPoly = geometry.polygon.frameLocalToLayerLocal(selection, frame, layer);
+  const totalArea = layerPoly.rings.reduce(
+    (sum, ring) => sum + geometry.polygon.computeRingArea(ring),
+    0,
+  );
+  if (!(totalArea > 0.5)) return undefined;
+  return layerPoly;
+}

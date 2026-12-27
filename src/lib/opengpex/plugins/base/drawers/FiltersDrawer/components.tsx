@@ -21,12 +21,21 @@
 
 import React from "react";
 import { motion } from "framer-motion";
-import { RotateCcw as ResetIcon } from "lucide-react";
-import { useEditorState, usePluginCommands } from "@opengpex/editor/core/context";
+import { Check, RotateCcw as ResetIcon } from "lucide-react";
+import { isCanvasFilterCategory } from "@opengpex/editor/core/types";
+import { useEditorServices, useEditorState, usePluginCommands } from "@opengpex/editor/core/context";
 import type { FiltersDrawerCommandsMap } from "./commands.d";
 import { DrawerHeader } from "@opengpex/editor/workspace/components/DrawerHeader";
+import ActionButton from "@opengpex/editor/widgets/ActionButton";
 import SplitButton from "@opengpex/editor/widgets/SplitButton";
-import { FILTER_GROUPS, FiltersPanel, collectAdjustedFilterCategories } from "./panels/filters";
+import { getFilterChain } from "@opengpex/editor/core/layer/filters";
+import {
+  FILTER_GROUPS,
+  FiltersPanel,
+  collectAdjustedFilterCategories,
+  resolveExplicitFilterInstanceId,
+  summarizeFilterInstance,
+} from "./panels/filters";
 import ActionGroup, { type ActionGroupItem } from "@opengpex/editor/widgets/ActionGroup";
 import { FiltersPrismIcon } from "./icon";
 import { useFilterGroupSwitch } from "./hooks";
@@ -99,22 +108,37 @@ const FILTER_GROUP_BUTTONS: {
  */
 const FilterGroupButtonGroup = React.memo(function FilterGroupButtonGroup() {
   const { activeGroup, selectGroup } = useFilterGroupSwitch();
-  const { activeLayer } = useEditorState();
+  const { activeFrame, activeLayer, state } = useEditorState();
+  const hostId = activeLayer ? (activeLayer.hostId ?? activeLayer.id) : null;
+  const hostLayer =
+    activeFrame && hostId ? (activeFrame.layers.byId[hostId] ?? activeLayer) : activeLayer;
+  const explicitInstanceId = hostId ? resolveExplicitFilterInstanceId(state, hostId) : undefined;
+  const editingCategory = React.useMemo(() => {
+    if (!explicitInstanceId || !hostLayer) return undefined;
+    return getFilterChain(hostLayer).find((item) => item.id === explicitInstanceId)?.category;
+  }, [explicitInstanceId, hostLayer]);
 
   const adjustedCategories = React.useMemo(
     () => collectAdjustedFilterCategories(activeLayer),
     [activeLayer],
   );
 
-  const items: ActionGroupItem<FilterGroupKey>[] = FILTER_GROUP_BUTTONS.map((btn) => ({
-    key: btn.group,
-    icon: btn.iconSmall,
-    label: btn.label,
-    active: activeGroup === btn.group,
-    hint: (FILTER_GROUPS.find((g) => g.id === btn.group)?.categories ?? []).some((category) =>
-      adjustedCategories.has(category),
-    ),
-  }));
+  const items: ActionGroupItem<FilterGroupKey>[] = FILTER_GROUP_BUTTONS.map((btn) => {
+    const categories = FILTER_GROUPS.find((g) => g.id === btn.group)?.categories ?? [];
+    return {
+      key: btn.group,
+      icon: btn.iconSmall,
+      label: btn.label,
+      active: activeGroup === btn.group,
+      activeTone:
+        editingCategory &&
+        isCanvasFilterCategory(editingCategory) &&
+        categories.includes(editingCategory)
+          ? "pink"
+          : undefined,
+      hint: categories.some((category) => adjustedCategories.has(category)),
+    };
+  });
 
   return <ActionGroup items={items} onSelect={selectGroup} />;
 });
@@ -138,15 +162,35 @@ const FilterGroupButtonGroup = React.memo(function FilterGroupButtonGroup() {
  * persists across reloads (`lastFilterGroup`, mirroring `lastGradingTool`).
  */
 export const FiltersDrawerComponent = React.memo(function FiltersDrawerComponent() {
-  const { activeLayer } = useEditorState();
+  const { activeFrame, activeLayer, state } = useEditorState();
+  const { actions } = useEditorServices();
   const { resetFiltersCmd, resetFilterGroupCmd } = usePluginCommands<FiltersDrawerCommandsMap>();
   const { activeGroup } = useFilterGroupSwitch();
   const hostId = activeLayer ? (activeLayer.hostId ?? activeLayer.id) : null;
+  const hostLayer =
+    activeFrame && hostId ? (activeFrame.layers.byId[hostId] ?? activeLayer) : activeLayer;
   const groupCategories = React.useMemo(
     () => FILTER_GROUPS.find((g) => g.id === activeGroup)?.categories ?? [],
     [activeGroup],
   );
   const groupLabel = FILTER_GROUPS.find((g) => g.id === activeGroup)?.label ?? activeGroup;
+  const explicitInstanceId = hostId ? resolveExplicitFilterInstanceId(state, hostId) : undefined;
+  const bannerInstance = React.useMemo(() => {
+    if (!explicitInstanceId || !hostLayer) return null;
+    const chain = getFilterChain(hostLayer);
+    const instance = chain.find((item) => item.id === explicitInstanceId);
+    if (
+      !instance ||
+      !isCanvasFilterCategory(instance.category) ||
+      !groupCategories.includes(instance.category)
+    ) {
+      return null;
+    }
+    return {
+      instance,
+      summary: summarizeFilterInstance(instance),
+    };
+  }, [explicitInstanceId, hostLayer, groupCategories]);
 
   // Main button resets the ACTIVE group (drops the panel-bound maskless
   // instances of its categories); the dropdown's Reset All clears the whole
@@ -207,6 +251,26 @@ export const FiltersDrawerComponent = React.memo(function FiltersDrawerComponent
         </motion.div>
       ) : (
         <motion.div layout="position" className="flex flex-col">
+          {bannerInstance && (
+            <div className="flex items-center justify-between gap-1 rounded-md bg-pink-500/[0.16] ring-1 ring-inset ring-pink-500/50 dark:bg-pink-500/[0.22] dark:ring-pink-400/40 px-2 py-1 mb-1.5">
+              <span className="text-[9px] font-bold text-pink-600 dark:text-pink-400 truncate leading-none tracking-tight">
+                {`Editing: ${bannerInstance.summary} — sliders write here`}
+              </span>
+              <ActionButton
+                icon={<Check size={11} />}
+                tooltip="Close editing (back to default binding)"
+                tooltipAlign="end"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  actions.setActiveEdit(null);
+                }}
+                variant="glass"
+                size="sm"
+                className="w-5 h-5 shrink-0"
+                iconClassName="text-amber-600 dark:text-amber-400"
+              />
+            </div>
+          )}
           <FiltersPanel group={activeGroup} />
         </motion.div>
       )}

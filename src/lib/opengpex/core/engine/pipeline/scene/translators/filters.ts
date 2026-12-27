@@ -115,15 +115,36 @@ export function translateLayerFilters(
       continue;
     }
 
+    const shapeRings = instance.shape?.rings.length ? instance.shape : undefined;
+    if (shapeRings) {
+      // A parametric coverage term IS the instance's confinement — the same
+      // scene coverage the adjustment entries carry, with the terms
+      // MULTIPLIED in the bake: a frozen selection snapshot (shape) and a
+      // gradient coexist as rings × gradient (selection ∩ gradient), while
+      // EITHER term wins over a committed painted mask on the same instance
+      // (the two-state model carries ONE confinement per stage; a parametric
+      // term composes through the baked coverage weight, not the painted
+      // bitmap), and a live mid-stroke override above wins over both. The
+      // rings conversion mirrors the adjustment side's shape→coverage
+      // extraction ({x,y} samples → [x,y] tuples, AA and feather frozen with
+      // the snapshot).
+      stages.push({
+        instanceId: instance.id,
+        category: instance.category,
+        params: normalizeFilterParams(instance.category, instance.params),
+        enabled: true,
+        coverage: {
+          rings: shapeRings.rings.map((ring) =>
+            ring.map((p) => [p.x, p.y] as const),
+          ),
+          antiAliased: shapeRings.antiAliased !== false,
+          featherPx: shapeRings.feather ?? 0,
+          ...(instance.gradient ? { gradient: instance.gradient } : {}),
+        },
+      });
+      continue;
+    }
     if (instance.gradient) {
-      // A gradient coverage term IS the instance's confinement — the same
-      // dual-term scene coverage the adjustment entries carry (gradient here;
-      // rings+gradient multiply for the adjustment entries). MUTUALLY
-      // EXCLUSIVE with the painted mask: a gradient wins over a committed
-      // mask on the same instance (the two-state model carries ONE
-      // confinement per stage), while a live mid-stroke override above wins
-      // over both. Neutral edge scalars: the gradient's own falloff is the
-      // feather (contract on the carrier field).
       stages.push({
         instanceId: instance.id,
         category: instance.category,

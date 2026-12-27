@@ -38,6 +38,7 @@ import {
   updateFilterMask,
   updateFilterParams,
 } from '@opengpex/editor/core/layer/filters';
+import { selectionShapeToLayerLocal } from '@opengpex/editor/core/helpers/selection';
 
 /**
  * Non-destructive pixel filter chain commands (`Layer.filters`).
@@ -81,9 +82,15 @@ export const LayerFilterCommands = {
       // the panel only births on the gesture that leaves the identity point,
       // and a command-level identity birth is harmless (the instance renders
       // nothing) because the `updateParams` sweep prunes it on the next write.
+      // Whole-image birth WITH selection confinement: an active selection
+      // freezes into the instance's `shape` snapshot (layer-local rings), so
+      // the filter composes through the selection's baked coverage weight
+      // for the instance's lifetime instead of acting on the whole layer.
+      const selectionShape = selectionShapeToLayerLocal(target.frame, target.layer);
       const patch = appendFilterInstance(target.layer, payload.category, {
         params: payload.params,
         enabled: payload.enabled,
+        ...(selectionShape ? { shape: selectionShape } : {}),
       });
       ctx.actions.updateLayer(target.frame.id, target.layer.id, patch);
     },

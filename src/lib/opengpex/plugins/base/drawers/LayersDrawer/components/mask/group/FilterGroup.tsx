@@ -67,17 +67,25 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, EyeOff, Trash2 } from 'lucide-react';
+import { Expand, Eye, EyeOff, Pencil, SquareDashed, Trash2 } from 'lucide-react';
 import ActionButton from '@opengpex/editor/widgets/ActionButton';
-import type { Layer, LayerFilterInstance } from '@opengpex/editor/core/types';
+import { isCanvasFilterCategory, type CanvasFilterCategory, type Layer, type LayerFilterInstance } from '@opengpex/editor/core/types';
 import {
   getFilterChain,
-  filterInstanceOrdinal,
-  filterInstanceLabel,
   FILTER_CATEGORY_LABELS,
 } from '@opengpex/editor/core/layer/filters';
 import { FILTER_CATEGORY_ICONS } from '@opengpex/editor/icons';
-import { useEditorServices } from '@opengpex/editor/core/context';
+import { useEditorServices, useEditorState } from '@opengpex/editor/core/context';
+import { CMD_SET_FILTER_GROUP, FILTERS_DRAWER_UID } from '@opengpex/editor/plugins/base/drawers/FiltersDrawer/protocols';
+import {
+  isEditingFilterInstance,
+  resolveFilterGroupForCategory,
+  summarizeFilterInstance,
+} from '@opengpex/editor/plugins/base/drawers/FiltersDrawer/panels/filters';
+import {
+  LinearGradientIcon,
+  RadialGradientIcon,
+} from '@opengpex/editor/plugins/base/overlays/GradientOverlay/gradient/icons';
 import { useMaskTintActive, useAnyMaskTintActive } from '@opengpex/editor/core/state/volatile';
 import { GroupPopover } from './GroupPopover';
 import {
@@ -131,23 +139,21 @@ export function planFilterGroup(
 export function FilterMemberRow({
   layerId,
   instance,
-  ordinal,
 }: {
   layerId: string;
   instance: LayerFilterInstance;
-  /** 1-based within-category ordinal (the core vocabulary's naming authority). */
-  ordinal: number;
 }) {
   const { actions } = useEditorServices();
+  const { activeFrame, state } = useEditorState();
 
   const enabled = instance.enabled;
-  // Dim follows the enabled flag ONLY. Under the B2 whole-image semantics a
-  // maskless instance (`mask === undefined`) is a LIVE whole-layer
-  // application — the filter panel's own binding — not a dormant one, so the
-  // retired "unpainted" criterion/badge would have greyed out every
-  // panel-born filter. A disabled instance is the only dim state: explicit
-  // user intent that the entry renders nothing.
   const dim = enabled ? 'opacity-100' : 'opacity-30';
+  const editingThisFilter = isEditingFilterInstance(state, layerId, instance.id);
+  const canEditInFiltersDrawer = !instance.mask && isCanvasFilterCategory(instance.category);
+  const fullSummary = summarizeFilterInstance(instance);
+  const label = instance.gradient
+    ? summarizeFilterInstance(instance, { includeScope: false })
+    : fullSummary;
 
   // Mask coverage tint (rubylith) gate for THIS filter instance: the gate
   // identity is the instance id (the engine keys FilterMask tints by
@@ -167,18 +173,27 @@ export function FilterMemberRow({
       >
         F
       </div>
-      {/* Instance scope indicator — the mask families' two-state pattern:
-          a maskless instance is a whole-image application (the filter panel's
-          own binding) and shows the whole-canvas violet dot; a painted
-          instance shows its category's tool glyph (brush strokes are the only
-          thing that ever attaches a mask here, so the glyph is always the
-          tool that painted it). */}
-      {!instance.mask ? (
-        <div
-          className={`w-1.5 h-1.5 rounded-full shrink-0 bg-violet-500 ${dim}`}
+      {/* Instance scope indicators — whole-canvas dot / frozen selection
+          dashed box / painted tool glyph denote the spatial domain, while
+          the gradient glyph renders independently alongside them so a
+          whole-canvas or selection-confined gradient shows both. */}
+      {!instance.shape && !instance.mask && (
+        <span
+          className={`shrink-0 flex items-center text-[var(--text-muted)] ${dim}`}
           title="Whole canvas"
-        />
-      ) : (() => {
+        >
+          <Expand size={12} />
+        </span>
+      )}
+      {instance.shape && (
+        <span
+          className={`shrink-0 flex items-center text-[var(--text-muted)] ${dim}`}
+          title="Confined to a frozen selection"
+        >
+          <SquareDashed size={12} />
+        </span>
+      )}
+      {!instance.shape && instance.mask && (() => {
         const CategoryIcon = FILTER_CATEGORY_ICONS[instance.category];
         return (
           <span
@@ -189,22 +204,71 @@ export function FilterMemberRow({
           </span>
         );
       })()}
-      <span className={`text-[10px] font-bold truncate text-[var(--text-main)] ${dim}`}>
-        {filterInstanceLabel(instance, ordinal)}
+      {instance.gradient && (
+        <span
+          className={`shrink-0 flex items-center text-[var(--text-muted)] ${dim}`}
+          title={instance.gradient.kind === 'linear' ? 'Linear gradient' : 'Radial gradient'}
+        >
+          {instance.gradient.kind === 'linear'
+            ? <LinearGradientIcon size={12} />
+            : <RadialGradientIcon size={12} />}
+        </span>
+      )}
+      <span
+        className={`text-[10px] font-bold truncate text-[var(--text-main)] ${dim}`}
+        title={fullSummary}
+      >
+        {label}
       </span>
       <span className="flex-1" />
-      {/* Trailing hover actions — the MaskItem placement: the actions stay
-          hidden until row hover, in the row's right cluster. The tint button
-          flips the mask-coverage-tint pin (a volatile write, NOT undoable);
-          the eye flips the enabled flag (payload omits `enabled`, so the
-          command toggles); the trash deletes the instance for good. The
-          cluster pins visible while this row's tint is active — the user must
-          always be able to reach the switch that turns the glow off, even
-          with the pointer elsewhere. */}
       <div
         data-testid={`filter-actions-${instance.id}`}
-        className={`flex items-center gap-0 transition-opacity ${actionClusterVisibilityClass(tintActive, 'filter')}`}
+        className={`flex items-center gap-0 transition-opacity ${actionClusterVisibilityClass(tintActive || editingThisFilter, 'filter')}`}
       >
+        {canEditInFiltersDrawer && (
+          <ActionButton
+            icon={<Pencil size={11} />}
+            tooltip={
+              editingThisFilter
+                ? 'Close editing (back to default binding)'
+                : 'Edit this filter in Filters panel'
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              if (editingThisFilter) {
+                actions.setActiveEdit(null);
+                return;
+              }
+              const currentIds = state.ui?.activeSidebarIds || [];
+              if (!currentIds.includes(FILTERS_DRAWER_UID)) {
+                actions.updateUI({ activeSidebarIds: [...currentIds, FILTERS_DRAWER_UID] });
+              }
+              if (activeFrame) {
+                actions.history.commitCheckpoint(activeFrame.id);
+              }
+              actions.executeCommand(`${FILTERS_DRAWER_UID}.${CMD_SET_FILTER_GROUP}`, {
+                group: resolveFilterGroupForCategory(instance.category as CanvasFilterCategory),
+              });
+              actions.setActiveEdit({
+                owner: FILTERS_DRAWER_UID,
+                target: instance.id,
+                payload: {
+                  kind: 'filter-instance',
+                  layerId,
+                  category: instance.category,
+                },
+              });
+            }}
+            variant="glass"
+            size="sm"
+            className="w-5 h-5"
+            iconClassName={
+              editingThisFilter
+                ? 'text-pink-500 dark:text-pink-400'
+                : 'text-zinc-500 dark:text-zinc-400 group-hover:text-pink-500 dark:group-hover:text-pink-400'
+            }
+          />
+        )}
         {instance.mask && (
           <MaskTintButton
             tintActive={tintActive}
@@ -225,6 +289,9 @@ export function FilterMemberRow({
           icon={<Trash2 size={11} />}
           onClick={(e) => {
             e.stopPropagation();
+            if (editingThisFilter) {
+              actions.setActiveEdit(null);
+            }
             actions.adv.layer.filter.remove.execute({ layerId, instanceId: instance.id });
           }}
           variant="glass"
@@ -262,6 +329,12 @@ export function FilterGroup({
   const [open, setOpen] = useState(false);
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
   const { actions } = useEditorServices();
+  const { state } = useEditorState();
+
+  const editingActive = useMemo(
+    () => instances.some((instance) => isEditingFilterInstance(state, layerId, instance.id)),
+    [instances, state, layerId],
+  );
 
   // Collapsed-row tint indicator: ONE subscription for the whole group ("any
   // member's coverage tint on"), re-rendering the row only when that boolean
@@ -301,17 +374,30 @@ export function FilterGroup({
       clearTimeout(openTimer.current);
       openTimer.current = null;
     }
-    if (!open) return;
+    if (!open || editingActive) return;
     if (closeTimer.current) clearTimeout(closeTimer.current);
     closeTimer.current = setTimeout(() => {
       if (!panelHovered.current && !rowHovered.current) setOpen(false);
     }, FILTER_PANEL_CLOSE_DELAY_MS);
-  }, [open]);
+  }, [open, editingActive]);
 
   const handleRowPointerLeave = useCallback(() => {
     rowHovered.current = false;
     armAutoClose();
   }, [armAutoClose]);
+
+  const prevEditingActive = useRef(false);
+  useEffect(() => {
+    const wasEditing = prevEditingActive.current;
+    prevEditingActive.current = editingActive;
+    if (!wasEditing && editingActive) {
+      openPanel();
+      return;
+    }
+    if (wasEditing && !editingActive && open && !rowHovered.current && !panelHovered.current) {
+      armAutoClose();
+    }
+  }, [editingActive, open, armAutoClose, openPanel]);
 
   return (
     <>
@@ -322,14 +408,21 @@ export function FilterGroup({
         onPointerLeave={handleRowPointerLeave}
         onClick={(e) => {
           e.stopPropagation();
-          if (open) {
+          if (open && !editingActive) {
             setOpen(false);
           } else {
             openPanel();
           }
         }}
-        className={ROW_CLASS}
+        className={`group/filter relative flex items-center gap-2 px-2 py-1 rounded-md overflow-hidden transition-colors duration-100 h-[28px] select-none cursor-default ${
+          editingActive
+            ? 'bg-emerald-500/[0.12] ring-1 ring-inset ring-emerald-500/45'
+            : 'bg-transparent hover:bg-black/[0.08] dark:hover:bg-[var(--bg-stage)]/60 ring-1 ring-inset ring-transparent'
+        }`}
       >
+        {editingActive && (
+          <div className="absolute left-0 top-1 bottom-1 w-[2px] rounded-r-full bg-emerald-400 pointer-events-none" />
+        )}
         {/* Stacked-cards badge, letter "F" — the MaskGroupItem family badge
             with the filters letter, reading as "a stack of filters". */}
         <div className="relative w-[18px] h-[18px] shrink-0">
@@ -370,6 +463,9 @@ export function FilterGroup({
             icon={<Trash2 size={11} />}
             onClick={(e) => {
               e.stopPropagation();
+              if (editingActive) {
+                actions.setActiveEdit(null);
+              }
               actions.adv.layer.filter.removeAll.execute({ layerId });
             }}
             variant="glass"
@@ -380,6 +476,11 @@ export function FilterGroup({
         <span className="text-[10px] font-bold text-[var(--text-muted)] shrink-0 leading-none tracking-tight">
           {`×${instances.length}`}
         </span>
+        {editingActive && (
+          <span className="text-[9px] font-semibold text-emerald-500 shrink-0 leading-none">
+            Editing
+          </span>
+        )}
       </div>
 
       {open && anchorRect && (
@@ -387,6 +488,7 @@ export function FilterGroup({
           testId="filter-group-panel"
           anchorRect={anchorRect}
           remeasureKey={instances.length}
+          editingActive={editingActive}
           onPointerEnter={() => {
             panelHovered.current = true;
             if (closeTimer.current) {
@@ -405,7 +507,6 @@ export function FilterGroup({
               key={instance.id}
               layerId={layerId}
               instance={instance}
-              ordinal={filterInstanceOrdinal(instances, instance.id)}
             />
           ))}
         </GroupPopover>

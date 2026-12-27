@@ -79,6 +79,7 @@ import type {
   Layer,
   LayerFilterInstance,
   LayerFilterParams,
+  LocalPolygon,
 } from "@opengpex/editor/core/types";
 import { FILTER_CATEGORIES, isCanvasFilterCategory, type CanvasFilterCategory } from "@opengpex/editor/core/types";
 import {
@@ -116,8 +117,9 @@ import {
   defaultFilterParamsFor,
   isIdentityFilterParams,
   normalizeFilterParams,
-  resolveCategoryMaskless,
+  resolveEditableTail,
 } from "@opengpex/editor/core/layer/filters";
+import { selectionShapeToLayerLocal } from "@opengpex/editor/core/helpers/selection";
 import {
   ParamSliderRow,
   resolveParams,
@@ -480,20 +482,56 @@ export function resolveFilterPanelSpecs(
 // ─── Pure read / write helpers (exported for tests) ───────────────────────────
 
 /**
- * The panel binding map: each category's OWN maskless (whole-image) instance,
- * keyed by category, or `undefined` when the category has none yet. Delegates
- * every lookup to the core {@link resolveCategoryMaskless} vocabulary so the
- * panel can never drift from the chain's own B2 semantics. Painted retouch
- * application instances never satisfy a binding — a category carrying only
- * stroked local applications stays unbound and its dials stay on the unborn
- * display until a panel gesture births the whole-image instance.
+ * The panel binding map: each category's active edit target or hot tail, keyed
+ * by category, or `undefined` when the category is cold. Delegates hot-tail
+ * lookup to {@link resolveEditableTail} so the read side and write side
+ * always target the same entry.
  */
+/**
+ * Return true iff `state.interaction.activeEdit` explicitly targets the given
+ * filter instance for editing in `FiltersDrawer`.
+ */
+export function isEditingFilterInstance(
+  state: { interaction?: { activeEdit?: { owner: string; target?: string; payload?: unknown } | null } } | undefined,
+  layerId: string,
+  instanceId: string,
+): boolean {
+  const edit = state?.interaction?.activeEdit;
+  if (!edit || edit.owner !== FILTERS_DRAWER_UID || edit.target !== instanceId) return false;
+  const payload = edit.payload as { kind?: string; layerId?: string } | undefined;
+  return payload?.kind === 'filter-instance' && payload.layerId === layerId;
+}
+
+/**
+ * Resolve the explicitly targeted filter instance id for `layerId`, if any.
+ */
+export function resolveExplicitFilterInstanceId(
+  state: { interaction?: { activeEdit?: { owner: string; target?: string; payload?: unknown } | null } } | undefined,
+  layerId: string,
+): string | undefined {
+  const edit = state?.interaction?.activeEdit;
+  if (!edit || edit.owner !== FILTERS_DRAWER_UID || !edit.target) return undefined;
+  const payload = edit.payload as { kind?: string; layerId?: string } | undefined;
+  return payload?.kind === 'filter-instance' && payload.layerId === layerId
+    ? edit.target
+    : undefined;
+}
+
 export function resolveCategoryMasklessBindings(
   layer: Pick<Layer, 'filters'>,
+  selectionShape?: LocalPolygon | null,
+  explicitInstanceId?: string,
 ): Readonly<Record<CanvasFilterCategory, LayerFilterInstance | undefined>> {
   const bindings = {} as Record<CanvasFilterCategory, LayerFilterInstance | undefined>;
+  const explicit = explicitInstanceId
+    ? (layer.filters ?? []).find((item) => item.id === explicitInstanceId && item.mask === undefined)
+    : undefined;
   for (const category of CANVAS_FILTER_CATEGORIES) {
-    bindings[category] = resolveCategoryMaskless(layer, category);
+    if (explicit && explicit.category === category) {
+      bindings[category] = explicit;
+      continue;
+    }
+    bindings[category] = resolveEditableTail(layer, category, selectionShape ?? undefined);
   }
   return bindings;
 }
@@ -520,16 +558,24 @@ export function resolveCategoryMasklessBindings(
  * enabled maskless instance of theirs qualifies — the same "real state"
  * standard as every other category.
  */
+/**
+ * Which filter categories hold REAL hot-tail state on this layer — the
+ * presence-dot truth for the drawer header's group buttons (mirroring
+ * `AdjustmentDrawer`'s hot-tail-only dots). Only the chain's last entry
+ * qualifies, and only when it is enabled, maskless (`mask === undefined`),
+ * belongs to a canvas filter category, and sits off its identity point.
+ */
 export function collectAdjustedFilterCategories(
   layer: Pick<Layer, 'filters'> | undefined | null,
 ): Set<CanvasFilterCategory> {
   const adjusted = new Set<CanvasFilterCategory>();
-  for (const item of layer?.filters ?? []) {
-    if (!item.enabled || item.mask !== undefined) continue;
-    if (!isCanvasFilterCategory(item.category)) continue;
-    if (isIdentityFilterParams(item.category, item.params)) continue;
-    adjusted.add(item.category);
-  }
+  const filters = layer?.filters;
+  if (!filters || filters.length === 0) return adjusted;
+  const tail = filters[filters.length - 1];
+  if (!tail.enabled || tail.mask !== undefined) return adjusted;
+  if (!isCanvasFilterCategory(tail.category)) return adjusted;
+  if (isIdentityFilterParams(tail.category, tail.params)) return adjusted;
+  adjusted.add(tail.category);
   return adjusted;
 }
 
@@ -662,6 +708,69 @@ export function resolveVisibleGroup(group: FilterGroupKey): FilterGroupSpec {
   return FILTER_GROUPS.find((g) => g.id === group) ?? FILTER_GROUPS[0];
 }
 
+/** Resolve the header display group that contains a canvas filter category. */
+export function resolveFilterGroupForCategory(category: CanvasFilterCategory): FilterGroupKey {
+  return (
+    FILTER_GROUPS.find((g) => g.categories.includes(category))?.id ?? FILTER_GROUPS[0].id
+  );
+}
+
+/**
+ * Build a concise human-readable summary of a filter instance including its
+ * key parameter values (e.g. `Gaussian Blur 4.0`). When `includeScope` is
+ * true (default) and a gradient is attached, prepends the gradient kind.
+ */
+export function summarizeFilterInstance(
+  instance: LayerFilterInstance,
+  options?: { includeScope?: boolean },
+): string {
+  const includeScope = options?.includeScope ?? true;
+  const label = FILTER_CATEGORY_LABELS[instance.category];
+  const p = instance.params as unknown as Record<string, unknown>;
+  let body = label;
+
+  switch (instance.category) {
+    case 'blur':
+      if (typeof p.sigma === 'number') body = `${label} ${p.sigma.toFixed(1)}`;
+      break;
+    case 'motionBlur':
+      if (typeof p.distance === 'number') {
+        const angle = typeof p.angle === 'number' ? ` ${Math.round(p.angle)}°` : '';
+        body = `${label} ${Math.round(p.distance)}${angle}`;
+      }
+      break;
+    case 'sharpen':
+    case 'clarity':
+    case 'texture':
+      if (typeof p.strength === 'number') body = `${label} ${Math.round(p.strength * 100)}%`;
+      break;
+    case 'mosaic':
+      if (typeof p.blockSize === 'number') body = `${label} ${Math.round(p.blockSize)}px`;
+      break;
+    case 'noise':
+    case 'vignette':
+    case 'dehaze':
+      if (typeof p.amount === 'number') body = `${label} ${Math.round(p.amount)}%`;
+      break;
+    case 'dodge':
+    case 'burn':
+      if (typeof p.exposure === 'number') body = `${label} ${Math.round(p.exposure)}%`;
+      break;
+    case 'sponge':
+      if (typeof p.flow === 'number') body = `${label} ${Math.round(p.flow)}%`;
+      break;
+    case 'redEye':
+      if (typeof p.darken === 'number') body = `${label} ${Math.round(p.darken)}%`;
+      break;
+  }
+
+  if (includeScope && instance.gradient) {
+    const prefix = instance.gradient.kind === 'linear' ? 'Linear Gradient' : 'Radial Gradient';
+    return `${prefix} · ${body}`;
+  }
+  return body;
+}
+
 // ─── Row chrome ───────────────────────────────────────────────────────────────
 
 /**
@@ -789,6 +898,16 @@ function FilterCategoryBlock({
 
 // ─── Panel ────────────────────────────────────────────────────────────────────
 
+/**
+ * Monotonic nonce source for filter-owned gradient arm writes — kept at module
+ * scope so render bodies stay pure while the projection effect stamps each
+ * newly projected arm deterministically.
+ */
+let filterGradientArmNonceSeq = 0;
+const nextFilterGradientArmNonce = () => ++filterGradientArmNonceSeq;
+
+const GRADIENT_DRAW_UID = GradientOverlayAPI.signals.gradientDraw;
+
 export function FiltersPanel({ group }: { group: FilterGroupKey }) {
   const { activeLayer, activeFrame, state } = useEditorState();
   const { actions } = useEditorServices();
@@ -805,10 +924,16 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
   // Filters live on the HOST layer (a fragment inherits its host's chain) —
   // the same id every `adv.layer.filter.*` write resolves to.
   const hostId = activeLayer ? (activeLayer.hostId ?? activeLayer.id) : null;
+  const hostLayer = activeFrame && hostId ? (activeFrame.layers.byId[hostId] ?? activeLayer) : activeLayer;
+  const activeSelectionShape = useMemo(
+    () => (activeFrame && hostLayer ? selectionShapeToLayerLocal(activeFrame, hostLayer) : undefined),
+    [activeFrame, hostLayer],
+  );
 
+  const explicitInstanceId = hostId ? resolveExplicitFilterInstanceId(state, hostId) : undefined;
   const bindings = useMemo(
-    () => resolveCategoryMasklessBindings(activeLayer ?? {}),
-    [activeLayer],
+    () => resolveCategoryMasklessBindings(hostLayer ?? {}, activeSelectionShape ?? null, explicitInstanceId),
+    [hostLayer, activeSelectionShape, explicitInstanceId],
   );
 
   // Which category (if any) is currently being dragged. Guards against
@@ -825,28 +950,74 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
     value: number;
   } | null>(null);
 
-  // ── Gradient-session guard (the filter analogue of the adjustment drawer's
-  // target guards): only touch an arm owned by this drawer, and when a craft
-  // tool takes over the canvas, its target instance disappears (member-row
-  // trash / undo), or the user switches layers, withdraw both the arm and our
-  // activeEdit focus.
+  // ── Session projection: the gradient overlay's lifecycle ────────────────
+  // Mirrors the AdjustmentDrawer projection model: mutual exclusion lives in
+  // `state.interaction.activeEdit`. When the active edit explicitly targets a
+  // filter instance on the active host layer and that instance carries a
+  // gradient, project the canvas overlay from it; otherwise withdraw any
+  // filter-owned arm.
   React.useEffect(() => {
-    const arm = state.getStateSignal<GradientDrawState | null>(GradientOverlayAPI.signals.gradientDraw, null);
-    if (!arm || arm.commit.cmdUid !== APPLY_FILTER_GRADIENT_UID) return;
-    const layer = activeFrame?.layers.byId[arm.layerId];
-    const instanceId = (arm.commit.base as { instanceId?: string } | undefined)?.instanceId;
-    if (
-      state.interaction.interactionMode === "craft" ||
-      !layer ||
-      arm.layerId !== activeLayer?.id ||
-      (instanceId !== undefined && !layer.filters?.some((i) => i.id === instanceId))
-    ) {
-      actions.setStateSignal(GradientOverlayAPI.signals.gradientDraw, null);
-      if (state.interaction.activeEdit?.owner === FILTERS_DRAWER_UID) {
-        actions.setActiveEdit(null);
+    const target =
+      explicitInstanceId && hostLayer
+        ? (hostLayer.filters ?? []).find((item) => item.id === explicitInstanceId)
+        : undefined;
+    const gradient = target?.gradient;
+    const arm = state.getStateSignal<GradientDrawState | null>(GRADIENT_DRAW_UID, null);
+    const ours = !!arm && arm.commit.cmdUid === APPLY_FILTER_GRADIENT_UID;
+    if (target && gradient && activeLayer) {
+      if (
+        ours &&
+        arm.layerId === activeLayer.id &&
+        arm.armKey === target.id &&
+        arm.editGradient === gradient
+      ) {
+        return;
       }
+      actions.setStateSignal(GRADIENT_DRAW_UID, {
+        kind: gradient.kind,
+        mode: "edit",
+        layerId: activeLayer.id,
+        armKey: target.id,
+        editGradient: gradient,
+        preset: true,
+        sticky: true,
+        commit: {
+          cmdUid: APPLY_FILTER_GRADIENT_UID,
+          base: { instanceId: target.id, editing: true },
+          previewCmdUid: PREVIEW_FILTER_GRADIENT_UID,
+        },
+        nonce: nextFilterGradientArmNonce(),
+      } as unknown as Parameters<typeof actions.setStateSignal>[1]);
+      return;
     }
-  }, [activeFrame, activeLayer, actions, state]);
+    if (ours) {
+      actions.setStateSignal(GRADIENT_DRAW_UID, null);
+    }
+  }, [explicitInstanceId, hostLayer, activeLayer, actions, state]);
+
+  // Layer-switch / deleted-target / panel-switch / craft-mode guard: explicit
+  // filter editing is bound to its live instance on the active host layer and
+  // its owning display group. Clearing `activeEdit` withdraws any projected
+  // gradient overlay via the effect above.
+  React.useEffect(() => {
+    const edit = state.interaction.activeEdit;
+    if (!edit || edit.owner !== FILTERS_DRAWER_UID || !edit.target) return;
+    const payload = edit.payload as { kind?: string; layerId?: string } | undefined;
+    if (payload?.kind !== "filter-instance") return;
+    const target = hostLayer
+      ? (hostLayer.filters ?? []).find((item) => item.id === edit.target)
+      : undefined;
+    const valid =
+      state.interaction.interactionMode !== "craft" &&
+      !!hostId &&
+      payload.layerId === hostId &&
+      !!target &&
+      isCanvasFilterCategory(target.category) &&
+      resolveFilterGroupForCategory(target.category) === group;
+    if (!valid) {
+      actions.setActiveEdit(null);
+    }
+  }, [state.interaction.activeEdit, state.interaction.interactionMode, hostId, hostLayer, group, actions]);
 
 
   const handleDragStart = useCallback(
@@ -944,31 +1115,8 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Withdraw a filter-owned gradient overlay whenever another owner takes
-  // the shared single-slot `interaction.activeEdit` focus (e.g. Adjustment
-  // mask edit or Bitmap mask pencil edit).
-  useEffect(() => {
-    const arm = state.getStateSignal<GradientDrawState | null>(
-      GradientOverlayAPI.signals.gradientDraw,
-      null,
-    );
-    if (!arm || arm.commit.cmdUid !== APPLY_FILTER_GRADIENT_UID) return;
-    if (state.interaction.activeEdit?.owner !== FILTERS_DRAWER_UID) {
-      actions.setStateSignal(GradientOverlayAPI.signals.gradientDraw, null);
-    }
-  }, [state, actions]);
-
   return (
     <div className="flex flex-col">
-      {/* ONE group at a time: the header button row IS the navigation, so the
-          body renders only the selected group's category blocks — repeating
-          the group name as an inline heading would duplicate the button the
-          user just clicked. The drawer-shell wrapper owns the group padding.
-          A soft hairline divider separates consecutive blocks (none before the
-          first, the drawer-family idiom): groups carrying several categories
-          — the Blur family today — read as distinct sections, and the same
-          seam keeps the blocks visually apart should the body ever render
-          groups stacked. */}
       {resolveVisibleGroup(group).categories.map((category, index) => (
         <React.Fragment key={category}>
           {index > 0 && (
@@ -980,10 +1128,9 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
           {/* The gradient arm cluster renders ALWAYS (non-vignette): gray
               and inert while the category is unborn (no carrier entry to
               write a gradient onto), live once the birth dial creates the
-              instance. sessionExit: the filter gradient session is armed
-              HERE (no projection above it), so the row renders its own
-              exit chip — the back button that ends the session (gradient
-              stays) and re-enters it over the committed geometry. */}
+              instance. commitOnCreate mirrors AdjustmentDrawer: clicking a
+              kind writes the preset and enters activeEdit, and the panel's
+              projection effect owns showing/hiding the canvas overlay. */}
           <FilterCategoryBlock
             category={category}
             binding={bindings[category]}
@@ -994,27 +1141,13 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
                   inline
                   disabled={!bindings[category]}
                   armKey={bindings[category]?.id ?? category}
-                  sessionExit
                   resolveGradient={() => bindings[category]?.gradient}
                   commit={{
                     cmdUid: APPLY_FILTER_GRADIENT_UID,
                     base: { instanceId: bindings[category]?.id },
                     previewCmdUid: PREVIEW_FILTER_GRADIENT_UID,
                   }}
-                  onArm={() => {
-                    if (!activeLayer || !bindings[category]) return;
-                    actions.setActiveEdit({
-                      owner: FILTERS_DRAWER_UID,
-                      target: bindings[category].id,
-                      payload: { layerId: activeLayer.id },
-                      boundMode: "pan",
-                    });
-                  }}
-                  onDisarm={() => {
-                    if (state.interaction.activeEdit?.owner === FILTERS_DRAWER_UID) {
-                      actions.setActiveEdit(null);
-                    }
-                  }}
+                  commitOnCreate
                 />
               ) : undefined
             }

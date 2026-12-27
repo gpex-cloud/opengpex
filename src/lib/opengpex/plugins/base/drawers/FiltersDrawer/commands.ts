@@ -54,12 +54,13 @@ import {
   appendFilterInstance,
   getFilterChain,
   pruneIdentityFilterInstances,
-  resolveCategoryMaskless,
+  resolveEditableTail,
   updateFilterParams,
 } from '@opengpex/editor/core/layer/filters';
+import { selectionShapeToLayerLocal } from '@opengpex/editor/core/helpers/selection';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { FILTER_PREVIEW_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/filter';
-import { FILTER_BIRTH_KEYS } from './panels/filters';
+import { FILTER_BIRTH_KEYS, resolveExplicitFilterInstanceId } from './panels/filters';
 import * as P from './protocols';
 import type { FilterParamsPatch, FilterGroupKey } from './protocols';
 
@@ -133,7 +134,22 @@ export const FILTER_COMMANDS = {
       // instances NEVER satisfy this lookup (zero coupling): a category
       // carrying only stroked local applications births a fresh maskless
       // instance on the panel's first dial move.
-      const binding = resolveCategoryMaskless(latest, payload.category);
+      // Priority: explicit Pencil / gradient edit focus -> hot tail (last
+      // entry in the chain when enabled, maskless, same category, and matching
+      // the active selection shape).
+      const explicitInstanceId = resolveExplicitFilterInstanceId(ctx.state, hostId);
+      const explicitBinding = explicitInstanceId
+        ? chain.find(
+            (item) =>
+              item.id === explicitInstanceId &&
+              item.category === payload.category &&
+              item.mask === undefined,
+          )
+        : undefined;
+      const selectionShape = selectionShapeToLayerLocal(activeFrame, host);
+      const binding =
+        explicitBinding ??
+        resolveEditableTail(latest, payload.category, selectionShape);
 
       // Birth-dial gate (the panel's `FILTER_BIRTH_KEYS` ruling): an unborn
       // category may only be pulled into existence by its BIRTH dial's move.
@@ -158,8 +174,13 @@ export const FILTER_COMMANDS = {
         // Birth: a brand-new maskless instance carrying the moved value. No
         // identity interception here ON PURPOSE (the `add` command's own
         // contract) — an identity-valued move sweeps to a no-op below.
+        // Whole-image birth WITH selection confinement: an active selection
+        // freezes into the born instance's `shape` snapshot (layer-local
+        // rings) — the same ruling the core `add` command applies, so both
+        // dial-driven birth paths confine identically.
         nextFilters = appendFilterInstance(latest, payload.category, {
           params: payload.params,
+          ...(selectionShape ? { shape: selectionShape } : {}),
         }).filters as LayerFilterInstance[];
       } else {
         const patched = updateFilterParams(latest, binding.id, payload.params);
@@ -265,18 +286,31 @@ export const FILTER_COMMANDS = {
       // categories stay (zero coupling); per-instance deletion remains
       // available on the LayersDrawer rows. The component passes the ACTIVE
       // group's categories from the panel-owned FILTER_GROUPS table.
-      const boundIds = new Set(
-        payload.categories
-          .map((category) => resolveCategoryMaskless(activeLayer, category)?.id)
-          .filter((id): id is string => Boolean(id)),
-      );
+      // Drop the hot-tail instance (or explicit activeEdit target) when it
+      // belongs to the active group's categories, matching the hot-tail
+      // binding model so resetting a group never reaches past the tail to
+      // delete an earlier step.
+      const hostId = activeLayer.hostId ?? activeLayer.id;
+      const explicitInstanceId = resolveExplicitFilterInstanceId(ctx.state, hostId);
+      const selectionShape = selectionShapeToLayerLocal(activeFrame, activeLayer);
+      const chain = getFilterChain(activeLayer);
+      const explicitTarget = explicitInstanceId
+        ? chain.find((item) => item.id === explicitInstanceId && item.mask === undefined)
+        : undefined;
+      const boundIds = new Set<string>();
+      for (const category of payload.categories) {
+        const target =
+          explicitTarget?.category === category
+            ? explicitTarget
+            : resolveEditableTail(activeLayer, category, selectionShape);
+        if (target) boundIds.add(target.id);
+      }
       if (!boundIds.size) return;
-      const next = getFilterChain(activeLayer).filter((item) => !boundIds.has(item.id));
-      actions.updateLayer(
-        activeFrame.id,
-        activeLayer.hostId ?? activeLayer.id,
-        { filters: next.length > 0 ? next : undefined },
-      );
+      if (explicitTarget && boundIds.has(explicitTarget.id)) {
+        actions.setActiveEdit(null);
+      }
+      const next = chain.filter((item) => !boundIds.has(item.id));
+      actions.updateLayer(activeFrame.id, hostId, { filters: next.length > 0 ? next : undefined });
     },
   } as EditorCommand<{ layerId: string; categories: FilterCategory[] }, void>,
 
@@ -293,11 +327,28 @@ export const FILTER_COMMANDS = {
     execute: (ctx: EditorContextValue, payload: P.ApplyFilterGradientPayload) => {
       const { activeFrame, activeLayer, actions } = ctx;
       if (!activeFrame || !activeLayer) return;
+      const hostId = activeLayer.hostId ?? activeLayer.id;
+      const target = getFilterChain(activeLayer).find((item) => item.id === payload.instanceId);
+      if (!target) return;
       const next = getFilterChain(activeLayer).map((item) =>
         item.id === payload.instanceId ? { ...item, gradient: payload.gradient } : item,
       );
-      if (!next.some((item) => item.id === payload.instanceId)) return;
-      actions.updateLayer(activeFrame.id, activeLayer.hostId ?? activeLayer.id, { filters: next });
+      actions.updateLayer(activeFrame.id, hostId, { filters: next });
+      // A create click from the panel (no `editing` flag) enters the shared
+      // `activeEdit` focus so the drawer projects the gradient overlay from
+      // the editing state. In-session drag releases (`editing: true`) and
+      // deletions (`gradient: undefined`) leave the focus unchanged.
+      if (!payload.editing && payload.gradient) {
+        actions.setActiveEdit({
+          owner: P.FILTERS_DRAWER_UID,
+          target: target.id,
+          payload: {
+            kind: 'filter-instance',
+            layerId: hostId,
+            category: target.category,
+          },
+        });
+      }
     },
   } as EditorCommand<P.ApplyFilterGradientPayload, void>,
 

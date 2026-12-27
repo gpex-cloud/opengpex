@@ -373,7 +373,11 @@ export function createGradientToolHandler(): InteractionHandler {
           }
         }
       } else {
-        e.actions.executeCommand(arm.commit.cmdUid, { ...arm.commit.base, gradient: g });
+        e.actions.executeCommand(
+          arm.commit.cmdUid,
+          { ...arm.commit.base, gradient: g },
+          arm.sticky ? { noundo: true } : undefined,
+        );
         discardPreview();
         if (!arm.sticky) {
           disarm(e);

@@ -57,7 +57,7 @@ import {
   filterStackSummary,
   planFilterGroup,
 } from '../mask/group/FilterGroup';
-import { getFilterChain, filterInstanceOrdinal } from '@opengpex/editor/core/layer/filters';
+import { getFilterChain } from '@opengpex/editor/core/layer/filters';
 import { useLayerCommands } from "../../hooks";
 
 interface LayerItemProps {
@@ -687,7 +687,6 @@ export const LayerItem = React.memo(
                     <FilterMemberRow
                       layerId={layer.id}
                       instance={chain[0]}
-                      ordinal={filterInstanceOrdinal(chain, chain[0].id)}
                     />
                   );
                 }

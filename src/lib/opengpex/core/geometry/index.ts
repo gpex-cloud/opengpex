@@ -56,7 +56,7 @@ import {
 import {
   computePolygonBounds, localToWorldPolygon, worldToLocalPolygon,
   frameLocalToLayerLocal as polyFrameToLayer, layerLocalToFrameLocal as polyLayerToFrame, polygonToSvgPathD,
-  isPointInPolygon, computeRingArea, simplifyOpen, simplifyRing, translatePolygon,
+  isPointInPolygon, isPolygonsIdentical, computeRingArea, simplifyOpen, simplifyRing, translatePolygon,
   scalePolygon, rotatePolygon, solveGizmoResizeScale, measureGizmoResizeAnchor, computeRotationBox, toScreenRotationBox,
   ellipsePathToLocalPolygon, polygonToShape, deriveEdgeDisplayMode, rasterizeRingsToMask,
 } from './operators/polygon';
@@ -265,6 +265,7 @@ export const geometry: GeometryService = {
     simplifyOpen: (points: Point2D[], epsilon: number) => simplifyOpen(points, epsilon),
     simplifyRing: (ring: Point2D[], epsilon: number) => simplifyRing(ring, epsilon),
     translatePolygon: (poly: LocalPolygon, dx: number, dy: number) => translatePolygon(poly, dx, dy),
+    isPolygonsIdentical: (polys: readonly (LocalPolygon | undefined)[], epsilon?: number) => isPolygonsIdentical(polys, epsilon),
     scalePolygon: (poly: LocalPolygon, anchor: Point2D, sx: number, sy: number, angleRad?: number) => scalePolygon(poly, anchor, sx, sy, angleRad),
     rotatePolygon: (poly: LocalPolygon, center: Point2D, angleRad: number) => rotatePolygon(poly, center, angleRad),
     solveGizmoResizeScale: (mode, pointerLocalX, pointerLocalY, boxW, boxH, opts) =>

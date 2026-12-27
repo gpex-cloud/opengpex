@@ -40,7 +40,7 @@ import { getGradePreset } from './preset-data';
 import { capBlocked, type GradeArm } from '../manual-apply';
 import * as P from '../../protocols';
 import type { AdjustmentDrawerConfig } from '../../protocols';
-import { projectSelectionToLayer } from '../../utils-hotTail';
+import { selectionShapeToLayerLocal } from '@opengpex/editor/core/helpers/selection';
 import type { EditorContextValue } from '@opengpex/editor/core/types';
 
 export { isPresetOwned };
@@ -84,7 +84,7 @@ export function buildPresetMasks(
   const resolved = applyPresetChainStrength(resolvePresetChain(preset), strength);
   const surviving = (layer.adjustMasks ?? []).filter((m) => !isPresetOwned(m));
 
-  const shape = projectSelectionToLayer(frame, layer);
+  const shape = selectionShapeToLayerLocal(frame, layer);
   const newMasks: AdjustmentMask[] = [];
   const push = (category: GradeCategory, arm: GradeArm) => {
     const mask = createAdjustMask(category, arm as GradeState, {

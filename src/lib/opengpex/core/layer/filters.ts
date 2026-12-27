@@ -50,8 +50,10 @@ import {
   type SpongeMode,
   type TextureFilterParams,
   type TonalRange,
+  type LocalPolygon,
   type VignetteFilterParams,
 } from '@opengpex/editor/core/types';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 // ─── Vocabulary & parameter bounds ───────────────────────────────────────────
 
@@ -72,8 +74,12 @@ export const FILTER_CATEGORY_LABELS: Readonly<Record<FilterCategory, string>> = 
   redEye: 'Red Eye',
 };
 
-/** Inclusive range and default value for Gaussian blur sigma (layer-logical px). */
-export const BLUR_SIGMA_MIN = 1;
+/** Inclusive range and default value for Gaussian blur sigma (layer-logical px).
+ * The floor is 0 = the EXACT identity (the gaussian kernel degenerates to a
+ * single centre tap), so a blur dial drags back to a true no-op and the
+ * identity sweep prunes the instance — the same drag-to-zero removal every
+ * other filter category has. */
+export const BLUR_SIGMA_MIN = 0;
 export const BLUR_SIGMA_MAX = 40;
 export const BLUR_SIGMA_DEFAULT = 4;
 
@@ -528,6 +534,7 @@ export function isIdentityFilterParams(
   category: FilterCategory,
   params: LayerFilterInstance['params'],
 ): boolean {
+  if (category === 'blur') return (params as BlurFilterParams).sigma === 0;
   if (category === 'sharpen') return (params as SharpenFilterParams).strength === 0;
   if (category === 'noise') return (params as NoiseFilterParams).amount === 0;
   if (category === 'vignette') return (params as VignetteFilterParams).amount === 0;
@@ -555,7 +562,7 @@ export function newFilterInstanceId(category?: FilterCategory): string {
 export function createFilterInstance(
   category: FilterCategory,
   params?: Partial<LayerFilterParams>,
-  opts?: { id?: string; enabled?: boolean; mask?: FilterMask },
+  opts?: { id?: string; enabled?: boolean; mask?: FilterMask; shape?: LocalPolygon },
 ): LayerFilterInstance {
   const instance: LayerFilterInstance = {
     id: opts?.id ?? newFilterInstanceId(category),
@@ -565,6 +572,9 @@ export function createFilterInstance(
   };
   if (opts?.mask) {
     instance.mask = cloneFilterMask(opts.mask);
+  }
+  if (opts?.shape) {
+    instance.shape = opts.shape;
   }
   return instance;
 }
@@ -626,6 +636,30 @@ export function resolveCategoryMaskless(
     if (item.category === category && item.mask === undefined) found = item;
   }
   return found;
+}
+
+const SHAPE_EPS = 1e-3;
+
+/**
+ * Resolve the editable hot-tail instance for a FiltersDrawer category.
+ * Only the last entry in `layer.filters` qualifies, and only when it is
+ * enabled, carries no painted mask, matches `category`, and matches the
+ * current `selectionShape` within `SHAPE_EPS` (`undefined` matches an
+ * un-scoped whole-canvas tail; non-empty polygons compare via
+ * `geometry.polygon.isPolygonsIdentical`).
+ */
+export function resolveEditableTail(
+  layer: Pick<Layer, 'filters'>,
+  category: FilterCategory,
+  selectionShape: LocalPolygon | undefined,
+): LayerFilterInstance | undefined {
+  const chain = getFilterChain(layer);
+  if (chain.length === 0) return undefined;
+  const tail = chain[chain.length - 1];
+  if (!tail.enabled || tail.mask !== undefined || tail.category !== category) return undefined;
+  const tailShape = tail.shape?.rings.length ? tail.shape : undefined;
+  const selShape = selectionShape?.rings.length ? selectionShape : undefined;
+  return geometry.polygon.isPolygonsIdentical([tailShape, selShape], SHAPE_EPS) ? tail : undefined;
 }
 
 /**
@@ -974,10 +1008,11 @@ export function clearFilterInstances(
 export function appendFilterInstance(
   layer: Pick<Layer, 'filters'>,
   category: FilterCategory,
-  opts?: { params?: Partial<LayerFilterParams>; enabled?: boolean },
+  opts?: { params?: Partial<LayerFilterParams>; enabled?: boolean; shape?: LocalPolygon },
 ): Partial<Layer> {
   const instance = createFilterInstance(category, opts?.params, {
     enabled: opts?.enabled ?? true,
+    ...(opts?.shape ? { shape: opts.shape } : {}),
   });
   return { filters: [...getFilterChain(layer), instance] };
 }

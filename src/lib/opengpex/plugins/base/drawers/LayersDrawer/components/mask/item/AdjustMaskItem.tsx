@@ -20,7 +20,7 @@
 "use client";
 
 import React from "react";
-import { Pencil, SquareDashed } from "lucide-react";
+import { Expand, Pencil, SquareDashed } from "lucide-react";
 import type { AdjustmentMask } from "@opengpex/editor/core/types";
 import { useEditorState, useEditorServices } from "@opengpex/editor/core/context";
 import ActionButton from "@opengpex/editor/widgets/ActionButton";
@@ -71,11 +71,13 @@ export const AdjustMaskItem = React.memo(({ layerId, mask }: AdjustMaskItemProps
       pinActions={editingThisMask}
       indicator={
         <>
-          {!adjustShape && !adjustGradient && (
-            <div
-              className={`w-1.5 h-1.5 rounded-full shrink-0 bg-violet-500 ${dim}`}
+          {!adjustShape && (
+            <span
+              className={`shrink-0 flex items-center text-[var(--text-muted)] ${dim}`}
               title="Whole layer"
-            />
+            >
+              <Expand size={12} />
+            </span>
           )}
           {adjustShape && (
             <span

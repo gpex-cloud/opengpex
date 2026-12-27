@@ -372,9 +372,9 @@ export const CONTRACT_GROUPS: TranslatorContractGroup[] = [
         role: 'documented-exception',
       },
       {
-        file: 'plugins/base/drawers/AdjustmentDrawer/utils-hotTail.ts',
-        symbol: 'ringArea',
-        role: 'documented-exception',
+        file: 'core/helpers/selection.ts',
+        symbol: 'computeRingArea',
+        role: 'consumer',
       },
       {
         file: 'plugins/base/drawers/AIToolsDrawer/segmentation/worker.ts',
@@ -745,16 +745,6 @@ export const DOCUMENTED_EXCEPTIONS: DocumentedExceptionEntry[] = [
       'The offset worker keeps a private unsigned shoelace over Point2D rings for its ' +
       'area gates. It did not join the P2-a consolidation (which collapsed the wand worker ' +
       'copy); registered keep so the remaining duplication is a visible decision.',
-  },
-  {
-    id: 'EXC-G5-HOTTAIL-AREA',
-    file: 'plugins/base/drawers/AdjustmentDrawer/utils-hotTail.ts',
-    symbols: ['ringArea'],
-    why:
-      'An inline unsigned-shoelace closure inside projectSelectionToLayer, evaluated per ' +
-      'selection projection on a per-frame hot path with a single call site (degenerate ' +
-      'selection gate). Registered keep: it is a one-site inline closure, not a forked ' +
-      'contract implementation.',
   },
   {
     id: 'EXC-G5-SEGMENTATION-AREA',

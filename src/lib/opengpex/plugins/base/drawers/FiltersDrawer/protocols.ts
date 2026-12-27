@@ -165,6 +165,13 @@ export interface ApplyFilterGradientPayload {
   instanceId: string;
   /** The coverage term to write; `undefined` REMOVES it (the arm row's toggle-off). */
   gradient?: GradientCoverage;
+  /**
+   * True when dispatched from an already-active canvas projection overlay
+   * (drag release / handle edit). Omitted on the panel arm-row create click,
+   * which enters the shared `activeEdit` focus on the target instance so the
+   * drawer projects the overlay from it.
+   */
+  editing?: boolean;
 }
 
 /**
