@@ -54,7 +54,6 @@ export const ColorOptionsComponent = React.memo(
       onRequestSnapshot,
       captureExactAt,
       releaseSnapshot,
-      geometry,
       getCamera,
       sampleAllLayers,
       activeSamplerTool,
@@ -164,10 +163,8 @@ export const ColorOptionsComponent = React.memo(
                 ),
               });
 
-              // Color swatch / pick color button — mirrors the fill button's
-              // colour treatment: quiet at rest (hollow slot), the current
-              // colour materializes on hover (chip fill + soft wash) and stays
-              // visible while its picker dropdown is open.
+              // Color swatch / pick color button — always shows the current
+              // colour so sampling feedback is immediate without hovering.
               groupItems.push({
                 key: "pick",
                 tooltip: "Pick Color",
@@ -179,14 +176,9 @@ export const ColorOptionsComponent = React.memo(
                       className="absolute inset-0 opacity-0 group-hover:opacity-10 transition-opacity"
                       style={{ backgroundColor: currentColor.hex }}
                     />
-                    {/* Hollow swatch slot at rest matching the fill icon tone; fills on hover or while open */}
                     <div className="relative w-3.5 h-3.5 rounded-[3px] border border-zinc-800 dark:border-zinc-200 transition-transform active:scale-90">
                       <div
-                        className={`absolute inset-0 rounded-[2px] shadow-inner transition-opacity duration-150 ${
-                          isDropdownOpen
-                            ? "opacity-100"
-                            : "opacity-0 group-hover:opacity-100"
-                        }`}
+                        className="absolute inset-0 rounded-[2px] shadow-inner"
                         style={{ backgroundColor: currentColor.hex }}
                       />
                     </div>
@@ -273,7 +265,6 @@ export const ColorOptionsComponent = React.memo(
           captureExact={captureExactAt}
           onReleaseSnapshot={releaseSnapshot}
           frame={activeFrame}
-          geometry={geometry}
           getCamera={getCamera}
           currentLayerOnly={!sampleAllLayers}
           onSample={handleSampled}

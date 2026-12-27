@@ -34,6 +34,7 @@ import {
 } from '../../../options/ClipOptions/protocols';
 import { hitTestSelectionInterior } from './hitTest';
 import { resolvePeelGestureIntent } from '../peel/intent';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * createSelectionMoveHandler — Unified selection move + peel handler.
@@ -280,7 +281,7 @@ export const createSelectionMoveHandler = (): InteractionHandler => {
       if (basePoly) {
         polyDx = newRect.x - initialRect.x;
         polyDy = newRect.y - initialRect.y;
-        const newPoly = e.geometry.polygon.translatePolygon(
+        const newPoly = geometry.polygon.translatePolygon(
           basePoly,
           polyDx - convergedDelta.x,
           polyDy - convergedDelta.y,
@@ -331,16 +332,16 @@ export const createSelectionMoveHandler = (): InteractionHandler => {
           // drifts ahead of the ants by the offset frozen at the adoption
           // frame (device finding 2026-11-12: the peeled spindle ended up
           // shifted right of its ants by exactly the adoption delta).
-          const selCenterBefore = e.geometry.space.localToWorld(
+          const selCenterBefore = geometry.space.localToWorld(
             newRect.x - (polyDx - convergedDelta.x) + newRect.w / 2,
             newRect.y - (polyDy - convergedDelta.y) + newRect.h / 2,
             frame.canvas
           );
-          const contentCenter = e.geometry.transform.fragmentContentCenter(
-            e.geometry.transform.fragmentPoseFromLayer(exchangeLayer)
+          const contentCenter = geometry.transform.fragmentContentCenter(
+            geometry.transform.fragmentPoseFromLayer(exchangeLayer)
           );
-          const worldCenter = e.geometry.space.localToWorld(newRect.x + newRect.w / 2, newRect.y + newRect.h / 2, frame.canvas);
-          const pose = e.geometry.transform.computeFragmentCenter(
+          const worldCenter = geometry.space.localToWorld(newRect.x + newRect.w / 2, newRect.y + newRect.h / 2, frame.canvas);
+          const pose = geometry.transform.computeFragmentCenter(
             { x: worldCenter.x + (contentCenter.x - selCenterBefore.x), y: worldCenter.y + (contentCenter.y - selCenterBefore.y) },
             { x: vox, y: voy },
             exchangeLayer.rotation,

@@ -25,6 +25,7 @@ import { calcFinalDims } from './utils';
 import { getExportPreset, resolvePresetDims } from './presets';
 
 import * as P from './protocols';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * IMAGE_INFO_COMMANDS: Declarative command configurations.
@@ -55,7 +56,7 @@ export const IMAGE_INFO_COMMANDS = {
       name: 'Download Creation',
       category: 'File',
       execute: async (ctx: EditorContextValue, payload?: { format?: P.ExportFormat; presetId?: string }) => {
-         const { activeFrame, pixels, geometry } = ctx;
+         const { activeFrame, pixels } = ctx;
          const { selfConfig } = ctx.scoped || {};
          if (!activeFrame) return;
 

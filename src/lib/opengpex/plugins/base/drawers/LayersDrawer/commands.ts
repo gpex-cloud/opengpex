@@ -19,6 +19,7 @@
 
 import { Layer, Frame, EditorContextValue, EditorCommand, asLocalShape, LayerBlendMode } from '@opengpex/editor/core/types';
 import { LayerFactory } from '@opengpex/editor/core/layer';
+import { geometry } from '@opengpex/editor/core/geometry';
 export { collectClipGroupReleaseIds } from '@opengpex/editor/core/layer/cmask';
 
 import { commitRefocusToOverlay, RefocusTarget } from './utils';
@@ -173,11 +174,11 @@ export const LAYERS_COMMANDS = {
                 // selection is a selection entity and MUST carry the same
                 // radius, or the next cut silently de-feathers.
                 const cutFeather = (latestLayer.visibleShape as { featherPx?: number } | undefined)?.featherPx ?? 0;
-                const localPoly = ctx.geometry.point2d.point2dToLocalPolygon(
+                const localPoly = geometry.point2d.point2dToLocalPolygon(
                     contour.rings as never,
                     cutFeather > 0 ? { feather: cutFeather } : undefined,
                 );
-                const framePoly = ctx.geometry.polygon.layerLocalToFrameLocal(localPoly, latestLayer, frame);
+                const framePoly = geometry.polygon.layerLocalToFrameLocal(localPoly, latestLayer, frame);
                 // The cut's tool rides `metadata.clipTool` (pre-existing).
                 const clipToolId = resolveRefocusClipTool(layer, frame);
                 const target: RefocusTarget = { regular: false, clipToolId, polygon: framePoly };
@@ -194,17 +195,17 @@ export const LAYERS_COMMANDS = {
 
             if (shapeType === 'path' && shape?.pathData) {
                 // Irregular shape: decompose pathData → polygon → project to frame space
-                const rings = ctx.geometry.point2d.shapeToPoint2D(shape);
+                const rings = geometry.point2d.shapeToPoint2D(shape);
                 if (rings.length === 0) return;
 
                 // Legacy feathered logical fragments carry the soft edge on
                 // `visibleShape.featherPx` — arm it back with the shape.
                 const shapeFeather = (shape as { featherPx?: number }).featherPx ?? 0;
-                const localPoly = ctx.geometry.point2d.point2dToLocalPolygon(rings, {
+                const localPoly = geometry.point2d.point2dToLocalPolygon(rings, {
                     antiAliased: shape.antiAliased !== false,
                     ...(shapeFeather > 0 ? { feather: shapeFeather } : {}),
                 });
-                const framePoly = ctx.geometry.polygon.layerLocalToFrameLocal(localPoly, layer, frame);
+                const framePoly = geometry.polygon.layerLocalToFrameLocal(localPoly, layer, frame);
 
                 // Use the recorded source clip tool if available. Pass
                 // through verbatim: peel commits and cmdj cuts record
@@ -217,7 +218,7 @@ export const LAYERS_COMMANDS = {
                 target = { regular: false, clipToolId, polygon: framePoly };
             } else {
                 // Regular shape (rect / circle): project center through world matrix
-                const M = ctx.geometry.transform.getLayerWorldMatrix(layer);
+                const M = geometry.transform.getLayerWorldMatrix(layer);
                 const localCenter = { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
                 const worldCenter = M.apply(localCenter);
 
@@ -323,7 +324,7 @@ export const LAYERS_COMMANDS = {
 
             const { shape } = mask;
             const latestLayer = ctx.actions.fast.latestLayer(frameId, payload.layerId) || layer;
-            const M = ctx.geometry.transform.getLayerWorldMatrix(latestLayer);
+            const M = geometry.transform.getLayerWorldMatrix(latestLayer);
 
             const maskLocalCenter = {
                 x: shape.rect.x + shape.rect.w / 2,
@@ -335,11 +336,11 @@ export const LAYERS_COMMANDS = {
             let target: RefocusTarget;
 
             if (shape.type === 'path' && shape.pathData) {
-                const rings = ctx.geometry.point2d.shapeToPoint2D(shape);
+                const rings = geometry.point2d.shapeToPoint2D(shape);
                 if (rings.length === 0) return;
 
-                const localPoly = ctx.geometry.point2d.point2dToLocalPolygon(rings, { antiAliased: shape.antiAliased !== false });
-                const framePoly = ctx.geometry.polygon.layerLocalToFrameLocal(localPoly, latestLayer, frame);
+                const localPoly = geometry.point2d.point2dToLocalPolygon(rings, { antiAliased: shape.antiAliased !== false });
+                const framePoly = geometry.polygon.layerLocalToFrameLocal(localPoly, latestLayer, frame);
 
                 // Read source clip tool from parent layer metadata — pass
                 // through verbatim (see syncToOverlay above).

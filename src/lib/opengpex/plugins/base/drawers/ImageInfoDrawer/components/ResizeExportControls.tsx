@@ -35,6 +35,7 @@ import FancyButton from "@opengpex/editor/widgets/FancyButton";
 import ComboInput from "@opengpex/editor/widgets/ComboInput";
 import ActionDropdown from "@opengpex/editor/widgets/ActionDropdown";
 import Tooltip from "@opengpex/editor/widgets/Tooltip";
+import { useEditorServices, useEditorState } from "@opengpex/editor/core/context";
 import { CommandInstance } from "@opengpex/editor/core/types";
 import { formatPrintSize, DPI_PRESETS, formatToMime } from "@opengpex/editor/core/files";
 import type { ImageMetadata } from "@opengpex/editor/core/files";
@@ -87,6 +88,26 @@ export function ResizeExportControls({
   sourceBitDepth,
   isSingleLayer,
 }: ResizeExportControlsProps) {
+  const { activeFrame } = useEditorState();
+  const { assets } = useEditorServices();
+  const activeAssetId = activeFrame?.assetId;
+  const [rawProbe, setRawProbe] = React.useState<{ assetId: string; exists: boolean } | null>(null);
+
+  React.useEffect(() => {
+    if (!activeAssetId) return;
+    let cancelled = false;
+    void assets.getRaw(activeAssetId).then((blob) => {
+      if (!cancelled) setRawProbe({ assetId: activeAssetId, exists: Boolean(blob) });
+    }).catch(() => {
+      if (!cancelled) setRawProbe({ assetId: activeAssetId, exists: false });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAssetId, assets]);
+
+  const hasOriginal = Boolean(activeAssetId && rawProbe?.assetId === activeAssetId && rawProbe.exists);
+
   // Effective DPI: pending override in config, or frame's committed value
   const effectiveDpi = config.dpi || frameDpi;
   const [isProcessing, setIsProcessing] = React.useState(false);
@@ -178,15 +199,17 @@ export function ResizeExportControls({
   // entry — putting `divider` on the first preset would swallow that preset.
   // Its value matches no branch of onDropdownSelect, so it is inert even if
   // a stray selection ever reached it.
-  const saveDropdownOptions = [
-    {
-      label: "Save Original",
-      value: "original",
-      description: "source file, verbatim",
-    },
-    { label: "", value: "divider", divider: true },
-    ...presetDropdownOptions,
-  ];
+  const saveDropdownOptions = hasOriginal
+    ? [
+        {
+          label: "Save Original",
+          value: "original",
+          description: "source file, verbatim",
+        },
+        { label: "", value: "divider", divider: true },
+        ...presetDropdownOptions,
+      ]
+    : presetDropdownOptions;
 
   const onDropdownSelect = async (val: string) => {
     if (val === "original") {

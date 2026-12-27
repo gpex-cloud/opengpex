@@ -29,6 +29,7 @@ import { newFrameId } from '../_naming';
 import { createThumbnail } from '@opengpex/editor/core/helpers/thumbnail';
 import { LayerFactory } from '@opengpex/editor/core/layer';
 import { presets } from '@opengpex/editor/core/helpers/preferences';
+import { geometry } from '@opengpex/editor/core/geometry';
 const VIEWPORT_FIT_PADDING = presets.get('VIEWPORT_FIT_PADDING');
 import type { DecodeResult } from '@opengpex/editor/core/files/types';
 import type { ImportOptions } from './_types';
@@ -52,7 +53,7 @@ export async function importSingleImage(
   decoded: DecodeResult,
   opts: ImportOptions,
 ): Promise<{ frameId: string; thumbnailUrl: string }> {
-  const { actions, assets, pixels, state, geometry } = ctx;
+  const { actions, assets, pixels, state } = ctx;
   const { switchFrame, parentId, seqNum, nameOverride, extra } = opts;
   const { metadata, sourceBlob, pages } = decoded;
 
@@ -119,7 +120,7 @@ export async function importSingleImage(
     camera,
     canvasClipBox,
     assetId: bundle.assetId,
-    thumbnail: { src: thumbAssetUrl, assetId: thumbAssetId },
+    thumbnail: { assetId: thumbAssetId },
     dpi: opts.dpi || metadata.dpi,
     metadata,
   });
@@ -148,7 +149,7 @@ export async function revertSingleImage(
   frameId: string,
   decoded: DecodeResult,
 ): Promise<boolean> {
-  const { actions, assets, state, geometry } = ctx;
+  const { actions, assets, state } = ctx;
   try {
     const { sourceBlob, pages, metadata } = decoded;
     const page = pages[0];

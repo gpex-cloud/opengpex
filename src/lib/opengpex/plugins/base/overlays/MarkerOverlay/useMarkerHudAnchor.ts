@@ -20,9 +20,9 @@
 'use client';
 
 import { useCallback } from 'react';
-import { useEditorServices } from '@opengpex/editor/core/context';
 import { straightenPreviewPose } from '@opengpex/editor/core/state/volatile/stations/straighten';
 import type { CameraState, Frame, ScreenRotationBox, VolatileState } from '@opengpex/editor/core/types';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * useMarkerHudAnchor: the active marker layer's TRUE box in screen space
@@ -41,7 +41,6 @@ import type { CameraState, Frame, ScreenRotationBox, VolatileState } from '@open
  * orientation (the gizmo declaration carries the flip flags instead).
  */
 export function useMarkerHudAnchor(layerId: string | null) {
-  const { geometry } = useEditorServices();
 
   const getAnchorFrame = useCallback((
     v: VolatileState,
@@ -76,7 +75,7 @@ export function useMarkerHudAnchor(layerId: string | null) {
       // rotation already folded in.
       angleRad: Math.atan2(matrix.b / sx, matrix.a / sx),
     };
-  }, [geometry, layerId]);
+  }, [layerId]);
 
   return { getAnchorFrame };
 }

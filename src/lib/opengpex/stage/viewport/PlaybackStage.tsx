@@ -20,7 +20,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { useEditorState, useEditorServices } from "@opengpex/editor/core/context";
+import { useEditorState } from "@opengpex/editor/core/context";
 import { useFastSync } from "@opengpex/editor/core/state/volatile";
 import { useOverlayRotationSync } from "@opengpex/editor/core/motion/hooks/animation";
 import { imageBitmapCache, GpuDevice } from "@opengpex/editor/core/engine";
@@ -31,6 +31,7 @@ import {
   type PlaybackSeekRequest,
   type PlaybackSessionSpec,
 } from "@opengpex/editor/core/engine/playback/protocol";
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * PlaybackStage — the host of the playback pipeline's second canvas.
@@ -49,7 +50,6 @@ import {
  */
 export function PlaybackStage() {
   const { state } = useEditorState();
-  const { geometry } = useEditorServices();
 
   const session = state.interaction.signals[PLAYBACK_SESSION_SIGNAL_KEY] as PlaybackSessionSpec | null;
   const activeFrame = state.activeFrameId ? state.frames.byId[state.activeFrameId] : null;

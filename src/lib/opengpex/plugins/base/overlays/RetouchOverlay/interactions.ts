@@ -53,6 +53,7 @@ import { pickCloneSource } from './stroke/clone/cloneSource';
 import { gateMaskedFilterTarget } from './stroke/maskedFilter/target';
 import { findOrCreateRetouchPaintLayer } from './stroke/shared/paintLayer';
 import type { StrokeSession } from './stroke/types';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /** Shared signal keys */
 export const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
@@ -355,7 +356,7 @@ export const createRetouchStrokeHandler = (): InteractionHandler => ({
 
     // Click within canvas range
     const frame = e.activeFrame;
-    return e.geometry.space.isPointInRect(e.point.canvas, {
+    return geometry.space.isPointInRect(e.point.canvas, {
       x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h,
     });
   },

@@ -50,7 +50,7 @@ import { GPU_UNAVAILABLE_SIGNAL_KEY } from '@opengpex/editor/core/engine/gpu/Gpu
  */
 export default function CanvasStage() {
   const { state, activeFrame } = useEditorState();
-  const { geometry, assets, files, actions } = useEditorServices();
+  const { assets, files, actions } = useEditorServices();
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   // Inject artboard-level CSS rotation sync animation
@@ -173,7 +173,6 @@ export default function CanvasStage() {
       // Fixed composite density (zoom-free), read synchronously — O(1).
       adaptiveDensity: presets.get('COMPOSITE_ADAPTIVE_DENSITY') !== false,
       volatile: v,
-      geometry,
       assets,
       files,
     });

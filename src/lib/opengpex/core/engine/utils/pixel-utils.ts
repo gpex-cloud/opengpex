@@ -31,11 +31,10 @@
 
 import { tellCanvas2dGamut } from '@opengpex/editor/core/color/gamut';
 import { encodeBarePng8 } from '@opengpex/editor/core/files/handlers/png/bare';
-import { getLayerBoundingBox, getMultiRectUnion } from '@opengpex/editor/core/geometry/operators/space';
-import { getLayerWorldMatrix } from '@opengpex/editor/core/geometry/operators/transform';
 import type { Layer, LocalPoint, LocalRect, WorldRect, WorldShape } from '@opengpex/editor/core/types';
 import { gaussianKernelRadius } from '../gpu/shaders/gaussian';
 import type { CompositedImage } from '../types';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * Compute SHA-256 hash of a Blob.
@@ -357,7 +356,7 @@ export function resolveCompositeBakeRoi(layers: readonly Layer[]): WorldShape | 
   if (layers.length === 0) return null;
 
   const boxes: WorldRect[] = layers.map((layer) => {
-    const box = getLayerBoundingBox(layer);
+    const box = geometry.space.getLayerBoundingBox(layer);
     const isBeyondSourceCapable =
       layer.type === 'vector' || (layer.type === 'image' && layer.nature === 'logical');
     if (!isBeyondSourceCapable) return box;
@@ -382,7 +381,7 @@ export function resolveCompositeBakeRoi(layers: readonly Layer[]): WorldShape | 
     const padLogical = maxSigma > 0 ? Math.ceil(gaussianKernelRadius(maxSigma)) : 0;
     if (padLogical <= 0) return box;
 
-    const m = getLayerWorldMatrix(layer);
+    const m = geometry.transform.getLayerWorldMatrix(layer);
     const scaleX = Math.hypot(m.a, m.b);
     const scaleY = Math.hypot(m.c, m.d);
     const padWorld = padLogical * Math.max(1, scaleX, scaleY);
@@ -395,7 +394,7 @@ export function resolveCompositeBakeRoi(layers: readonly Layer[]): WorldShape | 
     } as WorldRect;
   });
 
-  const unionBox = getMultiRectUnion(boxes);
+  const unionBox = geometry.space.getMultiRectUnion(boxes);
   if (!unionBox) return null;
 
   return {

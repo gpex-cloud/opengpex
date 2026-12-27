@@ -46,6 +46,7 @@ import { createCloneSession } from './clone';
 import { createHealSession } from './heal';
 import type { RetouchToolContext } from './shared/context';
 import { normalizeRetouchMode, type RetouchMode, type StrokeSession } from './types';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * blur / sharpen / mosaic share ONE session: they all paint the same filter
@@ -127,7 +128,7 @@ export function createRetouchSession(e: InteractionEvent): StrokeSession | null 
 
   const confinement =
     frame.confinement && frame.confinement.rect.w > 0 && frame.confinement.rect.h > 0
-      ? e.geometry.polygon.translatePolygon(frame.confinement, 0, 0)
+      ? geometry.polygon.translatePolygon(frame.confinement, 0, 0)
       : null;
 
   // The RETOUCH tool slot's own brush: the coverage consumers (clone, heal,

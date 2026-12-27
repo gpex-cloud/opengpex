@@ -32,8 +32,8 @@
  */
 
 import { Matrix3x3 } from '@opengpex/editor/core/geometry/matrix';
-import { rotatePoseAboutPivot } from '@opengpex/editor/core/geometry/operators/transform';
 import type { Frame, LayerPoseOverride, Point2D, Dimensions } from '@opengpex/editor/core/types';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /** Fast-track transient key carrying the live preview — written by the
  * straighten control, cleared by the straighten command. THE single copy of
@@ -74,7 +74,7 @@ export function straightenPreviewPose(
   const t = transient?.[STRAIGHTEN_TRANSIENT_KEY] as Partial<StraightenPreviewPayload> | undefined;
   if (!t || typeof t.thetaDeg !== 'number' || !t.pivot
     || typeof t.pivot.x !== 'number' || typeof t.pivot.y !== 'number') return undefined;
-  return rotatePoseAboutPivot(layer, t.pivot, canvas, t.thetaDeg);
+  return geometry.transform.rotatePoseAboutPivot(layer, t.pivot, canvas, t.thetaDeg);
 }
 
 /**
@@ -134,7 +134,7 @@ export function straightenPoseOverrideOf(
   if (!payload || !payload.thetaDeg) return undefined;
   const layer = frame.layers.byId[layerId];
   if (!layer) return undefined;
-  return rotatePoseAboutPivot(layer, payload.pivot, frame.canvas, payload.thetaDeg);
+  return geometry.transform.rotatePoseAboutPivot(layer, payload.pivot, frame.canvas, payload.thetaDeg);
 }
 
 /** The per-tick bundle a render bridge needs from this station — see

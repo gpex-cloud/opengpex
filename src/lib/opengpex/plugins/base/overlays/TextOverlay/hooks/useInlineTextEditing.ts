@@ -44,6 +44,7 @@ import { useTextEditorFastSync } from './useFastSync';
 import {
   computeTextLayout,
 } from '@opengpex/editor/core/engine/text/textLayout';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 // ─── useInlineTextEditing ──────────────────────────────────────────────────────
 
@@ -64,7 +65,7 @@ export function useInlineTextEditing(
   externalNotifyBoundingChange?: (w: number, h: number) => void,
 ) {
   const { activeFrame, state } = useEditorState();
-  const { actions, geometry } = useEditorServices();
+  const { actions } = useEditorServices();
   const globalCursor = useVolatileInteraction('globalCursor');
 
   const layer = activeFrame?.layers.byId[layerId];

@@ -26,13 +26,13 @@
  * Imported via the geometry public whitelist: a worker has no
  * GeometryService instance to receive.
  */
-import { traceAlphaRings } from '@opengpex/editor/core/geometry/public';
+import { geometry } from '@opengpex/editor/core/geometry';
 import type { AlphaRequest, AlphaResponse } from './protocol';
 
 function handleAlpha(req: AlphaRequest): AlphaResponse {
   const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
-  const rings = traceAlphaRings(
+  const rings = geometry.alpha.traceAlphaRings(
     new Uint8ClampedArray(req.imageData.data),
     req.imageData.width,
     req.imageData.height,

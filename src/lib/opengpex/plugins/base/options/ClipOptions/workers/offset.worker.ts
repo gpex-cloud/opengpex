@@ -23,7 +23,7 @@
  */
 
 import type { OffsetRequest, OffsetResponse } from './protocol';
-import { rasterizeRingsToMask, computeEdt } from '@opengpex/editor/core/geometry/public';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 type Point2D = { x: number; y: number };
 
@@ -126,14 +126,14 @@ function morphOffsetRings(
   // rasterizer disagreed with that contract on 45° edges passing exactly
   // through pixel centers and on crossings landing exactly on integer x —
   // removing that second verdict is exactly why it was consolidated.
-  const mask = rasterizeRingsToMask(rings, canvasW, canvasH);
+  const mask = geometry.polygon.rasterizeRingsToMask(rings, canvasW, canvasH);
   const absDist = Math.abs(distance);
   // Convention: distance < 0 → expand, distance > 0 → contract
   const expanding = distance < 0;
 
   const distField = expanding
-    ? computeEdt(mask, canvasW, canvasH, false)
-    : computeEdt(mask, canvasW, canvasH, true);
+    ? geometry.distanceField.computeEdt(mask, canvasW, canvasH, false)
+    : geometry.distanceField.computeEdt(mask, canvasW, canvasH, true);
 
   const newMask = new Uint8Array(canvasW * canvasH);
   for (let i = 0; i < newMask.length; i++) {

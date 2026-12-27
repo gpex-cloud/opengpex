@@ -64,9 +64,9 @@
  * @module core/layer/void-probe
  */
 
-import { isPointInPathRings } from '@opengpex/editor/core/geometry/operators/point2d';
 import type { Layer, Point2D, StrokeData } from '@opengpex/editor/core/types';
 import { getVoidProbers } from './contributions/voidProber';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * Structural view of the engine-neutral `LayerSource` union
@@ -247,7 +247,7 @@ function isPointInStrokeLayer(strokes: readonly StrokeData[], p: Point2D): boole
 
     // Gate 2: frozen selection snapshot — outside it the stroke never paints.
     if (stroke.confinement) {
-      if (!isPointInPathRings({ x: lx, y: ly }, stroke.confinement.rings)) {
+      if (!geometry.space.isPointInPathRings({ x: lx, y: ly }, stroke.confinement.rings)) {
         continue;
       }
     }
@@ -546,7 +546,7 @@ export function hitVoidOfLayerAtPoint(
   const coverage = sdfCoverage(layer, deps);
   if (coverage) {
     if (Array.isArray(coverage)) {
-      return !isPointInPathRings(p, coverage);
+      return !geometry.space.isPointInPathRings(p, coverage);
     }
     return !isPointInSdfEllipseInk(p, coverage);
   }

@@ -22,7 +22,6 @@ import {
   LocalPoint,
   LocalPolygon,
   Frame,
-  GeometryService,
   Point2D,
   Rect,
   PolygonFlags,
@@ -35,6 +34,7 @@ import { ClipOptionsAPI } from '../../../../options/ClipOptions/protocols';
 import type { ClipToolAAMap } from '../../../../options/ClipOptions/protocols';
 import { makeClipToolGuard, commitPeelOnFreshDraw } from '../guard';
 import { booleanOpFromModifiers, combineWithSelection, intersectPolygonWithCanvas } from '../boolean';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 
 /**
@@ -66,13 +66,13 @@ export const lassoPreviewPathRef: { current: SVGPathElement | null } = { current
  */
 function buildScreenPathD(
   trail: LocalPoint[],
-  e: { activeFrame: Frame; geometry: GeometryService }
+  e: { activeFrame: Frame }
 ): string {
   if (trail.length < 2) return '';
   const segs: string[] = [];
   for (let i = 0; i < trail.length; i++) {
     const p = trail[i];
-    const sp = e.geometry.space.localToScreen(p.x, p.y, e.activeFrame.camera);
+    const sp = geometry.space.localToScreen(p.x, p.y, e.activeFrame.camera);
     segs.push(`${i === 0 ? 'M' : 'L'} ${sp.x} ${sp.y}`);
   }
   return segs.join(' ');
@@ -312,17 +312,17 @@ export const createLassoHandler = (): InteractionHandler => {
       gestureFeather = e.state.getStateSignal<number | undefined>(ClipOptionsAPI.signals.clipFeather) ?? 0;
       gestureBase = clipBox;
 
-      let { x: clampedX, y: clampedY } = e.geometry.space.clampPointToRect(e.point.canvas, e.activeFrame.canvas);
+      let { x: clampedX, y: clampedY } = geometry.space.clampPointToRect(e.point.canvas, e.activeFrame.canvas);
       // Always snap to pixel grid — ensures integer coordinates regardless of AA mode.
       // This aligns lasso behavior with rect/wand (always pixel-aligned vertices),
       // fixes floating-point dimensions in LayerDimensionsPanel, and guarantees
       // correct stair-stepping when AA is toggled off after drawing.
-      const snappedStart = e.geometry.snapping.snapToPixel({ x: clampedX, y: clampedY });
+      const snappedStart = geometry.snapping.snapToPixel({ x: clampedX, y: clampedY });
       clampedX = snappedStart.x;
       clampedY = snappedStart.y;
       trail = [asLocalPoint({ x: clampedX, y: clampedY })];
       if (lassoPreviewPathRef.current) {
-        const sp = e.geometry.space.localToScreen(clampedX, clampedY, e.activeFrame.camera);
+        const sp = geometry.space.localToScreen(clampedX, clampedY, e.activeFrame.camera);
         lassoPreviewPathRef.current.setAttribute('d', `M ${sp.x} ${sp.y}`);
       }
       lassoTrace('onStart', 'trail=', trail.length, 'previewRef=', !!lassoPreviewPathRef.current, 'aa=', gestureAA);
@@ -336,7 +336,7 @@ export const createLassoHandler = (): InteractionHandler => {
       // with the canvas). The start point stays edge-clamped in onStart: an
       // outside-canvas press begins the trail at the nearest canvas edge
       // (Photoshop Marquee behavior).
-      const snappedMove = e.geometry.snapping.snapToPixel({ x: e.point.canvas.x, y: e.point.canvas.y });
+      const snappedMove = geometry.snapping.snapToPixel({ x: e.point.canvas.x, y: e.point.canvas.y });
       const pointX = snappedMove.x;
       const pointY = snappedMove.y;
 
@@ -345,8 +345,8 @@ export const createLassoHandler = (): InteractionHandler => {
       //   dynamicThreshold = screenThreshold / cameraScale
       const start = trail[0];
       if (trail.length >= 8 && start) {
-        const startScreen = e.geometry.space.localToScreen(start.x, start.y, e.activeFrame.camera);
-        const curScreen = e.geometry.space.localToScreen(pointX, pointY, e.activeFrame.camera);
+        const startScreen = geometry.space.localToScreen(start.x, start.y, e.activeFrame.camera);
+        const curScreen = geometry.space.localToScreen(pointX, pointY, e.activeFrame.camera);
         const screenDist = Math.hypot(curScreen.x - startScreen.x, curScreen.y - startScreen.y);
 
         if (screenDist < SNAP_TO_START_SCREEN_PX) {
@@ -442,7 +442,7 @@ export const createLassoHandler = (): InteractionHandler => {
         // nothing drawn"). Area validation runs AFTER the clip so a huge
         // sweep that lands entirely outside the canvas is not counted as a
         // valid selection.
-        const clipped = intersectPolygonWithCanvas([ring], e.activeFrame.canvas, e.geometry, {
+        const clipped = intersectPolygonWithCanvas([ring], e.activeFrame.canvas, geometry, {
           antiAliased: gestureAA,
           feather: gestureFeather,
         });
@@ -461,8 +461,8 @@ export const createLassoHandler = (): InteractionHandler => {
         ringsBeforeFilter = clipped.rings.length;
         const filtered = filterFragmentRings(
           clipped.rings,
-          (ring) => e.geometry.polygon.computeRingArea(ring),
-          (rings) => e.geometry.polygon.computePolygonBounds(rings),
+          (ring) => geometry.polygon.computeRingArea(ring),
+          (rings) => geometry.polygon.computePolygonBounds(rings),
           { antiAliased: gestureAA, feather: gestureFeather }
         );
         if (!filtered) {
@@ -492,7 +492,7 @@ export const createLassoHandler = (): InteractionHandler => {
         const op = booleanOpFromModifiers(e.spring.shift, e.spring.alt);
         if (op && gestureBase) {
           const base = gestureBase;
-          void combineWithSelection(base, polygon, op, e.geometry).then((combined) => {
+          void combineWithSelection(base, polygon, op, geometry).then((combined) => {
             if (combined.status === 'error') {
               e.actions.setInteraction({
                 hud: { message: 'Selection combine failed; the existing selection is kept.', type: 'error' },

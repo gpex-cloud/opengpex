@@ -107,7 +107,7 @@ export function FileLoaderComponent() {
         // Registration no longer mints ObjectURLs — the thumbnail record's
         // display URL comes from the asset's lazily minted, pool-cached
         // preview URL (revoked with the asset).
-        actions.updateFrame(frameId, { thumbnail: { src: assets.getObjectURL(thumb.assetId) ?? '', assetId: thumb.assetId } });
+        actions.updateFrame(frameId, { thumbnail: { assetId: thumb.assetId } });
         if (transparent) {
           // A transparent canvas is a working surface, not a locked backdrop:
           // the import road always builds a locked "Background", so re-label it.

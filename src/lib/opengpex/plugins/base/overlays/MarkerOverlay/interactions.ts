@@ -17,7 +17,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-import {Frame, GeometryService, IMatrix3x3, InteractionEvent, InteractionHandler, Layer, LayerService, LocalRect, asLocalRect} from '@opengpex/editor/core/types';
+import {Frame, IMatrix3x3, InteractionEvent, InteractionHandler, Layer, LayerService, LocalRect, asLocalRect} from '@opengpex/editor/core/types';
 import type { MarkerData } from './marker/types';
 import {isSegmentData, segmentLayoutOf, segmentContainment, shiftSegmentEndpoints} from './marker/shapes/line-segment/geometry';
 import {resolveNextMarkerData} from './marker/pending';
@@ -34,6 +34,7 @@ import {CraftContainerAPI} from '../../drawers/CraftContainer/protocols';
 import type { MarkerPanelConfig } from './panel/useMarkerPanel';
 import {MARKER_REGISTRY} from './marker/registry';
 import {_CMD_PLACE_UID, MarkerOverlayAPI, resolveMarkerToolState} from './protocols';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /** Shared signal keys (cross-plugin constants) */
 const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
@@ -62,7 +63,7 @@ let markerPreviewSeq = 0;
  * service's default pick already pierces marker hollows — on this path and on
  * every other pick path (hover, spring-move fallback) alike.
  */
-function findMarkerLayerAtPoint(layers: LayerService, geometry: GeometryService, frame: Frame, point: { x: number; y: number }): Layer | null {
+function findMarkerLayerAtPoint(layers: LayerService, frame: Frame, point: { x: number; y: number }): Layer | null {
   const worldPoint = geometry.space.localToWorld(point.x, point.y, frame.canvas);
   const hits = layers.factory.getLayersAt(worldPoint, frame.layers);
   return hits.find((l: Layer) => l.type === 'vector' && !!l.crafts?.markerData) || null;
@@ -114,7 +115,7 @@ export const createMarkerMoveHandler = (): InteractionHandler => {
       const target = e.nativeEvent.target as HTMLElement;
       if (target.closest('button, a, input, [data-role="ui"], [data-handle], [data-marker-gizmo] [data-gizmo-handle], [data-marker-gizmo] [data-gizmo-rotate], [data-marker-tail-handle]')) return false;
 
-      const hitLayer = findMarkerLayerAtPoint(e.layers, e.geometry, e.activeFrame, e.point.canvas);
+      const hitLayer = findMarkerLayerAtPoint(e.layers, e.activeFrame, e.point.canvas);
       if (hitLayer) {
         targetLayerId = hitLayer.id;
         return true;
@@ -245,7 +246,7 @@ export const createMarkerResizeHandler = (): InteractionHandler => {
       resizeLayerId = layer.id;
       startCrafts = layer.crafts;
       startBounding = { w: layer.bounding.w, h: layer.bounding.h };
-      startMatrix = e.geometry.transform.getLayerWorldMatrix(layer);
+      startMatrix = geometry.transform.getLayerWorldMatrix(layer);
 
       return { category: 'resize', handle: handle as ResizeHandle };
     },
@@ -259,7 +260,7 @@ export const createMarkerResizeHandler = (): InteractionHandler => {
       // Rotated / mirrored marker → work in the layer's LOCAL axes.
       // Origin is the bounding-box top-left, so the rect is simply (0,0,w,h);
       // the framework maps pointer deltas into this space via getOrientation.
-      if (e.geometry.transform.isRotatedPose(layer)) {
+      if (geometry.transform.isRotatedPose(layer)) {
         startCenter = { cx: layer.cx, cy: layer.cy };
         startLocalRect = { x: 0, y: 0, w: layer.bounding.w, h: layer.bounding.h };
         return startLocalRect as LocalRect;
@@ -315,7 +316,7 @@ export const createMarkerResizeHandler = (): InteractionHandler => {
         // Orientation-aware path: newRect is in the layer's LOCAL axes. Recover
         // the world centre via the shared core helper, which uses the renderer's
         // own O = R × F convention (no hand-rolled sin/cos here on purpose).
-        const worldCenter = e.geometry.space.localToWorldCenter(
+        const worldCenter = geometry.space.localToWorldCenter(
           startCenter,
           startLocalRect,
           { x: newRect.x, y: newRect.y, w: finalW, h: finalH },
@@ -471,7 +472,7 @@ export const createMarkerSquareizeHandler = (): InteractionHandler => {
       // Project the layer-local centre delta through the gesture-start world
       // matrix's rotation/flip columns (same convention as the resize
       // gesture's containment tail) — rotation/mirrored markers stay put.
-      const matrix = e.geometry.transform.getLayerWorldMatrix(layer);
+      const matrix = geometry.transform.getLayerWorldMatrix(layer);
       const cx = layer.cx + matrix.a * result.centerDelta.x + matrix.c * result.centerDelta.y;
       const cy = layer.cy + matrix.b * result.centerDelta.x + matrix.d * result.centerDelta.y;
 
@@ -590,7 +591,7 @@ export const createMarkerDrawHandler = (): InteractionHandler => {
       // which outranks this handler when engaged), so a bare press never
       // needs to yield to the move gesture.
       const frame = e.activeFrame;
-      const inCanvas = e.geometry.space.isPointInRect(e.point.canvas, {
+      const inCanvas = geometry.space.isPointInRect(e.point.canvas, {
         x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h,
       });
       return inCanvas;
@@ -753,7 +754,7 @@ export const createMarkerDblClickActivateHandler = (): InteractionHandler => {
 
   const findActivatableMarker = (e: InteractionEvent): Layer | null => {
     if (!e.activeFrame) return null;
-    const hit = findMarkerLayerAtPoint(e.layers, e.geometry, e.activeFrame, e.point.canvas);
+    const hit = findMarkerLayerAtPoint(e.layers, e.activeFrame, e.point.canvas);
     return hit && hit.visible && !hit.locked ? hit : null;
   };
 

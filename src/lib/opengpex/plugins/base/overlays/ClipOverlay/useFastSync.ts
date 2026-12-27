@@ -18,11 +18,12 @@
  */
 
 import { useEffect, useLayoutEffect, useRef } from 'react';
-import { useEditorServices, useEditorState } from '@opengpex/editor/core/context';
+import { useEditorState } from '@opengpex/editor/core/context';
 import { useFastSync, useFastRectSync, useFastSvgGroupSync, useFastMarchingAntsSync } from '@opengpex/editor/core/state/volatile';
 import { straightenPreviewRotation } from '@opengpex/editor/core/state/volatile/stations/straighten';
 import { LocalShape, LocalPolygon, Frame, CameraState } from '@opengpex/editor/core/types';
 import { resolveAntsPath, simplifyPolygonForAnts, type AntsPathCache } from './ants/antsPath';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /** Grid phase identity: the target layer's origin fraction, 0 or 0.5 (see GeometryService.quantizeGridOffset). */
 type GridOffset = { readonly x: number; readonly y: number };
@@ -120,7 +121,6 @@ export function useThirdsGridSync(
   ref: React.RefObject<HTMLElement | null>,
   isActive: boolean
 ) {
-  const { geometry } = useEditorServices();
   // Grid position (fast-track CSS left/top/width/height)
   useFastRectSync(ref, isActive, {
     selector: (v, f) => previewConfinement(v, f, geometry)?.rect ?? { x: 0, y: 0, w: 0, h: 0 },
@@ -183,7 +183,6 @@ export function useSelectionAntsSync(
   isReCanvas: boolean,
   gridOffset: GridOffset = { x: 0, y: 0 }
 ) {
-  const { geometry } = useEditorServices();
   const { state } = useEditorState();
   const viewportDimRef = useRef(state.ui.viewportDim);
   useLayoutEffect(() => {

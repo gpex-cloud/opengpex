@@ -21,6 +21,7 @@ import { InteractionEvent, LocalRect, asWorldPoint } from '@opengpex/editor/core
 import type { SnapFilterOptions } from '@opengpex/editor/core/types/geometry';
 import { presets } from '@opengpex/editor/core/helpers/preferences';
 import { SMART_GUIDES_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/smartGuides';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /** Resolved at call time from PresetsFactory (allows runtime override via Settings UI). */
 const getStaticThreshold = () => presets.get('STATIC_CLICK_THRESHOLD');
@@ -71,7 +72,7 @@ export const InteractionMath = {
     }
   ): LocalRect {
     const { curX, curY, startAnchor, aspect, resizeType, canvasDim } = params;
-    const g = e.geometry;
+    const g = geometry;
 
     // 1. Clamp cursor to canvas bounds (anchor stays fixed)
     const { x: clampedX, y: clampedY } = g.space.clampPointToRect({ x: curX, y: curY }, canvasDim);
@@ -187,16 +188,16 @@ export const InteractionMath = {
       state.lastGuideY = undefined;
 
       if (options.clamp) {
-        const clamped = e.geometry.snapping.snapRect(rect, frame, { 
+        const clamped = geometry.snapping.snapRect(rect, frame, { 
           clamp: true,
           snapToCanvas: false,
           snapToBirth: false,
           snapToLayers: false,
         });
-        return e.geometry.asLocalRect({ ...rect, x: clamped.x, y: clamped.y });
+        return geometry.asLocalRect({ ...rect, x: clamped.x, y: clamped.y });
       }
 
-      return e.geometry.asLocalRect(rect);
+      return geometry.asLocalRect(rect);
     }
 
     // ── 3. Read snap filter options from PresetsFactory ──
@@ -214,7 +215,7 @@ export const InteractionMath = {
     };
 
     const effectiveThreshold = baseThreshold * velocityFactor;
-    const snapped = e.geometry.snapping.snapRect(rect, frame, { 
+    const snapped = geometry.snapping.snapRect(rect, frame, { 
       clamp: options.clamp,
       threshold: effectiveThreshold,
       excludeLayerId: options.excludeLayerId,
@@ -232,7 +233,7 @@ export const InteractionMath = {
     }
 
     // Return snapped local coordinate rectangle
-    return e.geometry.asLocalRect({ ...rect, x: snapped.x, y: snapped.y });
+    return geometry.asLocalRect({ ...rect, x: snapped.x, y: snapped.y });
   },
 
   /**
@@ -280,7 +281,7 @@ export const InteractionMath = {
    */
   alignToPhysicalPixels(e: InteractionEvent, rect: LocalRect, targetLayerId: string): LocalRect {
     const frame = e.activeFrame;
-    const g = e.geometry;
+    const g = geometry;
 
     const activeLayer = targetLayerId ? frame.layers.byId[targetLayerId] : undefined;
     if (!activeLayer || activeLayer.type !== 'image') return rect;

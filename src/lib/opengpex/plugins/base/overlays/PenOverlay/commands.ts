@@ -34,6 +34,7 @@ import {committableSubpaths, deleteDraftPath, draftToPenPathData, isCommittableS
 import {flattenDraftPath, penDataToFrameDraftPaths, ringsToPenSubPathsBudgeted} from './pen/geometry';
 import {beginPenGesture, commitPenToolState, composePenToolState, endPenGesture, getActiveTarget, getEffectiveActiveTarget, getDraft, isUsablePenLayer, penPhaseFromDraft, publishActiveTargetScope, publishPenPhase, replaceDraft, setActiveTarget, setPenCommittedSelection, setDraftAnchorSelection, snapshotDraft, PEN_TOOL_ID} from './interactions';
 import {srgbHexToColorValue, PEN_DEFAULT_FILL_HEX, type PenShapeStylePayload} from './contribution';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 // ─── Shared helpers ────────────────────────────────────────────────────────────
 
@@ -256,8 +257,8 @@ const applyMaskCommand: EditorCommand<{ feather?: number; scope?: 'selected' }, 
     }
 
     // Ring coordinates are frame-local; the mask must land in layer-local.
-    const layerPoly = ctx.geometry.polygon.frameLocalToLayerLocal(poly, frame, layer);
-    const shape = ctx.geometry.polygon.polygonToShape(layerPoly);
+    const layerPoly = geometry.polygon.frameLocalToLayerLocal(poly, frame, layer);
+    const shape = geometry.polygon.polygonToShape(layerPoly);
     const feather = payload?.feather ?? 0;
 
     ctx.layers.factory.updateLayer(frame.id, (tx) => {
@@ -519,7 +520,7 @@ const deletePathCommand: EditorCommand<void, void> = {
       // same pose-preserving rebaser the stroke-width style path runs.
       const rebase = rebasePenDataToBounds(remaining, penBoundsPad(layer.crafts?.penStyle));
       if (rebase) {
-        const M = ctx.geometry.transform.getLayerWorldMatrix(layer);
+        const M = geometry.transform.getLayerWorldMatrix(layer);
         const growX = (rebase.bounding.w - layer.bounding.w) / 2;
         const growY = (rebase.bounding.h - layer.bounding.h) / 2;
         const dx = rebase.shift.x + growX;
@@ -633,7 +634,7 @@ const createShapeCommand: EditorCommand<(PenShapeStylePayload & { scope?: 'selec
       })),
     };
 
-    const worldCenter = ctx.geometry.space.localToWorld(minX + w / 2, minY + h / 2, frame.canvas);
+    const worldCenter = geometry.space.localToWorld(minX + w / 2, minY + h / 2, frame.canvas);
     const layer = LayerFactory.createLayer('vector', {
       name: ctx.layers.factory.getNewLayerNameFor(frame, 'Pen Shape'),
       cx: worldCenter.x,
@@ -700,7 +701,7 @@ const releaseToDraftCommand: EditorCommand<{ frameId: string; layerId: string },
     if (layer.role && layer.role !== 'host') return; // never release engine clones
 
     // Layer-local → frame-local with handle rebasing (handles are relative).
-    const matrix = ctx.geometry.transform.getLayerLocalMatrix(layer, frame);
+    const matrix = geometry.transform.getLayerLocalMatrix(layer, frame);
     const subs = penDataToFrameDraftPaths(layer.crafts.penData, (p) => matrix.apply(p));
     if (subs.length === 0) {
       ctx.actions.setInteraction({ hud: { message: 'Layer holds no path to release', type: 'error' } });
@@ -783,7 +784,7 @@ const updatePenStyleCommand: EditorCommand<{
       ctx.actions.updateLayer(frame.id, layer.id, LayerUtils.patchCraft(layer, { penStyle: next }));
       return;
     }
-    const M = ctx.geometry.transform.getLayerWorldMatrix(layer);
+    const M = geometry.transform.getLayerWorldMatrix(layer);
     const growX = (rebase.bounding.w - layer.bounding.w) / 2;
     const growY = (rebase.bounding.h - layer.bounding.h) / 2;
     const dx = rebase.shift.x + growX;

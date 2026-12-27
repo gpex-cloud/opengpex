@@ -26,6 +26,7 @@ import { getDefaultCanvasClipBox } from '@opengpex/editor/core/helpers/selection
 import { createThumbnail } from '@opengpex/editor/core/helpers/thumbnail';
 import { LayerFactory } from '@opengpex/editor/core/layer';
 import { presets } from '@opengpex/editor/core/helpers/preferences';
+import { geometry } from '@opengpex/editor/core/geometry';
 const VIEWPORT_FIT_PADDING = presets.get('VIEWPORT_FIT_PADDING');
 import type { DecodeResult } from '@opengpex/editor/core/files/types';
 import type { ImportOptions } from './_types';
@@ -75,7 +76,7 @@ export async function buildGifFrameContent(
    */
   fileHash: string | undefined,
 ): Promise<GifFrameContent | null> {
-  const { assets, actions, state, geometry } = ctx;
+  const { assets, actions, state } = ctx;
   const { metadata, pages } = decoded;
 
   let framesToImport = pages;
@@ -229,7 +230,7 @@ export async function importAnimatedGif(
   const firstLayerId = content.layers.order[0];
   const firstLayer = content.layers.byId[firstLayerId];
   const firstPage = decoded.pages[0];
-  const { assetId: thumbAssetId, src: thumbAssetUrl } = await createThumbnail(
+  const { assetId: thumbAssetId } = await createThumbnail(
     { pixels, assets },
     { assetId: firstLayer.assetId, width: firstPage.width, height: firstPage.height },
     { rect: firstPage.contentBounds },
@@ -248,7 +249,7 @@ export async function importAnimatedGif(
     camera: content.camera,
     canvasClipBox: content.canvasClipBox,
     assetId: content.rootAssetId,
-    thumbnail: { src: thumbAssetUrl, assetId: thumbAssetId },
+    thumbnail: { assetId: thumbAssetId },
     extra: { ...extra, gifSequenceId: content.gifSequenceId, gifFrameCount: content.gifFrameCount },
     metadata: content.metadata,
   });

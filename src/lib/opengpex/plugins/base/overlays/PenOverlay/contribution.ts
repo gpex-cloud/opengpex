@@ -55,7 +55,7 @@ import type {
   VectorSourceContributor,
   VectorSourceContext,
 } from '@opengpex/editor/core/engine/pipeline/scene/translators';
-import { computeRingArea, isPointInPolygon } from '@opengpex/editor/core/geometry/public';
+import { geometry } from '@opengpex/editor/core/geometry';
 import { flattenDraftPath } from './pen/geometry';
 import { triangulateFaces, type Pt, type SimplePolygon } from '@opengpex/editor/core/geometry/tessellate';
 import { unionRingsMulti } from '@opengpex/editor/core/geometry/poly-clip';
@@ -75,7 +75,7 @@ function classifyRings(rings: readonly (readonly Pt[])[]): SimplePolygon[] {
     // Containment by the ring's first vertex against all other rings.
     let count = 0;
     for (const other of rings) {
-      if (other !== r && other.length >= 3 && isPointInPolygon(r[0], [other])) count++;
+      if (other !== r && other.length >= 3 && geometry.polygon.isPointInPolygon(r[0], [other])) count++;
     }
     return count;
   });
@@ -89,8 +89,8 @@ function classifyRings(rings: readonly (readonly Pt[])[]): SimplePolygon[] {
       let best: SimplePolygon | null = null;
       let bestArea = Infinity;
       for (const poly of outers) {
-        if (poly.outer.length >= 3 && isPointInPolygon(rings[i][0], [poly.outer])) {
-          const area = computeRingArea(poly.outer);
+        if (poly.outer.length >= 3 && geometry.polygon.isPointInPolygon(rings[i][0], [poly.outer])) {
+          const area = geometry.polygon.computeRingArea(poly.outer);
           if (area < bestArea) {
             best = poly;
             bestArea = area;

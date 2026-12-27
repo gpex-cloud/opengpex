@@ -62,7 +62,6 @@ import type {
   Dimensions,
   GamutId,
   AssetService,
-  GeometryService,
 } from '@opengpex/editor/core/types';
 
 // ─── Request interface ───
@@ -122,7 +121,6 @@ export class ExportDispatcher {
    * it) degrades to the pre-existing zero-recovery behaviour, not a throw.
    */
   constructor(
-    private geometry: GeometryService,
     private assets: AssetService,
     private files?: FileService,
   ) {}
@@ -166,7 +164,6 @@ export class ExportDispatcher {
       camera: frame.camera,
       viewportDim,
       dpr: 1,
-      geometry: this.geometry,
       assets: this.assets,
       // Mirror CanvasStage's per-layer precision seam: a resident 16/32-bit
       // source composites at full precision. `warmHighDepth` above already

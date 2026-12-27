@@ -42,6 +42,7 @@ import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { PEN_HIT_TOLERANCE_SCREEN_PX } from '../protocols';
 import { cameraZoom, findPenLayerBoxAt, getDraft, publishActiveTargetScope, setActiveTarget, setDraftAnchorSelection } from './shared';
 import { findDraftPathAt } from '../pen/hitTest';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /** Max gap between two presses to count as a double-click (fallback path). */
 const DBL_CLICK_INTERVAL_MS = 450;
@@ -79,14 +80,14 @@ export const createPenDblClickActivateHandler = (): InteractionHandler => {
       // OR a draft curve under the press — a surviving work path is
       // activatable without any layer. The draft hit tolerance matches the
       // anchor tolerance, converted to canvas px through the camera zoom.
-      if (findPenLayerBoxAt(e.layers, e.geometry, e.activeFrame, e.point.canvas) !== null) return true;
+      if (findPenLayerBoxAt(e.layers, geometry, e.activeFrame, e.point.canvas) !== null) return true;
       const draft = getDraft(e.activeFrame);
       return draft !== null
         && findDraftPathAt(draft, e.point.canvas, PEN_HIT_TOLERANCE_SCREEN_PX / cameraZoom(e)) !== null;
     },
 
     onStart: (e) => {
-      const layerId = findPenLayerBoxAt(e.layers, e.geometry, e.activeFrame, e.point.canvas);
+      const layerId = findPenLayerBoxAt(e.layers, geometry, e.activeFrame, e.point.canvas);
       if (!layerId) {
         // No committed layer under the press: a draft-curve hit enters the
         // tool and takes the curve pointer instead. The draft belongs to NO

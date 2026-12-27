@@ -30,6 +30,7 @@ import { squareizeMarker } from './marker/transform';
 import { resolveAutoGroupPlacement } from '../../drawers/CraftContainer/protocols';
 import { ACTIVE_CRAFT_SIGNAL_KEY, type MarkerPanelConfig } from './panel/useMarkerPanel';
 import * as P from './protocols';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -140,7 +141,7 @@ const updateMarkerCommand: EditorCommand<{ frameId: string; layerId: string; pat
         markerData = shiftSegmentEndpoints(merged, layout.shiftX, layout.shiftY);
         w = layout.bounding.w;
         h = layout.bounding.h;
-        const M = ctx.geometry.transform.getLayerWorldMatrix(layer);
+        const M = geometry.transform.getLayerWorldMatrix(layer);
         cx += M.a * layout.centerDeltaX + M.c * layout.centerDeltaY;
         cy += M.b * layout.centerDeltaX + M.d * layout.centerDeltaY;
       }
@@ -182,7 +183,7 @@ const squareizeMarkerCommand: EditorCommand<{ frameId: string; layerId: string }
     const result = squareizeMarker(layer.crafts.markerData, layer.bounding, { kind: 'center' });
     if (!result) return;
 
-    const M = ctx.geometry.transform.getLayerWorldMatrix(layer);
+    const M = geometry.transform.getLayerWorldMatrix(layer);
     const cx = layer.cx + M.a * result.centerDelta.x + M.c * result.centerDelta.y;
     const cy = layer.cy + M.b * result.centerDelta.x + M.d * result.centerDelta.y;
 

@@ -17,15 +17,14 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
+import { geometry } from '@opengpex/editor/core/geometry';
 import {
-  GeometryService, PixelService, AssetService,
+  PixelService, AssetService,
   Frame, Layer, VectorMask, LocalShape, LocalPolygon,
   asLocalShape, isPolygon
 } from '@opengpex/editor/core/types';
-import { polygonToShape } from '@opengpex/editor/core/geometry/operators/polygon';
 import { classifyRegionOverlap, type RegionOverlap } from '@opengpex/editor/core/geometry/poly-clip';
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
-import { isBoundingRing, point2dToLocalShape, shapeToPoint2D } from '@opengpex/editor/core/geometry/operators/point2d';
 import { trimTransparentMargins } from '@opengpex/editor/core/engine/utils/pixel-utils';
 import { LayerFactory, computeFragmentFeathering } from '../../factory';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
@@ -37,7 +36,6 @@ import { hasActivePixelFilters } from '@opengpex/editor/core/layer/filters';
  * with access to the required service dependencies.
  */
 export function createFragmentOperations(
-  geometry: GeometryService,
   pixels: PixelService,
   assets: AssetService
 ) {
@@ -52,11 +50,11 @@ export function createFragmentOperations(
    */
   function resolveCutShape(layerPoly: LocalPolygon, layer: Layer, antiAliased: boolean | undefined):
     { shape: LocalShape; invertedRegular: boolean } {
-    if (layerPoly.rings.length === 2 && isBoundingRing(layerPoly.rings[0], layer.bounding.w, layer.bounding.h)) {
-      const inner = point2dToLocalShape([layerPoly.rings[1]], antiAliased ?? true);
+    if (layerPoly.rings.length === 2 && geometry.point2d.isBoundingRing(layerPoly.rings[0], layer.bounding.w, layer.bounding.h)) {
+      const inner = geometry.point2d.point2dToLocalShape([layerPoly.rings[1]], antiAliased ?? true);
       if (inner) return { shape: inner, invertedRegular: true };
     }
-    return { shape: polygonToShape(layerPoly), invertedRegular: false };
+    return { shape: geometry.polygon.polygonToShape(layerPoly), invertedRegular: false };
   }
 
   /**
@@ -140,7 +138,7 @@ export function createFragmentOperations(
     const box = getClipBox(frame);
     if (!box) return 'full';
     const selection = geometry.polygon.frameLocalToLayerLocal(box, frame, layer).rings;
-    const region = shapeToPoint2D(
+    const region = geometry.point2d.shapeToPoint2D(
       layer.visibleShape ?? asLocalShape({ x: 0, y: 0, w: layer.bounding.w, h: layer.bounding.h }),
     );
     return classifyRegionOverlap(selection, region, feather);
@@ -290,7 +288,7 @@ export function createFragmentOperations(
     // landed off by the selection offset). A PHYSICAL product is the opposite
     // case: its plane is its own (fresh asset), so its rings re-base onto the
     // trimmed plane (see clipToPhysicalLayer).
-    const logicalContour = LayerUtils.intersectContour(layer, shapeToPoint2D(localShape));
+    const logicalContour = LayerUtils.intersectContour(layer, geometry.point2d.shapeToPoint2D(localShape));
     if (logicalContour && logicalContour.length > 0) {
       newLayer.contour = { rings: logicalContour };
     }
@@ -356,7 +354,7 @@ export function createFragmentOperations(
     if (!box) return null;
     const feather = options?.feather ?? 0;
     const localPoly = geometry.polygon.frameLocalToLayerLocal(box, frame, layer);
-    const localShape = polygonToShape(localPoly);
+    const localShape = geometry.polygon.polygonToShape(localPoly);
     // No geometric emptiness pre-check: a bitmap mask or divergent hole
     // feathers make the fold degrade (null) even when content is selected.
     // The router already rejected a selection that misses the layer; an
@@ -373,7 +371,7 @@ export function createFragmentOperations(
 
     // Frame-local selection rect as composite ROI, padded so the feather band
     // (which extends beyond the polygon edge) and AA stay inside the canvas.
-    const selRect = polygonToShape(box).rect;
+    const selRect = geometry.polygon.polygonToShape(box).rect;
     const pad = feather > 0 ? Math.ceil(feather + 1) : 1;
     const frameLocalShape = asLocalShape({
       x: selRect.x - pad,
@@ -587,7 +585,7 @@ export function createFragmentOperations(
     // The raw selection in the source's local frame — the host-hole source
     // (the caller digs it from this, deliberately NOT the padded form).
     const localShape = isPolygon(selection)
-      ? polygonToShape(geometry.polygon.frameLocalToLayerLocal(selection, frame, sourceLayer))
+      ? geometry.polygon.polygonToShape(geometry.polygon.frameLocalToLayerLocal(selection, frame, sourceLayer))
       : geometry.shape.frameLocalToLayerLocal(selection, frame, sourceLayer);
 
     // ── Physical form (the nature gate and the logical-miss fallback) ──

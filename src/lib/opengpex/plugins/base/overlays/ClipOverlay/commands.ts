@@ -67,6 +67,7 @@ import {
   isPeelSettleInFlight,
   setPeelSettleInFlight,
 } from './peel/controller';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /** Test isolation only: forces the settle lock open between tests. */
 export function resetPeelSettleLockForTests(): void {
@@ -150,7 +151,7 @@ function resolveSessionParticipants(
 async function runMergeExchange(ctx: EditorContextValue, selectHost: boolean): Promise<boolean> {
   const { assets } = ctx;
   return assets.withSession(async (): Promise<boolean> => {
-    const { activeFrame, activeLayer, actions, layers, geometry } = ctx;
+    const { activeFrame, activeLayer, actions, layers } = ctx;
     if (!activeFrame) return false;
 
     // ─── Session gate ───
@@ -264,8 +265,8 @@ async function runMergeExchange(ctx: EditorContextValue, selectHost: boolean): P
       // coincide. Records written before the origin existed fall back to
       // the landing position.
       const birth = session.origin
-        ? ctx.geometry.transform.fragmentContentCenter(
-            ctx.geometry.transform.fragmentPoseFromLayer({ ...exchange, ...session.origin.layer }),
+        ? geometry.transform.fragmentContentCenter(
+            geometry.transform.fragmentPoseFromLayer({ ...exchange, ...session.origin.layer }),
           )
         : {
             x: composited.bounds.x + composited.bounds.w / 2,
@@ -711,7 +712,7 @@ export const PEEL_COMMANDS = {
     name: 'Bake Fragment Transform',
     undoable: true,
     execute: async (ctx: EditorContextValue, payload: { pose: TransformParams }): Promise<void> => {
-      const { activeFrame, geometry } = ctx;
+      const { activeFrame } = ctx;
       if (!activeFrame) return;
 
       // Session gate: transforms are pose edits WITHIN a peeled session.
@@ -987,7 +988,7 @@ export const PEEL_COMMANDS = {
     name: 'Reset Fragment Size',
     undoable: true,
     execute: (ctx: EditorContextValue): void => {
-      const { activeFrame, geometry } = ctx;
+      const { activeFrame } = ctx;
       if (!activeFrame) return;
       const session = readPeelSession(activeFrame);
       if (!session || session.status !== 'peeled' || !session.origin) return;

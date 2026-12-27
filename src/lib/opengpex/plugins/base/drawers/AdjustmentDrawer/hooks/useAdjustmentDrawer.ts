@@ -68,7 +68,6 @@ export function useHotTailGrade(category: GradeCategory): {
   tail: AdjustmentMask | undefined;
 } {
   const { activeFrame, activeLayer, state } = useEditorState();
-  const { geometry } = useEditorServices();
   const editTarget = readActiveAdjustEdit(state);
   return useMemo(() => {
     if (!activeFrame || !activeLayer) return { grade: EMPTY_GRADE, tailId: undefined, committedCount: 0, tail: undefined };
@@ -78,10 +77,10 @@ export function useHotTailGrade(category: GradeCategory): {
       editTarget && editTarget.layerId === activeLayer.id && editTarget.category === category
         ? (activeLayer.adjustMasks ?? []).find((m) => m.id === editTarget.maskId)
         : undefined;
-    const tail = targetMask ?? resolveEditableTail(geometry, activeFrame, activeLayer, category);
+    const tail = targetMask ?? resolveEditableTail(activeFrame, activeLayer, category);
     const committedCount = (activeLayer.adjustMasks ?? []).filter((m) => m.category === category).length;
     return { grade: tail?.grade ?? EMPTY_GRADE, tailId: tail?.id, committedCount, tail };
-  }, [activeFrame, activeLayer, geometry, category, editTarget]);
+  }, [activeFrame, activeLayer, category, editTarget]);
 }
 
 

@@ -56,6 +56,7 @@ import type { Frame, WorldShape } from '@opengpex/editor/core/types';
 import { asWorldShape } from '@opengpex/editor/core/types';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import type { SampledPixels } from '@opengpex/editor/core/engine/types';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /** Backstop on the snapshot's TEXEL dimensions (see the sampler's identical cap). */
 const MAX_SNAPSHOT_DIM = 4096;
@@ -73,7 +74,7 @@ function docRect(frame: Frame) {
  * is what you can resolve, and the texel cap recentres on the press point.
  */
 function computeRoi(
-  geometry: ReturnType<typeof useEditorServices>['geometry'],
+  geometry: typeof import('@opengpex/editor/core/geometry').geometry,
   frame: Frame,
   cam: Frame['camera'],
   vw: number,
@@ -117,7 +118,7 @@ export function useTatSnapshot(activeFrame: Frame | undefined): {
   requestSnapshot: (world?: { x: number; y: number }) => Promise<SampledPixels | null>;
   releaseSnapshot: () => void;
 } {
-  const { actions, pixels, geometry } = useEditorServices();
+  const { actions, pixels } = useEditorServices();
 
   const snapshotRef = useRef<SampledPixels | null>(null);
   const releaseSnapshot = useCallback(() => {
@@ -168,7 +169,7 @@ export function useTatSnapshot(activeFrame: Frame | undefined): {
         }
       });
     },
-    [activeFrame, actions, geometry, pixels, enqueueCapture],
+    [activeFrame, actions, pixels, enqueueCapture],
   );
 
   return { requestSnapshot, releaseSnapshot };

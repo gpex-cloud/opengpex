@@ -15,11 +15,10 @@
  */
 
 import { Frame, Layer, LocalShape, asLocalShape } from '@opengpex/editor/core/types';
-import { ringsToPathData } from '@opengpex/editor/core/geometry/operators/point2d';
-import { traceAlphaRings } from '@opengpex/editor/core/geometry/operators/alpha';
+import { geometry } from '@opengpex/editor/core/geometry';
 import { blobToImageData } from '@opengpex/editor/core/engine/utils/pixel-utils';
 import type { CompositedImage } from '@opengpex/editor/core/engine/types';
-import type { PixelService, AssetService, GeometryService } from '@opengpex/editor/core/types';
+import type { PixelService, AssetService } from '@opengpex/editor/core/types';
 
 /**
  * baking.ts — the physical-bake record family: the ONE pipeline that turns a
@@ -116,7 +115,6 @@ export interface BuildPhysicalPatchOptions {
 }
 
 export function createBakeOperations(
-  geometry: GeometryService,
   pixels: PixelService,
   assets: AssetService
 ) {
@@ -217,9 +215,9 @@ export function createBakeOperations(
   ): Promise<string | null> {
     try {
       const imageData = await blobToImageData(composited.displayBlob);
-      const rings = traceAlphaRings(imageData.data, imageData.width, imageData.height, 0, 1.0);
+      const rings = geometry.alpha.traceAlphaRings(imageData.data, imageData.width, imageData.height, 0, 1.0);
       if (!rings || rings.length === 0) return null;
-      return ringsToPathData(rings);
+      return geometry.point2d.ringsToPathData(rings);
     } catch {
       return null;
     }

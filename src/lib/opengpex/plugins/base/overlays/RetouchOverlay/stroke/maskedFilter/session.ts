@@ -122,6 +122,7 @@ import {
   type StampWeights,
 } from './algebra';
 import { MaskCoverageCompositor } from './coverage';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 // ─── Surface seam ─────────────────────────────────────────────────────────────
 
@@ -1057,7 +1058,7 @@ export function createMaskedFilterSession(ctx: RetouchToolContext): StrokeSessio
   // Layer-local basis: stamps and mask bounds live in the host layer's local
   // logical frame; the inverse pose maps every canvas point into it. The
   // pose scale also converts the canvas-space brush radius.
-  const localMatrixInverse = e.geometry.transform.getLayerLocalMatrix(target.hostLayer, frame).inverse();
+  const localMatrixInverse = geometry.transform.getLayerLocalMatrix(target.hostLayer, frame).inverse();
   const canvasToLocal = (p: Point2D): Point2D => localMatrixInverse.apply(p);
   const poseScale = Math.sqrt(
     localMatrixInverse.a * localMatrixInverse.a + localMatrixInverse.b * localMatrixInverse.b,

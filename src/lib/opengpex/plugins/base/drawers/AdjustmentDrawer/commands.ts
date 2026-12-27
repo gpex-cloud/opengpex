@@ -576,7 +576,7 @@ export const ADJUSTMENT_COMMANDS = {
       } else if (keys.includes('blur') || payload.clipFeather !== undefined || LayerUtils.hasActivePixelFilter(latest)) {
         actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, activeLayer.id);
       }
-      const tail = resolveEditableTail(ctx.geometry, activeFrame, latest, 'basic');
+      const tail = resolveEditableTail(activeFrame, latest, 'basic');
       // ── Mask Feather parked guard (feather-only payload) ──
       // The slider steps whole px, so a slow drag re-sends its current value on
       // nearly every ticker frame; skip when the tail already holds it (the
@@ -742,7 +742,7 @@ export const ADJUSTMENT_COMMANDS = {
       } else {
         // Bitmap route: the value rides the editable hot tail's basic arm
         // (created on first write when none exists).
-        const tail = resolveEditableTail(ctx.geometry, activeFrame, latest, 'basic');
+        const tail = resolveEditableTail(activeFrame, latest, 'basic');
         const key = GRADE_ARM_KEY.basic;
         // Partial-append baseline (see updateAdjustments).
         const current = (tail?.grade[key] as Partial<AdjustmentState> | undefined) ?? {};
@@ -1009,7 +1009,7 @@ export const ADJUSTMENT_COMMANDS = {
       );
       // Unknown band names write nothing (see updateHslBands).
       if (!(P.HSL_BAND_KEYS as readonly string[]).includes(payload.patch.band)) return;
-      const tail = resolveEditableTail(ctx.geometry, activeFrame, latest, 'hsl');
+      const tail = resolveEditableTail(activeFrame, latest, 'hsl');
       const key = GRADE_ARM_KEY.hsl;
       const current = (tail?.grade[key] as HslBandsState | undefined) ?? P.DEFAULT_HSL_BANDS_STATE;
       const band = payload.patch.band;

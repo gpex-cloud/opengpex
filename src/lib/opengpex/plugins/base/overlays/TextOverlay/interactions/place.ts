@@ -41,6 +41,7 @@ import {
   EDITING_TEXT_KEY,
   findTextLayerAtPoint,
 } from './shared';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * Normalize a persisted pending colour into a FOREGROUND colour for fresh
@@ -222,7 +223,7 @@ export const createTextPlaceHandler = (): InteractionHandler => {
 
       // Click within canvas range
       const frame = e.activeFrame;
-      return e.geometry.space.isPointInRect(e.point.canvas, {
+      return geometry.space.isPointInRect(e.point.canvas, {
         x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h,
       });
     },
@@ -244,7 +245,7 @@ export const createTextPlaceHandler = (): InteractionHandler => {
       // text layer press is claimed above by text-move (bare press = enter
       // editing, spring press = move), so this branch selects what the move
       // handler deliberately passes over and never creates on top of text.
-      const hitTextLayer = findTextLayerAtPoint(e.layers, e.geometry, frame, e.point.canvas);
+      const hitTextLayer = findTextLayerAtPoint(e.layers, frame, e.point.canvas);
       if (hitTextLayer) {
         e.actions.setActiveLayer(frame.id, hitTextLayer.id);
         return;

@@ -24,6 +24,7 @@ import {EditorContextValue, EditorCommand, Layer} from '@opengpex/editor/core/ty
 import {getDefaultCanvasClipBox} from '@opengpex/editor/core/helpers/selection';
 import {remapDraftsForCanvasShift, remapDraftsForResize} from '@opengpex/editor/core/state/drafts';
 import {presets} from '@opengpex/editor/core/helpers/preferences';
+import { geometry } from '@opengpex/editor/core/geometry';
 const VIEWPORT_FIT_PADDING = presets.get('VIEWPORT_FIT_PADDING');
 import * as P from '@opengpex/editor/core/advanced/protocols';
 
@@ -90,7 +91,7 @@ export const FrameResizeCommands = {
     name: 'Resample Frame',
     undoable: true,
     execute: async (ctx: EditorContextValue, payload: { targetDim: { w: number, h: number }; dpi?: number }): Promise<void> => {
-      const { activeFrame, state, actions, geometry, layers } = ctx;
+      const { activeFrame, state, actions, layers } = ctx;
       if (!activeFrame) return;
 
       const { targetDim, dpi } = payload;
@@ -163,7 +164,7 @@ export const FrameResizeCommands = {
     name: 'Replace Frame Content',
     undoable: true,
     execute: async (ctx: EditorContextValue, payload: { source: File; dpi?: number }): Promise<void> => {
-      const { activeFrame, state, actions, geometry, layers, assets, files } = ctx;
+      const { activeFrame, state, actions, layers, assets, files } = ctx;
       if (!activeFrame) return;
 
       const { source, dpi } = payload;

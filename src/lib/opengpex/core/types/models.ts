@@ -1329,7 +1329,6 @@ export interface Frame {
    */
   assetId?: string;
   thumbnail?: {
-    src: string;
     assetId?: string;
   } | null;
   history?: HistoryState;

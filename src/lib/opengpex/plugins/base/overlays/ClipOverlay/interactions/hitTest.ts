@@ -18,7 +18,7 @@
  */
 
 import { Point2D, LocalPolygon } from '@opengpex/editor/core/types';
-import { isPointInPolygon, isPointInShape, polygonToShape } from '@opengpex/editor/core/geometry/public';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * Selection-interior hit test — the SINGLE geometric source of truth for
@@ -48,7 +48,7 @@ import { isPointInPolygon, isPointInShape, polygonToShape } from '@opengpex/edit
  * workspace-level peel cursor hook).
  */
 export const hitTestSelectionInterior = (point: Point2D, box: LocalPolygon): boolean => {
-  const shape = polygonToShape(box);
+  const shape = geometry.polygon.polygonToShape(box);
 
   // Regular shapes delegate to the L0 shape-membership operators (true
   // ellipse via the normalized implicit equation, rect boundary-inclusive
@@ -58,9 +58,9 @@ export const hitTestSelectionInterior = (point: Point2D, box: LocalPolygon): boo
   // boundary-inclusive L0 rect test would still admit its single corner.
   if (shape.type === 'circle' || shape.type === 'rect') {
     if (box.rect.w <= 0 || box.rect.h <= 0) return false;
-    return isPointInShape(point, shape);
+    return geometry.space.isPointInShape(point, shape);
   }
 
   // Irregular polygon: multi-ring even-odd test (outer ring + holes).
-  return isPointInPolygon(point, box.rings);
+  return geometry.polygon.isPointInPolygon(point, box.rings);
 };

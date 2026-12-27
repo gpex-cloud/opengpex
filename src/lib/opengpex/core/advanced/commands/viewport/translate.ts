@@ -21,6 +21,7 @@
 
 import { EditorCommand, EditorContextValue } from '@opengpex/editor/core/types';
 import { presets } from '@opengpex/editor/core/helpers/preferences';
+import { geometry } from '@opengpex/editor/core/geometry';
 const VIEWPORT_FIT_PADDING = presets.get('VIEWPORT_FIT_PADDING');
 const VIEWPORT_ZOOM_MIN = presets.get('VIEWPORT_ZOOM_MIN');
 const VIEWPORT_ZOOM_MAX = presets.get('VIEWPORT_ZOOM_MAX');
@@ -35,7 +36,7 @@ export const ViewportTranslateCommands = {
     name: 'Fit Visible',
     category: 'View',
     execute: (ctx: EditorContextValue): void => {
-      const { geometry, activeFrame, state, actions, volatileRef } = ctx;
+      const { activeFrame, state, actions, volatileRef } = ctx;
       if (!activeFrame) return;
 
       actions.setInteraction({ isInteracting: false });
@@ -68,7 +69,7 @@ export const ViewportTranslateCommands = {
     name: 'Actual Size',
     category: 'View',
     execute: (ctx: EditorContextValue): void => {
-      const { geometry, activeFrame, state, actions, volatileRef } = ctx;
+      const { activeFrame, state, actions, volatileRef } = ctx;
       if (!activeFrame) return;
 
       actions.setInteraction({ isInteracting: false });

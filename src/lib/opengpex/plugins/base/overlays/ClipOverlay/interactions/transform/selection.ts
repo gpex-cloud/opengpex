@@ -53,6 +53,7 @@ import { readPeelSession } from '../../peel/session';
 import { InteractionTransaction } from '@opengpex/editor/stage/interaction/Transaction';
 import { ROTATE_CURSOR } from '@opengpex/editor/icons';
 import { ClipOptionsAPI } from '../../../../options/ClipOptions/protocols';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 type ScaleMode = 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w';
 type TransformMode = ScaleMode | 'rotate';
@@ -208,7 +209,7 @@ export const createSelectionTransformHandler = (): InteractionHandler => {
       // the same way). For an upright selection this degenerates to the
       // axis-aligned rect.
       startThetaRad = ((box.orientationDeg ?? 0) * Math.PI) / 180;
-      const basis = e.geometry.polygon.measureGizmoResizeAnchor(box, startThetaRad, mode);
+      const basis = geometry.polygon.measureGizmoResizeAnchor(box, startThetaRad, mode);
       startBoxCx = basis.cx;
       startBoxCy = basis.cy;
       startW = Math.max(basis.w, MIN_DIMENSION_PX);
@@ -230,9 +231,9 @@ export const createSelectionTransformHandler = (): InteractionHandler => {
           // Transform Selection): the grid anchors on the record from
           // gesture start, so a rotated selection can always be brought
           // back to upright (or any 15° multiple) exactly.
-          deltaRad = e.geometry.transform.snapRotationRad(angle, (startOrientationDeg * Math.PI) / 180);
+          deltaRad = geometry.transform.snapRotationRad(angle, (startOrientationDeg * Math.PI) / 180);
         }
-        newPoly = e.geometry.polygon.rotatePolygon(startPoly, { x: anchorX, y: anchorY }, deltaRad);
+        newPoly = geometry.polygon.rotatePolygon(startPoly, { x: anchorX, y: anchorY }, deltaRad);
       } else {
         // Corner drag: both axes scale, anchor = opposite corner of the
         // ROTATED box. Edge drag: single axis scales, anchor = the opposite
@@ -246,7 +247,7 @@ export const createSelectionTransformHandler = (): InteractionHandler => {
         const sin = Math.sin(startThetaRad);
         const pdx = p.x - startBoxCx;
         const pdy = p.y - startBoxCy;
-        const { sx, sy } = e.geometry.polygon.solveGizmoResizeScale(
+        const { sx, sy } = geometry.polygon.solveGizmoResizeScale(
           mode,
           pdx * cos + pdy * sin,
           -pdx * sin + pdy * cos,
@@ -258,7 +259,7 @@ export const createSelectionTransformHandler = (): InteractionHandler => {
         // primitive: the composite is anchor + R(θ)·S·R(-θ)·(p − anchor) —
         // a rotated rectangle stays a rectangle. The two rotations cancel
         // in orientationDeg, so the record is unchanged.
-        newPoly = e.geometry.polygon.scalePolygon(
+        newPoly = geometry.polygon.scalePolygon(
           startPoly,
           { x: anchorX, y: anchorY },
           sx,
@@ -284,7 +285,7 @@ export const createSelectionTransformHandler = (): InteractionHandler => {
       // committed state must not keep it.
       if (tx?.isActive && lastPoly) {
         const finalPoly = isUprightOrientationDeg(lastPoly.orientationDeg)
-          ? e.geometry.snapping.snapPolygonToLatticeRounded(lastPoly)
+          ? geometry.snapping.snapPolygonToLatticeRounded(lastPoly)
           : lastPoly;
         tx.update({ confinement: finalPoly }, 'frame');
       }

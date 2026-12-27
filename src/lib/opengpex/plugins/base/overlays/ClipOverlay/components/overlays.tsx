@@ -21,7 +21,6 @@ import { useMemo, useRef } from "react";
 import {
   useOverlayRotationSync,
   useEditorState,
-  useEditorServices,
 } from "@opengpex/editor/core/context";
 import { EDITOR_Z_INDEX } from "@opengpex/editor/core/helpers/config";
 import { readPeelSession } from "../peel/session";
@@ -38,6 +37,7 @@ import {
 import { PeelActionButtons } from "../peel/actions";
 import { ClipOverlayAPI } from "../protocols";
 import type { ClipOverlayConfig } from "../protocols";
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * ClipOverlayMain: UI layer for the cropping / selection tool.
@@ -74,7 +74,6 @@ export function ClipOverlayMain() {
   useClipCursor(isClipActive, clipTool, isReCanvas);
 
   const { state, activeLayer } = useEditorState();
-  const { geometry } = useEditorServices();
   const overlayRef = useRef<HTMLDivElement>(null);
 
   useOverlayRotationSync(overlayRef, activeFrame);
@@ -148,7 +147,7 @@ export function ClipOverlayMain() {
     if (!activeLayer || !activeFrame) return { x: 0, y: 0 };
     const m = geometry.transform.getLayerLocalMatrix(activeLayer, activeFrame);
     return { x: geometry.camera.quantizeGridOffset(m.tx), y: geometry.camera.quantizeGridOffset(m.ty) };
-  }, [activeLayer, activeFrame, geometry]);
+  }, [activeLayer, activeFrame]);
 
   // ─── Fast-track hooks ────────────────────────────────────────────────────
 

@@ -21,12 +21,12 @@
 
 import { useCallback, useRef } from 'react';
 import { TransformGizmo } from '@opengpex/editor/widgets/TransformGizmo';
-import { poseScreenAngle } from '@opengpex/editor/core/geometry/operators/rotator';
 import { AngleAwareResizeCursor } from '@opengpex/editor/icons';
 import type { TransformHudProps } from './types';
 import { useHudAnchorSync } from './useHudAnchorSync';
 import { useHudLabelRow } from './useHudLabelRow';
 import { useHudDeltaChip } from './useHudDeltaChip';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * TransformHud — the declarative transform-affordance stack of the
@@ -83,7 +83,7 @@ export function TransformHud({
       if (!Number.isFinite(localDeg)) return;
       zone.setAttribute(
         'data-gizmo-cursor',
-        AngleAwareResizeCursor(poseScreenAngle(localDeg, rotationDeg)),
+        AngleAwareResizeCursor(geometry.transform.poseScreenAngle(localDeg, rotationDeg)),
       );
     });
   }, []);

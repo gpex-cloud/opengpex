@@ -28,6 +28,7 @@ import { compensateCenterX, compensateCenterY, reanchorCompensationBase } from '
 import { safeCornerArmRatio } from '../geometry';
 import { normalizeBoxMode } from '@opengpex/editor/core/types/models';
 import { measuredBoxesDiffer } from './measuring';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * useTextEditorFastSync: Text editor fast track synchronizer
@@ -41,7 +42,7 @@ export function useTextEditorFastSync(
   layerId: string,
   isActive: boolean
 ) {
-  const { actions, geometry } = useEditorServices();
+  const { actions } = useEditorServices();
   const { activeFrame } = useEditorState();
 
   // Track cumulative bounding + position to correctly compensate cx/cy across rapid calls
@@ -217,7 +218,6 @@ export function usePreEditFrameSync(
   boxRef: React.RefObject<HTMLDivElement | null>,
   layerId: string | null,
 ) {
-  const { geometry } = useEditorServices();
 
   useFastSync(boxRef, !!layerId, (v: VolatileState, f: Frame, cam: CameraState) => {
     const el = boxRef.current;

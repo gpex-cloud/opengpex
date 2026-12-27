@@ -36,7 +36,6 @@ import ImageAsset from "@opengpex/editor/widgets/ImageAsset";
 import ActionButton from "@opengpex/editor/widgets/ActionButton";
 import PluginSlot from "@opengpex/editor/workspace/components/PluginSlot";
 import type { Frame } from "@opengpex/editor/core/types";
-import { useEditorServices } from "@opengpex/editor/core/context";
 import { useTabDock } from "../hooks";
 import { MetricsHUD } from "./MetricsHUD";
 
@@ -93,7 +92,6 @@ function BranchMenu({
 }) {
   const { state, switchFrame, removeFrame, hoverTrunk, unhoverTrunk } =
     useTabDockContext();
-  const { assets } = useEditorServices();
 
   return (
     <motion.div
@@ -131,12 +129,6 @@ function BranchMenu({
             const firstLayer = firstLayerId
               ? snapFrame.layers.byId[firstLayerId]
               : undefined;
-            // Lazily minted preview URL for the first layer's asset.
-            const assetUrl = firstLayer?.assetId
-              ? assets.getObjectURL(firstLayer.assetId)
-              : undefined;
-            const thumbnailSrc =
-              snapFrame.thumbnail?.src || assetUrl || undefined;
 
             const isBranchActive = snapFrame.id === state.activeFrameId;
 
@@ -174,8 +166,8 @@ function BranchMenu({
                     />
                   )}
                   <div className="w-7 h-7 rounded-md overflow-hidden flex-shrink-0 border border-[var(--border-subtle)] bg-[var(--bg-stage)] isolate">
-                    <img
-                      src={thumbnailSrc}
+                    <ImageAsset
+                      assetId={snapFrame.thumbnail?.assetId || firstLayer?.assetId}
                       className="w-full h-full object-cover rounded-md"
                       alt=""
                     />
@@ -343,7 +335,6 @@ function FrameThumbnail({
         >
           <ImageAsset
             assetId={frame.thumbnail?.assetId || firstLayer?.assetId}
-            src={frame.thumbnail?.src}
             className="w-full h-full object-cover rounded-xl pointer-events-none select-none"
             draggable={false}
           />

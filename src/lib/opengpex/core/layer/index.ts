@@ -17,7 +17,8 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-import { GeometryService, PixelService, AssetService, LayerService, LayerUpdateTx, LayerEditor, asLocalShape, EditorActions, EditorData, Layer, VectorMask, BitmapMask, GamutId } from '@opengpex/editor/core/types';
+import { geometry } from '@opengpex/editor/core/geometry';
+import { PixelService, AssetService, LayerService, LayerUpdateTx, LayerEditor, asLocalShape, EditorActions, EditorData, Layer, VectorMask, BitmapMask, GamutId } from '@opengpex/editor/core/types';
 import { sniffPngGamut } from '@opengpex/editor/core/files/utils';
 import { LayerFactory } from './factory';
 import { buildCutLinkUnlinkPatches } from './cut-link';
@@ -30,16 +31,15 @@ import { createClipRoutingOperations } from './services/clipping/route';
 import { createMergeOperations } from './services/merging';
 
 export function createLayerService(
-  geometry: GeometryService,
   pixels: PixelService,
   assets: AssetService,
   actions: EditorActions,
   getState: () => EditorData
 ): LayerService {
   // ── Delegate fragment and resample operations to dedicated modules ──
-  const fragmentOps = createFragmentOperations(geometry, pixels, assets);
-  const resampleOps = createResampleOperations(geometry, pixels, assets);
-  const bakeOps = createBakeOperations(geometry, pixels, assets);
+  const fragmentOps = createFragmentOperations(pixels, assets);
+  const resampleOps = createResampleOperations(pixels, assets);
+  const bakeOps = createBakeOperations(pixels, assets);
   // Paint ops need the factory namespace — created after `factory` below,
   // wired with a late-bound reference like mergeOps.
   const paintOps: { impl: LayerService['paint']['commit'] } = {
@@ -476,7 +476,7 @@ export function createLayerService(
   // LayerFactory (this module's export) — call them there, not on the facade.
   const service: LayerService = { factory, clip, bake, paint, snap };
 
-  mergeOps.impl = createMergeOperations(geometry, service, actions).mergeLayers;
+  mergeOps.impl = createMergeOperations(service, actions).mergeLayers;
   paintOps.impl = createPaintOperations(pixels, assets, actions, factory).commit;
 
   return service;

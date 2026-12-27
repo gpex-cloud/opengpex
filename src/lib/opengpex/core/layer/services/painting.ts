@@ -70,10 +70,9 @@ import type { PaintBakeResult } from '@opengpex/editor/core/engine/protocol/resu
 import type { HighDepthSource } from '@opengpex/editor/core/engine/sources/HighDepthCache';
 import { tellIsHighDepth, HIGH_DEPTH_WORKING_IDENTITY } from '@opengpex/editor/core/color/policy';
 import { AA_MARGIN } from '@opengpex/editor/core/geometry/margins';
-import { getRectUnion, inflateRect } from '@opengpex/editor/core/geometry/operators/space';
-import { snapLocalRectToLatticeExpanded } from '@opengpex/editor/core/geometry/operators/snapping';
 import type { LayerService } from '../types';
 import { LayerFactory } from '../factory';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 // ─── Placement (neutral data — no policy vocabulary) ───────────────────────────
 
@@ -154,12 +153,12 @@ export function resolveOverwriteCommitBox(
   canvasSize: { w: number; h: number },
 ): { x: number; y: number; w: number; h: number } | null {
   if (!strokeDirtyRect) return null;
-  const union = layerRect ? getRectUnion(strokeDirtyRect, layerRect) : strokeDirtyRect;
-  const padded = inflateRect(union, AA_MARGIN);
+  const union = layerRect ? geometry.space.getRectUnion(strokeDirtyRect, layerRect) : strokeDirtyRect;
+  const padded = geometry.space.inflateRect(union, AA_MARGIN);
   // The rects above are CANVAS-LOCAL coordinates (identical to frame-local
   // space: top-left origin on the document pixel lattice), so the LocalRect
   // brand is truthful here and the lattice snap accepts it as-is.
-  const snapped = snapLocalRectToLatticeExpanded(asLocalRect(padded));
+  const snapped = geometry.snapping.snapLocalRectToLatticeExpanded(asLocalRect(padded));
   // Canvas clamp + degenerate null stay INLINE on purpose. getRectIntersection
   // is the wrong operator for this step: its null gate is a "minimum visible
   // intersection" semantic — with minSize = 0 a zero-width intersection still

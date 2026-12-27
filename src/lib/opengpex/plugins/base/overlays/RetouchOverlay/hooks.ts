@@ -37,6 +37,7 @@ import {
 import { normalizeRetouchMode, type RetouchMode } from './stroke/types';
 import { findLastPaintedApplication } from '@opengpex/editor/core/layer/filters';
 import type { FilterCategory, Layer, MaskTintTransientTarget } from '@opengpex/editor/core/types';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 // ─── useRetouchOverlayState ─────────────────────────────────────────────────────
 
@@ -460,7 +461,6 @@ export function useCloneGhostTracking(): {
   const containerRef = useRef<HTMLDivElement>(null);
   const ghostRef = useRef<HTMLDivElement>(null);
   const { activeFrame } = useEditorState();
-  const { geometry } = useEditorServices();
   const springChannels = useVolatileInteraction('springChannels');
   const frameId = activeFrame?.id ?? '';
   const source = useSyncExternalStore(
@@ -503,8 +503,6 @@ export function useCloneGhostTracking(): {
   useLayoutEffect(() => { sourceRef.current = source; }, [source]);
   const frameIdRef = useRef(frameId);
   useLayoutEffect(() => { frameIdRef.current = frameId; }, [frameId]);
-  const geometryRef = useRef(geometry);
-  useLayoutEffect(() => { geometryRef.current = geometry; }, [geometry]);
 
   // ── Ghost writer ──
   // No ghost before the first stroke: with no offset the copied-from
@@ -527,8 +525,8 @@ export function useCloneGhostTracking(): {
       if (ghost.style.opacity !== '0') ghost.style.opacity = '0';
       return;
     }
-    const worldPt = geometryRef.current.space.screenToWorld(p.vx, p.vy, frame.canvas, cam);
-    const canvasPt = geometryRef.current.space.worldToLocal(worldPt.x, worldPt.y, frame.canvas);
+    const worldPt = geometry.space.screenToWorld(p.vx, p.vy, frame.canvas, cam);
+    const canvasPt = geometry.space.worldToLocal(worldPt.x, worldPt.y, frame.canvas);
     const origin = getCloneOriginFor(frameIdRef.current);
     if (!origin) return;
     const t = `translate(${src.anchor.x + (canvasPt.x - origin.x)}px, ${src.anchor.y + (canvasPt.y - origin.y)}px)`;

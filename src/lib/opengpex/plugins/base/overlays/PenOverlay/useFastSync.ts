@@ -18,7 +18,6 @@
  */
 
 import { useEffect, useRef } from 'react';
-import { useEditorServices } from '@opengpex/editor/core/context';
 import { useFastSync } from '@opengpex/editor/core/state/volatile';
 import { straightenPreviewPointMap, straightenPreviewPose, straightenPreviewRotation, straightenPreviewStamp } from '@opengpex/editor/core/state/volatile/stations/straighten';
 import type { CameraState, Frame, Layer, VolatileState } from '@opengpex/editor/core/types';
@@ -33,6 +32,7 @@ import {
 } from './interactions';
 import { buildPenOverlaySvg, canvasToScreen, getPenRubberTip } from './pen/render';
 import { mapPathAnchors } from './pen/bezier';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * usePenSurfaceSync: drives the pen tool's SVG surface.
@@ -59,7 +59,6 @@ export function usePenSurfaceSync(
   isActive: boolean,
   outlineOnly = false,
 ) {
-  const { geometry } = useEditorServices();
   const lastWorkVersionRef = useRef<number>(-1);
   const lastSelectionRef = useRef<number>(-1);
   const lastFrameRef = useRef<Frame | null>(null);

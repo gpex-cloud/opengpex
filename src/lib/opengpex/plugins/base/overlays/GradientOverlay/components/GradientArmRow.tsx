@@ -60,6 +60,7 @@ import Tooltip from '@opengpex/editor/widgets/Tooltip';
 import { GradientOverlayAPI, type GradientCommitIntent, type GradientDrawState } from '../protocols';
 import { synthesizePresetGradient } from '../gradient/preset';
 import { LinearGradientIcon, RadialGradientIcon } from '../gradient/icons';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * Write (or clear) the gradient-draw arm signal — module-level so the
@@ -143,7 +144,7 @@ export function GradientArmRow({ armKey, commit, resolveGradient, commitOnCreate
   onDisarm?: () => void;
 }) {
   const { activeFrame, activeLayer, state } = useEditorState();
-  const { geometry, actions } = useEditorServices();
+  const { actions } = useEditorServices();
   const arm = state.getStateSignal<GradientDrawState | null>(
     GradientOverlayAPI.signals.gradientDraw,
     null,

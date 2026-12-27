@@ -20,12 +20,12 @@
 'use client';
 
 import React, { useContext, useEffect, useRef } from 'react';
-import { poseScreenAngle } from '@opengpex/editor/core/geometry/operators/rotator';
 import { ROTATE_CURSOR } from '@opengpex/editor/icons';
 import { EditorServiceContext } from '@opengpex/editor/core/context';
 import { BoxCorners } from './knobs/BoxCorners';
 import { BoxCube } from './knobs/BoxCube';
 import { BoxChip } from './knobs/BoxChip';
+import { geometry } from '@opengpex/editor/core/geometry';
 import {
   CORNER_ANCHORS,
   EDGE_ANCHORS,
@@ -233,7 +233,7 @@ export const TransformGizmo = React.memo(function TransformGizmo({
 
   // Pose-resolved cursor per hit zone (LOCAL outward-normal angle composed
   // with the layer's rotation/flip), written into data-gizmo-cursor.
-  const edgeCursor = (angle: number) => cursorForScreenAngle(poseScreenAngle(angle, rotation, flip));
+  const edgeCursor = (angle: number) => cursorForScreenAngle(geometry.transform.poseScreenAngle(angle, rotation, flip));
 
   return (
     <div ref={rootRef} className="absolute inset-0 pointer-events-none" style={wrapperStyle}>

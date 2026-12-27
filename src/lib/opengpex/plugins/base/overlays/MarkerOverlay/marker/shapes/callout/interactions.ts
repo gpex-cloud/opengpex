@@ -30,11 +30,12 @@ import type { CalloutMarkerData } from '../../types';
 import type { CraftPayloads } from '@opengpex/editor/core/types';
 import { layoutCallout } from './geometry';
 import { CALLOUT_TAIL_HANDLE_ATTR } from './TailHandle';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
 
 /** The layer world matrix type as exposed by the GeometryService (plugins never import geometry operators). */
-type LayerMatrix = ReturnType<InteractionEvent['geometry']['transform']['getLayerWorldMatrix']>;
+type LayerMatrix = ReturnType<(typeof geometry)['transform']['getLayerWorldMatrix']>;
 
 /**
  * Priority 162: between resize (160) and rotate (165) — the tail knob is a DOM
@@ -81,7 +82,7 @@ export const createCalloutTailHandler = (): InteractionHandler => {
       // Container snapshot at gesture start: the drag only swaps markerData,
       // sibling payloads must ride through verbatim (whole-container replace).
       startCrafts = layer.crafts ?? null;
-      startWorld = e.geometry.transform.getLayerWorldMatrix(layer);
+      startWorld = geometry.transform.getLayerWorldMatrix(layer);
       startInverse = startWorld.inverse();
 
       tx = new InteractionTransaction(e, { useIncreComp: true });

@@ -53,10 +53,10 @@
  * @module plugins/base/drawers/AdjustmentDrawer/hotTail
  */
 
+import { geometry } from '@opengpex/editor/core/geometry';
 import type {
   AdjustmentMask,
   Frame,
-  GeometryService,
   GradeCategory,
   GradeState,
   Layer,
@@ -111,14 +111,13 @@ function isCategoryIdentity(category: GradeCategory, grade: GradeState): boolean
  * a coverage mismatch, or an empty chain all read dark.
  */
 export function collectHotTailAdjustedCategories(
-  geometry: GeometryService,
   frame: Frame | undefined | null,
   layer: Layer | undefined | null,
 ): Set<GradeCategory> {
   const adjusted = new Set<GradeCategory>();
   const masks = layer?.adjustMasks ?? [];
   if (!frame || !layer || masks.length === 0) return adjusted;
-  const tail = resolveEditableTail(geometry, frame, layer, masks[masks.length - 1].category);
+  const tail = resolveEditableTail(frame, layer, masks[masks.length - 1].category);
   if (!tail || isCategoryIdentity(tail.category, tail.grade)) return adjusted;
   adjusted.add(tail.category);
   return adjusted;
@@ -154,7 +153,6 @@ export function resolvePanelEditBanner(
  * that silently confines the grade to nothing).
  */
 export function projectSelectionToLayer(
-  geometry: GeometryService,
   frame: Frame,
   layer: Layer,
 ): LocalPolygon | undefined {
@@ -206,7 +204,6 @@ export function selectionMatchesShape(
  * write appends a new mask).
  */
 export function resolveEditableTail(
-  geometry: GeometryService,
   frame: Frame,
   layer: Layer,
   category: GradeCategory,
@@ -227,6 +224,6 @@ export function resolveEditableTail(
   // disabled tail is always cold); a changed selection cold-starts through
   // the ordinary shape-match rule below.
   if (!tail.enabled || tail.category !== category) return undefined;
-  const selection = projectSelectionToLayer(geometry, frame, layer);
+  const selection = projectSelectionToLayer(frame, layer);
   return selectionMatchesShape(selection, tail.shape) ? tail : undefined;
 }

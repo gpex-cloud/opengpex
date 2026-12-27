@@ -69,6 +69,7 @@ import {
   setDraftAnchorSelection,
   snapshotDraft,
 } from './interactions';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * usePenToolLifecycle: cursor feedback + keyboard grammar + lifecycle for
@@ -122,7 +123,7 @@ import {
  */
 export function usePenToolLifecycle(isPenMode: boolean) {
   const { state, activeFrame, activeLayer } = useEditorState();
-  const { actions, geometry } = useEditorServices();
+  const { actions } = useEditorServices();
   const frameRef = useRef<Frame | null>(activeFrame);
   useLayoutEffect(() => { frameRef.current = activeFrame; });
 
@@ -448,7 +449,7 @@ export function usePenToolLifecycle(isPenMode: boolean) {
       actions.fast.cursor.register('pen', null);
       actions.fast.cursor.notifyHover(null);
     };
-  }, [isPenMode, actions, geometry]);
+  }, [isPenMode, actions]);
 
   // ─── Escape ladder: BOTH anchor-level selections → the unified curve
   // pointer → freeze the receptive subpath (lone anchor dropped) → exit the

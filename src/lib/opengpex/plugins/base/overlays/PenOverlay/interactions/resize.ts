@@ -48,6 +48,7 @@ import { mapPathAnchors } from '../pen/bezier';
 
 import {} from '@opengpex/editor/core/types';
 import {createTransformHandler, ResizeHandle} from '@opengpex/editor/stage/interaction/handlers/TransformHandler';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 const CORNER_HANDLES: ReadonlySet<string> = new Set(['nw', 'ne', 'sw', 'se']);
 import {ACTIVE_CRAFT_KEY} from './shared';
@@ -114,7 +115,7 @@ export const createPenResizeHandler = (): InteractionHandler => {
       // the bounding top-left (the penData origin), so the rect is simply
       // (0,0,w,h); the framework maps pointer deltas into this space via
       // getOrientation.
-      if (e.geometry.transform.isRotatedPose(layer)) {
+      if (geometry.transform.isRotatedPose(layer)) {
         startCenter = { cx: layer.cx, cy: layer.cy };
         startLocalRect = { x: 0, y: 0, w: layer.bounding.w, h: layer.bounding.h };
         return startLocalRect as LocalRect;
@@ -171,7 +172,7 @@ export const createPenResizeHandler = (): InteractionHandler => {
       if (context.orientation && startCenter && startLocalRect) {
         // Orientation-aware path: newRect is in the layer's LOCAL axes. The
         // shared core helper uses the renderer's own O = R × F convention.
-        const worldCenter = e.geometry.space.localToWorldCenter(
+        const worldCenter = geometry.space.localToWorldCenter(
           startCenter,
           startLocalRect,
           { x: newRect.x, y: newRect.y, w: finalW, h: finalH },

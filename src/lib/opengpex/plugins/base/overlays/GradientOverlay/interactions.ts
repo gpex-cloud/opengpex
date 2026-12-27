@@ -57,6 +57,7 @@ import {
   resetGradientToolState,
 } from './gradient/toolState';
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /** The gradient-draw signal's full uid (the key under interaction.signals). */
 const ARM_UID = GradientOverlayAPI.signals.gradientDraw;
@@ -125,7 +126,7 @@ export function createGradientToolHandler(): InteractionHandler {
   /** Frame canvas px → layer-local px through the active layer's inverse pose. */
   const toLayer = (e: InteractionEvent): { x: number; y: number } => {
     const layer = activeLayerOf(e)!;
-    const inv = e.geometry.transform.getLayerLocalMatrix(layer, e.activeFrame).inverse();
+    const inv = geometry.transform.getLayerLocalMatrix(layer, e.activeFrame).inverse();
     return inv.apply({ x: e.point.canvas.x, y: e.point.canvas.y });
   };
 
@@ -135,7 +136,7 @@ export function createGradientToolHandler(): InteractionHandler {
   /** Screen px → layer-local px at the CURRENT camera + layer pose. */
   const toleranceLocal = (e: InteractionEvent): number => {
     const layer = activeLayerOf(e)!;
-    const fwd = e.geometry.transform.getLayerLocalMatrix(layer, e.activeFrame);
+    const fwd = geometry.transform.getLayerLocalMatrix(layer, e.activeFrame);
     const layerScale = Math.hypot(fwd.a, fwd.b) || 1;
     const cameraZoom = e.activeFrame.camera?.k || 1;
     return HANDLE_TOLERANCE_SCREEN_PX / (cameraZoom * layerScale);
@@ -185,7 +186,7 @@ export function createGradientToolHandler(): InteractionHandler {
       const layer = activeLayerOf(e);
       if (!layer || layer.id !== armed.layerId) return false;
       const frame = e.activeFrame;
-      return e.geometry.space.isPointInRect(
+      return geometry.space.isPointInRect(
         e.point.canvas,
         { x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h },
       );

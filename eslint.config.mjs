@@ -31,18 +31,12 @@ const eslintConfig = defineConfig([
     },
   },
   // ─── Service boundary enforcement ───────────────────────────────────────────
-  // FEATURE layers (plugins, stage interaction, advanced commands) must NOT
-  // directly import from internal geometry operator modules: the operator
-  // layer is pure math; the "when/why" business decisions live on the
-  // services (GeometryService, LayerService — e.g. layers.snap.snapLayerPlacement).
-  // Exempt: core/engine (the snap single source holder), core/geometry and
-  // core/layer themselves (operator + service implementations).
+  // Nothing outside `core/geometry/**` may import internal geometry operator
+  // modules directly. All consumers import the static `geometry` facade from
+  // `@opengpex/editor/core/geometry`.
   {
-    files: [
-      "src/lib/opengpex/plugins/**/*.{ts,tsx}",
-      "src/lib/opengpex/stage/**/*.ts",
-      "src/lib/opengpex/core/advanced/**/*.ts",
-    ],
+    files: ["src/lib/opengpex/**/*.{ts,tsx}"],
+    ignores: ["src/lib/opengpex/core/geometry/**"],
     rules: {
       "no-restricted-imports": ["error", {
         patterns: [
@@ -51,7 +45,7 @@ const eslintConfig = defineConfig([
               "@opengpex/editor/core/geometry/operators/*",
               "**/core/geometry/operators/*",
             ],
-            message: "Feature layers must not import internal geometry operators directly. Use the injected services instead (geometry.*, layers.snap.* via context or InteractionEvent).",
+            message: "Do not import internal geometry operators directly. Import the static facade (`geometry` from `@opengpex/editor/core/geometry`).",
           },
         ],
       }],

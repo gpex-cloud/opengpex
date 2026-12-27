@@ -19,7 +19,7 @@
 
 'use client';
 
-import { EditorContextValue, EditorCommand, asLocalRect, asLocalShape, Frame, LocalRect, LocalShape, EditorActions, GeometryService, Point2D } from '@opengpex/editor/core/types';
+import { EditorContextValue, EditorCommand, asLocalRect, asLocalShape, Frame, LocalRect, LocalShape, EditorActions, Point2D } from '@opengpex/editor/core/types';
 import { getClipBox, getRegularClipShape } from '@opengpex/editor/core/helpers/selection';
 import { readPeelSession } from '@opengpex/editor/plugins/base/overlays/ClipOverlay/peel/session';
 import { PeelAPI } from '@opengpex/editor/plugins/base/overlays/ClipOverlay/protocols';
@@ -34,6 +34,7 @@ import {
   saveClipReturnTool,
   saveReCanvasReturnTool,
 } from './return-tool';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 
 /**
@@ -60,8 +61,8 @@ export function exitClipMode(ctx: EditorContextValue): void {
 /**
  * Helper: Unifies the retrieval and updating of the active crop target (Image vs Canvas).
  */
-export function getActiveTarget(ctx: { activeFrame: Frame | null; actions: EditorActions; geometry: GeometryService }, isReCanvas: boolean) {
-  const { activeFrame, actions, geometry } = ctx;
+export function getActiveTarget(ctx: { activeFrame: Frame | null; actions: EditorActions }, isReCanvas: boolean) {
+  const { activeFrame, actions } = ctx;
   if (!activeFrame) return null;
   const regularPoly = isReCanvas ? null : getRegularClipShape(activeFrame);
   const shape: LocalShape = isReCanvas
@@ -696,7 +697,7 @@ export const CLIP_OPTIONS_COMMANDS = {
       // rect's toggle pass the supportsAntiAlias guard, so this is dead-path
       // defensive parity with the previous behaviour.
       if (tool === 'rect') {
-        const newPoly = ctx.geometry.polygon.regularShapeToLocalPolygon(tool, clipBox.rect, { antiAliased: newAA });
+        const newPoly = geometry.polygon.regularShapeToLocalPolygon(tool, clipBox.rect, { antiAliased: newAA });
         ctx.actions.updateFrame(frame.id, { confinement: newPoly });
       } else {
         const newPoly = { ...clipBox, antiAliased: newAA, ssdepMode: false };
@@ -793,7 +794,7 @@ export const CLIP_OPTIONS_COMMANDS = {
       // polygon contour tracing. NOT persisted to the frame/layer state.
       let imageData: ImageData;
       try {
-        const worldShape = ctx.geometry.shape.unitedShapeOfLayers([layer]);
+        const worldShape = geometry.shape.unitedShapeOfLayers([layer]);
         if (!worldShape) {
           ctx.actions.setInteraction({ hud: { message: 'Failed to analyze layer pixels', type: 'error' } });
           return;
@@ -851,8 +852,8 @@ export const CLIP_OPTIONS_COMMANDS = {
         // Wand results are PIXEL selections: pinned to a hard binary edge
         // (`antiAliased:false, ssdepMode:false`), matching the
         // wand click handler. Softening is Feather's job, not AA's.
-        const layerPoly = ctx.geometry.point2d.point2dToLocalPolygon(adjustedRings, { antiAliased: false });
-        const framePoly = ctx.geometry.polygon.layerLocalToFrameLocal(layerPoly, layer, frame);
+        const layerPoly = geometry.point2d.point2dToLocalPolygon(adjustedRings, { antiAliased: false });
+        const framePoly = geometry.polygon.layerLocalToFrameLocal(layerPoly, layer, frame);
 
         // ─── Write to wand slot and switch tool to wand ──────────────
         // Select-from-Alpha produces a polygon selection semantically equivalent
@@ -903,10 +904,10 @@ export const CLIP_OPTIONS_COMMANDS = {
 
       const { w: canvasW, h: canvasH } = frame.canvas;
       const antiAliased = clipBox.antiAliased ?? true;
-      const localShape = ctx.geometry.polygon.polygonToShape(clipBox);
+      const localShape = geometry.polygon.polygonToShape(clipBox);
       const isRegular = localShape.type !== 'path';
 
-      const { point2d: geo } = ctx.geometry;
+      const { point2d: geo } = geometry;
 
       // 1. Unbox: container → Point2D[][]
       const rings: Point2D[][] = isRegular
@@ -975,10 +976,10 @@ export const CLIP_OPTIONS_COMMANDS = {
 
       const { w: canvasW, h: canvasH } = frame.canvas;
       const antiAliased = clipBox.antiAliased ?? true;
-      const localShape = ctx.geometry.polygon.polygonToShape(clipBox);
+      const localShape = geometry.polygon.polygonToShape(clipBox);
       const isRegular = localShape.type !== 'path';
 
-      const { point2d: geo } = ctx.geometry;
+      const { point2d: geo } = geometry;
 
       // 1. Unbox: container → Point2D[][]
       const rings: Point2D[][] = isRegular
@@ -1037,7 +1038,7 @@ export const CLIP_OPTIONS_COMMANDS = {
       if (!frame) return;
 
       const { w, h } = frame.canvas;
-      const fullCanvasPoly = ctx.geometry.polygon.regularShapeToLocalPolygon('rect', asLocalRect({ x: 0, y: 0, w, h }), { antiAliased: false });
+      const fullCanvasPoly = geometry.polygon.regularShapeToLocalPolygon('rect', asLocalRect({ x: 0, y: 0, w, h }), { antiAliased: false });
       ctx.actions.updateFrame(frame.id, { latestClipTool: 'rect', confinement: fullCanvasPoly });
     }
   } as EditorCommand<void, void>,

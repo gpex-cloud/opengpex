@@ -26,6 +26,7 @@ import { CLIP_PEEL_CUT_CURSOR, CLIP_PEEL_COPY_CURSOR } from '@opengpex/editor/ic
 import { hitTestSelectionInterior } from '../interactions/hitTest';
 import { resolvePeelGestureIntent, peelCursorForIntent } from './intent';
 import { ClipOptionsAPI } from '../../../options/ClipOptions/protocols';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * usePeelCursor — the cursor DISPLAY half of the peel gesture
@@ -74,7 +75,7 @@ import { ClipOptionsAPI } from '../../../options/ClipOptions/protocols';
  * gesture start/end, Cmd release) from leaving a stale peel cursor behind.
  */
 export function usePeelCursor() {
-  const { actions, geometry } = useEditorServices();
+  const { actions } = useEditorServices();
   const { state, activeFrame } = useEditorState();
   const springChannels = useVolatileInteraction('springChannels');
 

@@ -268,6 +268,8 @@ export interface GeometryService {
     isPointInShape: (p: Point2D, shape: Shape) => boolean;
     /** Even-odd containment over raw rings (outer rings + holes, winding-independent); on-edge points hit */
     isPointInPathRings: (p: Point2D, rings: Point2D[][]) => boolean;
+    layerHitLocal: (w_pos: WorldPoint, layer: Layer) => Point2D | null;
+    inflateRect: <T extends Rect>(rect: T, margin: number) => T;
   };
 
   /** Gets the current zoom scale (k) */
@@ -289,6 +291,7 @@ export interface GeometryService {
     isRotatedPose: (layer: Pick<Layer, 'rotation' | 'flip'>) => boolean;
     /** Gets layer world transformation matrix */
     getLayerWorldMatrix: (layer: Layer, extraOverride?: LayerPoseOverride) => IMatrix3x3;
+    getOrientationMatrix: (rotation: number, flip?: { h: boolean; v: boolean }) => IMatrix3x3;
     /** Gets layer local transformation matrix */
     getLayerLocalMatrix: (layer: Layer, frame: Frame, extraOverride?: LayerPoseOverride) => IMatrix3x3;
     /** Gets layer center world coordinates */
@@ -412,6 +415,7 @@ export interface GeometryService {
     getVisibleRect: (viewportDim: Dimensions, camera: CameraState, options?: {
       margin?: 'halfDiagonal' | number;
       blockSizeCssPx?: number;
+      quantize?: boolean;
     }) => { rect: LocalRect; key: string } | null;
     /**
      * One-stop visible window for pixel-aligned derivations (the ants
@@ -466,6 +470,7 @@ export interface GeometryService {
     snapPoint: (pos: Point2D) => Point2D;
     /** Lattice placement operator (pure math): LocalRect in/out; the WHEN-to-align decision lives at layers.snap */
     snapLocalRectToLatticeRounded: (rect: LocalRect, opts?: { snapDimension?: boolean }) => LocalRect;
+    snapLocalRectToLatticeExpanded: (rect: LocalRect) => LocalRect;
     /**
      * The POLYGON sibling of snapLocalRectToLatticeRounded (same Rounded
      * placement strategy): rounds every ring vertex of a LocalPolygon to the
@@ -479,6 +484,16 @@ export interface GeometryService {
     snapPolygonToLatticeRounded: (poly: LocalPolygon) => LocalPolygon;
     /** World-basis lattice snap (the pixel-window single source): edges expand outward onto the document texel lattice (phase depends on canvas parity). Engine and layer services consume this — never the operator module. */
     snapWorldRectToLatticeExpanded: (rect: WorldRect, canvasDim: Dimensions) => WorldRect;
+    /** Snap canvas origin and far edge independently to integer physical pixels. */
+    snapCanvasRect: (
+      cam: CameraState,
+      canvas: Dimensions,
+      dpr: number,
+    ) => {
+      css: { x: number; y: number; w: number; h: number };
+      physical: { x: number; y: number; w: number; h: number };
+      renderScale: { x: number; y: number };
+    };
     // snapRectToPixel retired: layer/element PLACEMENT alignment lives on
     // LayerService.snap (layers.snap.snapLayerPlacement), the business home
     // of the "when does a box align to the lattice" decision. Engine pixel
@@ -511,6 +526,8 @@ export interface GeometryService {
      * coordinate system to the new one.
      */
     scalePathData: (pathData: string, scaleX: number, scaleY: number) => string;
+    translatePathData: (pathData: string, dx: number, dy: number, scaleX?: number, scaleY?: number) => string;
+    shapeToPathData: (shape: LocalShape) => string;
   };
 
   /**
@@ -558,12 +575,12 @@ export interface GeometryService {
      * Determines whether a point lies inside a multi-ring polygon using ray-casting
      * (even-odd rule). Useful for hit-testing clicks against irregular selections.
      */
-    isPointInPolygon: (point: Point2D, rings: Point2D[][]) => boolean;
+    isPointInPolygon: (point: Point2D, rings: readonly (readonly Point2D[])[]) => boolean;
     /**
      * Calculates the unsigned area of a single closed ring using the Shoelace formula.
      * Returns absolute value regardless of winding direction.
      */
-    computeRingArea: (ring: Point2D[]) => number;
+    computeRingArea: (ring: readonly Point2D[]) => number;
     /**
      * Contract CPU rasterizer: rings → binary (0/1) coverage mask whose pixel
      * membership equals the vmask GPU fill-pass for the same rings and grid
@@ -695,6 +712,8 @@ export interface GeometryService {
     isBoundingRing: (ring: readonly Point2D[], boundingW: number, boundingH: number) => boolean;
     /** Computes axis-aligned bounding box of a multi-ring point set (no brand). */
     computePolygonBounds: (rings: Point2D[][]) => Rect;
+    parsePathDataToRings: (pathData: string) => Point2D[][];
+    ringsToPathData: (rings: Point2D[][]) => string;
   };
 
   /**
@@ -712,6 +731,25 @@ export interface GeometryService {
      * ride through; exact under a uniform scale at any angle.
      */
     scaleGradient: (g: GradientCoverage, sx: number, sy: number) => GradientCoverage;
+    translateGradient: (g: GradientCoverage, dx: number, dy: number) => GradientCoverage;
+    gradientCoverageSupportRect: (g: GradientCoverage) => { readonly x: number; readonly y: number; readonly w: number; readonly h: number } | undefined;
+    gradientContentToken: (g: GradientCoverage) => string;
+  };
+
+  /** Alpha-contour tracing over RGBA pixel buffers. */
+  alpha: {
+    traceAlphaRings: (
+      pixels: Uint8ClampedArray,
+      width: number,
+      height: number,
+      threshold: number,
+      simplifyEpsilon: number,
+    ) => { x: number; y: number }[][] | null;
+  };
+
+  /** Exact CPU Euclidean distance-field operator. */
+  distanceField: {
+    computeEdt: (mask: Uint8Array, w: number, h: number, inside: boolean) => Float32Array;
   };
 }
 

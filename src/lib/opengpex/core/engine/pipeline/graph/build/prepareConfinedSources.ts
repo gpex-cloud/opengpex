@@ -59,8 +59,8 @@ import { VmaskCache, vmaskBakeTransform } from './prepareVmaskSources';
 import type { VectorSubMask } from '../../scene/Scene';
 import type { MaskedFilterStageCoverage } from '../composite/MaskedFilterPass';
 import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
-import { gradientCoverageSupportRect } from '@opengpex/editor/core/geometry/operators/gradient';
 import { prepareGradientCoverageBake } from './prepareGradientCoverage';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * SHARED cache for FROZEN-SELECTION coverage — the frozen selection snapshots
@@ -165,7 +165,7 @@ export function resolveCoverageBakeWindow(
       }
     }
     if (cov.gradient) {
-      const g = gradientCoverageSupportRect(cov.gradient);
+      const g = geometry.gradient.gradientCoverageSupportRect(cov.gradient);
       if (g) {
         sx0 = Math.max(sx0, g.x);
         sy0 = Math.max(sy0, g.y);

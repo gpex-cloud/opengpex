@@ -29,6 +29,7 @@ import type { ResourceSummary } from '@opengpex/editor/core/advanced/ResourceTra
 import type { DebugInfoPanelCommandsMap } from './commands.d';
 import * as P from './protocols';
 import { ClipOptionsAPI } from '../../options/ClipOptions/protocols';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 // ─── Performance Metrics Types ───────────────────────────────────────────────
 
@@ -203,7 +204,7 @@ export const useResourceMetrics = (enabled: boolean): AppResourceMetrics => {
 
 export const useDebugInfo = () => {
   const { state, activeFrame, activeLayer } = useEditorState();
-  const { actions, geometry } = useEditorServices();
+  const { actions } = useEditorServices();
   const [selfConfig] = usePluginSelfConfig<P.DebugConfig>();
   const { toggleCmd } = usePluginCommands<DebugInfoPanelCommandsMap>();
   const isEnabled = selfConfig?.enabled ?? false;
@@ -323,7 +324,7 @@ export const useDebugInfo = () => {
       dpr: typeof window !== 'undefined' ? window.devicePixelRatio : 1,
       interactionMode: state.interaction.interactionMode ?? 'select',
     };
-  }, [tick, isEnabled, activeFrame, activeLayer, geometry, state, actions.fast]);
+  }, [tick, isEnabled, activeFrame, activeLayer, state, actions.fast]);
 
   return {
     metrics,

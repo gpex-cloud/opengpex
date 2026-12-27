@@ -51,6 +51,7 @@ import {
   isDraftUnderMetaPress,
   passesBaseGate,
 } from './shared';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 export const createPenMoveHandler = (): InteractionHandler => {
   let startCanvas = { x: 0, y: 0 };
@@ -75,11 +76,11 @@ export const createPenMoveHandler = (): InteractionHandler => {
       // gestures (anchor edit on geometry, anchor placement while drawing) —
       // moving a committed layer is never a bare-press affordance.
       if (!e.spring.meta) return false;
-      const geometryLayerId = findCommittedPenLayerAt(e.geometry, e.activeFrame, e.point.canvas, cameraZoom(e));
+      const geometryLayerId = findCommittedPenLayerAt(geometry, e.activeFrame, e.point.canvas, cameraZoom(e));
       // A geometry hit moves the layer instead of editing the anchor /
       // splitting the segment; a box hit (off-geometry, inside the visible
       // shape) moves too.
-      targetLayerId = geometryLayerId ?? findPenLayerBoxAt(e.layers, e.geometry, e.activeFrame, e.point.canvas);
+      targetLayerId = geometryLayerId ?? findPenLayerBoxAt(e.layers, geometry, e.activeFrame, e.point.canvas);
       return targetLayerId !== null;
     },
 

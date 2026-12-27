@@ -17,13 +17,13 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-import type { GeometryService } from '@opengpex/editor/core/types/geometry';
 import { InteractionHandler, InteractionEvent, LocalRect, asWorldPoint, SpringChannel } from '@opengpex/editor/core/types';
 import { Matrix3x3 } from '@opengpex/editor/core/geometry/matrix';
 import { InteractionMath, type SnapOpState } from '../Math';
 import { InteractionTransaction } from '../Transaction';
 import { SMART_GUIDES_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/smartGuides';
 import { presets } from '@opengpex/editor/core/helpers/preferences';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 // ─── V2 Type System ────────────────────────────────────────────────────────────
 
@@ -306,30 +306,6 @@ function buildOrientationMatrix(o: LayerOrientation): Matrix3x3 {
 }
 
 /**
- * Decide whether a supplied orientation actually requires the local-axes path.
- *
- * A zero rotation with no mirroring means canvas axes and local axes coincide,
- * so we deliberately fall through to the original canvas-space math (identical
- * results, zero regression risk, and edge snapping stays available).
- *
- * Delegates to core `isRotatedPose` so the framework and its consumers (the
- * marker/text resize handlers, which call the same helper in `getInitialState`)
- * can never disagree about which space the rect is in.
- */
-function needsOrientationPath(
-  o: LayerOrientation | null | undefined,
-  geometry: GeometryService | undefined,
-): o is LayerOrientation {
-  if (!o) return false;
-  // Facade route (feature layers must not import geometry operators directly).
-  // Same core predicate via the geometry service, so framework and consumers
-  // can never disagree about which space the rect is in.
-  const rotated = o.rotation !== 0 || o.flip.h || o.flip.v;
-  if (!geometry) return rotated;
-  return geometry.transform.isRotatedPose(o);
-}
-
-/**
  * finalizeRectAlignment: single exit point for the pixel-grid invariant.
  *
  * Every resize/move/create branch must emit integer-aligned rects (the pixel
@@ -444,7 +420,7 @@ export function createTransformHandler(config: TransformHandlerConfig<LocalRect>
       // Resolve orientation once. Only a genuinely rotated/mirrored pose switches
       // to the local-axes path; rotation=0 keeps the original canvas-space math.
       const rawOrientation = config.getOrientation ? config.getOrientation(e, intent) : null;
-      if (needsOrientationPath(rawOrientation, e.geometry)) {
+      if (rawOrientation && geometry.transform.isRotatedPose(rawOrientation)) {
         startOrientation = rawOrientation;
         startOrientInverse = buildOrientationMatrix(rawOrientation).inverse();
         // Capture the world pose so onMove can project the local rect back into
@@ -478,7 +454,7 @@ export function createTransformHandler(config: TransformHandlerConfig<LocalRect>
       // Skip clamping when clampAnchor is explicitly set to false (e.g. Re-Canvas).
       if (intent.category === 'create' && config.clampAnchor !== false) {
         const canvasDim = e.activeFrame.canvas;
-        const clamped = e.geometry.space.clampPointToRect({ x: ax, y: ay }, canvasDim);
+        const clamped = geometry.space.clampPointToRect({ x: ax, y: ay }, canvasDim);
         ax = clamped.x;
         ay = clamped.y;
       }
@@ -615,7 +591,7 @@ export function createTransformHandler(config: TransformHandlerConfig<LocalRect>
         }
 
         // Reuse the shared, coordinate-system-agnostic rect math.
-        const resized = e.geometry.space.calculateResizedRect(
+        const resized = geometry.space.calculateResizedRect(
           asWorldPoint({ x: curLocalX, y: curLocalY }),
           asWorldPoint({ x: anchorX, y: anchorY }),
           effectiveAspect,
@@ -645,7 +621,7 @@ export function createTransformHandler(config: TransformHandlerConfig<LocalRect>
           startWorldCenter &&
           startLocalRect
         ) {
-          const snapped = e.geometry.snapping.snapEdgeRotated(
+          const snapped = geometry.snapping.snapEdgeRotated(
             orientedRect,
             resizeType,
             {
@@ -711,7 +687,7 @@ export function createTransformHandler(config: TransformHandlerConfig<LocalRect>
 
           // Edge snapping for clamped resize
           if (isSnapping && isResizeHandle && edgeSnapScope === 'all') {
-            const snapped = e.geometry.snapping.snapEdge(nextRect, resizeType, e.activeFrame, {
+            const snapped = geometry.snapping.snapEdge(nextRect, resizeType, e.activeFrame, {
               threshold: presets.get('SNAP_THRESHOLD'),
               snapToCanvas: presets.get('SNAP_TO_CANVAS'),
               snapToLayers: presets.get('SNAP_TO_LAYERS'),
@@ -729,9 +705,9 @@ export function createTransformHandler(config: TransformHandlerConfig<LocalRect>
         } else {
           // Unclamped bounding box scaling
           const worldPoint = e.point.world;
-          const worldAnchor = e.geometry.space.localToWorld(startAnchor.x, startAnchor.y, e.activeFrame.canvas);
+          const worldAnchor = geometry.space.localToWorld(startAnchor.x, startAnchor.y, e.activeFrame.canvas);
 
-          nextRect = e.geometry.space.worldToLocalRect(e.geometry.space.calculateResizedRect(
+          nextRect = geometry.space.worldToLocalRect(geometry.space.calculateResizedRect(
             worldPoint,
             worldAnchor,
             effectiveAspect,
@@ -741,7 +717,7 @@ export function createTransformHandler(config: TransformHandlerConfig<LocalRect>
 
           // Edge snapping
           if (isSnapping && isResizeHandle) {
-            const snapped = e.geometry.snapping.snapEdge(nextRect, resizeType, e.activeFrame, {
+            const snapped = geometry.snapping.snapEdge(nextRect, resizeType, e.activeFrame, {
               threshold: presets.get('SNAP_THRESHOLD'),
               snapToCanvas: presets.get('SNAP_TO_CANVAS'),
               snapToLayers: presets.get('SNAP_TO_LAYERS'),

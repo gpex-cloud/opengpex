@@ -38,7 +38,7 @@
  */
 
 import type { WandRequest, WandResponse } from './protocol';
-import { computeRingArea, simplifyRing } from '@opengpex/editor/core/geometry/public';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 // ───────────────────────────── Phase 1: BFS flood fill ─────────────────────────
 
@@ -541,7 +541,7 @@ function runWand(req: WandRequest): WandResponse {
     if (pointInPolygon(seedCenter, r)) {
       return true; // Always keep the clicked seed's ring
     }
-    return computeRingArea(r) >= MIN_RING_AREA;
+    return geometry.polygon.computeRingArea(r) >= MIN_RING_AREA;
   });
 
   if (!significantRings.length) {
@@ -551,7 +551,7 @@ function runWand(req: WandRequest): WandResponse {
   // Phase 3: Douglas-Peucker simplification (no Chaikin smoothing — preserves
   // pixel-aligned integer coordinates from traceBoundary)
   const simplified = significantRings
-    .map(r => simplifyRing(r, req.simplifyEpsilon))
+    .map(r => geometry.polygon.simplifyRing(r, req.simplifyEpsilon))
     .filter(r => r.length >= 3);
 
   const t1 = (typeof performance !== 'undefined' ? performance.now() : Date.now());

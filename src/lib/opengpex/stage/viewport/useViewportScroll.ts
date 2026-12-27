@@ -20,7 +20,8 @@
 'use client';
 
 import { useRef, useCallback, useEffect } from 'react';
-import { Frame, CameraState, EditorActions, GeometryService, asViewportPoint } from '@opengpex/editor/core/types';
+import { geometry } from '@opengpex/editor/core/geometry';
+import { Frame, CameraState, EditorActions, asViewportPoint } from '@opengpex/editor/core/types';
 import { CameraTransaction } from '@opengpex/editor/stage/interaction/CameraTransaction';
 import type { ViewportScrollMode } from '@opengpex/editor/core/helpers/preferences/presets';
 import { presets } from '@opengpex/editor/core/helpers/preferences';
@@ -65,7 +66,6 @@ export function useViewportScroll(
   containerRef: React.RefObject<HTMLDivElement | null>,
   frame: Frame,
   actions: EditorActions,
-  geometry: GeometryService,
   isPointerGestureActive?: () => boolean
 ) {
   // 1. Local accumulator state
@@ -76,13 +76,11 @@ export function useViewportScroll(
   // 2. Use Ref to cache dynamic properties, keeping handleWheel closure reference absolutely stable, eliminating timer destruction and crashes from redraws
   const frameRef = useRef(frame);
   const actionsRef = useRef(actions);
-  const geometryRef = useRef(geometry);
 
   useEffect(() => {
     frameRef.current = frame;
     actionsRef.current = actions;
-    geometryRef.current = geometry;
-  }, [frame, actions, geometry]);
+  }, [frame, actions]);
 
   /** Force commit current session (used for cleanup and pointerleave) */
   const forceCommit = useCallback(() => {
@@ -116,7 +114,6 @@ export function useViewportScroll(
 
     const currentFrame = frameRef.current;
     const currentActions = actionsRef.current;
-    const currentGeometry = geometryRef.current;
 
     // --- A. Start Session (Virtual onStart) ---
     if (!txRef.current) {
@@ -145,7 +142,7 @@ export function useViewportScroll(
         ? Math.sign(rawDelta) * Math.min(Math.abs(rawDelta), 0.15)
         : rawDelta;
       const anchor = asViewportPoint({ x: clientX - rect.left, y: clientY - rect.top });
-      sessionCamRef.current = currentGeometry.camera.projectZoom(currentCam, zoomDelta, anchor);
+      sessionCamRef.current = geometry.camera.projectZoom(currentCam, zoomDelta, anchor);
     } else {
       // ─── Pan ───
       // Discrete mouse scale 0.3: reduces 100px delta → 30px per notch (≈ 2 text lines),
@@ -154,7 +151,7 @@ export function useViewportScroll(
       const panScale = isDiscreteMouse ? 0.3 : 1.0;
       const panX = shiftKey ? -deltaY * panScale : -deltaX * panScale;
       const panY = shiftKey ? 0 : -deltaY * panScale;
-      sessionCamRef.current = currentGeometry.camera.projectPan(currentCam, { x: panX, y: panY });
+      sessionCamRef.current = geometry.camera.projectPan(currentCam, { x: panX, y: panY });
     }
 
     // Real-time override fast-track

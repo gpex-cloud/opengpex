@@ -66,7 +66,7 @@
  * @module core/engine/RenderController
  */
 
-import type { Frame, CameraState, Dimensions, GeometryService, AssetService, BitmapMaskOverrideMap, FilterMaskOverrideMap, VolatileState } from '@opengpex/editor/core/types';
+import type { Frame, CameraState, Dimensions, AssetService, BitmapMaskOverrideMap, FilterMaskOverrideMap, VolatileState } from '@opengpex/editor/core/types';
 import {
   straightenTickOf,
   fragmentTickOf,
@@ -118,7 +118,6 @@ export interface RenderTickInput {
   readonly channelMask?: unknown;
   readonly adaptiveDensity: boolean;
   readonly volatile: RenderTickVolatile;
-  readonly geometry: GeometryService;
   readonly assets: AssetService;
   readonly files: Pick<FileService, 'recover' | 'decodeGainMap'>;
 }
@@ -411,7 +410,6 @@ export class RenderController {
       () =>
         SceneAssembler.buildContent({
           frame: input.frame,
-          geometry: input.geometry,
           assets: input.assets,
           // Per-frame bmask override read seam — the live scratch draft
           // replaces/extends the baked records mid-stroke; each entry carries
@@ -497,7 +495,6 @@ export class RenderController {
       // Fixed composite density (zoom-free), read per tick from the
       // preference by the stage.
       adaptiveDensity: input.adaptiveDensity,
-      geometry: input.geometry,
       channelMask,
       // LIVE-EDIT probe (session → engine seam): only a WRITER-DECLARED draft
       // (tool gesture in flight) stamps `useIncreComp`; committed layers and

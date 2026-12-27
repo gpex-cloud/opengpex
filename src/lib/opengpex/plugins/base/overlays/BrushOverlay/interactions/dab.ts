@@ -103,6 +103,7 @@ import {
   selectionClipRect,
   type ConfinementCoverage,
 } from './shared/confinement';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
 const DRAWING_STROKE_KEY = P.BrushOverlayAPI.signals.drawingStroke;
@@ -322,7 +323,7 @@ export const createDabStrokeHandler = (): InteractionHandler => {
       if (target.closest('button, a, input, [data-role="ui"], [data-handle], [data-gizmo-handle]')) return false;
 
       const frame = e.activeFrame;
-      return e.geometry.space.isPointInRect(e.point.canvas, {
+      return geometry.space.isPointInRect(e.point.canvas, {
         x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h,
       });
     },

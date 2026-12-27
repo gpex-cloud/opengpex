@@ -33,6 +33,7 @@ import { asLocalShape, EditorContextValue } from '@opengpex/editor/core/types';
 import { getDefaultCanvasClipBox } from '@opengpex/editor/core/helpers/selection';
 import { LayerFactory } from '@opengpex/editor/core/layer';
 import { presets } from '@opengpex/editor/core/helpers/preferences';
+import { geometry } from '@opengpex/editor/core/geometry';
 const VIEWPORT_FIT_PADDING = presets.get('VIEWPORT_FIT_PADDING');
 import type { DecodeResult, DecodedImage, ImageMetadata } from '@opengpex/editor/core/files/types';
 import type { ImportOptions } from './_types';
@@ -117,7 +118,7 @@ async function rebuildOnePage(
   metadata: ImageMetadata,
   sourceBlob: Blob | null | undefined,
 ): Promise<void> {
-  const { actions, assets, state, geometry } = ctx;
+  const { actions, assets, state } = ctx;
 
   // 1. Ingest: register display asset + store raw source (raw: dedups by hash
   //    across every page, see importSingleImage / AssetService.storeBundle).

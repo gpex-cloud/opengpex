@@ -38,7 +38,7 @@ import type { ClipOptionsCommandsMap, ClipOptionsSignalsMap } from './commands.d
  */
 export const useClipOptionsCommands = () => {
   const { activeFrame, activeLayer } = useEditorState();
-  const { actions, geometry } = useEditorServices();
+  const { actions } = useEditorServices();
 
   const {
     toggleModeCmd,
@@ -192,7 +192,7 @@ export const useClipOptionsCommands = () => {
 
       // Helpers (plain functions — non-command logic)
       updateClipBox: (payload: { x?: number; y?: number; w?: number; h?: number }) => {
-        const target = getActiveTarget({ activeFrame, actions, geometry }, isReCanvas);
+        const target = getActiveTarget({ activeFrame, actions }, isReCanvas);
         if (!target) return;
 
         // Smart anchor for Re-Canvas: when changing w/h via numeric input, infer
@@ -258,7 +258,6 @@ export const useClipOptionsCommands = () => {
     };
   }, [
     actions,
-    geometry,
     activeFrame,
     reCanvasActiveSignal,
     clipFeatherValueSignal,

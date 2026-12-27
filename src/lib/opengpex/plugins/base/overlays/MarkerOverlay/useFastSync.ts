@@ -17,10 +17,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-import { useEditorServices } from '@opengpex/editor/core/context';
 import { useFastSync } from '@opengpex/editor/core/state/volatile';
 import { straightenPreviewPose } from '@opengpex/editor/core/state/volatile/stations/straighten';
 import { VolatileState, Frame, CameraState } from '@opengpex/editor/core/types';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 // ─── useMarkerSelectionFastSync ────────────────────────────────────────────────
 
@@ -41,7 +41,6 @@ export function useMarkerSelectionFastSync(
   boxRef: React.RefObject<HTMLDivElement | null>,
   layerId: string | null,
 ) {
-  const { geometry } = useEditorServices();
 
   useFastSync(boxRef, !!layerId, (v: VolatileState, f: Frame, cam: CameraState) => {
     const el = boxRef.current;

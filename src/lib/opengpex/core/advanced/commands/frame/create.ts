@@ -48,6 +48,7 @@ import * as P from '@opengpex/editor/core/advanced/protocols';
 import type { ImageMetadata } from '@opengpex/editor/core/files/types';
 import { LayerFactory } from '@opengpex/editor/core/layer';
 import { presets } from '@opengpex/editor/core/helpers/preferences';
+import { geometry } from '@opengpex/editor/core/geometry';
 const VIEWPORT_FIT_PADDING = presets.get('VIEWPORT_FIT_PADDING');
 
 // Strategy imports
@@ -120,7 +121,7 @@ export const FrameCreateCommands = {
     name: 'Create Branch from Selection',
     undoable: true,
     execute: async (ctx: EditorContextValue): Promise<string | undefined> => {
-      const { activeFrame, actions, state, pixels, assets, geometry } = ctx;
+      const { activeFrame, actions, state, pixels, assets } = ctx;
       if (!activeFrame) return;
 
       const box = getClipBox(activeFrame);
@@ -224,7 +225,7 @@ export const FrameCreateCommands = {
           camera,
           canvasClipBox,
           assetId: bundle.assetId,
-          thumbnail: { src: thumbAssetUrl, assetId: thumbAssetId },
+          thumbnail: { assetId: thumbAssetId },
           dpi: frameMetadata.dpi,
           metadata: frameMetadata,
         });

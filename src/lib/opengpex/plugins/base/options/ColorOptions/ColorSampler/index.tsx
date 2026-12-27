@@ -21,6 +21,7 @@
 
 import { useEffect, useRef, useState, useCallback } from "react";
 import { createPortal } from "react-dom";
+import { geometry } from "@opengpex/editor/core/geometry";
 import { EDITOR_Z_INDEX } from "@opengpex/editor/core/helpers/config";
 import { sampleGpuRawData } from "@opengpex/editor/core/engine/utils/sample-utils";
 
@@ -66,6 +67,9 @@ export { SAMPLER_CHROME_ATTR } from "./constants";
  * />
  * ```
  */
+const MAGNIFIER_CELL_SIZE = 20;
+const MAGNIFIER_GRID_SIZE = 7;
+
 export function ColorSampler({
   active,
   onSample,
@@ -75,13 +79,8 @@ export function ColorSampler({
   captureExact,
   onReleaseSnapshot,
   frame,
-  geometry,
   getCamera,
   currentLayerOnly = false,
-  showMagnifier = true,
-  showGridLines = true,
-  magnifierCellSize = 20,
-  magnifierGridSize = 7,
 }: ColorSamplerProps) {
   // Current sampled color
   const [sampledColor, setSampledColor] = useState<string | null>(null);
@@ -226,7 +225,7 @@ export function ColorSampler({
       if (!rect || !cam) return null;
       return geometry.space.screenToWorld(clientX - rect.left, clientY - rect.top, frame.canvas, cam);
     },
-    [frame, geometry, getCamera],
+    [frame, getCamera],
   );
 
   /** Is `world` inside the document image (the artboard), not the pasteboard? */
@@ -280,7 +279,7 @@ export function ColorSampler({
       // Encode the magnifier window (radius 0 = 1x1 when magnifier is off).
       // `sampleGpuRawData` handles world-to-texel mapping, bounds check, clipping,
       // and lazy dual-track terminal encode.
-      const half = showMagnifier ? Math.floor(magnifierGridSize / 2) : 0;
+      const half = Math.floor(MAGNIFIER_GRID_SIZE / 2);
       const block = sampleGpuRawData(snapshot, worldPt.x, worldPt.y, half);
       if (!block) {
         clearSample();
@@ -314,14 +313,14 @@ export function ColorSampler({
       hasSampleRef.current = true;
 
       // ── Magnifier grid: 8-bit display track (swatches only, no precision role) ──
-      if (showMagnifier) {
+      {
         const pixels: Rgb[] = [];
         // Luminance range of the block, folded into this same pass — it feeds
         // the two-tone divider ink (gridInkFor).
         let minLum = 255;
         let maxLum = 0;
-        for (let gy = 0; gy < magnifierGridSize; gy++) {
-          for (let gx = 0; gx < magnifierGridSize; gx++) {
+        for (let gy = 0; gy < MAGNIFIER_GRID_SIZE; gy++) {
+          for (let gx = 0; gx < MAGNIFIER_GRID_SIZE; gx++) {
             const px = cx - half + gx;
             const py = cy - half + gy;
             let pr = 200,
@@ -352,7 +351,7 @@ export function ColorSampler({
         setGridInk(gridInkFor(minLum, maxLum));
       }
     },
-    [snapshot, worldAt, clearSample, showMagnifier, magnifierGridSize, frame],
+    [snapshot, worldAt, clearSample, frame],
   );
 
   /**
@@ -637,10 +636,10 @@ export function ColorSampler({
           magnifierPixels={magnifierPixels}
           gridInk={gridInk}
           currentLayerOnly={currentLayerOnly}
-          showMagnifier={showMagnifier}
-          showGridLines={showGridLines}
-          magnifierCellSize={magnifierCellSize}
-          magnifierGridSize={magnifierGridSize}
+          showMagnifier
+          showGridLines
+          magnifierCellSize={MAGNIFIER_CELL_SIZE}
+          magnifierGridSize={MAGNIFIER_GRID_SIZE}
         />
       )}
 

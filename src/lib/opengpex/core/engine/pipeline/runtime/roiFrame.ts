@@ -62,10 +62,8 @@
 import type { Scene } from '@opengpex/editor/core/engine/pipeline/scene/Scene';
 import type { LocalRect } from '@opengpex/editor/core/types';
 import { asLocalRect } from '@opengpex/editor/core/types';
-import { getVisibleRect } from '@opengpex/editor/core/geometry/operators/camera';
-import { getRectIntersection } from '@opengpex/editor/core/geometry/operators/space';
-import { snapLocalRectToLatticeExpanded } from '@opengpex/editor/core/geometry/operators/snapping';
 import { resolveRoiDensity, workingFormatBpp } from './compositeBudget';
+import { geometry } from '@opengpex/editor/core/geometry';
 import {
   densityCompositeDims,
   type InteractiveDensity,
@@ -149,8 +147,8 @@ export function resolveRoiFrame(input: {
   // lattice), clipped to the document. This — not the margin-padded rect —
   // is what containment is judged against, so the hysteresis keeps a rect
   // only while it genuinely covers everything on screen.
-  const raw = getVisibleRect(viewport, cam, { margin: 0, quantize: false });
-  const needed = raw ? getRectIntersection(raw.rect, docRect) : null;
+  const raw = geometry.camera.getVisibleRect(viewport, cam, { margin: 0, quantize: false });
+  const needed = raw ? geometry.space.getRectIntersection(raw.rect, docRect) : null;
   if (!needed) return offDocument;
 
   const cur = input.current;
@@ -174,15 +172,15 @@ export function resolveRoiFrame(input: {
   if (contained) {
     rect = asLocalRect({ x: cur.rectX, y: cur.rectY, w: cur.rectW, h: cur.rectH });
   } else {
-    const visible = getVisibleRect(viewport, cam);
+    const visible = geometry.camera.getVisibleRect(viewport, cam);
     if (!visible) return offDocument;
     // Snap OUTWARD to integer document pixels FIRST: the block lattice's
     // fractional edges would otherwise offset the texel lattice against the
     // document pixel grid — rest misalignment + a phase jump on every rebuild.
     // Integer origin × integer density = zero phase, so rebuilds never move
     // block positions.
-    const snapped = snapLocalRectToLatticeExpanded(visible.rect);
-    const clipped = getRectIntersection(snapped, docRect);
+    const snapped = geometry.snapping.snapLocalRectToLatticeExpanded(visible.rect);
+    const clipped = geometry.space.getRectIntersection(snapped, docRect);
     if (!clipped) return offDocument;
     rect = clipped;
   }

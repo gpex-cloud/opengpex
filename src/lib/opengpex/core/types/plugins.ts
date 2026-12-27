@@ -21,7 +21,7 @@
  * Plugin Types: Plugin and protocol definitions
  */
 import { EditorState, EditorSlot, EditorAction, InteractionSignalValue } from './state';
-import { GeometryService, WorldPoint, LocalPoint, ViewportPoint, Point2D } from './geometry';
+import { WorldPoint, LocalPoint, ViewportPoint, Point2D } from './geometry';
 import { CraftPayloads, Frame, Layer } from './models';
 import type { EditorActions } from './actions';
 import type { EditorContextValue } from './context';
@@ -228,7 +228,6 @@ export interface InteractionEvent {
     /** Input device type */
     pointerType: 'mouse' | 'pen' | 'touch';
   };
-  geometry: GeometryService;
   /**
    * Layer domain service. Feature code resolves layer-record questions
    * (placement alignment, factory, bake) HERE — never by importing core

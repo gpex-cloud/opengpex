@@ -28,6 +28,7 @@ import ComboInput from "@opengpex/editor/widgets/ComboInput";
 import { Check } from "lucide-react";
 import { ClipOptionsAPI } from "../../../options/ClipOptions/protocols";
 import { asLocalRect } from "@opengpex/editor/core/types";
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * ReCanvasBar: the chip under the Re-Canvas box — editable W/H (dense
@@ -55,7 +56,7 @@ const FIT_BUTTON_CLASS =
  */
 export function ReCanvasBar() {
   const { state, activeFrame } = useEditorState();
-  const { geometry, actions, volatileRef } = useEditorServices();
+  const { actions, volatileRef } = useEditorServices();
 
   // ─── Live dims feed ──────────────────────────────────────────────────────
   // The W/H inputs are ALWAYS the form. While a box drag is in flight, a

@@ -36,6 +36,7 @@ import {
 } from './protocols';
 import { bgRemoverStore } from './store';
 import type { BgRemoverResult } from './store';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 // ─── Tool Commands (via createToolCommand factory) ───────────────────────────
 
@@ -92,7 +93,7 @@ const { runCommand, abortCommand } = createToolCommand<
 
     // Build polygon from contour rings
     const localRings = workerResult.rings.map(ring => ring.map(p => asLocalPoint({ x: p.x, y: p.y })));
-    const bounds = asLocalRect(ctx.geometry.polygon.computePolygonBounds(localRings));
+    const bounds = asLocalRect(geometry.polygon.computePolygonBounds(localRings));
     // AI contour is a hard-edged pixel selection (antiAliased: false); it
     // lands in the lasso slot as a generic irregular polygon, same as any
     // other tool-produced selection.

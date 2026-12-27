@@ -22,6 +22,7 @@ import { useEditorServices, useEditorState } from '@opengpex/editor/core/context
 import { useFastSync } from '@opengpex/editor/core/state/volatile';
 import type { Frame, CameraState } from '@opengpex/editor/core/types';
 import type { ScreenRotationBox, HudTickArgs } from './types';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * useHudAnchorSync — THE rotated-container synchronizer of the affordance
@@ -71,7 +72,7 @@ export interface HudAnchorSyncOptions {
 }
 
 export function useHudAnchorSync({ ref, active, getAnchorFrame, reveal = 'always', hitTest, onAnchorSync }: HudAnchorSyncOptions) {
-  const { actions, geometry, volatileRef } = useEditorServices();
+  const { actions, volatileRef } = useEditorServices();
   const { state, activeFrame } = useEditorState();
 
   // ── Per-tick container positioning (descaled matrix) ──
@@ -186,7 +187,7 @@ export function useHudAnchorSync({ ref, active, getAnchorFrame, reveal = 'always
       document.removeEventListener('pointerup', onPointerUp);
       revealEvalRef.current = null;
     };
-  }, [reveal, active, hitTest, getAnchorFrame, actions, geometry, volatileRef, activeFrame, ref]);
+  }, [reveal, active, hitTest, getAnchorFrame, actions, volatileRef, activeFrame, ref]);
 
   // Deactivation: hide the container outright.
   useEffect(() => {

@@ -20,6 +20,7 @@
 import { InteractionHandler, CameraState } from '@opengpex/editor/core/types';
 import { hasOuterCanvasPanImmunity } from '../InteractionImmunity';
 import { InteractionTransaction } from '../Transaction';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * ViewportPanHandler: Handles canvas panning (Pan)
@@ -44,7 +45,7 @@ export const createViewportPanHandler = (): InteractionHandler => {
 
       // In any mode, mouse down outside canvas triggers canvas panning
       const frame = e.activeFrame;
-      const isOutsideCanvas = !e.geometry.space.isPointInRect(e.point.canvas, {
+      const isOutsideCanvas = !geometry.space.isPointInRect(e.point.canvas, {
         x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h
       });
 
@@ -74,7 +75,7 @@ export const createViewportPanHandler = (): InteractionHandler => {
       const dy = e.nativeEvent.clientY - lastMouse.y;
       
       // Incrementally evolve based on local state, avoiding latestCamera lookups each frame
-      currentCam = e.geometry.camera.projectPan(currentCam, { x: dx, y: dy });
+      currentCam = geometry.camera.projectPan(currentCam, { x: dx, y: dy });
       
       tx.update({ camera: currentCam }, 'frame');
       

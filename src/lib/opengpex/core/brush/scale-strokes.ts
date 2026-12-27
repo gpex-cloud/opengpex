@@ -60,7 +60,7 @@
  */
 
 import type { LocalPolygon, StrokeData, StrokePoint } from '@opengpex/editor/core/types';
-import { scalePolygon } from '@opengpex/editor/core/geometry/operators/polygon';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * Scales one committed stroke's pixel quantities by (sx, sy).
@@ -85,7 +85,7 @@ export function scaleStroke(stroke: StrokeData, sx: number, sy: number): StrokeD
   // per-axis multiply of the box-local coordinates.
   let confinement: LocalPolygon | undefined;
   if (stroke.confinement) {
-    const scaledPoly = scalePolygon(stroke.confinement, { x: 0, y: 0 }, sx, sy);
+    const scaledPoly = geometry.polygon.scalePolygon(stroke.confinement, { x: 0, y: 0 }, sx, sy);
     // The polygon scaler carries flags (feather included) through verbatim —
     // feather is a pixel radius, so it scales by the uniform factor here.
     confinement =

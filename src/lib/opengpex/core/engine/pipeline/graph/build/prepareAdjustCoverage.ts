@@ -53,11 +53,11 @@ import {
   sweepFrozenSelectionNamespace,
 } from './prepareConfinedSources';
 import { sweepGradientCoverageCache } from './prepareGradientCoverage';
-import { gradientContentToken } from '@opengpex/editor/core/geometry/operators/gradient';
 import { hasStageCoverage } from '../support/adjustUniform';
 import type { AdjustCoverageBinding } from '../support/adjustBindGroup';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
 import { engineContentCache } from '@opengpex/editor/core/engine/gpu/resources/EngineContentCache';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * One layer's gathered adjust coverage: the array texture (one array layer
@@ -148,7 +148,7 @@ export function prepareAdjustCoverage(
         cov.rings
           ? `${confinementContentToken(cov.rings)}:${cov.featherPx}:${cov.antiAliased ? 1 : 0}`
           : '-',
-        cov.gradient ? gradientContentToken(cov.gradient) : '-',
+        cov.gradient ? geometry.gradient.gradientContentToken(cov.gradient) : '-',
       );
       const contentKey = `${maskW}x${maskH}|${keyParts[keyParts.length - 2]}|${keyParts[keyParts.length - 1]}`;
       bakes.push(prepareCoverageStageBake(encoder, ctx, key, cov, contentKey, maskW, maskH, t, seen));

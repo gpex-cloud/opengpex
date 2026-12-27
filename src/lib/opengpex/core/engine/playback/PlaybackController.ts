@@ -21,10 +21,10 @@ import type { PlaybackSessionSpec } from './protocol';
 import { RingTextureSource } from './RingTextureSource';
 import { PlaybackEngine } from './PlaybackEngine';
 import { composeFrameView, type Affine2D } from './cameraFold';
-import { snapCanvasRect } from '@opengpex/editor/core/geometry/operators/snapping';
 import { setTickerActivityLock } from '@opengpex/editor/core/motion';
 import { getSharedGpuDevice } from '../gpu/device/GpuDevice';
 import type { Frame, CameraState, Dimensions, Layer } from '@opengpex/editor/core/types';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 export interface PlaybackControllerOptions {
   readonly canvas: HTMLCanvasElement;
@@ -176,7 +176,7 @@ export class PlaybackController {
     const spec = this.options.session.frames[this.index];
     const layer = spec ? input.frame.layers.byId[spec.layerId] : undefined;
     if (layer && layer.bounding.w > 0 && layer.bounding.h > 0) {
-      const snap = snapCanvasRect(input.camera, input.frame.canvas, input.dpr);
+      const snap = geometry.snapping.snapCanvasRect(input.camera, input.frame.canvas, input.dpr);
       // Identical fold to the stage's view pass:
       //   M_camera = translate(snap origin) o scale(renderScale)
       // (composeView builds exactly this; re-derived via snapCanvasRect, the

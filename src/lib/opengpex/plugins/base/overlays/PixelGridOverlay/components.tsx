@@ -20,12 +20,13 @@
 'use client';
 
 import React, { useRef, useEffect } from 'react';
-import { useEditorState, useEditorServices } from '@opengpex/editor/core/context';
+import { useEditorState } from '@opengpex/editor/core/context';
 import { useFastSync } from '@opengpex/editor/core/state/volatile';
 import { Grid } from 'lucide-react';
 import { FancyButton } from '@opengpex/editor/widgets/FancyButton';
 import { usePixelGridCommands } from './hooks';
 import { resolveGridStrokePlan } from './lineStyle';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PixelGridOverlayContainer
@@ -83,7 +84,6 @@ import { resolveGridStrokePlan } from './lineStyle';
  */
 export function PixelGridOverlayContainer() {
   const { state, activeFrame } = useEditorState();
-  const { geometry } = useEditorServices();
   const { isEnabled, minPixelSize, lineStyle, gridColor, gridCasingColor } = usePixelGridCommands();
   const canvasRef = useRef<HTMLCanvasElement>(null);
 

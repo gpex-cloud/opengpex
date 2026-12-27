@@ -17,10 +17,10 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-import { useEditorServices } from '@opengpex/editor/core/context';
 import { useFastSync } from '@opengpex/editor/core/state/volatile';
 import { Motion } from '@opengpex/editor/core/motion';
 import { smartGuidesOf } from '@opengpex/editor/core/state/volatile/stations/smartGuides';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 const COLORS = {
   normal: '#ff00ff', // Fuchsia: Normal alignment
@@ -38,7 +38,6 @@ export function useSmartGuidesFastSync(
   yRef: React.RefObject<HTMLDivElement | null>,
   isActive: boolean,
 ) {
-  const { geometry } = useEditorServices();
 
   useFastSync(xRef, isActive, (v, f, cam) => {
     if (!xRef.current || !yRef.current) return;

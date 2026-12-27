@@ -18,7 +18,6 @@
  */
 
 import { EditorActions } from './actions';
-import { GeometryService } from './geometry';
 import { PixelService, AssetService, ClipboardService, StateStorage, LayerService } from './services';
 import { EditorState, InteractionSignalValue } from './state';
 import { VolatileState } from './volatile';
@@ -34,7 +33,6 @@ import { PluginService } from './plugins';
  */
 export interface EditorServiceContextValue {
   actions: EditorActions;
-  geometry: GeometryService;
   pixels: PixelService;
   layers: LayerService;
   assets: AssetService;

@@ -30,6 +30,7 @@ import { ColorOptionsConfig } from './protocols';
 import { fromHex, convertColorGamut, WORKING_GAMUT, type ColorValue } from '@opengpex/editor/core/color';
 import type { GamutId } from '@opengpex/editor/core/types/primitives';
 import type { ColorOptionsCommandsMap, ColorOptionsSignalsMap } from './commands.d';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /** Backstop on the snapshot's TEXEL dimensions (not its world size).
  *
@@ -80,7 +81,7 @@ function docRect(frame: Frame) {
  *   the pressed pixel is inside the snapshot even on a document wider than the cap.
  */
 function computeSnapshotRoi(
-  geometry: ReturnType<typeof useEditorServices>['geometry'],
+  geometry: typeof import('@opengpex/editor/core/geometry').geometry,
   frame: Frame,
   cam: Frame['camera'],
   vw: number,
@@ -127,7 +128,7 @@ function computeSnapshotRoi(
  */
 export const useColorOptions = () => {
   const { state, activeFrame, activeLayer } = useEditorState();
-  const { actions, pixels, geometry, assets } = useEditorServices();
+  const { actions, pixels, assets } = useEditorServices();
   const {
     fillAsLayerCmd,
     samplerToolSetCmd,
@@ -269,7 +270,7 @@ export const useColorOptions = () => {
         }
       });
     },
-    [activeFrame, actions, geometry, pixels, applySnapshot, sampleLayers, enqueueCapture],
+    [activeFrame, actions, pixels, applySnapshot, sampleLayers, enqueueCapture],
   );
 
   /**

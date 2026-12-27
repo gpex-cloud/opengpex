@@ -33,6 +33,7 @@ import {
   getSegModelFiles,
 } from './protocols';
 import { segStore } from './store';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 // ─── Segmentation Commands ──────────────────────────────────────────────────────
 //
@@ -371,9 +372,9 @@ export const SEG_COMMANDS = {
           const layerRings = candidate.rings.map(ring =>
             ring.map(p => asLocalPoint({ x: Math.round(p.x), y: Math.round(p.y) }))
           );
-          const layerBounds = asLocalRect(ctx.geometry.polygon.computePolygonBounds(layerRings));
+          const layerBounds = asLocalRect(geometry.polygon.computePolygonBounds(layerRings));
           const layerPoly = asLocalPolygon(layerRings, layerBounds, { antiAliased: true });
-          const framePoly = ctx.geometry.polygon.layerLocalToFrameLocal(
+          const framePoly = geometry.polygon.layerLocalToFrameLocal(
             layerPoly, activeLayer!, activeFrame!
           );
           framePolygons.push(framePoly);

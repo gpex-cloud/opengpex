@@ -84,7 +84,7 @@ export function buildPresetMasks(
   const resolved = applyPresetChainStrength(resolvePresetChain(preset), strength);
   const surviving = (layer.adjustMasks ?? []).filter((m) => !isPresetOwned(m));
 
-  const shape = projectSelectionToLayer(ctx.geometry, frame, layer);
+  const shape = projectSelectionToLayer(frame, layer);
   const newMasks: AdjustmentMask[] = [];
   const push = (category: GradeCategory, arm: GradeArm) => {
     const mask = createAdjustMask(category, arm as GradeState, {

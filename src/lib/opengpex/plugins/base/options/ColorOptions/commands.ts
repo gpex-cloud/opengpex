@@ -27,6 +27,7 @@ import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { ClipOverlayAPI } from '@opengpex/editor/plugins/base/overlays/ClipOverlay/protocols';
 
 import * as P from './protocols';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * Land a picked colour, from the command layer.
@@ -154,7 +155,7 @@ export const COLOR_OPTIONS_COMMANDS = {
           // The resulting shape's rect is in frame-local space (absolute coords),
           // but the layer is positioned at (cx, cy) relative to canvas center,
           // so we must offset the shape rect to layer-local space (origin at 0,0).
-          const frameShape = ctx.geometry.polygon.polygonToShape(box);
+          const frameShape = geometry.polygon.polygonToShape(box);
           let tightShape: LocalShape;
           if (frameShape.type === 'rect' || frameShape.type === 'circle') {
             tightShape = {
@@ -218,7 +219,7 @@ export const COLOR_OPTIONS_COMMANDS = {
       // dims equal the bounding dims, which is what makes
       // `desiredCenter − rectOrigin` the exact pose.
       const center = { x: box_cx - activeFrame.canvas.w / 2, y: box_cy - activeFrame.canvas.h / 2 };
-      const pose = ctx.geometry.transform.computeFragmentCenter(
+      const pose = geometry.transform.computeFragmentCenter(
         center,
         { x: visibleShape.rect.x, y: visibleShape.rect.y },
         0,

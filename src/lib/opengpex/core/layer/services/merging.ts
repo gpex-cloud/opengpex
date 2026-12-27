@@ -51,7 +51,8 @@
  * @module core/layer/services/merging
  */
 
-import { EditorActions, Frame, GeometryService, Layer, LayerService } from '@opengpex/editor/core/types';
+import { geometry } from '@opengpex/editor/core/geometry';
+import { EditorActions, Frame, Layer, LayerService } from '@opengpex/editor/core/types';
 import { isClipEligibleLayer, resolveClipBaseId } from '../cmask';
 import { stripCutLinkMetadata } from '../cut-link';
 
@@ -104,7 +105,6 @@ export function resolveMergeStrategy(
 export function findStackingConflicts(
   frame: Frame,
   participants: readonly Layer[],
-  geometry: GeometryService,
 ): Layer[] {
   const order = frame.layers.order;
   const participantIds = new Set(participants.map(l => l.id));
@@ -174,11 +174,10 @@ export interface MergeOptions {
 }
 
 export function createMergeOperations(
-  geometry: GeometryService,
   layers: LayerService,
   actions: EditorActions,
 ): { mergeLayers: (frame: Frame, participants: readonly Layer[], options?: MergeOptions) => Promise<MergeStrategyOp> } {
-  const deps: MergeDeps = { geometry, layers, actions };
+  const deps: MergeDeps = { layers, actions };
 
   /**
    * Single entry for the merge commands: guard the participant set, then
@@ -196,7 +195,7 @@ export function createMergeOperations(
     }
     // Detect on the pre-merge frame: the bake rewrites the survivor and
     // removes the other participants, after which the gap no longer exists.
-    const notice = stackingNotice(findStackingConflicts(frame, participants, geometry));
+    const notice = stackingNotice(findStackingConflicts(frame, participants));
     await physicalMerge(deps, frame, participants, options, notice);
     return strategy.op;
   }
@@ -208,7 +207,6 @@ export function createMergeOperations(
 
 /** Services an executor needs to mutate the frame and surface HUD messages. */
 export interface MergeDeps {
-  readonly geometry: GeometryService;
   readonly layers: LayerService;
   readonly actions: EditorActions;
 }

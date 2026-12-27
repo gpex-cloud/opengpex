@@ -36,6 +36,7 @@ import { ERASER_OVERLAY_SIGNAL_IS_STROKING } from './protocols';
 import { createStrokeSession, findEraserTarget } from './stroke/factory';
 import { executeBake } from './stroke/bake';
 import type { StrokeSession } from './stroke/types';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /** Shared signal keys */
 const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
@@ -130,7 +131,7 @@ export const createEraserStrokeHandler = (): InteractionHandler => ({
 
     // Click within canvas range
     const frame = e.activeFrame;
-    return e.geometry.space.isPointInRect(e.point.canvas, {
+    return geometry.space.isPointInRect(e.point.canvas, {
       x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h,
     });
   },

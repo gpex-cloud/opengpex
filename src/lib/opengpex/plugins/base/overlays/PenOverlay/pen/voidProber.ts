@@ -57,7 +57,7 @@
 import type { Layer, Point2D } from '@opengpex/editor/core/types';
 import type { PenPathData, PenLayerStyle } from './types';
 import { flattenCubicChain, penPathToCubicSegments } from './bezier';
-import { isPointInPathRings } from '@opengpex/editor/core/geometry/public';
+import { geometry } from '@opengpex/editor/core/geometry';
 import {
   HIT_TOLERANCE_PX,
   pointSegmentDistanceSq,
@@ -116,7 +116,7 @@ function isPointInPenLayer(
 
   const rings = penRings(penData);
 
-  if (hasFill && isPointInPathRings(p, rings)) return true;
+  if (hasFill && geometry.space.isPointInPathRings(p, rings)) return true;
 
   if (hasStroke) {
     const half = strokeWidth / 2 + HIT_TOLERANCE_PX;

@@ -49,7 +49,6 @@ import { createStateStorage } from "@opengpex/editor/core/storage/state/StateSto
 import { runV1MigrationAndHealing } from "@opengpex/editor/core/helpers/migrator/v1t2";
 
 import { useEditorStore } from "@opengpex/editor/core/state/useEditorStore";
-import { createGeometryService } from "@opengpex/editor/core/geometry";
 import { createPixelFacade, WorkerBridge } from "@opengpex/editor/core/engine";
 import { createLayerService } from "@opengpex/editor/core/layer";
 import { createClipboardService } from "@opengpex/editor/core/clipboard/ClipboardService";
@@ -107,7 +106,6 @@ export function EditorProvider({ children }: { children: ReactNode }) {
   } = useEditorStore();
 
   // 2. Initialization of pure static singleton services (does not re-render with any state, unique within the lifecycle)
-  const geometry = useMemo(() => createGeometryService(), []);
   const assets = useMemo(() => createAssetService(), []);
   // WorkerBridge for engine pixel pipeline (main↔worker transport)
   const bridge = useMemo(
@@ -119,12 +117,12 @@ export function EditorProvider({ children }: { children: ReactNode }) {
   const files = useMemo(() => createFileService(assets), [assets]);
   // v2 PixelFacade — replaces createPixelService (engine integration)
   const pixels = useMemo(
-    () => createPixelFacade({ geometry, assets, bridge, files }),
-    [geometry, assets, bridge, files],
+    () => createPixelFacade({ assets, bridge, files }),
+    [assets, bridge, files],
   );
   const layers = useMemo(
-    () => createLayerService(geometry, pixels, assets, actions, () => state),
-    [geometry, pixels, assets, actions, state],
+    () => createLayerService(pixels, assets, actions, () => state),
+    [pixels, assets, actions, state],
   );
   const plugins = useMemo(() => createPluginService(), []);
   // Persist only real per-plugin overrides, not seeded source defaults — lets
@@ -163,7 +161,6 @@ export function EditorProvider({ children }: { children: ReactNode }) {
   const serviceContextValue = useMemo(
     () => ({
       actions,
-      geometry,
       pixels,
       layers,
       assets,
@@ -178,7 +175,6 @@ export function EditorProvider({ children }: { children: ReactNode }) {
     }),
     [
       actions,
-      geometry,
       pixels,
       layers,
       assets,

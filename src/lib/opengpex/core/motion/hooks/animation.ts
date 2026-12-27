@@ -23,7 +23,8 @@ import { useLayoutEffect, useCallback, useState, useRef, useMemo } from 'react';
 import { Frame, Layer, VolatileState } from '@opengpex/editor/core/types';
 import { Motion } from '../index';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
-import { useEditorServices, useEditorState } from '@opengpex/editor/core/context';
+import { useEditorState } from '@opengpex/editor/core/context';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * useGeometrySync: Industrial-grade geometric state synchronization hook
@@ -317,7 +318,6 @@ export function useOverlayRotationSync(
   ref: React.RefObject<HTMLElement | null>,
   frame: Frame | null
 ) {
-  const { geometry } = useEditorServices();
   const { isRotationSwap, delta } = useGeometrySync(frame?.rotation ?? 0);
 
   useLayoutEffect(() => {
@@ -335,5 +335,5 @@ export function useOverlayRotationSync(
     // 3. Execute rigid body rotation compensation animation
     Motion.swapRotate(ref.current, delta);
 
-  }, [ref, frame, isRotationSwap, delta, geometry]);
+  }, [ref, frame, isRotationSwap, delta]);
 }

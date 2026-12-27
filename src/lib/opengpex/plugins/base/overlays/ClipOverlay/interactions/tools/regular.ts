@@ -34,6 +34,7 @@ import {
   combineWithSelection,
   createLiveBooleanPreview
 } from '../boolean';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * ClipBoxHandler: Core interaction handler for clip tool.
@@ -152,14 +153,14 @@ export const createClipBoxHandler = (): InteractionHandler => {
       // rounding, or the active layer's physical grid via alignToLayerId).
       // Re-snapping here would silently override that layer-grid alignment
       // with the canvas lattice.
-      const clippedRect = e.geometry.space.getRectIntersection(newRect, asLocalRect({ x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h }));
+      const clippedRect = geometry.space.getRectIntersection(newRect, asLocalRect({ x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h }));
       const isCreate = _context.intent.category === 'create';
       if (isCreate) {
         lastCreateRect = clippedRect;
       }
       const gestureFeather = e.state.getStateSignal<number | undefined>(ClipOptionsAPI.signals.clipFeather) ?? 0;
       const newPoly = clippedRect
-        ? e.geometry.polygon.regularShapeToLocalPolygon(activeTool, clippedRect, { antiAliased, feather: gestureFeather })
+        ? geometry.polygon.regularShapeToLocalPolygon(activeTool, clippedRect, { antiAliased, feather: gestureFeather })
         : null;
 
       // Boolean drag: stream the COMBINED shape instead of the raw rect so
@@ -174,7 +175,7 @@ export const createClipBoxHandler = (): InteractionHandler => {
             base: gestureBase,
             incoming: newPoly,
             op: previewOp,
-            geometry: e.geometry,
+            geometry: geometry,
             tx,
           });
         }
@@ -192,12 +193,12 @@ export const createClipBoxHandler = (): InteractionHandler => {
 
         if (exchangeLayer) {
           // Convert clip box center from frame-local to world coordinates
-          const worldCenter = e.geometry.space.localToWorld(clippedRect.x + clippedRect.w / 2, clippedRect.y + clippedRect.h / 2, frame.canvas);
+          const worldCenter = geometry.space.localToWorld(clippedRect.x + clippedRect.w / 2, clippedRect.y + clippedRect.h / 2, frame.canvas);
           // Account for layer orientation (rotation/flip) when computing anchor.
           const vr = exchangeLayer.visibleShape?.rect;
           const vox = vr?.x ?? 0;
           const voy = vr?.y ?? 0;
-          const pose = e.geometry.transform.computeFragmentCenter(worldCenter, { x: vox, y: voy }, exchangeLayer.rotation, exchangeLayer.flip);
+          const pose = geometry.transform.computeFragmentCenter(worldCenter, { x: vox, y: voy }, exchangeLayer.rotation, exchangeLayer.flip);
           tx.update({ cx: pose.x, cy: pose.y }, 'layer', exchangeLayer.id);
         }
       }
@@ -219,7 +220,7 @@ export const createClipBoxHandler = (): InteractionHandler => {
           const currentShape = getRegularClipShape(frame);
           const antiAliased = currentShape?.antiAliased;
           const gestureFeather = e.state.getStateSignal<number | undefined>(ClipOptionsAPI.signals.clipFeather) ?? 0;
-          const newPoly = e.geometry.polygon.regularShapeToLocalPolygon(activeTool, fullCanvasRect, {
+          const newPoly = geometry.polygon.regularShapeToLocalPolygon(activeTool, fullCanvasRect, {
             antiAliased, feather: gestureFeather,
           });
           tx.update({ confinement: newPoly }, 'frame');
@@ -239,10 +240,10 @@ export const createClipBoxHandler = (): InteractionHandler => {
           const base = gestureBase;
           const rawRect = lastCreateRect;
           if (!op || !base || !rawRect) return;
-          const incoming = e.geometry.polygon.regularShapeToLocalPolygon(
+          const incoming = geometry.polygon.regularShapeToLocalPolygon(
             'rect', rawRect, { antiAliased: base.antiAliased ?? true }
           );
-          const combined = await combineWithSelection(base, incoming, op, e.geometry);
+          const combined = await combineWithSelection(base, incoming, op, geometry);
           if (combined.status === 'error') {
             // Failed combine: the transaction already streamed the raw drag
             // shape, so the write that keeps the user's selection is the

@@ -22,21 +22,20 @@
 import React, { useRef } from "react";
 import { EDITOR_Z_INDEX } from "@opengpex/editor/core/helpers/config";
 import { presets } from "@opengpex/editor/core/helpers/preferences";
-import { GeometryService, Frame } from "@opengpex/editor/core/types";
+import { Frame } from "@opengpex/editor/core/types";
 
 const BACKDROP_GRID_CONFIG = presets.get('BACKDROP_GRID_CONFIG');
 
 interface CanvasBackdropProps {
   rotation: number;
   canvas: { w: number; h: number };
-  geometry: GeometryService;
   frame: Frame | null;
   showChess?: boolean;
 }
 
 import { useFastSync } from "@opengpex/editor/core/state/volatile";
 import { useOverlayRotationSync } from "@opengpex/editor/core/context";
-import { snapCanvasRect } from "@opengpex/editor/core/geometry/operators/snapping";
+import { geometry } from "@opengpex/editor/core/geometry";
 
 /**
  * CanvasBackdrop: SVG checkerboard backdrop with physical rotation capability and constant visual size
@@ -75,7 +74,7 @@ export default function CanvasBackdrop({
     //   - Ghost vertical lines during pan (anti-aliased SVG edge residue)
     //   - 1px checkerboard bleed at canvas edges during zoom
     const dpr = window.devicePixelRatio || 1;
-    const snap = snapCanvasRect(cam, f.canvas, dpr);
+    const snap = geometry.snapping.snapCanvasRect(cam, f.canvas, dpr);
     const { x: x1, y: y1, w, h } = snap.css;
     const x2 = x1 + w;
     const y2 = y1 + h;

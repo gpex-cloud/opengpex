@@ -132,7 +132,6 @@ const GRADING_BUTTONS: {
 const GradingPanelButtonGroup = React.memo(function GradingPanelButtonGroup() {
   const { activeTool, selectTool } = useGradingToolSwitch();
   const { activeFrame, activeLayer, state } = useEditorState();
-  const { geometry } = useEditorServices();
 
   // Presence dots — HOT-TAIL-ONLY truth (ruling 2026-12-26): a button lights
   // its amber corner dot when the chain's EDITABLE tail is that category's
@@ -142,8 +141,8 @@ const GradingPanelButtonGroup = React.memo(function GradingPanelButtonGroup() {
   // most ONE button carries a dot. The presets button never carries one: it
   // launches looks, it doesn't hold an arm.
   const adjustedCategories = React.useMemo(
-    () => collectHotTailAdjustedCategories(geometry, activeFrame, activeLayer),
-    [geometry, activeFrame, activeLayer],
+    () => collectHotTailAdjustedCategories(activeFrame, activeLayer),
+    [activeFrame, activeLayer],
   );
   // Presets accent: the button's icon goes BLUE while a preset-derived chain
   // is live on the layer (`fromPreset` masks present — the same lookup the

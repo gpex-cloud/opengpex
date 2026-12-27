@@ -39,6 +39,7 @@ import { MaskStrokeSession } from './session';
 import type { MaskSessionRecordDesc } from './session';
 import type { StrokeSession, StrokeConfig } from './types';
 import { ensureBuiltinTipsReady } from '@opengpex/editor/core/brush/tip-assets';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /** Shared signal keys */
 const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
@@ -178,7 +179,7 @@ function createMaskSession(
   pin(restoreTarget?.id ?? `mask-${Date.now()}-restore`, restoreTarget, true);
 
   // Compute local-space transform
-  const localMatrix = e.geometry.transform.getLayerLocalMatrix(targetLayer, frame);
+  const localMatrix = geometry.transform.getLayerLocalMatrix(targetLayer, frame);
   const localMatrixInverse = localMatrix.inverse();
   const scaleX = Math.sqrt(localMatrix.a * localMatrix.a + localMatrix.b * localMatrix.b) || 1;
   const localBrushSize = config.size / scaleX;
@@ -217,7 +218,7 @@ function createMaskSession(
     // commits can write a zero-area ring through UPDATE_FRAME, and erasing
     // with a 0x0 "selection" must mean unconstrained, not clipped-to-nothing.
     confinement: frame.confinement && frame.confinement.rect.w > 0 && frame.confinement.rect.h > 0
-      ? e.geometry.polygon.translatePolygon(frame.confinement, 0, 0)
+      ? geometry.polygon.translatePolygon(frame.confinement, 0, 0)
       : null,
   });
 

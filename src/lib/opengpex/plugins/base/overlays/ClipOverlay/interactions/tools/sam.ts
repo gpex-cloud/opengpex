@@ -38,6 +38,7 @@ import type {
   SegDecodeResult,
 } from '../../../../drawers/AIToolsDrawer/segmentation/protocols';
 import { makeClipToolGuard, commitPeelOnFreshDraw } from '../guard';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
 
@@ -123,7 +124,7 @@ export const createSamHandler = (): InteractionHandler => {
 
       // Single-click outside canvas = clear selection.
       const frame = e.activeFrame;
-      const isOutsideCanvas = !e.geometry.space.isPointInRect(e.point.canvas, {
+      const isOutsideCanvas = !geometry.space.isPointInRect(e.point.canvas, {
         x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h,
       });
       if (isOutsideCanvas) {
@@ -185,7 +186,7 @@ export const createSamHandler = (): InteractionHandler => {
         if (ctx.isDiscarded()) return;
 
         // 3. Build prompt: point or box.
-        const layerWM = e.geometry.transform.getLayerWorldMatrix(layer);
+        const layerWM = geometry.transform.getLayerWorldMatrix(layer);
         const layerInv = layerWM.inverse();
 
         const prompts: SegPrompt[] = [];
@@ -265,8 +266,8 @@ export const createSamHandler = (): InteractionHandler => {
             ring.map(p => asLocalPoint({ x: Math.round(p.x), y: Math.round(p.y) }))
           );
           const gestureFeather = e.state.getStateSignal<number | undefined>(ClipOptionsAPI.signals.clipFeather) ?? 0;
-          const layerPoly = e.geometry.point2d.point2dToLocalPolygon(layerRings, { antiAliased: samAA, feather: gestureFeather });
-          const framePoly = e.geometry.polygon.layerLocalToFrameLocal(
+          const layerPoly = geometry.point2d.point2dToLocalPolygon(layerRings, { antiAliased: samAA, feather: gestureFeather });
+          const framePoly = geometry.polygon.layerLocalToFrameLocal(
             layerPoly, layer, e.activeFrame
           );
           framePolygons.push(framePoly);

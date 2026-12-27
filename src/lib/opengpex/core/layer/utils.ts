@@ -22,10 +22,9 @@ import {
   type CraftPayloads,
 } from '@opengpex/editor/core/types';
 import { intersectPathWithPath } from '@opengpex/editor/core/geometry/poly-clip';
-import { parsePathDataToRings, ringsToPathData, shapeToPoint2D, point2dToLocalPolygon } from '@opengpex/editor/core/geometry/operators/point2d';
-import { layerLocalToFrameLocal } from '@opengpex/editor/core/geometry/operators/polygon';
 import { buildSeverCutLinksPatches } from './cut-link';
 import { GRADE_ARM_KEY } from './amask';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * LayerUtils: High-frequency pure function toolset for layer operations
@@ -160,7 +159,7 @@ export const LayerUtils = {
       return recorded.rings;
     }
     if (layer.visibleShape) {
-      return shapeToPoint2D(layer.visibleShape);
+      return geometry.point2d.shapeToPoint2D(layer.visibleShape);
     }
     return null;
   },
@@ -182,13 +181,13 @@ export const LayerUtils = {
    */
   intersectContour(layer: Layer, selRings: Point2D[][]): Point2D[][] | undefined {
     const ct = LayerUtils.resolveFragmentOutline(layer)
-      ?? shapeToPoint2D(asLocalShape({ x: 0, y: 0, w: layer.bounding.w, h: layer.bounding.h }, 'rect'));
+      ?? geometry.point2d.shapeToPoint2D(asLocalShape({ x: 0, y: 0, w: layer.bounding.w, h: layer.bounding.h }, 'rect'));
     const res = intersectPathWithPath(
-      ringsToPathData(selRings),
-      ringsToPathData(ct),
+      geometry.point2d.ringsToPathData(selRings),
+      geometry.point2d.ringsToPathData(ct),
     );
     if (!res || !res.pathData) return undefined;
-    return parsePathDataToRings(res.pathData);
+    return geometry.point2d.parsePathDataToRings(res.pathData);
   },
 
 /**
@@ -230,11 +229,11 @@ export const LayerUtils = {
     if (!rings || rings.length === 0) return null;
     const feather = vs?.featherPx ?? 0;
     const antiAliased = vs?.antiAliased !== false;
-    const localPoly = point2dToLocalPolygon(rings as never, {
+    const localPoly = geometry.point2d.point2dToLocalPolygon(rings as never, {
       antiAliased,
       ...(feather > 0 ? { feather } : {}),
     });
-    return layerLocalToFrameLocal(localPoly, fragment, frame);
+    return geometry.polygon.layerLocalToFrameLocal(localPoly, fragment, frame);
   },
 
   /**

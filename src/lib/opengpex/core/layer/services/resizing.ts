@@ -17,8 +17,9 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
+import { geometry } from '@opengpex/editor/core/geometry';
 import {
-  GeometryService, PixelService, AssetService,
+  PixelService, AssetService,
   Frame, Layer, VectorMask, BitmapMask, LocalRect,
   asLocalShape, asLocalRect,
   type CraftPayloads
@@ -35,7 +36,6 @@ import { resampleBilinear } from '@opengpex/editor/core/color';
  * with access to the required service dependencies.
  */
 export function createResampleOperations(
-  geometry: GeometryService,
   pixels: PixelService,
   assets: AssetService,
 ) {

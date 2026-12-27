@@ -53,6 +53,7 @@ import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import * as P from '../protocols';
 import { collectPointerSamples } from './shared/input';
 import { readPaintParams } from './paintParams';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
 const DRAWING_STROKE_KEY = P.BrushOverlayAPI.signals.drawingStroke;
@@ -203,7 +204,7 @@ export const createBrushStrokeHandler = (): InteractionHandler => {
       if (target.closest('button, a, input, [data-role="ui"], [data-handle], [data-gizmo-handle]')) return false;
 
       const frame = e.activeFrame;
-      const claims = e.geometry.space.isPointInRect(e.point.canvas, {
+      const claims = geometry.space.isPointInRect(e.point.canvas, {
         x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h,
       });
       // Mirror the slot's id only when this handler actually claims the event
@@ -297,7 +298,7 @@ export const createBrushStrokeHandler = (): InteractionHandler => {
         params,
         tight.points,
         tight.box,
-        confinement ? e.geometry.polygon.translatePolygon(confinement, -tight.box.x, -tight.box.y) : undefined,
+        confinement ? geometry.polygon.translatePolygon(confinement, -tight.box.x, -tight.box.y) : undefined,
       );
 
       e.actions.executeCommand(P._CMD_PLACE_UID, {

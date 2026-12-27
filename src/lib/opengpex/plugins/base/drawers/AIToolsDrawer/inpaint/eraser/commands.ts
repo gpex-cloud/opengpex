@@ -38,6 +38,7 @@ import {
 import { PLUGIN_AUTHOR, PLUGIN_ID } from '../../protocols';
 import { inpaintEraserStore } from './store';
 import type { InpaintEraserResult } from './store';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -84,7 +85,7 @@ const { runCommand, abortCommand } = createToolCommand<
     const clipBox = getClipBox(ctx.activeFrame!);
 
     // Convert clipBox rings to layer-local coordinates
-    const layerLocalPoly = ctx.geometry.polygon.frameLocalToLayerLocal(clipBox!, ctx.activeFrame!, ctx.activeLayer!);
+    const layerLocalPoly = geometry.polygon.frameLocalToLayerLocal(clipBox!, ctx.activeFrame!, ctx.activeLayer!);
     const polygonRings = ringsToNumberArrays(layerLocalPoly.rings as unknown as Array<Array<{ x: number; y: number }>>);
 
     // Compute mask bounds (bounding box of the polygon in layer-local coords)
@@ -164,7 +165,7 @@ const { runCommand, abortCommand } = createToolCommand<
       // outside (negative width or height); an exact edge-tangent zero-width/
       // zero-height intersection passes through as non-null and is absorbed by
       // commit box derivation and layer rect union.
-      const strokeDirtyRect = ctx.geometry.space.getRectIntersection(
+      const strokeDirtyRect = geometry.space.getRectIntersection(
         { x: strokeOffset.x, y: strokeOffset.y, w: patchW, h: patchH },
         { x: 0, y: 0, w: canvasW, h: canvasH },
         0,

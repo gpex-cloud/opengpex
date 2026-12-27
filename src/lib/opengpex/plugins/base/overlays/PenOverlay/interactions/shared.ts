@@ -82,6 +82,7 @@ import type { PenToolState } from '../pen/penState';
 import { makeLayerPointMapping, screenToleranceToLayer } from '../pen/geometry';
 import { nearestPointOnPath, nearestPathAnchor, penPathToCubicSegments } from '../pen/bezier';
 import { findDraftPathAt, findDraftSegmentHit } from '../pen/hitTest';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 export const ACTIVE_CRAFT_KEY = CraftContainerAPI.signals.activeCraft;
 
@@ -590,7 +591,7 @@ export function passesBaseGate(e: InteractionEvent): boolean {
   const target = e.nativeEvent.target as HTMLElement;
   if (target.closest('button, a, input, [data-role="ui"], [data-handle], [data-pen-gizmo] [data-gizmo-handle], [data-pen-gizmo] [data-gizmo-rotate]')) return false;
   const frame = e.activeFrame;
-  return e.geometry.space.isPointInRect(e.point.canvas, {
+  return geometry.space.isPointInRect(e.point.canvas, {
     x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h,
   });
 }
@@ -620,7 +621,7 @@ export interface PenSegmentHit {
 
 /** Topmost committed-pen layer whose anchor/handle is within tolerance of `pt`. */
 export function findAnchorHitAt(
-  geometry: InteractionEvent['geometry'],
+  geometry: typeof import('@opengpex/editor/core/geometry').geometry,
   frame: Frame,
   ptCanvas: { x: number; y: number },
   zoom: number,
@@ -649,7 +650,7 @@ export function findAnchorHitAt(
 
 /** InteractionEvent convenience wrapper over {@link findAnchorHitAt}. */
 export function findAnchorHit(e: InteractionEvent, ptCanvas: { x: number; y: number }): PenAnchorHit | null {
-  return findAnchorHitAt(e.geometry, e.activeFrame, ptCanvas, cameraZoom(e));
+  return findAnchorHitAt(geometry, e.activeFrame, ptCanvas, cameraZoom(e));
 }
 
 /**
@@ -659,7 +660,7 @@ export function findAnchorHit(e: InteractionEvent, ptCanvas: { x: number; y: num
  * but should not demand pixel-perfect aim either.
  */
 export function findSegmentHitAt(
-  geometry: InteractionEvent['geometry'],
+  geometry: typeof import('@opengpex/editor/core/geometry').geometry,
   frame: Frame,
   ptCanvas: { x: number; y: number },
   zoom: number,
@@ -692,7 +693,7 @@ export function findSegmentHitAt(
 
 /** InteractionEvent convenience wrapper over {@link findSegmentHitAt}. */
 export function findSegmentHit(e: InteractionEvent, ptCanvas: { x: number; y: number }): PenSegmentHit | null {
-  return findSegmentHitAt(e.geometry, e.activeFrame, ptCanvas, cameraZoom(e));
+  return findSegmentHitAt(geometry, e.activeFrame, ptCanvas, cameraZoom(e));
 }
 
 /**
@@ -702,7 +703,7 @@ export function findSegmentHit(e: InteractionEvent, ptCanvas: { x: number; y: nu
  * modifier, and both surfaces must agree on what it will claim.
  */
 export function findCommittedPenLayerAt(
-  geometry: InteractionEvent['geometry'],
+  geometry: typeof import('@opengpex/editor/core/geometry').geometry,
   frame: Frame,
   ptCanvas: { x: number; y: number },
   zoom: number,
@@ -745,7 +746,7 @@ export type PenSurfaceClaim =
  * the draft side (ties and nearer draft surfaces stay with draft).
  */
 export function resolvePenSurfaceClaim(
-  geometry: InteractionEvent['geometry'],
+  geometry: typeof import('@opengpex/editor/core/geometry').geometry,
   frame: Frame,
   ptCanvas: { x: number; y: number },
   zoom: number,
@@ -790,7 +791,7 @@ export function resolvePenSurfaceClaim(
  */
 export function findPenLayerBoxAt(
   layers: LayerService,
-  geometry: InteractionEvent['geometry'],
+  geometry: typeof import('@opengpex/editor/core/geometry').geometry,
   frame: Frame,
   ptCanvas: { x: number; y: number },
 ): string | null {

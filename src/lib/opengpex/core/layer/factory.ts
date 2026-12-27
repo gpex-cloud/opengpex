@@ -17,9 +17,6 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-import { shapeToPathData } from '@opengpex/editor/core/geometry/operators/shape';
-import { computeFragmentCenter, getOrientationMatrix } from '@opengpex/editor/core/geometry/operators/transform';
-import { layerHitLocal } from '@opengpex/editor/core/geometry/operators/space';
 import { hitVoidOfLayerAtPoint } from '@opengpex/editor/core/layer/void-probe';
 import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
 import { imageBitmapCache } from '@opengpex/editor/core/engine/sources/ImageBitmapCache';
@@ -72,7 +69,7 @@ function scanLayersAt(
   const hits: Layer[] = [];
   for (let i = layers.order.length - 1; i >= 0; i--) {
     const layer = layers.byId[layers.order[i]];
-    const localP = layer ? layerHitLocal(pos, layer) : null;
+    const localP = layer ? geometry.space.layerHitLocal(pos, layer) : null;
     // The void probe's engine reads, bound at the pick scan (contract in void-probe.ts).
     if (
       localP &&
@@ -731,10 +728,10 @@ patchEdgeFeatherRepad(
   // current pose (computeFragmentCenter inverted), then re-apply for the new
   // rect origin — equivalent to computeFragmentCenter(center, rect1) with the
   // SAME centre the fragment was born with.
-  const O = getOrientationMatrix(layer.rotation, layer.flip);
+  const O = geometry.transform.getOrientationMatrix(layer.rotation, layer.flip);
   const rotatedOrigin0 = O.apply({ x: vs.rect.x, y: vs.rect.y });
   const worldCenter = { x: layer.cx + rotatedOrigin0.x, y: layer.cy + rotatedOrigin0.y };
-  const pose = computeFragmentCenter(worldCenter, { x: paddedRect.x, y: paddedRect.y }, layer.rotation, layer.flip);
+  const pose = geometry.transform.computeFragmentCenter(worldCenter, { x: paddedRect.x, y: paddedRect.y }, layer.rotation, layer.flip);
 
   return {
     visibleShape,
@@ -808,6 +805,7 @@ patchEdgeFeatherRepad(
 export { AA_MARGIN, featherPad } from '../geometry/margins';
 
 import { featherPad } from '../geometry/margins';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * computeFragmentFeathering — the CANONICAL feathered-fragment shape as a pure
@@ -830,7 +828,7 @@ export function computeFragmentFeathering(
 ): { visibleShape: LocalShape; padded: { w: number; h: number } } {
   const pathData = tightShape.type === 'path' && tightShape.pathData
     ? tightShape.pathData
-    : shapeToPathData(tightShape);
+    : geometry.shape.shapeToPathData(tightShape);
   // Feather 0 = the historical hard fragment: NO pad at all (the tight form
   // restores bit-exactly — patchEdgeFeatherRepad's radius-0 contract).
   const pad = feather > 0 ? featherPad(feather) : 0;

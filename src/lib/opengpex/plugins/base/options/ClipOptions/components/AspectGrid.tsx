@@ -20,9 +20,10 @@
 "use client";
 
 import React from "react";
-import { useEditorState, useEditorServices, usePluginSignals } from "@opengpex/editor/core/context";
+import { useEditorState, usePluginSignals } from "@opengpex/editor/core/context";
 import { getRegularClipShape } from "@opengpex/editor/core/helpers/selection";
 import type { ClipOptionsSignalsMap } from "../commands.d";
+import { geometry } from '@opengpex/editor/core/geometry';
 
 
 export const ASPECT_RATIOS = [
@@ -51,7 +52,6 @@ export function AspectGrid({
   onSelect: (val: number | undefined) => void;
 }) {
   const { activeFrame } = useEditorState();
-  const { geometry } = useEditorServices();
   const { reCanvasActiveSignal } = usePluginSignals<ClipOptionsSignalsMap>();
   const isReCanvas = !!reCanvasActiveSignal.value;
   const clipPoly = (!isReCanvas && activeFrame) ? getRegularClipShape(activeFrame) : undefined;

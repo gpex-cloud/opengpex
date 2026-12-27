@@ -23,6 +23,7 @@ import { VolatileState, Frame, CameraState, Rect, IMatrix3x3, LocalRect, WorldRe
 import { useTicker } from '@opengpex/editor/core/motion/hooks/animation';
 import { Motion } from '@opengpex/editor/core/motion';
 import { mergeFrameSnapshot } from './merge';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * MatrixRect: Matrix object carrying physical dimension information
@@ -116,7 +117,6 @@ export function useFastRectSync<T extends Element>(
     pixelSnap?: boolean;
   }
 ) {
-  const { geometry } = useEditorServices();
   const { selector, space = 'local', pixelSnap = true } = options;
 
   useFastSync(ref, isActive, (v, f, cam) => {
@@ -170,7 +170,6 @@ export function useFastAnchorSync<T extends Element>(
     offset?: { x: number; y: number };
   }
 ) {
-  const { geometry } = useEditorServices();
   const { selector, space = 'local', offset } = options;
 
   useFastSync(ref, isActive, (v, f, cam) => {
@@ -207,7 +206,6 @@ export function useFastMatrixSync<T extends Element, L extends Element = Element
     throttleHz?: number;
   }
 ) {
-  const { geometry } = useEditorServices();
   const { selector, labelRef, throttleHz } = options;
 
   useFastSync(ref, isActive, (v, f, cam) => {
@@ -256,7 +254,6 @@ export function useFastSvgGroupSync(
     space?: 'local' | 'world';
   }
 ) {
-  const { geometry } = useEditorServices();
   const { selector, space = 'local' } = options;
 
   useFastSync(ref, isActive, (v, f, cam) => {
@@ -287,7 +284,6 @@ export function useFastMarchingAntsSync(
     antiAliased?: boolean;
   }
 ) {
-  const { geometry } = useEditorServices();
   const { selector, antiAliased = true } = options;
   const lastD = useRef<string | null>(null);
   const lastEl = useRef<SVGPathElement | null>(null);

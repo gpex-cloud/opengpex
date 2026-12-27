@@ -71,6 +71,7 @@ import type {
   PaintingCompositeResult,
   SampledPixels,
 } from '../types';
+import { geometry } from '@opengpex/editor/core/geometry';
 import type { FileService } from '@opengpex/editor/core/files';
 import type {
   Layer,
@@ -80,11 +81,9 @@ import type {
   GamutId,
   WorldShape,
   AssetService,
-  GeometryService,
   LayerPoseOverride,
 } from '@opengpex/editor/core/types';
 import { asWorldShape } from '@opengpex/editor/core/types';
-import { snapWorldRectToLatticeExpanded } from '@opengpex/editor/core/geometry/operators/snapping';
 
 
 /**
@@ -124,7 +123,6 @@ export class CompositeDispatcher {
    * it) degrades to the pre-existing zero-recovery behaviour, not a throw.
    */
   constructor(
-    private geometry: GeometryService,
     private assets: AssetService,
     private files?: FileService,
   ) {}
@@ -235,7 +233,7 @@ export class CompositeDispatcher {
     // The ROI must sit ON the document pixel lattice (see
     // snapWorldRectToLatticeExpanded): a bitmap baked off-lattice displays
     // half-a-texel shifted on odd-dimension canvases.
-    const roiRect = snapWorldRectToLatticeExpanded(roi.rect, frame.canvas);
+    const roiRect = geometry.snapping.snapWorldRectToLatticeExpanded(roi.rect, frame.canvas);
     // roiRect.w/h are INTEGERS by the Expanded contract (edges floored/ceiled
     // onto the document lattice) — the synthetic frame consumes them directly.
 
@@ -289,7 +287,6 @@ export class CompositeDispatcher {
       viewportDim: { w: roiRect.w, h: roiRect.h },
       // Fixed 1:1 — document-space bake, not a screen-DPR-scaled preview.
       dpr: 1,
-      geometry: this.geometry,
       assets: this.assets,
       getHighDepthSource: (assetId: string) => highDepthCache.get(assetId),
       getBitmapSource: (src: string) => imageBitmapCache.getOrFetch(src),

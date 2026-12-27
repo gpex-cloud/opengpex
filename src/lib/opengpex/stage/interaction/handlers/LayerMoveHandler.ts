@@ -20,6 +20,7 @@
 import { InteractionHandler, Layer, LayerMovePose, asLocalRect } from '@opengpex/editor/core/types';
 import { InteractionMath, type SnapOpState } from '../Math';
 import { InteractionTransaction } from '../Transaction';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * LayerMoveHandler: Handles layer movement (rotation-aware refactored version).
@@ -66,7 +67,7 @@ export const createLayerMoveHandler = (): InteractionHandler => {
 
       // In any mode, mouse outside canvas does not trigger layer movement (delegated to ViewportPanHandler)
       const frame = e.activeFrame;
-      const isOutsideCanvas = !e.geometry.space.isPointInRect(e.point.canvas, {
+      const isOutsideCanvas = !geometry.space.isPointInRect(e.point.canvas, {
         x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h
       });
       if (isOutsideCanvas) return false;
@@ -112,7 +113,7 @@ export const createLayerMoveHandler = (): InteractionHandler => {
       startLayerCy = targetLayer.cy;
 
       // ★ Core change: compute rotation-aware pose once at drag start
-      pose = e.geometry.transform.computeLayerMovePose(targetLayer);
+      pose = geometry.transform.computeLayerMovePose(targetLayer);
 
       // Declare the gesture feedback for the moved layer's delta chip (a
       // marker layer's always-on chip HUD renders it; plain layers carry no
@@ -147,7 +148,7 @@ export const createLayerMoveHandler = (): InteractionHandler => {
 
       // Convert to canvas local coordinates, build correct AABB rect
       const frame = e.activeFrame;
-      const localCenter = e.geometry.space.worldToLocal(visibleCenterWorld.x, visibleCenterWorld.y, frame.canvas);
+      const localCenter = geometry.space.worldToLocal(visibleCenterWorld.x, visibleCenterWorld.y, frame.canvas);
       const fragmentRect = {
         x: localCenter.x - pose.aabbSize.w / 2,  // ★ Use rotated AABB size
         y: localCenter.y - pose.aabbSize.h / 2,
@@ -165,7 +166,7 @@ export const createLayerMoveHandler = (): InteractionHandler => {
         x: snapped.x + pose.aabbSize.w / 2,
         y: snapped.y + pose.aabbSize.h / 2
       };
-      const snappedCenterWorld = e.geometry.space.localToWorld(snappedCenterLocal.x, snappedCenterLocal.y, frame.canvas);
+      const snappedCenterWorld = geometry.space.localToWorld(snappedCenterLocal.x, snappedCenterLocal.y, frame.canvas);
 
       // cx = visible center - centerOffset (subtract constant offset, no matrix inversion needed)
       const finalCx = snappedCenterWorld.x - pose.centerOffset.x;
@@ -189,7 +190,7 @@ export const createLayerMoveHandler = (): InteractionHandler => {
             // World → Local (visible center in canvas-local coords), then the
             // same marker-style posture: center-derived top-left rect in,
             // aligned world anchor out — no manual half-extent reconstruction.
-            const localCenter = e.geometry.space.worldToLocal(latest.cx + pose.centerOffset.x, latest.cy + pose.centerOffset.y, frame.canvas);
+            const localCenter = geometry.space.worldToLocal(latest.cx + pose.centerOffset.x, latest.cy + pose.centerOffset.y, frame.canvas);
             const { worldCenter } = e.layers.snap.snapLayerPlacement(
               asLocalRect({
                 x: localCenter.x - pose.aabbSize.w / 2,

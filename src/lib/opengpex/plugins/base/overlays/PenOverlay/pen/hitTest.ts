@@ -41,7 +41,7 @@
 import type { Point2D } from '@opengpex/editor/core/types';
 import type { PenDraft } from './penState';
 import { nearestPointOnPath, flattenCubicChain, penPathToCubicSegments } from './bezier';
-import { isPointInPolygon } from '@opengpex/editor/core/geometry/public';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * Hit-tests a DRAFT's segments: true when any bézier curve of any subpath
@@ -102,7 +102,7 @@ export function hitTestDraftArea(draft: PenDraft, pt: Point2D): boolean {
     const ring = flattenCubicChain(segs, 0.25);
     if (ring.length >= 3) rings.push(ring);
   }
-  return rings.length > 0 && isPointInPolygon(pt, rings);
+  return rings.length > 0 && geometry.polygon.isPointInPolygon(pt, rings);
 }
 
 /**
@@ -120,7 +120,7 @@ export function findDraftPathAt(draft: PenDraft, pt: Point2D, segmentTolerance: 
   for (let pi = draft.subpaths.length - 1; pi >= 0; pi--) {
     const segs = penPathToCubicSegments({ paths: [draft.subpaths[pi]] });
     const ring = flattenCubicChain(segs, 0.25);
-    if (ring.length >= 3 && isPointInPolygon(pt, [ring])) return pi;
+    if (ring.length >= 3 && geometry.polygon.isPointInPolygon(pt, [ring])) return pi;
   }
   return null;
 }

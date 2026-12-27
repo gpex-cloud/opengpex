@@ -34,7 +34,6 @@ import type {
   Frame,
   CameraState,
   Dimensions,
-  GeometryService,
   AssetService,
   Layer,
   LayerPoseOverride,
@@ -43,11 +42,8 @@ import type {
   BitmapMaskOverrideMap,
   FilterMaskOverrideMap,
 } from '@opengpex/editor/core/types';
-import { snapCanvasRect } from '@opengpex/editor/core/geometry/operators/snapping';
-import { translateGradient } from '@opengpex/editor/core/geometry/operators/gradient';
+import { geometry } from '@opengpex/editor/core/geometry';
 import { resolveLayerGeometry } from '@opengpex/editor/core/engine/pipeline/graph/support/layerGeometry';
-import { translatePathData } from '@opengpex/editor/core/geometry/operators/shape';
-import { shapeToPoint2D } from '@opengpex/editor/core/geometry/operators/point2d';
 import type { Scene, SceneContent, LayerNode, LayerSource, BitmapMaskDesc, BitmapMaskRecord, VectorMaskDesc, VectorSubMask, Mat3, SceneChannelMask, MaskedFilterStageCoverage, MaskCoverageTintDesc } from './Scene';
 import { CHANNEL_MASK_RGB, MASK_TINT_COLOR_FILTER, MASK_TINT_COLOR_BITMAP_ERASE, MASK_TINT_COLOR_BITMAP_RESTORE, MASK_TINT_OPACITY } from './Scene';
 import type { IEngine, UploadSource, LutUpload } from '@opengpex/editor/core/engine/pipeline/IEngine';
@@ -129,7 +125,7 @@ export function translateLocalShapeToOrigin(shape: LocalShape, dx: number, dy: n
     ...shape,
     rect: { ...shape.rect, x: shape.rect.x + dx, y: shape.rect.y + dy },
     pathData: shape.type === 'path' && shape.pathData
-      ? translatePathData(shape.pathData, dx, dy)
+      ? geometry.shape.translatePathData(shape.pathData, dx, dy)
       : shape.pathData,
   };
 }
@@ -188,7 +184,7 @@ export function buildVectorMaskDesc(
   }
 
   const subMasks: VectorSubMask[] = masks.map((m) => ({
-    rings: shapeToPoint2D(m.shape).map((ring) => ring.map((p) => [p.x, p.y] as const)),
+    rings: geometry.point2d.shapeToPoint2D(m.shape).map((ring) => ring.map((p) => [p.x, p.y] as const)),
     featherPx: m.feather ?? 0,
     inverted: m.inverted,
     // GPU-side AA switch (default ON): only an EXPLICIT `antiAliased: false`
@@ -238,7 +234,6 @@ export type { HighDepthSource } from '@opengpex/editor/core/engine/sources/HighD
  */
 export interface SceneContentOptions {
   readonly frame: Frame;
-  readonly geometry: GeometryService;
   readonly assets?: AssetService;
   readonly engine?: IEngine;
   readonly getBitmapMaskOverride?: (
@@ -299,7 +294,6 @@ export interface SceneViewOptions {
    * value is a per-frame CONSTANT independent of camera zoom.
    */
   readonly adaptiveDensity?: boolean;
-  readonly geometry: GeometryService;
   readonly channelMask?: SceneChannelMask;
   /**
    * Session-side probe for the LIVE-EDIT hint: returns whether the named
@@ -586,7 +580,6 @@ export class SceneAssembler {
   static buildContent(options: SceneContentOptions): { content: SceneContent; uploads: AssetUpload[]; lutUploads: LutUpload[] } {
     const {
       frame: f,
-      geometry,
       assets,
       getBitmapMaskOverride,
       getFilterMaskOverride,
@@ -649,7 +642,7 @@ export class SceneAssembler {
     // Traverse layers bottom-to-top
     for (const layerId of f.layers.order) {
       // ═══ STAGE 1 · GEOMETRY & CULL ═══
-      // In:  layer record, getLayerPoseOverride, geometry, canvas rect.
+      // In:  layer record, getLayerPoseOverride, canvas rect.
       // Out: latestLayer, transform, layerWidth/Height, crop — or `continue`.
       const layer = f.layers.byId[layerId];
       if (!layer || !layer.visible) continue;
@@ -1036,7 +1029,7 @@ export class SceneAssembler {
                     ? { rings: st.coverage.rings.map((ring) => ring.map((p) => [p[0] - adjVx, p[1] - adjVy] as const)) }
                     : {}),
                   ...(st.coverage.gradient
-                    ? { gradient: translateGradient(st.coverage.gradient, -adjVx, -adjVy) }
+                    ? { gradient: geometry.gradient.translateGradient(st.coverage.gradient, -adjVx, -adjVy) }
                     : {}),
                 },
               }
@@ -1242,7 +1235,6 @@ export class SceneAssembler {
   static assembleVectorPreviewLayer(
     layer: Layer,
     frame: Frame,
-    geometry: GeometryService,
   ): LayerNode | undefined {
     if (layer.type !== 'vector') return undefined;
     const layerWidth = layer.bounding.w;
@@ -1354,7 +1346,6 @@ export class SceneAssembler {
       camera: cam,
       viewportDim,
       dpr,
-      geometry,
       channelMask = CHANNEL_MASK_RGB,
     } = options;
 
@@ -1366,7 +1357,7 @@ export class SceneAssembler {
     const density = resolveCompositeDensity(dpr, options.adaptiveDensity ?? false);
 
     // Pixel-snap canvas boundary to integer physical pixels
-    const snap = snapCanvasRect(cam, f.canvas, dpr);
+    const snap = geometry.snapping.snapCanvasRect(cam, f.canvas, dpr);
 
     // M_camera maps canvas-space coordinates (0..canvas.w, 0..canvas.h)
     // to physical screen pixel coordinates. This is now the SOLE
@@ -1409,7 +1400,6 @@ export class SceneAssembler {
       const previewNode = SceneAssembler.assembleVectorPreviewLayer(
         options.vectorPreview.layer,
         f,
-        geometry,
       );
       if (previewNode) {
         layers = insertSiblingPreviewNode(layers, previewNode, options.vectorPreview.insertAfterLayerId);

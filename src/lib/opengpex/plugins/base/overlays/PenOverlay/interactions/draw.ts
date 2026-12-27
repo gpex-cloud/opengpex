@@ -75,6 +75,7 @@ import {
   setDraftAnchorSelection,
   snapshotDraft,
 } from './shared';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 type DrawMode =
   | 'idle'
@@ -146,7 +147,7 @@ export const createPenDrawHandler = (): InteractionHandler => {
         const target = e.nativeEvent.target as HTMLElement;
         if (target.closest('button, a, input, [data-role="ui"], [data-handle], [data-pen-gizmo] [data-gizmo-handle], [data-pen-gizmo] [data-gizmo-rotate]')) return false;
         const frame = e.activeFrame;
-        if (!e.geometry.space.isPointInRect(e.point.canvas, { x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h })) return false;
+        if (!geometry.space.isPointInRect(e.point.canvas, { x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h })) return false;
         return subpathUnderPress(e, draft) !== null;
       }
       // Cmd/Ctrl is the transform modifier: during a session it translates

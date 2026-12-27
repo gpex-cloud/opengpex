@@ -24,6 +24,7 @@ import { useTicker } from '@opengpex/editor/core/motion/hooks/animation';
 import { Motion } from '@opengpex/editor/core/motion';
 import { straightenPreviewPose } from '@opengpex/editor/core/state/volatile/stations/straighten';
 import { Layer } from '@opengpex/editor/core/types';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /** Internal throttle interval for matrix computation (~30Hz) */
 const MATRIX_THROTTLE_MS = 1000 / 30; // ~33ms
@@ -110,7 +111,6 @@ export function useLayerOverlaySync(
   layer: Layer,
   isActive: boolean
 ) {
-  const { geometry } = useEditorServices();
   const lastMatrixTimeRef = useRef<number>(0);
   /** True while this item is hidden by the canvas-sized check. */
   const canvasHiddenRef = useRef<boolean>(false);

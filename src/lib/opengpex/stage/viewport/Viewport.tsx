@@ -72,7 +72,7 @@ interface ViewportInnerProps {
 
 function ViewportInner({ frame }: ViewportInnerProps) {
   const { state } = useEditorState();
-  const { geometry, actions } = useEditorServices();
+  const { actions } = useEditorServices();
 
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -181,7 +181,6 @@ function ViewportInner({ frame }: ViewportInnerProps) {
         <CanvasBackdrop
           rotation={frame.rotation}
           canvas={frame.canvas}
-          geometry={geometry}
           frame={frame}
           showChess={showChess}
         />

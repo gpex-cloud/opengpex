@@ -84,6 +84,7 @@ import type { HslBandName, HslBandParam, HslTatSignalValue } from "../protocols"
 import { useDragEditGesture, useFilterPreviewCallback, useHotTailGrade } from "../hooks";
 import { useTatSnapshot } from "./useTatSnapshot";
 import { bandCssColor, classifySampledRgb, cycleTatParam, tatTargetValue } from "./tatMath";
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /** Container marker that scopes the hidden-cursor style while TAT is armed. */
 const TAT_PICK_ATTR = "data-tat-pick";
@@ -120,7 +121,7 @@ const PARAM_LABELS: Record<HslBandParam, string> = {
 
 export function TatTool() {
   const { state, activeFrame, activeLayer } = useEditorState();
-  const { actions, geometry } = useEditorServices();
+  const { actions } = useEditorServices();
   const {
     beginHslBandsEditCmd,
     fastUpdateHslBandsCmd,
@@ -209,7 +210,7 @@ export function TatTool() {
       if (!cam) return null;
       return geometry.space.screenToWorld(clientX - rect.left, clientY - rect.top, activeFrame.canvas, cam);
     },
-    [activeFrame, actions, geometry],
+    [activeFrame, actions],
   );
 
   const docContains = useCallback(

@@ -32,6 +32,7 @@ import {
 } from '../../options/ClipOptions/protocols';
 import type { ClipToolAAMap } from '../../options/ClipOptions/protocols';
 import { CLIP_ELLIPSE_AA_OFF_CURSOR } from '@opengpex/editor/icons';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * useClipOverlayCommands: Encapsulates UI helper logic and command proxies
@@ -39,7 +40,7 @@ import { CLIP_ELLIPSE_AA_OFF_CURSOR } from '@opengpex/editor/icons';
  */
 export function useClipOverlayCommands() {
   const { state, activeFrame } = useEditorState();
-  const { actions, geometry } = useEditorServices();
+  const { actions } = useEditorServices();
   const resetBox = () => actions.executeCommand(ClipOptionsAPI.commands.resetBox.uid);
 
   const boxRef = useRef<HTMLDivElement>(null);
@@ -213,7 +214,7 @@ export function useClipCursor(
   clipTool: ClipTool,
   isReCanvas?: boolean
 ) {
-  const { actions, geometry } = useEditorServices();
+  const { actions } = useEditorServices();
   const { state, activeFrame } = useEditorState();
 
   // Ref to keep latest frame accessible in the pointermove closure without
@@ -363,7 +364,7 @@ export function useClipCursor(
       // from the remaining inputs.
       actions.fast.cursor.notifyHover(null);
     };
-  }, [isClipActive, isReCanvas, actions, geometry]);
+  }, [isClipActive, isReCanvas, actions]);
 
   useEffect(() => {
     return () => {
@@ -392,7 +393,6 @@ export function useClipCursor(
  * reported angle.
  */
 export function useSelectionHudAnchor() {
-  const { geometry } = useEditorServices();
 
   const sessionAngleRad = useCallback((f: Frame): number => {
     const session = readPeelSession(f);
@@ -414,7 +414,7 @@ export function useSelectionHudAnchor() {
     if (!poly || poly.rect.w <= 0 || poly.rect.h <= 0) return null;
     const box = geometry.transform.rotatedPolygonBox(poly, sessionAngleRad(f));
     return geometry.transform.toScreenRotationBox(box, cam ?? f.camera);
-  }, [geometry, sessionAngleRad]);
+  }, [sessionAngleRad]);
 
   const getDimensionText = useCallback((_v: unknown, f: Frame): string => {
     const poly = f.confinement;
@@ -423,7 +423,7 @@ export function useSelectionHudAnchor() {
     // (session = true pose; plain = 0° → the historical AABB readout).
     const rf = geometry.transform.rotatedPolygonBox(poly, sessionAngleRad(f));
     return `${Math.round(rf.w)} × ${Math.round(rf.h)}`;
-  }, [geometry, sessionAngleRad]);
+  }, [sessionAngleRad]);
 
   return { getAnchorFrame, getDimensionText };
 }

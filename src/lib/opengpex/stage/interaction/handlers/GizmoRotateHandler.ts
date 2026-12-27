@@ -52,6 +52,7 @@
 import type { InteractionEvent, InteractionHandler, Layer } from '@opengpex/editor/core/types';
 import { InteractionTransaction } from '@opengpex/editor/stage/interaction/Transaction';
 import { ROTATE_CURSOR } from '@opengpex/editor/icons';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 export interface GizmoRotateHandlerConfig {
   /** Handler id inside the interaction pipeline. */
@@ -137,11 +138,11 @@ export function createGizmoRotateHandler(config: GizmoRotateHandlerConfig): Inte
 
       const currentAngleRad = Math.atan2(e.point.world.y - centerWy, e.point.world.x - centerWx);
       const deltaDeg = ((currentAngleRad - startAngleRad) * 180) / Math.PI;
-      let newRotation = e.geometry.transform.normalizeAngle(startRotation + deltaDeg);
+      let newRotation = geometry.transform.normalizeAngle(startRotation + deltaDeg);
 
       if ((e.nativeEvent as MouseEvent).shiftKey) {
-        newRotation = e.geometry.transform.normalizeAngle(
-          e.geometry.transform.snapAngle(startRotation + deltaDeg, SHIFT_SNAP_STEP_DEG),
+        newRotation = geometry.transform.normalizeAngle(
+          geometry.transform.snapAngle(startRotation + deltaDeg, SHIFT_SNAP_STEP_DEG),
         );
       }
 

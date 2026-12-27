@@ -30,6 +30,7 @@ import { toFile, needsRasterSize, classifyDecode } from '@opengpex/editor/core/f
 import { createThumbnail } from '@opengpex/editor/core/helpers/thumbnail';
 import type { ImportOptions } from './_types';
 import { promptVectorDpi } from './vector';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 export type { ImportOptions, ImportingSignalValue } from './_types';
 import { SIGNAL_IMPORTING } from './_types';
@@ -340,7 +341,7 @@ export async function createFrameFromAsset(
     displayName: string;
   },
 ): Promise<string | undefined> {
-  const { assets, actions, state, geometry, pixels } = ctx;
+  const { assets, actions, state, pixels } = ctx;
   const { assetId, bounding, visibleShape, displayName } = params;
 
   const asset = assets.getPooled(assetId);
@@ -354,7 +355,7 @@ export async function createFrameFromAsset(
   // would picture a different document than the frame opens. One Worker pass
   // via resample's targetRect (crop + scale + WebP encode together); no
   // main-thread decode of the (possibly huge) shared asset.
-  const { assetId: thumbAssetId, src: thumbAssetUrl } = await createThumbnail(
+  const { assetId: thumbAssetId } = await createThumbnail(
     { pixels, assets },
     { assetId, gamut: asset.gamut, width: asset.width, height: asset.height },
     { rect: visibleShape },
@@ -419,7 +420,7 @@ export async function createFrameFromAsset(
     camera,
     canvasClipBox,
     assetId,
-    thumbnail: { src: thumbAssetUrl, assetId: thumbAssetId },
+    thumbnail: { assetId: thumbAssetId },
     dpi: 72,
     metadata: frameMetadata,
   });

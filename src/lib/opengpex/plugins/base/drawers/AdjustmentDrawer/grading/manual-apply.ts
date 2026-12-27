@@ -88,7 +88,7 @@ export function readPanelArm(
   const carrier =
     target && target.category === category
       ? target
-      : resolveEditableTail(ctx.geometry, activeFrame, activeLayer, category);
+      : resolveEditableTail(activeFrame, activeLayer, category);
   return carrier?.grade[GRADE_ARM_KEY[category]];
 }
 
@@ -133,7 +133,7 @@ export function nextMasksForArm(
   // different category's panel; the patch branch matches the category.
   const rawTarget = readEditTargetMask(ctx, layer);
   const target = rawTarget && rawTarget.category === category ? rawTarget : undefined;
-  const tail = target ? undefined : resolveEditableTail(ctx.geometry, frame, layer, category);
+  const tail = target ? undefined : resolveEditableTail(frame, layer, category);
   const key = GRADE_ARM_KEY[category];
   let next: AdjustmentMask[];
   if (target) {
@@ -148,7 +148,7 @@ export function nextMasksForArm(
       capBlocked(ctx);
       return undefined;
     }
-    const shape = projectSelectionToLayer(ctx.geometry, frame, layer);
+    const shape = projectSelectionToLayer(frame, layer);
     const mask = createAdjustMask(category, arm as GradeState);
     // Manual write path: no `origin` tag — absence means user-owned, so preset
     // applications and presets-panel resets never delete hand-written grades.
@@ -225,7 +225,7 @@ export function writeArm(
       ? target
       : clipFeather === undefined
         ? undefined
-        : resolveEditableTail(ctx.geometry, activeFrame, activeLayer, category);
+        : resolveEditableTail(activeFrame, activeLayer, category);
   const masks = nextMasksForArm(ctx, activeFrame, activeLayer, category, arm);
   if (!masks) return;
   const next = featherMask
@@ -309,7 +309,7 @@ export function applyGradient(
   const carrier =
     target && target.category === category
       ? target
-      : resolveEditableTail(ctx.geometry, activeFrame, activeLayer, category);
+      : resolveEditableTail(activeFrame, activeLayer, category);
   if (carrier) {
     let next = masks.map((m) => (m.id === carrier.id ? { ...m, gradient } : m));
     if (!gradient) next = sweepAfterGradientRemoval(ctx, activeLayer, next);

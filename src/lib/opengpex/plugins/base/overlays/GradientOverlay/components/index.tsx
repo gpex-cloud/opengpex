@@ -62,11 +62,12 @@ import {
   resetGradientToolState,
 } from '../gradient/toolState';
 import type { Frame, Layer } from '@opengpex/editor/core/types';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 
 export function GradientTool() {
   const { activeFrame, activeLayer, state } = useEditorState();
-  const { geometry, actions } = useEditorServices();
+  const { actions } = useEditorServices();
   // Typed signal read, unscoped by uid (the same store helper everywhere in
   // this plugin reads through).
   const arm = state.getStateSignal<GradientDrawState | null>(GradientOverlayAPI.signals.gradientDraw, null) ?? null;
@@ -209,7 +210,7 @@ export function GradientTool() {
       btn.dataset.inverted = g.inverted ? 'true' : 'false';
       btn.style.display = 'flex';
     }
-  }, [geometry, actions]);
+  }, [actions]);
 
   const handleToggleInvert = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();

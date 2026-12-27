@@ -17,7 +17,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-import type { Frame, CameraState, GeometryService } from "@opengpex/editor/core/types";
+import type { Frame, CameraState } from "@opengpex/editor/core/types";
 import type { SampledPixels } from "@opengpex/editor/core/engine/types";
 import type { ColorValue } from "@opengpex/editor/core/color";
 
@@ -81,8 +81,6 @@ export interface ColorSamplerProps {
   onReleaseSnapshot?: () => void;
   /** Active document frame — supplies canvas dims + camera for screen→world projection. */
   frame: Frame;
-  /** Geometry service (uses only `space.screenToWorld`). */
-  geometry: GeometryService;
   /** Live camera accessor (pan/zoom are NOT frozen while sampling). */
   getCamera: () => CameraState | undefined;
   /**
@@ -93,20 +91,4 @@ export interface ColorSamplerProps {
    * layer" scope reads as a broken eyedropper over a hidden or clipped region.
    */
   currentLayerOnly?: boolean;
-  /** Whether to show the pixel magnifier grid (default: true) */
-  showMagnifier?: boolean;
-  /**
-   * Whether to draw dividers between magnifier pixels (default: true). They are
-   * two-tone, both greys derived from the block — see `gridInkFor`.
-   */
-  showGridLines?: boolean;
-  /** Size of each pixel cell in the magnifier grid in px (default: 16) */
-  magnifierCellSize?: number;
-  /**
-   * Grid dimension, must be ODD so there is a centre pixel (default: 9).
-   *
-   * 9×9 at 16px/cell provides a rich 81-pixel context window around the cursor
-   * while keeping the floating loupe compact (~144px).
-   */
-  magnifierGridSize?: number;
 }

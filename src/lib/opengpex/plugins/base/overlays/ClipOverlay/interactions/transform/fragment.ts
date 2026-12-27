@@ -68,6 +68,7 @@ import {
 import { PeelAPI } from '../../protocols';
 import type { FragmentPose, FragmentScaleHandle, LocalPolygon, InteractionEvent as GestureEvent } from '@opengpex/editor/core/types';
 import { ClipOptionsAPI } from '../../../../options/ClipOptions/protocols';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 type FragmentTransformMode = FragmentScaleHandle | 'rotate';
 
@@ -157,7 +158,7 @@ export const createSessionTransformHandler = (): InteractionHandler => {
       scale: next.scale ?? 1,
       scaleY: next.scaleY ?? next.scale ?? 1,
     };
-    const confinement = e.geometry.transform.followFragmentSelection(startConfinement, startParams, end, e.activeFrame);
+    const confinement = geometry.transform.followFragmentSelection(startConfinement, startParams, end, e.activeFrame);
     tx.update({ confinement }, 'frame');
   };
 
@@ -222,7 +223,7 @@ export const createSessionTransformHandler = (): InteractionHandler => {
         return;
       }
 
-      startParams = e.geometry.transform.fragmentPoseFromLayer(exchange);
+      startParams = geometry.transform.fragmentPoseFromLayer(exchange);
       sourceAssetId = exchange.assetId;
       startConfinement = frame.confinement ?? null;
       startCanvas = { x: e.point.canvas.x, y: e.point.canvas.y };
@@ -233,7 +234,7 @@ export const createSessionTransformHandler = (): InteractionHandler => {
         // Rotation pivot = the content center at gesture start; the pointer
         // angle is measured against it so the box never jumps under a
         // stationary press (the delta is 0 on the first move).
-        const pivot = e.geometry.transform.fragmentContentCenter(startParams);
+        const pivot = geometry.transform.fragmentContentCenter(startParams);
         startPointerAngleRad = Math.atan2(e.point.world.y - pivot.y, e.point.world.x - pivot.x);
         // Shift snap grid anchors on the TRUE on-screen orientation (see the
         // field comment). One shared probe with the HUD delta chip so all
@@ -249,7 +250,7 @@ export const createSessionTransformHandler = (): InteractionHandler => {
         // the record would solve every post-rotation gesture at 0° and
         // shear the content.
         scaleThetaRad = (fragmentTrueRotationDeg(session, exchange) * Math.PI) / 180;
-        const basis = e.geometry.polygon.measureGizmoResizeAnchor(startConfinement, scaleThetaRad, mode as 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w');
+        const basis = geometry.polygon.measureGizmoResizeAnchor(startConfinement, scaleThetaRad, mode as 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w');
         scaleBoxCx = basis.cx;
         scaleBoxCy = basis.cy;
         scaleBoxW = Math.max(basis.w, 1);
@@ -261,7 +262,7 @@ export const createSessionTransformHandler = (): InteractionHandler => {
         scaleAnchorY = basis.anchorY;
         // The fragment's content center at gesture start: the point the map
         // carries to the new (cx, cy).
-        const c0 = e.geometry.transform.fragmentContentCenter(startParams);
+        const c0 = geometry.transform.fragmentContentCenter(startParams);
         scaleStartContentCx = c0.x;
         scaleStartContentCy = c0.y;
       }
@@ -303,11 +304,11 @@ export const createSessionTransformHandler = (): InteractionHandler => {
         // absolute base), different plug-ins (pivot source, snap-base
         // provenance, write-back target). The gizmo-rotation-sync guard
         // test pins the two in lockstep — keep them symmetric when editing.
-        const pivot = e.geometry.transform.fragmentContentCenter(startParams);
+        const pivot = geometry.transform.fragmentContentCenter(startParams);
         const pointerAngleRad = Math.atan2(e.point.world.y - pivot.y, e.point.world.x - pivot.x);
         let deltaRad = pointerAngleRad - startPointerAngleRad;
         if (e.keys.shift) {
-          deltaRad = e.geometry.transform.snapRotationRad(deltaRad, (rotationSnapBaseDeg * Math.PI) / 180);
+          deltaRad = geometry.transform.snapRotationRad(deltaRad, (rotationSnapBaseDeg * Math.PI) / 180);
         }
         const nextRotation = startParams.rotation + (deltaRad * 180) / Math.PI;
         // ── Inline RE-ANCHOR (the record half) ──
@@ -348,7 +349,7 @@ export const createSessionTransformHandler = (): InteractionHandler => {
       const sin = Math.sin(scaleThetaRad);
       const pdx = e.point.canvas.x - scaleBoxCx;
       const pdy = e.point.canvas.y - scaleBoxCy;
-      const { sx, sy } = e.geometry.polygon.solveGizmoResizeScale(
+      const { sx, sy } = geometry.polygon.solveGizmoResizeScale(
         mode as 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w',
         pdx * cos + pdy * sin,
         -pdx * sin + pdy * cos,
@@ -396,7 +397,7 @@ export const createSessionTransformHandler = (): InteractionHandler => {
       tx.update({ cx: pose.cx, cy: pose.cy }, 'layer', exchangeId);
       // The selection follows by the very same local-frame map.
       if (startConfinement) {
-        const confinement = e.geometry.polygon.scalePolygon(
+        const confinement = geometry.polygon.scalePolygon(
           startConfinement,
           { x: scaleAnchorX, y: scaleAnchorY },
           sx,

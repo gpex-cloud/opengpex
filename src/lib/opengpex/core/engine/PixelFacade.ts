@@ -61,7 +61,6 @@ import type { PaintBakeHandoff } from './protocol/results';
 import type { HighDepthSource } from './sources/HighDepthCache';
 import type {
   PixelService,
-  GeometryService,
   AssetService,
   Layer,
   LayerPoseOverride,
@@ -72,6 +71,7 @@ import type {
   Rect,
   GamutId,
 } from '@opengpex/editor/core/types';
+import { geometry } from '@opengpex/editor/core/geometry';
 import { asWorldShape } from '@opengpex/editor/core/types';
 import type {
   GpuIntRect,
@@ -82,7 +82,6 @@ import type {
 import type { ImageMetadata, FileService } from '@opengpex/editor/core/files';
 
 export interface PixelFacadeDeps {
-  geometry: GeometryService;
   assets: AssetService;
   bridge: WorkerBridge;
   files: FileService;
@@ -95,16 +94,16 @@ export interface PixelFacadeDeps {
  * All real work is delegated to specialized dispatchers.
  */
 export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
-  const { geometry, assets, bridge, files } = deps;
+  const { assets, bridge, files } = deps;
 
   // ── Dispatcher instances ──
   const imageDispatcher = new ImageDispatcher(imageBitmapCache, bridge, assets);
   // Internal composite runs on the main-thread GPU engine (no WorkerBridge).
   // `files` is injected directly so the dispatcher can call `files.recover` for
   // cold high-depth recovery — plain constructor DI, no post-construction setter.
-  const compositeDispatcher = new CompositeDispatcher(geometry, assets, files);
+  const compositeDispatcher = new CompositeDispatcher(assets, files);
   // Unified document export, symmetric to composite.
-  const exportDispatcher = new ExportDispatcher(geometry, assets, files);
+  const exportDispatcher = new ExportDispatcher(assets, files);
   // The GENERIC GPU-session dispatcher (lifecycle + registry wiring) —
   // sibling of Composite/Export/Image. The facade is the composition root:
   // this registerPassRunner block is the single authoritative inventory of

@@ -23,6 +23,7 @@ import { EditorCommand, EditorContextValue, Frame, Point2D } from '@opengpex/edi
 import * as P from '@opengpex/editor/core/advanced/protocols';
 import { remapDraftsForPivotRotation, remapDraftsForViewportOp } from '@opengpex/editor/core/state/drafts';
 import { getStraightenPivot, STRAIGHTEN_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/straighten';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 export const ViewportTransformCommands = {
   rotate: {
@@ -30,7 +31,7 @@ export const ViewportTransformCommands = {
     name: 'Rotate Frame',
     undoable: true,
     execute: (ctx: EditorContextValue, payload: { direction: 'left' | 'right' }): void => {
-      const { activeFrame, actions, geometry } = ctx;
+      const { activeFrame, actions } = ctx;
       if (!activeFrame) return;
 
       actions.fast.reset();
@@ -73,7 +74,7 @@ export const ViewportTransformCommands = {
     name: 'Flip Frame',
     undoable: true,
     execute: (ctx: EditorContextValue, payload: { direction: 'horizontal' | 'vertical' }): void => {
-      const { activeFrame, actions, geometry } = ctx;
+      const { activeFrame, actions } = ctx;
       if (!activeFrame) return;
 
       actions.fast.reset();
@@ -113,7 +114,7 @@ export const ViewportTransformCommands = {
     category: 'View',
     undoable: true,
     execute: (ctx: EditorContextValue): void => {
-      const { activeFrame, actions, geometry } = ctx;
+      const { activeFrame, actions } = ctx;
       if (!activeFrame) return;
 
       actions.fast.reset();
@@ -182,7 +183,7 @@ export const ViewportTransformCommands = {
     category: 'View',
     undoable: true,
     execute: (ctx: EditorContextValue, payload: { thetaDeg: number }): void => {
-      const { activeFrame, actions, geometry } = ctx;
+      const { activeFrame, actions } = ctx;
       if (!activeFrame) return;
       // Kill the preview first: the materialized frame and the preview show
       // the identical picture (same pivot map), so there is no flash either way.

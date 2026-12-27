@@ -24,6 +24,7 @@ import { InteractionDispatcher } from '../interaction/Dispatcher';
 import { createViewportPanHandler } from '../interaction/handlers/ViewportPanHandler';
 import { createLayerMoveHandler } from '../interaction/handlers/LayerMoveHandler';
 import { useViewportScroll } from './useViewportScroll';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /** Extract pointer metadata from a native event, with safe fallbacks for non-PointerEvent inputs. */
 function extractPointerInfo(e: React.PointerEvent | React.MouseEvent | PointerEvent | MouseEvent): InteractionEvent['pointer'] {
@@ -60,7 +61,7 @@ export function useViewportEvents(
 ) {
   const { state, activeLayer } = useEditorState();
   const services = useEditorServices();
-  const { geometry, actions } = services;
+  const { actions } = services;
   const pluginList = usePluginList();
 
   // 1. Initialize dispatcher and handlers (automatically aggregate built-in and plugin handlers)
@@ -114,7 +115,6 @@ export function useViewportEvents(
         shift: e.shiftKey && !springSuppressed,
       },
       pointer: extractPointerInfo(e),
-      geometry,
       layers: services.layers,
       pixels: services.pixels,
       assets: services.assets,
@@ -123,7 +123,7 @@ export function useViewportEvents(
       state,
       activeFrame: frame,
     };
-  }, [containerRef, frame, geometry, services.layers, services.pixels, services.assets, services.brushes, actions, state]);
+  }, [containerRef, frame, services.layers, services.pixels, services.assets, services.brushes, actions, state]);
 
   const lastEventRef = useRef<React.PointerEvent | React.MouseEvent | PointerEvent | MouseEvent | null>(null);
 
@@ -206,7 +206,7 @@ export function useViewportEvents(
   }, [dispatcher, actions]);
 
   // --- Wheel Interaction: zoom and canvas panning (taken over by independent Hook) ---
-  useViewportScroll(containerRef, frame, actions, geometry, isGestureActive);
+  useViewportScroll(containerRef, frame, actions, isGestureActive);
 
   return {
     handlePointerDown,

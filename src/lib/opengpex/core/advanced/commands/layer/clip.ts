@@ -25,6 +25,7 @@ import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { createFrameFromAsset } from '../frame/importers';
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
 import { stripCutLinkMetadata } from '@opengpex/editor/core/layer/cut-link';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * Shared body of Copy and Cut: route the active layer through the clip
@@ -157,7 +158,7 @@ export const LayerClipCommands = {
     name: 'Paste',
     undoable: true,
     execute: async (ctx: EditorContextValue, payload?: ClipboardLayerMetadata | { e?: ClipboardEvent }): Promise<void> => {
-      const { activeFrame, activeLayer, clipboard, actions, state, geometry } = ctx;
+      const { activeFrame, activeLayer, clipboard, actions, state } = ctx;
 
       try {
         // ═══ Step 1: Read clipboard → always returns { metadata?, blob? } ═══
@@ -346,7 +347,7 @@ export const LayerClipCommands = {
     name: 'Apply as Layer Mask',
     undoable: true,
     execute: async (ctx: EditorContextValue, payload?: { layerId?: string }): Promise<void> => {
-      const { activeFrame, activeLayer, actions, geometry, layers } = ctx;
+      const { activeFrame, activeLayer, actions, layers } = ctx;
       if (!activeFrame) return;
 
       const box = getClipBox(activeFrame);
@@ -429,7 +430,7 @@ export const LayerClipCommands = {
     name: 'Delete Selection',
     undoable: true,
     execute: async (ctx: EditorContextValue): Promise<void> => {
-      const { activeFrame, activeLayer, actions, geometry } = ctx;
+      const { activeFrame, activeLayer, actions } = ctx;
       const isClipActive = ctx.state.interaction.interactionMode === 'clip';
       if (!activeFrame || !activeLayer || !isClipActive) return;
 

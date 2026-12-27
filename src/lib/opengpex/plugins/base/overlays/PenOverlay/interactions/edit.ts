@@ -61,10 +61,11 @@ import {
   type PenAnchorHit,
   type PenSegmentHit,
 } from './shared';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 function resolveEditTarget(e: InteractionEvent): { anchor: PenAnchorHit | null; seg: PenSegmentHit | null } | null {
   if (!passesBaseGate(e)) return null;
-  const claim = resolvePenSurfaceClaim(e.geometry, e.activeFrame, e.point.canvas, cameraZoom(e));
+  const claim = resolvePenSurfaceClaim(geometry, e.activeFrame, e.point.canvas, cameraZoom(e));
   return claim.scope === 'committed' ? { anchor: claim.anchor, seg: claim.seg } : null;
 }
 
@@ -76,7 +77,7 @@ function applyRebasedPenData(
 ): void {
   const rebase = rebasePenDataToBounds(next, penBoundsPad(layer.crafts?.penStyle));
   if (rebase) {
-    const M = e.geometry.transform.getLayerWorldMatrix(layer);
+    const M = geometry.transform.getLayerWorldMatrix(layer);
     const growX = (rebase.bounding.w - layer.bounding.w) / 2;
     const growY = (rebase.bounding.h - layer.bounding.h) / 2;
     const dx = rebase.shift.x + growX;
@@ -169,7 +170,7 @@ export const createPenEditHandler = (): InteractionHandler => {
       const frame = e.activeFrame;
       const layer = frame.layers.byId[target.layerId];
       if (!layer?.crafts?.penData) return;
-      const mapping = makeLayerPointMapping(e.geometry.transform.getLayerLocalMatrix(layer, frame));
+      const mapping = makeLayerPointMapping(geometry.transform.getLayerLocalMatrix(layer, frame));
       const localPt = mapping.toLayer(e.point.canvas);
       const next = dragCommittedAnchor(layer.crafts.penData, target, localPt, e.keys.alt);
       applyRebasedPenData(e, tx, layer, next);

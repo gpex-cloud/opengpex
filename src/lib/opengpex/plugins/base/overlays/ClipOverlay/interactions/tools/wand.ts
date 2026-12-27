@@ -29,6 +29,7 @@ import { getClipBox } from '@opengpex/editor/core/helpers/selection';
 import { ClipOptionsAPI, resolveWandTolerance } from '../../../../options/ClipOptions/protocols';
 import { makeClipToolGuard, commitPeelOnFreshDraw } from '../guard';
 import { booleanOpFromModifiers, combineWithSelection } from '../boolean';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
 
@@ -130,7 +131,7 @@ export const createWandHandler = (): InteractionHandler => {
       // Single-click outside canvas = clear selection (Photoshop behavior).
       // Unified with clipbox/lasso: clicking outside the canvas dismisses.
       const frame = e.activeFrame;
-      const isOutsideCanvas = !e.geometry.space.isPointInRect(e.point.canvas, {
+      const isOutsideCanvas = !geometry.space.isPointInRect(e.point.canvas, {
         x: 0, y: 0, w: frame.canvas.w, h: frame.canvas.h,
       });
       if (isOutsideCanvas) {
@@ -158,7 +159,7 @@ export const createWandHandler = (): InteractionHandler => {
       }
 
       // 3. Project click world-point → layer-local integer pixel.
-      const layerWM = e.geometry.transform.getLayerWorldMatrix(layer);
+      const layerWM = geometry.transform.getLayerWorldMatrix(layer);
       const layerInv = layerWM.inverse();
       const layerPt = layerInv.apply({ x: e.point.world.x, y: e.point.world.y });
       const seed = { x: Math.floor(layerPt.x), y: Math.floor(layerPt.y) };
@@ -173,7 +174,7 @@ export const createWandHandler = (): InteractionHandler => {
       }
 
       // 4. Run worker.
-      const scale = e.geometry.getScale(e.activeFrame);
+      const scale = geometry.getScale(e.activeFrame);
       const simplifyEpsilon = Math.max(WAND_SIMPLIFY_FLOOR, WAND_SIMPLIFY_COEF / scale);
 
       // Tolerance comes from the ClipOptions options bar (persisted
@@ -228,8 +229,8 @@ export const createWandHandler = (): InteractionHandler => {
       // coincide with the cut pixels. Softening is Feather's job, not AA's.
       const layerRings = resp.rings.map(ring => ring.map(p => asLocalPoint({ x: p.x, y: p.y })));
       const gestureFeather = e.state.getStateSignal<number | undefined>(ClipOptionsAPI.signals.clipFeather) ?? 0;
-      const layerPoly = e.geometry.point2d.point2dToLocalPolygon(layerRings, { antiAliased: false, feather: gestureFeather });
-      const framePoly = e.geometry.polygon.layerLocalToFrameLocal(
+      const layerPoly = geometry.point2d.point2dToLocalPolygon(layerRings, { antiAliased: false, feather: gestureFeather });
+      const framePoly = geometry.polygon.layerLocalToFrameLocal(
         layerPoly, layer, e.activeFrame
       );
 
@@ -242,7 +243,7 @@ export const createWandHandler = (): InteractionHandler => {
       const op = booleanOpFromModifiers(e.spring.shift, e.spring.alt);
       const base = op ? getClipBox(frame) : null;
       if (op && base) {
-        const combined = await combineWithSelection(base, framePoly, op, e.geometry);
+        const combined = await combineWithSelection(base, framePoly, op, geometry);
         if (combined.status === 'error') {
           e.actions.setInteraction({
             hud: { message: 'Selection combine failed; the existing selection is kept.', type: 'error' },

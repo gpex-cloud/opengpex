@@ -34,6 +34,7 @@ import {
   createLiveBooleanPreview,
   intersectPolygonWithCanvas
 } from '../boolean';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 
 /**
@@ -121,7 +122,7 @@ export const createPathEllipseHandler = (): InteractionHandler => {
       // Use 360-point ellipsePathToLocalPolygon to stay on type:'path' pipeline.
       // The 64-point ellipseToLocalPolygon approximation is recognized as type:'circle'
       // by point2dToLocalShape, which breaks path ∩ path intersection in nested cuts.
-      const rawPoly = e.geometry.polygon.ellipsePathToLocalPolygon(newRect, { antiAliased });
+      const rawPoly = geometry.polygon.ellipsePathToLocalPolygon(newRect, { antiAliased });
       // ── Draw-entry canvas intersection ──
       // The draw entry is the one canvas-constrained entry: clip the drawn
       // ellipse against the canvas BEFORE any streaming write so the live
@@ -134,7 +135,7 @@ export const createPathEllipseHandler = (): InteractionHandler => {
       // rebuilds the full ellipse and intersects it with the canvas again,
       // so the committed shape matches the streamed preview exactly.
       const gestureFeather = e.state.getStateSignal<number | undefined>(ClipOptionsAPI.signals.clipFeather) ?? 0;
-      const newPoly = intersectPolygonWithCanvas(rawPoly.rings, frame.canvas, e.geometry, {
+      const newPoly = intersectPolygonWithCanvas(rawPoly.rings, frame.canvas, geometry, {
         antiAliased: antiAliased ?? true,
         feather: gestureFeather,
       });
@@ -155,7 +156,7 @@ export const createPathEllipseHandler = (): InteractionHandler => {
             base: gestureBase,
             incoming: newPoly,
             op: previewOp,
-            geometry: e.geometry,
+            geometry: geometry,
             tx,
           });
         }
@@ -175,7 +176,7 @@ export const createPathEllipseHandler = (): InteractionHandler => {
           const toolAAMap = e.state.getStateSignal<ClipToolAAMap | undefined>(ClipOptionsAPI.signals.clipToolAA);
           const antiAliased = currentBox ? currentBox.antiAliased : (toolAAMap?.pathellipse ?? false);
           const gestureFeather = e.state.getStateSignal<number | undefined>(ClipOptionsAPI.signals.clipFeather) ?? 0;
-          const newPoly = e.geometry.polygon.ellipsePathToLocalPolygon(fullCanvasRect, {
+          const newPoly = geometry.polygon.ellipsePathToLocalPolygon(fullCanvasRect, {
             antiAliased, feather: gestureFeather,
           });
           tx.update({ confinement: newPoly }, 'frame');
@@ -194,18 +195,18 @@ export const createPathEllipseHandler = (): InteractionHandler => {
           const base = gestureBase;
           const rawRect = lastCreateRect;
           if (!op || !base || !rawRect) return;
-          const rawIncoming = e.geometry.polygon.ellipsePathToLocalPolygon(
+          const rawIncoming = geometry.polygon.ellipsePathToLocalPolygon(
             rawRect, { antiAliased: base.antiAliased ?? true }
           );
           // The committed shape must match the streamed preview: intersect
           // the full ellipse with the canvas here too (the preview streamed
           // canvas-clipped ellipses — an unclipped combine would add the
           // outside-canvas lens back at gesture end).
-          const incoming = intersectPolygonWithCanvas(rawIncoming.rings, e.activeFrame.canvas, e.geometry, {
+          const incoming = intersectPolygonWithCanvas(rawIncoming.rings, e.activeFrame.canvas, geometry, {
             antiAliased: base.antiAliased ?? true,
           });
           if (!incoming) return;
-          const combined = await combineWithSelection(base, incoming, op, e.geometry);
+          const combined = await combineWithSelection(base, incoming, op, geometry);
           if (combined.status === 'error') {
             // Failed combine: the transaction already streamed the raw drag
             // shape, so the write that keeps the user's selection is the

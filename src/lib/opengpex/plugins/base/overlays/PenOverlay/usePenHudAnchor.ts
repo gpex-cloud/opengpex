@@ -20,9 +20,9 @@
 'use client';
 
 import { useCallback } from 'react';
-import { useEditorServices } from '@opengpex/editor/core/context';
 import { straightenPreviewPose } from '@opengpex/editor/core/state/volatile/stations/straighten';
 import type { CameraState, Frame, ScreenRotationBox, VolatileState } from '@opengpex/editor/core/types';
+import { geometry } from '@opengpex/editor/core/geometry';
 
 /**
  * usePenHudAnchor: the active pen layer's TRUE box in screen space for the
@@ -39,7 +39,6 @@ import type { CameraState, Frame, ScreenRotationBox, VolatileState } from '@open
  * never anchor a pen HUD.
  */
 export function usePenHudAnchor(layerId: string | null) {
-  const { geometry } = useEditorServices();
 
   const getAnchorFrame = useCallback((
     v: VolatileState,
@@ -75,7 +74,7 @@ export function usePenHudAnchor(layerId: string | null) {
       // rotation already folded in.
       angleRad: Math.atan2(matrix.b / sx, matrix.a / sx),
     };
-  }, [geometry, layerId]);
+  }, [layerId]);
 
   return { getAnchorFrame };
 }

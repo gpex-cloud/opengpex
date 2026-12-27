@@ -17,7 +17,8 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-import { GeometryService, Frame, Layer, LayerService, InteractionEvent } from '@opengpex/editor/core/types';
+import { geometry } from '@opengpex/editor/core/geometry';
+import { Frame, Layer, LayerService, InteractionEvent } from '@opengpex/editor/core/types';
 import { CraftContainerAPI } from '../../../drawers/CraftContainer/protocols';
 import { TEXT_OVERLAY_SIGNAL_EDITING_TEXT_LAYER_ID, _CMD_PLACE_UID, _CMD_EDIT_START_UID } from '../protocols';
 
@@ -67,7 +68,6 @@ export const CMD_EDIT_START_UID = _CMD_EDIT_START_UID;
  */
 export function findTextLayerAtPoint(
   layers: LayerService,
-  geometry: GeometryService,
   frame: Frame,
   point: { x: number; y: number },
 ): Layer | null {
