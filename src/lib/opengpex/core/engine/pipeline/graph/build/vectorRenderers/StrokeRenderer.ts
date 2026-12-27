@@ -113,6 +113,27 @@ interface PendingSolidify {
   clearFirst: boolean;
 }
 
+/**
+ * Normalize a stroke point buffer for the extrude compute shader.
+ *
+ * A 1-point stroke (zero-displacement click) is duplicated into a 2-point
+ * coincident segment so the extrude shader renders a round cap disc instead
+ * of dropping the click completely. Strokes with 2+ points pass through
+ * zero-copy.
+ */
+export function toExtrudablePointSlice(
+  points: Float32Array,
+  pointCount: number,
+): { slice: Float32Array; segments: number } {
+  if (pointCount === 1) {
+    const doubled = new Float32Array(FLOATS_PER_POINT * 2);
+    doubled.set(points.subarray(0, FLOATS_PER_POINT), 0);
+    doubled.set(points.subarray(0, FLOATS_PER_POINT), FLOATS_PER_POINT);
+    return { slice: doubled, segments: 1 };
+  }
+  return { slice: points, segments: Math.max(0, pointCount - 1) };
+}
+
 function strokeParamSig(p: StrokeParams): string {
   const c = p.color;
   const conf = p.confinement
@@ -298,6 +319,12 @@ export class StrokeRenderer implements VectorRenderer {
       if (tailCount >= 2) {
         tailSlice = p.points.subarray(tailStart * FLOATS_PER_POINT, p.pointCount * FLOATS_PER_POINT);
         tailSegments = tailCount - 1;
+      } else if (solidifySegments === 0 && p.pointCount === 1 && entry.committedPointCount === 0) {
+        // Zero-displacement click: duplicate the single point so the extrude
+        // shader renders a coincident round cap disc.
+        const dot = toExtrudablePointSlice(p.points, p.pointCount);
+        tailSlice = dot.slice;
+        tailSegments = dot.segments;
       }
 
       if (solidifySegments === 0 && tailSegments === 0) return;
@@ -335,19 +362,21 @@ export class StrokeRenderer implements VectorRenderer {
       return;
     }
 
-    const extrudable: { stroke: StrokeParams; index: number }[] = [];
+    const extrudable: { slice: Float32Array; segments: number; index: number }[] = [];
     for (let i = 0; i < strokes.length; i++) {
-      if (strokes[i].pointCount - 1 >= 1) {
-        extrudable.push({ stroke: strokes[i], index: i });
+      const s = strokes[i];
+      if (s.pointCount >= 1) {
+        const { slice, segments } = toExtrudablePointSlice(s.points, s.pointCount);
+        extrudable.push({ slice, segments, index: i });
       }
     }
     if (extrudable.length === 0) return;
 
     let ptsBytes = 0;
     let vertsBytes = 0;
-    for (const { stroke } of extrudable) {
-      ptsBytes += stroke.points.byteLength;
-      vertsBytes += (stroke.pointCount - 1) * STROKE_VERTS_PER_SEGMENT * STROKE_VERTEX_STRIDE;
+    for (const { slice, segments } of extrudable) {
+      ptsBytes += slice.byteLength;
+      vertsBytes += segments * STROKE_VERTS_PER_SEGMENT * STROKE_VERTEX_STRIDE;
     }
     this.growRingsIfNeeded(ctx.device, Math.max(ptsBytes, vertsBytes));
     const { pts: ptsRing, verts: vertsRing } = this.ensureRings(ctx.device);
@@ -358,9 +387,8 @@ export class StrokeRenderer implements VectorRenderer {
     });
     pass.setPipeline(ctx.pipelineCache.getStrokeExtrudePipeline());
 
-    for (const { stroke, index } of extrudable) {
-      const segments = stroke.pointCount - 1;
-      const vertsSlot = this.dispatchExtrudeSlice(pass, ctx, ptsRing, vertsRing, stroke.points, segments);
+    for (const { slice, segments, index } of extrudable) {
+      const vertsSlot = this.dispatchExtrudeSlice(pass, ctx, ptsRing, vertsRing, slice, segments);
       this.pending.push({
         verts: vertsSlot,
         vertexCount: segments * STROKE_VERTS_PER_SEGMENT,

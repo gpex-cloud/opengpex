@@ -48,6 +48,7 @@
  */
 
 import { EditorContextValue, EditorCommand } from '@opengpex/editor/core/types';
+import { isCanvasFilterCategory } from '@opengpex/editor/core/types';
 import type { LayerFilterInstance, FilterCategory } from '@opengpex/editor/core/types';
 import {
   appendFilterInstance,
@@ -144,6 +145,10 @@ export const FILTER_COMMANDS = {
       // OTHER dials onto their core defaults — the "Angle drag makes
       // Distance jump 0 → 20" display jump this gate exists to kill.
       if (!binding) {
+        // Brush-only retouch tools (dodge / burn / sponge / redEye) carry no
+        // drawer birth dial at all — refuse them here so the birth-key lookup
+        // below only ever sees categories the drawer actually owns.
+        if (!isCanvasFilterCategory(payload.category)) return;
         const movedKeys = Object.keys(payload.params);
         if (!movedKeys.includes(FILTER_BIRTH_KEYS[payload.category])) return;
       }

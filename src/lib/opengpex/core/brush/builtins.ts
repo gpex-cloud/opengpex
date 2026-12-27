@@ -302,7 +302,7 @@ export const BUILTIN_BRUSHES: readonly BrushDefinition[] = [
   },
   {
     id: 'brush.builtin.sponge',
-    name: 'Sponge',
+    name: 'Sea Sponge',
     category: 'texture',
     builtin: true,
     engineMode: 'dab',

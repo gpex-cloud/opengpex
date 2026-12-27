@@ -297,12 +297,16 @@ import {
 } from '@opengpex/editor/core/engine/gpu/shaders/gaussian';
 import {
   MASKED_FILTER_COMPOSE_MODE_BLUR,
+  MASKED_FILTER_COMPOSE_MODE_BURN,
   MASKED_FILTER_COMPOSE_MODE_CLARITY,
   MASKED_FILTER_COMPOSE_MODE_DEHAZE,
+  MASKED_FILTER_COMPOSE_MODE_DODGE,
   MASKED_FILTER_COMPOSE_MODE_MOSAIC,
   MASKED_FILTER_COMPOSE_MODE_MOTION_BLUR,
   MASKED_FILTER_COMPOSE_MODE_NOISE,
+  MASKED_FILTER_COMPOSE_MODE_RED_EYE,
   MASKED_FILTER_COMPOSE_MODE_SHARPEN,
+  MASKED_FILTER_COMPOSE_MODE_SPONGE,
   MASKED_FILTER_COMPOSE_MODE_TEXTURE,
   MASKED_FILTER_COMPOSE_MODE_VIGNETTE,
   MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE,
@@ -312,6 +316,8 @@ import {
   FILTER_TEXTURE_SIGMA,
   filterNoiseSeedFromInstanceId,
   packMaskedFilterComposeUniform,
+  spongeModeToCode,
+  tonalRangeToCode,
   type MaskedFilterComposeUniformParams,
 } from '@opengpex/editor/core/engine/gpu/shaders/maskedFilterCompose';
 import {
@@ -682,6 +688,10 @@ function stageCategoryMode(stage: MaskedFilterStageDesc): number {
   if (stage.category === 'texture') return MASKED_FILTER_COMPOSE_MODE_TEXTURE;
   if (stage.category === 'clarity') return MASKED_FILTER_COMPOSE_MODE_CLARITY;
   if (stage.category === 'dehaze') return MASKED_FILTER_COMPOSE_MODE_DEHAZE;
+  if (stage.category === 'dodge') return MASKED_FILTER_COMPOSE_MODE_DODGE;
+  if (stage.category === 'burn') return MASKED_FILTER_COMPOSE_MODE_BURN;
+  if (stage.category === 'sponge') return MASKED_FILTER_COMPOSE_MODE_SPONGE;
+  if (stage.category === 'redEye') return MASKED_FILTER_COMPOSE_MODE_RED_EYE;
   return MASKED_FILTER_COMPOSE_MODE_BLUR;
 }
 
@@ -760,6 +770,37 @@ function stageAuxPayload(
     // 0 is the shader's short-circuit identity.
     return {
       aux0: Math.min(1, Math.max(-1, stageParamNumber(raw.amount, 0) / 100)),
+    };
+  }
+  if (stage.category === 'dodge' || stage.category === 'burn') {
+    const raw = stage.params as {
+      readonly exposure?: number;
+      readonly range?: string;
+      readonly protectTones?: boolean;
+    };
+    return {
+      aux0: Math.min(1, Math.max(0, stageParamNumber(raw.exposure, 0) / 100)),
+      aux1: tonalRangeToCode(raw.range),
+      aux2: raw.protectTones === false ? 0 : 1,
+    };
+  }
+  if (stage.category === 'sponge') {
+    const raw = stage.params as {
+      readonly flow?: number;
+      readonly mode?: string;
+      readonly vibrance?: boolean;
+    };
+    return {
+      aux0: Math.min(1, Math.max(0, stageParamNumber(raw.flow, 0) / 100)),
+      aux1: spongeModeToCode(raw.mode),
+      aux2: raw.vibrance === false ? 0 : 1,
+    };
+  }
+  if (stage.category === 'redEye') {
+    const raw = stage.params as { readonly darken?: number; readonly sensitivity?: number };
+    return {
+      aux0: Math.min(1, Math.max(0, stageParamNumber(raw.darken, 0) / 100)),
+      aux1: Math.min(1, Math.max(0, stageParamNumber(raw.sensitivity, 50) / 100)),
     };
   }
   return {};

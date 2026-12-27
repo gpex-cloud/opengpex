@@ -17,7 +17,14 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-import type { Frame, InteractionEvent, Layer, LocalPolygon } from '@opengpex/editor/core/types';
+import type {
+  Frame,
+  InteractionEvent,
+  Layer,
+  LocalPolygon,
+  SpongeMode,
+  TonalRange,
+} from '@opengpex/editor/core/types';
 import type { BrushDefinition } from '@opengpex/editor/core/types/brush';
 import type { RetouchTipDials } from '@opengpex/editor/core/brush/strokeSampling';
 import type { RetouchMode } from '../types';
@@ -31,6 +38,14 @@ export interface RetouchToolContext {
   readonly blockSize: number;
   readonly sigma: number;
   readonly strength: number;
+  readonly exposure: number;
+  readonly range: TonalRange;
+  readonly protectTones: boolean;
+  readonly spongeFlow: number;
+  readonly spongeMode: SpongeMode;
+  readonly spongeVibrance: boolean;
+  readonly redEyeDarken: number;
+  readonly redEyeSensitivity: number;
   readonly hardness: number;
   /**
    * Effective filter-mask op AT GESTURE START for the blur / sharpen /

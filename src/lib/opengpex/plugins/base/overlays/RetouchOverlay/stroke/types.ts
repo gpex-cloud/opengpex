@@ -39,14 +39,33 @@ export interface Point2D {
  * from a ring band (A2); 'blur'/'sharpen' run convolution stamps (A5);
  * 'clone' copies pixels from a user-picked source anchor (A4).
  */
-export type RetouchMode = 'mosaic' | 'heal' | 'blur' | 'sharpen' | 'clone';
+export type RetouchMode =
+  | 'mosaic'
+  | 'heal'
+  | 'blur'
+  | 'sharpen'
+  | 'clone'
+  | 'dodge'
+  | 'burn'
+  | 'sponge'
+  | 'redEye';
 
 /**
  * Exhaustive whitelist of every session mode (single source of truth). The
- * ORDER is the panel display / Tab-cycle ring order (by usage frequency:
- * heal → clone → mosaic → blur → sharpen).
+ * ORDER is the Tab-cycle ring order (by usage frequency:
+ * heal → clone → dodge → burn → sponge → redEye → mosaic → blur → sharpen).
  */
-export const RETOUCH_SESSION_MODES: readonly RetouchMode[] = ['heal', 'clone', 'mosaic', 'blur', 'sharpen'];
+export const RETOUCH_SESSION_MODES: readonly RetouchMode[] = [
+  'heal',
+  'clone',
+  'dodge',
+  'burn',
+  'sponge',
+  'redEye',
+  'mosaic',
+  'blur',
+  'sharpen',
+];
 
 /** Default retouch mode when nothing (or an unknown value) is persisted. */
 const DEFAULT_RETOUCH_MODE: RetouchMode = 'clone';

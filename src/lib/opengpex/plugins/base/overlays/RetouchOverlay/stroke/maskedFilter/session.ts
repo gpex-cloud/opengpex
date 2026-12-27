@@ -683,7 +683,10 @@ export class MaskedFilterSession implements StrokeSession {
     for (const feed of this.coverageChannels.values()) {
       await feed.settle();
     }
-    this.drainCoverageLandings();
+    const pendingLandings = this.composite.takePendingLandings();
+    for (const { landing, isRemove } of pendingLandings) {
+      this.applyCoverageLanding(landing, isRemove);
+    }
   }
 
   private disposeCoverageFeeds(): void {
@@ -1072,11 +1075,17 @@ export function createMaskedFilterSession(ctx: RetouchToolContext): StrokeSessio
   const hostAsset = target.hostLayer.assetId ? e.assets.getPooled(target.hostLayer.assetId) : undefined;
   const texelsPerLogical = hostAsset?.dprScale && hostAsset.dprScale > 0 ? hostAsset.dprScale : 1;
 
-  const params = category === 'blur'
+  const params: LayerFilterParams = category === 'blur'
     ? { sigma: ctx.sigma }
     : category === 'sharpen'
       ? { strength: ctx.strength }
-      : { blockSize: ctx.blockSize };
+      : category === 'dodge' || category === 'burn'
+        ? { exposure: ctx.exposure, range: ctx.range, protectTones: ctx.protectTones }
+        : category === 'sponge'
+          ? { flow: ctx.spongeFlow, mode: ctx.spongeMode, vibrance: ctx.spongeVibrance }
+          : category === 'redEye'
+            ? { darken: ctx.redEyeDarken, sensitivity: ctx.redEyeSensitivity }
+            : { blockSize: ctx.blockSize };
 
   const maskAction = ctx.maskAction ?? 'add';
 

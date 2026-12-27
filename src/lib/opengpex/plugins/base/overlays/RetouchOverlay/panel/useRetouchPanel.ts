@@ -27,7 +27,7 @@ import {
   usePluginConfig,
 } from '@opengpex/editor/core/context';
 import { updateFilterParams } from '@opengpex/editor/core/layer/filters';
-import type { LayerFilterParams } from '@opengpex/editor/core/types';
+import type { LayerFilterParams, SpongeMode, TonalRange } from '@opengpex/editor/core/types';
 import { finiteOr } from '@opengpex/editor/core/brush/library';
 import { BUILTIN_BRUSHES } from '@opengpex/editor/core/brush/builtins';
 import {
@@ -43,8 +43,14 @@ import {
 } from '../protocols';
 import {
   createMaskedFilterSliderChannel,
+  dodgeBurnProtectTonesConfigPatch,
+  dodgeBurnRangeConfigPatch,
   maskedFilterCategoryForMode,
+  readDodgeBurnProtectTones,
+  readDodgeBurnRange,
   readMaskedFilterRowValue,
+  readSpongeMode,
+  readSpongeVibrance,
   resolveMaskedFilterPanelTarget,
 } from './maskedFilterParams';
 import {
@@ -199,6 +205,26 @@ export function resolveRetouchConfig(
       (resolved as Record<string, unknown>)[key] = val;
     }
   }
+  // Copy modern mode keys that have no legacy CraftDrawer alias directly from ownSlice.
+  const modernKeys: readonly (keyof RetouchOverlayConfig)[] = [
+    'retouchDodgeExposure',
+    'retouchDodgeRange',
+    'retouchDodgeProtectTones',
+    'retouchBurnExposure',
+    'retouchBurnRange',
+    'retouchBurnProtectTones',
+    'retouchSpongeFlow',
+    'retouchSpongeMode',
+    'retouchSpongeVibrance',
+    'retouchRedEyeDarken',
+    'retouchRedEyeSensitivity',
+  ];
+  for (const key of modernKeys) {
+    const val = ownSlice?.[key];
+    if (val !== undefined) {
+      (resolved as Record<string, unknown>)[key] = val;
+    }
+  }
   if (resolved.retouchBlurRadius !== undefined && resolved.retouchRadiusUnit !== 'sigma') {
     resolved.retouchBlurRadius = migrateBlurRadiusToSigma(resolved.retouchBlurRadius);
     resolved.retouchRadiusUnit = 'sigma';
@@ -261,6 +287,41 @@ export function buildRetouchModeDefaultsPatch(
       return {
         ...shared,
         retouchDustSensitivity: 25,
+        ...retouchTipDialResetPatch(),
+      };
+    case 'dodge':
+      return {
+        ...shared,
+        retouchDodgeExposure: 25,
+        retouchDodgeRange: 'midtones',
+        retouchDodgeProtectTones: true,
+        retouchHardness: 75,
+        ...retouchTipDialResetPatch(),
+      };
+    case 'burn':
+      return {
+        ...shared,
+        retouchBurnExposure: 25,
+        retouchBurnRange: 'midtones',
+        retouchBurnProtectTones: true,
+        retouchHardness: 75,
+        ...retouchTipDialResetPatch(),
+      };
+    case 'sponge':
+      return {
+        ...shared,
+        retouchSpongeFlow: 50,
+        retouchSpongeMode: 'desaturate',
+        retouchSpongeVibrance: true,
+        retouchHardness: 75,
+        ...retouchTipDialResetPatch(),
+      };
+    case 'redEye':
+      return {
+        ...shared,
+        retouchRedEyeDarken: 50,
+        retouchRedEyeSensitivity: 50,
+        retouchHardness: 75,
         ...retouchTipDialResetPatch(),
       };
     case 'mosaic':
@@ -611,7 +672,13 @@ export function useRetouchPanel() {
         ? 'maskStrength'
         : maskedCategory === 'mosaic'
           ? 'maskBlockSize'
-          : null;
+          : maskedCategory === 'dodge' || maskedCategory === 'burn'
+            ? 'maskExposure'
+            : maskedCategory === 'sponge'
+              ? 'maskFlow'
+              : maskedCategory === 'redEye'
+                ? 'maskDarken'
+                : null;
   const maskedSpecs = useMemo(
     () => (maskedCategory ? resolveMaskedFilterSpecs(maskedCategory) : null),
     [maskedCategory],
@@ -751,6 +818,109 @@ export function useRetouchPanel() {
     filterChannel?.onDragEnd();
   }, [filterChannel]);
 
+  const dodgeBurnCategory =
+    maskedCategory === 'dodge' || maskedCategory === 'burn' ? maskedCategory : null;
+  // Tool-selector ownership: Range / Mode / Vibrance describe the NEXT stroke's
+  // intent and never retroactively rewrite previously painted applications.
+  const dodgeBurnRange: TonalRange = dodgeBurnCategory
+    ? readDodgeBurnRange(dodgeBurnCategory, {
+        instance: null,
+        config: seedingConfig,
+      })
+    : 'midtones';
+  const setDodgeBurnRange = useCallback(
+    (range: TonalRange) => {
+      if (!dodgeBurnCategory) return;
+      setOwnConfig(dodgeBurnRangeConfigPatch(dodgeBurnCategory, range));
+    },
+    [dodgeBurnCategory, setOwnConfig],
+  );
+  const dodgeBurnProtectTones: boolean = dodgeBurnCategory
+    ? readDodgeBurnProtectTones(dodgeBurnCategory, {
+        instance: null,
+        config: seedingConfig,
+      })
+    : true;
+  const setDodgeBurnProtectTones = useCallback(
+    (protectTones: boolean) => {
+      if (!dodgeBurnCategory) return;
+      setOwnConfig(dodgeBurnProtectTonesConfigPatch(dodgeBurnCategory, protectTones));
+    },
+    [dodgeBurnCategory, setOwnConfig],
+  );
+
+  const isSponge = maskedCategory === 'sponge';
+  const spongeMode: SpongeMode = isSponge
+    ? readSpongeMode({ instance: null, config: seedingConfig })
+    : 'desaturate';
+  const spongeVibrance: boolean = isSponge
+    ? readSpongeVibrance({ instance: null, config: seedingConfig })
+    : true;
+  const setSpongeMode = useCallback(
+    (mode: SpongeMode) => {
+      if (!isSponge) return;
+      setOwnConfig({ retouchSpongeMode: mode });
+    },
+    [isSponge, setOwnConfig],
+  );
+  const setSpongeVibrance = useCallback(
+    (vibrance: boolean) => {
+      if (!isSponge) return;
+      setOwnConfig({ retouchSpongeVibrance: vibrance });
+    },
+    [isSponge, setOwnConfig],
+  );
+
+  const isRedEye = maskedCategory === 'redEye';
+  const [fastRedEyeSens, setFastRedEyeSens] = useState<number | null>(null);
+  const ownedRedEyeSens = useMemo(() => {
+    if (!isRedEye) return null;
+    return readMaskedFilterRowValue('redEye', 'maskSensitivity', {
+      instance: filterTarget?.instance ?? null,
+      config: seedingConfig,
+    });
+  }, [isRedEye, filterTarget, seedingConfig]);
+  const redEyeSensValue = fastRedEyeSens ?? (ownedRedEyeSens != null ? ownedRedEyeSens : 50);
+  const redEyeSensChannel = useMemo(() => {
+    if (!isRedEye || !filterTarget) return null;
+    return createMaskedFilterSliderChannel({
+      instanceId: filterInstanceId,
+      category: 'redEye',
+      rowKey: 'maskSensitivity',
+      previewParams: previewFilterParams,
+      commitUpdateParams: commitFilterParams,
+      discardDraft: discardFilterDraft,
+      writeConfig: setOwnConfig,
+      onLiveValue: setFastRedEyeSens,
+      onCommit: () => setFastRedEyeSens(null),
+    });
+  }, [
+    isRedEye,
+    filterTarget,
+    filterInstanceId,
+    previewFilterParams,
+    commitFilterParams,
+    discardFilterDraft,
+    setOwnConfig,
+  ]);
+  const redEyeSensChannelRef = useRef(redEyeSensChannel);
+  useEffect(() => {
+    redEyeSensChannelRef.current = redEyeSensChannel;
+  }, [redEyeSensChannel]);
+  useEffect(() => {
+    return () => {
+      redEyeSensChannelRef.current?.onDragEnd();
+    };
+  }, []);
+  const redEyeSensChange = useCallback(
+    (value: number, isLive?: boolean) => redEyeSensChannel?.onChange(value, isLive),
+    [redEyeSensChannel],
+  );
+  const redEyeSensDragEnd = useCallback(
+    () => redEyeSensChannel?.onDragEnd(),
+    [redEyeSensChannel],
+  );
+
   return {
     sizePreset,
     presetValues,
@@ -788,5 +958,16 @@ export function useRetouchPanel() {
     filterParamValue,
     filterParamChange,
     filterParamDragEnd,
+    dodgeBurnRange,
+    setDodgeBurnRange,
+    dodgeBurnProtectTones,
+    setDodgeBurnProtectTones,
+    spongeMode,
+    setSpongeMode,
+    spongeVibrance,
+    setSpongeVibrance,
+    redEyeSensValue,
+    redEyeSensChange,
+    redEyeSensDragEnd,
   };
 }

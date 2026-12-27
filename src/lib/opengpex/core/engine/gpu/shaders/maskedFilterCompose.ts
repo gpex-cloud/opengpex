@@ -239,6 +239,39 @@ export const MASKED_FILTER_COMPOSE_MODE_TEXTURE = 6;
 export const MASKED_FILTER_COMPOSE_MODE_CLARITY = 7;
 /** `mode` selector: uniform perceptual atmospheric veil (dehaze / add haze). */
 export const MASKED_FILTER_COMPOSE_MODE_DEHAZE = 8;
+/** `mode` selector: perceptual tonal-range dodge (localized lightening). */
+export const MASKED_FILTER_COMPOSE_MODE_DODGE = 9;
+/** `mode` selector: perceptual tonal-range burn (localized darkening). */
+export const MASKED_FILTER_COMPOSE_MODE_BURN = 10;
+/** `mode` selector: perceptual localized saturation / desaturation (sponge). */
+export const MASKED_FILTER_COMPOSE_MODE_SPONGE = 11;
+/** `mode` selector: perceptual red-dominance pupil darkening (red eye). */
+export const MASKED_FILTER_COMPOSE_MODE_RED_EYE = 12;
+
+/** Numeric encoding of `SpongeMode` packed into compose uniform `aux1`. */
+export const SPONGE_MODE_CODE = {
+  desaturate: 0,
+  saturate: 1,
+} as const;
+
+/** Encode a sponge mode string into its numeric shader code (default: desaturate). */
+export function spongeModeToCode(mode: string | undefined): number {
+  return mode === 'saturate' ? SPONGE_MODE_CODE.saturate : SPONGE_MODE_CODE.desaturate;
+}
+
+/** Numeric encoding of `TonalRange` packed into compose uniform `aux1`. */
+export const TONAL_RANGE_CODE = {
+  shadows: 0,
+  midtones: 1,
+  highlights: 2,
+} as const;
+
+/** Encode a tonal-range string into its numeric shader code (default: midtones). */
+export function tonalRangeToCode(range: string | undefined): number {
+  if (range === 'shadows') return TONAL_RANGE_CODE.shadows;
+  if (range === 'highlights') return TONAL_RANGE_CODE.highlights;
+  return TONAL_RANGE_CODE.midtones;
+}
 
 /** `flags` bit: the BASE texture already holds linear light — skip the decode. */
 export const MASKED_FILTER_COMPOSE_FLAG_BASE_LINEAR = 1 << 0;
@@ -778,6 +811,189 @@ export function clarityRgb(
 }
 
 /**
+ * Perceptual tonal-range soft window for Dodge & Burn.
+ * - shadows (code < 0.5): `1 - smoothstep(0, 0.6, L)` (avoids reversed edges)
+ * - midtones (0.5 <= code < 1.5): `4 * L * (1 - L)` (peaks at 0.5, 0 at ends)
+ * - highlights (code >= 1.5): `smoothstep(0.4, 1, L)`
+ */
+export function tonalRangeWeight(luma: number, rangeCode: number): number {
+  const l = Math.min(1, Math.max(0, luma));
+  if (rangeCode < 0.5) return 1 - smoothstep(0.0, 0.6, l);
+  if (rangeCode < 1.5) return 4 * l * (1 - l);
+  return smoothstep(0.4, 1.0, l);
+}
+
+/**
+ * Compress an RGB triple back into `[0, 1]` while preserving its target luma
+ * by mixing toward neutral gray instead of clipping individual channels.
+ */
+function compressGamut(
+  rgb: readonly [number, number, number],
+  luma: number,
+): [number, number, number] {
+  const l = Math.min(1, Math.max(0, luma));
+  const lo = Math.min(rgb[0], rgb[1], rgb[2]);
+  const hi = Math.max(rgb[0], rgb[1], rgb[2]);
+  let t = 1;
+  if (hi > 1 && hi - l > 1e-6) {
+    t = Math.min(t, (1 - l) / (hi - l));
+  }
+  if (lo < 0 && l - lo > 1e-6) {
+    t = Math.min(t, l / (l - lo));
+  }
+  return [
+    l + (rgb[0] - l) * t,
+    l + (rgb[1] - l) * t,
+    l + (rgb[2] - l) * t,
+  ];
+}
+
+/**
+ * Scalar Dodge / Burn transfer curve in the perceptual domain:
+ * - shadows / highlights: weighted lift toward 1 or drop toward 0;
+ * - midtones: gamma bend weighted by `4 * v * (1 - v)` so 0 and 1 stay fixed.
+ */
+export function dodgeBurnScalarCurve(
+  value: number,
+  exposure: number,
+  rangeCode: number,
+  isBurn: boolean,
+): number {
+  const v = Math.min(1, Math.max(0, value));
+  const e = Math.min(1, Math.max(0, exposure));
+  if (rangeCode >= 0.5 && rangeCode < 1.5) {
+    const w = 4 * v * (1 - v);
+    const bent = isBurn ? Math.pow(v, 1 + e) : Math.pow(v, 1 / (1 + e));
+    return v + w * (bent - v);
+  }
+  const a = e * tonalRangeWeight(v, rangeCode);
+  return isBurn ? v * (1 - a) : v + (1 - v) * a;
+}
+
+/**
+ * Dodge / Burn in the perceptual domain — TS mirror of the WGSL
+ * `dodge_burn_target`. Exposure 0 short-circuits to the exact input (no
+ * encode/decode round trip). When `protectTones` is enabled, the transfer
+ * curve runs on Rec.709 perceptual luma, RGB scales proportionally with
+ * neutral-lift handling at black, and out-of-range values compress smoothly
+ * back into gamut. Alpha protection mixes before clamping, matching dehaze.
+ */
+export function dodgeBurnRgb(
+  rgbLinear: readonly [number, number, number],
+  alpha: number,
+  exposure: number,
+  rangeCode: number,
+  isBurn: boolean,
+  protectTones = true,
+): [number, number, number] {
+  const exp = Math.min(1, Math.max(0, exposure));
+  if (exp <= 0) return [rgbLinear[0], rgbLinear[1], rgbLinear[2]];
+  const enc = encodePerceptualRgb(rgbLinear);
+  let mapped: [number, number, number];
+  if (protectTones) {
+    const w = FILTER_SHARPEN_LUMA_WEIGHTS;
+    const luma = Math.min(1, Math.max(0, w[0] * enc[0] + w[1] * enc[1] + w[2] * enc[2]));
+    const newLuma = dodgeBurnScalarCurve(luma, exp, rangeCode, isBurn);
+    const scaled: [number, number, number] =
+      luma > 1e-6
+        ? [
+            (enc[0] * newLuma) / luma,
+            (enc[1] * newLuma) / luma,
+            (enc[2] * newLuma) / luma,
+          ]
+        : [newLuma, newLuma, newLuma];
+    mapped = compressGamut(scaled, newLuma);
+  } else {
+    mapped = [
+      dodgeBurnScalarCurve(enc[0], exp, rangeCode, isBurn),
+      dodgeBurnScalarCurve(enc[1], exp, rangeCode, isBurn),
+      dodgeBurnScalarCurve(enc[2], exp, rangeCode, isBurn),
+    ];
+  }
+  return [
+    srgbToLinearChannel(Math.min(1, Math.max(0, enc[0] + (mapped[0] - enc[0]) * alpha))),
+    srgbToLinearChannel(Math.min(1, Math.max(0, enc[1] + (mapped[1] - enc[1]) * alpha))),
+    srgbToLinearChannel(Math.min(1, Math.max(0, enc[2] + (mapped[2] - enc[2]) * alpha))),
+  ];
+}
+
+/**
+ * Sponge (saturate / desaturate) in the perceptual domain — TS mirror of the
+ * WGSL `sponge_target`. Flow 0 short-circuits to exact input without round-trip
+ * encode. Alpha protection mixes before clamping, matching dehaze/dodge/burn.
+ */
+export function spongeRgb(
+  rgbLinear: readonly [number, number, number],
+  alpha: number,
+  flow: number,
+  modeCode: number,
+  vibrance: boolean,
+): [number, number, number] {
+  const f = Math.min(1, Math.max(0, flow));
+  if (f <= 0) return [rgbLinear[0], rgbLinear[1], rgbLinear[2]];
+  const enc = encodePerceptualRgb(rgbLinear);
+  const w = FILTER_SHARPEN_LUMA_WEIGHTS;
+  const luma = Math.min(1, Math.max(0, w[0] * enc[0] + w[1] * enc[1] + w[2] * enc[2]));
+  const isSaturate = modeCode >= 0.5;
+  const maxC = Math.max(enc[0], enc[1], enc[2]);
+  const minC = Math.min(enc[0], enc[1], enc[2]);
+  const sat = Math.min(1, Math.max(0, maxC - minC));
+  const vibWeight = vibrance ? (isSaturate ? 1 - 0.5 * sat : 0.4 + 0.6 * sat) : 1;
+  const a = f * vibWeight;
+  const mapped: [number, number, number] = isSaturate
+    ? [
+        luma + (enc[0] - luma) * (1 + a),
+        luma + (enc[1] - luma) * (1 + a),
+        luma + (enc[2] - luma) * (1 + a),
+      ]
+    : [
+        enc[0] + (luma - enc[0]) * a,
+        enc[1] + (luma - enc[1]) * a,
+        enc[2] + (luma - enc[2]) * a,
+      ];
+  return [
+    srgbToLinearChannel(Math.min(1, Math.max(0, enc[0] + (mapped[0] - enc[0]) * alpha))),
+    srgbToLinearChannel(Math.min(1, Math.max(0, enc[1] + (mapped[1] - enc[1]) * alpha))),
+    srgbToLinearChannel(Math.min(1, Math.max(0, enc[2] + (mapped[2] - enc[2]) * alpha))),
+  ];
+}
+
+/**
+ * Red-eye removal in the perceptual domain — TS mirror of the WGSL
+ * `red_eye_target`. Uses `(R - max(G, B)) / max(R, 1e-4)` so warm skin tones
+ * and white catchlights stay protected while red pupils desaturate and darken
+ * with 15% shading preserved.
+ */
+export function redEyeRgb(
+  rgbLinear: readonly [number, number, number],
+  alpha: number,
+  darken: number,
+  sensitivity: number,
+): [number, number, number] {
+  const d = Math.min(1, Math.max(0, darken));
+  if (d <= 0) return [rgbLinear[0], rgbLinear[1], rgbLinear[2]];
+  const sens = Math.min(1, Math.max(0, sensitivity));
+  const enc = encodePerceptualRgb(rgbLinear);
+  const domMax = Math.max(enc[1], enc[2]);
+  const redExcess = (enc[0] - domMax) / Math.max(enc[0], 1e-4);
+  const lo = 0.55 + (0.25 - 0.55) * sens;
+  const hi = lo + 0.2;
+  const redMask = smoothstep(lo, hi, redExcess);
+  const neutral = 0.5 * (enc[1] + enc[2]);
+  const pupil = neutral * (1 - d * 0.85);
+  const mapped: [number, number, number] = [
+    enc[0] + (pupil - enc[0]) * redMask,
+    enc[1] + (pupil - enc[1]) * redMask,
+    enc[2] + (pupil - enc[2]) * redMask,
+  ];
+  return [
+    srgbToLinearChannel(Math.min(1, Math.max(0, enc[0] + (mapped[0] - enc[0]) * alpha))),
+    srgbToLinearChannel(Math.min(1, Math.max(0, enc[1] + (mapped[1] - enc[1]) * alpha))),
+    srgbToLinearChannel(Math.min(1, Math.max(0, enc[2] + (mapped[2] - enc[2]) * alpha))),
+  ];
+}
+
+/**
  * Dehaze: the uniform atmospheric veil map on one straight linear RGB texel —
  * the TS mirror of the WGSL dehaze_target. Perceptual domain: the texel is
  * encoded first, the veil function applies per channel, the ALPHA PROTECTION
@@ -1004,6 +1220,22 @@ export interface MaskedFilterTexelInput {
    * haze, 0 is the exact identity (dehaze mode only).
    */
   readonly dehazeAmount?: number;
+  /** Dodge / Burn normalized exposure in [0,1] (dodge / burn modes only). */
+  readonly dodgeBurnExposure?: number;
+  /** Dodge / Burn tonal range code (0 shadows, 1 midtones, 2 highlights). */
+  readonly dodgeBurnRangeCode?: number;
+  /** Dodge / Burn tone-protection flag (true = luma-scaled + gamut compress). */
+  readonly dodgeBurnProtectTones?: boolean;
+  /** Sponge normalized flow in [0,1] (sponge mode only). */
+  readonly spongeFlow?: number;
+  /** Sponge mode code (0 desaturate, 1 saturate). */
+  readonly spongeModeCode?: number;
+  /** Sponge vibrance protection flag (sponge mode only). */
+  readonly spongeVibrance?: boolean;
+  /** Red-eye normalized darken strength in [0,1] (redEye mode only). */
+  readonly redEyeDarken?: number;
+  /** Red-eye normalized red-dominance sensitivity in [0,1] (redEye mode only). */
+  readonly redEyeSensitivity?: number;
   /** Motion blur direction x = cos(angle), clamped -1..1 (motion blur mode only). */
   readonly motionDirX?: number;
   /**
@@ -1130,6 +1362,33 @@ export function evaluateMaskedFilterTexel(input: MaskedFilterTexelInput): Texel 
     // Perceptual-domain uniform veil (dehaze / add haze); the filtered stage
     // is never read. Amount 0 short-circuits inside the helper.
     targetRgb = dehazeRgb(baseRgb, baseA, input.dehazeAmount ?? 0);
+  } else if (
+    input.mode === MASKED_FILTER_COMPOSE_MODE_DODGE ||
+    input.mode === MASKED_FILTER_COMPOSE_MODE_BURN
+  ) {
+    targetRgb = dodgeBurnRgb(
+      baseRgb,
+      baseA,
+      input.dodgeBurnExposure ?? 0,
+      input.dodgeBurnRangeCode ?? TONAL_RANGE_CODE.midtones,
+      input.mode === MASKED_FILTER_COMPOSE_MODE_BURN,
+      input.dodgeBurnProtectTones !== false,
+    );
+  } else if (input.mode === MASKED_FILTER_COMPOSE_MODE_SPONGE) {
+    targetRgb = spongeRgb(
+      baseRgb,
+      baseA,
+      input.spongeFlow ?? 0,
+      input.spongeModeCode ?? SPONGE_MODE_CODE.desaturate,
+      input.spongeVibrance !== false,
+    );
+  } else if (input.mode === MASKED_FILTER_COMPOSE_MODE_RED_EYE) {
+    targetRgb = redEyeRgb(
+      baseRgb,
+      baseA,
+      input.redEyeDarken ?? 0,
+      input.redEyeSensitivity ?? 0.5,
+    );
   } else {
     const filteredRgb = unpremultiplyRgb(input.filtered, baseRgb);
     if (input.mode === MASKED_FILTER_COMPOSE_MODE_SHARPEN) {
@@ -1192,12 +1451,13 @@ struct MaskedFilterComposeUniforms {
   strength    : f32,        // sharpen / texture / clarity amount in [0,1]
   mode        : u32,        // 0 blur, 1 sharpen, 2 mosaic, 3 noise,
                             // 4 vignette, 5 motion blur, 6 texture,
-                            // 7 clarity, 8 dehaze
+                            // 7 clarity, 8 dehaze, 9 dodge, 10 burn,
+                            // 11 sponge, 12 red eye
   flags       : u32,        // bit0: base already linear (skip decode)
                             // bit1: mask weight from the alpha channel
-  aux0        : f32,        // mode payload A (noise amount / vignette amount / motion dir x / dehaze amount)
-  aux1        : f32,        // mode payload B (noise mono flag / vignette midpoint / motion dir y)
-  aux2        : f32,        // mode payload C (vignette feather / motion radius texels)
+  aux0        : f32,        // mode payload A (noise/vignette/dehaze amount / motion dir x / dodge-burn exposure / sponge flow / red-eye darken)
+  aux1        : f32,        // mode payload B (noise mono / vignette midpoint / motion dir y / dodge-burn range / sponge mode / red-eye sensitivity)
+  aux2        : f32,        // mode payload C (vignette feather / motion radius texels / dodge-burn protect tones / sponge vibrance)
   aux3        : u32,        // mode payload D (noise instance seed u32)
 };
 
@@ -1312,6 +1572,127 @@ fn dehaze_target(c_src : vec3<f32>, alpha : f32) -> vec3<f32> {
     g = enc * (1.0 - v) + v;
   }
   let mixed = mix(enc, g, vec3<f32>(alpha));
+  return srgb_to_linear(clamp(mixed, vec3<f32>(0.0), vec3<f32>(1.0)));
+}
+
+// Perceptual tonal-range soft window for Dodge & Burn. Uses
+// 1.0 - smoothstep(0.0, 0.6, l) for shadows to avoid reversed smoothstep
+// edges that are undefined on some GPU drivers.
+fn tonal_range_weight(luma : f32, range_code : f32) -> f32 {
+  let l = clamp(luma, 0.0, 1.0);
+  if (range_code < 0.5) {
+    return 1.0 - smoothstep(0.0, 0.6, l);
+  }
+  if (range_code < 1.5) {
+    return 4.0 * l * (1.0 - l);
+  }
+  return smoothstep(0.4, 1.0, l);
+}
+
+// Compress an RGB triple back into [0, 1] while preserving its target luma
+// by mixing toward neutral gray instead of clipping individual channels.
+fn compress_gamut(c : vec3<f32>, target_luma : f32) -> vec3<f32> {
+  let l = clamp(target_luma, 0.0, 1.0);
+  let lo = min(c.r, min(c.g, c.b));
+  let hi = max(c.r, max(c.g, c.b));
+  var t = 1.0;
+  if (hi > 1.0 && hi - l > 1e-6) {
+    t = min(t, (1.0 - l) / (hi - l));
+  }
+  if (lo < 0.0 && l - lo > 1e-6) {
+    t = min(t, l / (l - lo));
+  }
+  return vec3<f32>(l) + (c - vec3<f32>(l)) * t;
+}
+
+// Scalar Dodge / Burn transfer curve in the perceptual domain:
+// shadows and highlights use weighted lift/drop; midtones use a gamma bend
+// weighted by 4*v*(1-v) so 0 and 1 remain fixed points.
+fn dodge_burn_curve(value : f32, exposure : f32, range_code : f32, is_burn : bool) -> f32 {
+  let v = clamp(value, 0.0, 1.0);
+  let e = clamp(exposure, 0.0, 1.0);
+  if (range_code >= 0.5 && range_code < 1.5) {
+    let w = 4.0 * v * (1.0 - v);
+    let exponent = select(1.0 / (1.0 + e), 1.0 + e, is_burn);
+    let bent = pow(max(v, 0.0), exponent);
+    return v + w * (bent - v);
+  }
+  let a = e * tonal_range_weight(v, range_code);
+  return select(v + (1.0 - v) * a, v * (1.0 - a), is_burn);
+}
+
+// Dodge / Burn in the perceptual domain. Exposure 0 short-circuits to exact
+// base without round-trip encode. When u.aux2 >= 0.5 (tone protection on),
+// toning acts on Rec.709 perceptual luma with proportional RGB scaling and
+// gamut compression; otherwise the curve applies per channel. Alpha
+// protection mixes before clamping, matching dehaze.
+fn dodge_burn_target(c_src : vec3<f32>, alpha : f32, is_burn : bool) -> vec3<f32> {
+  let exp = clamp(u.aux0, 0.0, 1.0);
+  if (exp <= 0.0) {
+    return c_src;
+  }
+  let enc = linear_to_srgb(c_src);
+  var mapped = enc;
+  if (u.aux2 >= 0.5) {
+    let w = vec3<f32>(${FILTER_SHARPEN_LUMA_WEIGHTS[0]}, ${FILTER_SHARPEN_LUMA_WEIGHTS[1]}, ${FILTER_SHARPEN_LUMA_WEIGHTS[2]});
+    let luma = clamp(dot(enc, w), 0.0, 1.0);
+    let new_luma = dodge_burn_curve(luma, exp, u.aux1, is_burn);
+    let scaled = select(vec3<f32>(new_luma), enc * (new_luma / max(luma, 1e-6)), luma > 1e-6);
+    mapped = compress_gamut(scaled, new_luma);
+  } else {
+    mapped = vec3<f32>(
+      dodge_burn_curve(enc.r, exp, u.aux1, is_burn),
+      dodge_burn_curve(enc.g, exp, u.aux1, is_burn),
+      dodge_burn_curve(enc.b, exp, u.aux1, is_burn),
+    );
+  }
+  let mixed = mix(enc, mapped, vec3<f32>(alpha));
+  return srgb_to_linear(clamp(mixed, vec3<f32>(0.0), vec3<f32>(1.0)));
+}
+
+// Sponge (saturate / desaturate) in the perceptual domain. Flow 0
+// short-circuits to exact base without round-trip encode. Alpha protection
+// mixes before clamping, matching dehaze/dodge/burn.
+fn sponge_target(c_src : vec3<f32>, alpha : f32) -> vec3<f32> {
+  let f = clamp(u.aux0, 0.0, 1.0);
+  if (f <= 0.0) {
+    return c_src;
+  }
+  let enc = linear_to_srgb(c_src);
+  let w = vec3<f32>(${FILTER_SHARPEN_LUMA_WEIGHTS[0]}, ${FILTER_SHARPEN_LUMA_WEIGHTS[1]}, ${FILTER_SHARPEN_LUMA_WEIGHTS[2]});
+  let luma = clamp(dot(enc, w), 0.0, 1.0);
+  let gray = vec3<f32>(luma);
+  let is_sat = u.aux1 >= 0.5;
+  let max_c = max(enc.r, max(enc.g, enc.b));
+  let min_c = min(enc.r, min(enc.g, enc.b));
+  let sat = clamp(max_c - min_c, 0.0, 1.0);
+  let use_vib = u.aux2 >= 0.5;
+  let vib_w = select(1.0, select(0.4 + 0.6 * sat, 1.0 - 0.5 * sat, is_sat), use_vib);
+  let a = f * vib_w;
+  let mapped = select(mix(enc, gray, vec3<f32>(a)), mix(gray, enc, vec3<f32>(1.0 + a)), is_sat);
+  let mixed = mix(enc, mapped, vec3<f32>(alpha));
+  return srgb_to_linear(clamp(mixed, vec3<f32>(0.0), vec3<f32>(1.0)));
+}
+
+// Red-eye removal in the perceptual domain. Uses (R - max(G, B)) / max(R, 1e-4)
+// so warm skin tones and white catchlights stay protected while red pupils
+// desaturate and darken with 15 percent shading preserved.
+fn red_eye_target(c_src : vec3<f32>, alpha : f32) -> vec3<f32> {
+  let d = clamp(u.aux0, 0.0, 1.0);
+  if (d <= 0.0) {
+    return c_src;
+  }
+  let sens = clamp(u.aux1, 0.0, 1.0);
+  let enc = linear_to_srgb(c_src);
+  let dom_max = max(enc.g, enc.b);
+  let red_excess = (enc.r - dom_max) / max(enc.r, 1e-4);
+  let lo = mix(0.55, 0.25, sens);
+  let hi = lo + 0.2;
+  let red_mask = smoothstep(lo, hi, red_excess);
+  let neutral = 0.5 * (enc.g + enc.b);
+  let pupil = vec3<f32>(neutral * (1.0 - d * 0.85));
+  let mapped = mix(enc, pupil, vec3<f32>(red_mask));
+  let mixed = mix(enc, mapped, vec3<f32>(alpha));
   return srgb_to_linear(clamp(mixed, vec3<f32>(0.0), vec3<f32>(1.0)));
 }
 
@@ -1500,6 +1881,14 @@ fn cs_masked_filter_compose(@builtin(global_invocation_id) gid : vec3<u32>) {
     target_rgb = motion_blur_target(c_src, base.a, stage_xy);
   } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_DEHAZE}u) {
     target_rgb = dehaze_target(c_src, base.a);
+  } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_DODGE}u) {
+    target_rgb = dodge_burn_target(c_src, base.a, false);
+  } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_BURN}u) {
+    target_rgb = dodge_burn_target(c_src, base.a, true);
+  } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_SPONGE}u) {
+    target_rgb = sponge_target(c_src, base.a);
+  } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_RED_EYE}u) {
+    target_rgb = red_eye_target(c_src, base.a);
   }
 
   // Mask bounds: the painted weight is fetched through NORMALIZED bounds

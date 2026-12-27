@@ -1090,6 +1090,10 @@ export type LayerSourceTool =
   | 'blur'     // Blur brush bake (retouch family, convolution stamp)
   | 'sharpen'  // Sharpen brush bake (retouch family, unsharp stamp)
   | 'clone'    // Clone stamp bake (retouch family, source-patch copy)
+  | 'dodge'    // Dodge brush (retouch family, localized lightening)
+  | 'burn'     // Burn brush (retouch family, localized darkening)
+  | 'sponge'   // Sponge brush (retouch family, localized saturation/desaturation)
+  | 'redEye'   // Red-eye removal brush (retouch family, pupil darkening)
   | 'pen'      // Pen shape layer (Phase 3 face renderer)
   | 'misc'     // Fallback: tag missing or unrecognised
   | (string & {}); // Open tail: plugin-owned stamps (marker today; third-party tools tomorrow)

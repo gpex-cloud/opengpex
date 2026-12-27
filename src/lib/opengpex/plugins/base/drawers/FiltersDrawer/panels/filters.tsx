@@ -80,7 +80,7 @@ import type {
   LayerFilterInstance,
   LayerFilterParams,
 } from "@opengpex/editor/core/types";
-import { FILTER_CATEGORIES } from "@opengpex/editor/core/types";
+import { FILTER_CATEGORIES, isCanvasFilterCategory, type CanvasFilterCategory } from "@opengpex/editor/core/types";
 import {
   BLUR_SIGMA_DEFAULT,
   BLUR_SIGMA_MAX,
@@ -187,7 +187,19 @@ export const UNBORN_DIAL_VALUES: Readonly<Partial<Record<FilterRowKey, number>>>
  * specs test pins both facts). Deleting the instance from the LayersDrawer
  * returns the category to the unborn, side-dials-locked state.
  */
-export const FILTER_BIRTH_KEYS: Readonly<Record<FilterCategory, FilterRowKey>> = {
+/**
+ * Categories exposed in the whole-image FiltersDrawer, derived from the
+ * core-level per-category classification (`FILTER_DRAWER_EXPOSED`): brush-only
+ * retouch tools stay owned by the RetouchOverlay and never appear here. The
+ * type is re-exported for the drawer's consumers and tests.
+ */
+export type { CanvasFilterCategory } from '@opengpex/editor/core/types';
+
+export const CANVAS_FILTER_CATEGORIES: readonly CanvasFilterCategory[] = FILTER_CATEGORIES.map(
+  (entry) => entry.name,
+).filter(isCanvasFilterCategory);
+
+export const FILTER_BIRTH_KEYS: Readonly<Record<CanvasFilterCategory, FilterRowKey>> = {
   blur: 'sigma',
   sharpen: 'strength',
   mosaic: 'blockSize',
@@ -206,7 +218,7 @@ export const FILTER_BIRTH_KEYS: Readonly<Record<FilterCategory, FilterRowKey>> =
  * live-drag handler, and the typed numeric commit — so display, gesture, and
  * one-shot writes can never disagree about which dial births.
  */
-export function isBirthDialKey(category: FilterCategory, key: FilterRowKey): boolean {
+export function isBirthDialKey(category: CanvasFilterCategory, key: FilterRowKey): boolean {
   return FILTER_BIRTH_KEYS[category] === key;
 }
 
@@ -240,7 +252,7 @@ export function isBirthDialKey(category: FilterCategory, key: FilterRowKey): boo
  * Distance → Angle.
  */
 export const FILTER_PANEL_PARAM_SPECS: Readonly<
-  Record<FilterCategory, readonly NumericParamSpec<undefined, FilterRowKey>[]>
+  Record<CanvasFilterCategory, readonly NumericParamSpec<undefined, FilterRowKey>[]>
 > = {
   blur: [
     {
@@ -455,7 +467,7 @@ export const FILTER_PANEL_PARAM_SPECS: Readonly<
 
 /** Resolves one category's dial specs, keyed by row key, for `ParamSliderRow`. */
 export function resolveFilterPanelSpecs(
-  category: FilterCategory,
+  category: CanvasFilterCategory,
 ): Readonly<Record<FilterRowKey, ResolvedNumericParamSpec<FilterRowKey>>> {
   return Object.fromEntries(
     resolveParams(FILTER_PANEL_PARAM_SPECS[category], undefined).map((s) => [
@@ -478,9 +490,9 @@ export function resolveFilterPanelSpecs(
  */
 export function resolveCategoryMasklessBindings(
   layer: Pick<Layer, 'filters'>,
-): Readonly<Record<FilterCategory, LayerFilterInstance | undefined>> {
-  const bindings = {} as Record<FilterCategory, LayerFilterInstance | undefined>;
-  for (const category of FILTER_CATEGORIES) {
+): Readonly<Record<CanvasFilterCategory, LayerFilterInstance | undefined>> {
+  const bindings = {} as Record<CanvasFilterCategory, LayerFilterInstance | undefined>;
+  for (const category of CANVAS_FILTER_CATEGORIES) {
     bindings[category] = resolveCategoryMaskless(layer, category);
   }
   return bindings;
@@ -510,10 +522,11 @@ export function resolveCategoryMasklessBindings(
  */
 export function collectAdjustedFilterCategories(
   layer: Pick<Layer, 'filters'> | undefined | null,
-): Set<FilterCategory> {
-  const adjusted = new Set<FilterCategory>();
+): Set<CanvasFilterCategory> {
+  const adjusted = new Set<CanvasFilterCategory>();
   for (const item of layer?.filters ?? []) {
     if (!item.enabled || item.mask !== undefined) continue;
+    if (!isCanvasFilterCategory(item.category)) continue;
     if (isIdentityFilterParams(item.category, item.params)) continue;
     adjusted.add(item.category);
   }
@@ -613,7 +626,7 @@ export interface FilterGroupSpec {
   /** Group name shown on the header button's tooltip. */
   label: string;
   /** The categories inside the group, in display order. */
-  categories: readonly FilterCategory[];
+  categories: readonly CanvasFilterCategory[];
 }
 
 /**
@@ -703,7 +716,7 @@ function FilterCategoryBlock({
   onDragEnd,
   onFieldCommit,
 }: {
-  category: FilterCategory;
+  category: CanvasFilterCategory;
   binding: LayerFilterInstance | undefined;
   fastValue: { key: FilterRowKey; value: number } | null;
   /** The gradient arm row (inline cluster), rendered on the name row's right. */
@@ -800,14 +813,14 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
 
   // Which category (if any) is currently being dragged. Guards against
   // re-entrant begin() calls so one interaction stays ONE undo checkpoint.
-  const dragRef = useRef<FilterCategory | null>(null);
+  const dragRef = useRef<CanvasFilterCategory | null>(null);
 
   // Fast-track drag display mirror: while a dial drags, its value rides the
   // volatile draft (no Redux write → no re-render from the store), so the
   // thumb is fed from THIS local state until the gesture's single commit
   // lands the final chain in Redux. Local state re-renders only this panel.
   const [fastDrag, setFastDrag] = React.useState<{
-    category: FilterCategory;
+    category: CanvasFilterCategory;
     key: FilterRowKey;
     value: number;
   } | null>(null);
@@ -837,7 +850,7 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
 
 
   const handleDragStart = useCallback(
-    (category: FilterCategory) => () => {
+    (category: CanvasFilterCategory) => () => {
       if (!activeLayer) return;
       if (dragRef.current) return; // ignore re-entrant begins
       dragRef.current = category;
@@ -847,7 +860,7 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
   );
 
   const handleChange = useCallback(
-    (category: FilterCategory) => (key: FilterRowKey, value: number, isLive: boolean) => {
+    (category: CanvasFilterCategory) => (key: FilterRowKey, value: number, isLive: boolean) => {
       // The trailing release emission (`isLive === false`) is a no-op here —
       // `onDragEnd` owns the commit; a typed numeric commit arrives through
       // `onFieldCommit` instead. Only live moves park drafts.
@@ -892,7 +905,7 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
   // category is a no-op, so the numeric field cannot bypass the slider's
   // disabled state.
   const handleFieldCommit = useCallback(
-    (category: FilterCategory) => (key: FilterRowKey, value: number) => {
+    (category: CanvasFilterCategory) => (key: FilterRowKey, value: number) => {
       if (dragRef.current) return;
       if (!activeLayer || !hostId) return;
       const params = filterRowPatch(category, key, value);

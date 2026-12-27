@@ -51,20 +51,39 @@
  */
 
 import type {
+  RetouchFilterCategory,
   Frame,
   FilterCategory,
   LayerFilterInstance,
   LayerFilterParams,
+  SpongeMode,
+  TonalRange,
 } from '@opengpex/editor/core/types';
 import {
   BLUR_SIGMA_DEFAULT,
   BLUR_SIGMA_MAX,
   BLUR_SIGMA_MIN,
+  DODGE_BURN_EXPOSURE_DEFAULT,
+  DODGE_BURN_EXPOSURE_MAX,
+  DODGE_BURN_EXPOSURE_MIN,
+  DODGE_BURN_PROTECT_TONES_DEFAULT,
   MOSAIC_BLOCK_SIZE_DEFAULT,
   MOSAIC_BLOCK_SIZE_MAX,
   MOSAIC_BLOCK_SIZE_MIN,
+  RED_EYE_DARKEN_DEFAULT,
+  RED_EYE_DARKEN_MAX,
+  RED_EYE_DARKEN_MIN,
+  RED_EYE_SENSITIVITY_DEFAULT,
+  RED_EYE_SENSITIVITY_MAX,
+  RED_EYE_SENSITIVITY_MIN,
+  SPONGE_FLOW_DEFAULT,
+  SPONGE_FLOW_MAX,
+  SPONGE_FLOW_MIN,
+  SPONGE_VIBRANCE_DEFAULT,
   findLastPaintedApplication,
   normalizeFilterParams,
+  normalizeSpongeMode,
+  normalizeTonalRange,
 } from '@opengpex/editor/core/layer/filters';
 import type { MaskedFilterRowKey } from '../paramSpecs';
 import type { RetouchOverlayConfig } from '../protocols';
@@ -74,12 +93,15 @@ import type { RetouchMode } from '../stroke/types';
 // ─── Mode & ownership resolution ──────────────────────────────────────────────
 
 /**
- * The masked-filter categories the retouch tool consumes. Deliberately a
- * literal local union rather than the whole core `FilterCategory`: the
- * retouch panel dials only these three, so a new filter category (owned by
- * its own panel surface) must never force a change here.
+ * The masked-filter categories the retouch tool consumes, derived from the
+ * core category vocabulary's surface classification: every category with a
+ * retouch brush surface (`'brush'` or `'both'`) is a masked-filter mode here.
+ * Classifying a new core category with a brush surface therefore surfaces it
+ * in this union (and its panel spec record) automatically — the compile error
+ * on the spec record is the deliberate forcing function to decide its panel
+ * dials, not an accident to work around.
  */
-export type RetouchMaskedCategory = 'blur' | 'sharpen' | 'mosaic';
+export type RetouchMaskedCategory = RetouchFilterCategory;
 
 /**
  * Maps a retouch mode to its filter category via the descriptor table's
@@ -175,6 +197,19 @@ export function readMaskedFilterRowValue(
     if (category === 'sharpen') {
       return Math.round(normalizeFilterParams('sharpen', sources.instance.params).strength * 100);
     }
+    if (category === 'dodge') {
+      return Math.round(normalizeFilterParams('dodge', sources.instance.params).exposure);
+    }
+    if (category === 'burn') {
+      return Math.round(normalizeFilterParams('burn', sources.instance.params).exposure);
+    }
+    if (category === 'sponge') {
+      return Math.round(normalizeFilterParams('sponge', sources.instance.params).flow);
+    }
+    if (category === 'redEye') {
+      const p = normalizeFilterParams('redEye', sources.instance.params);
+      return Math.round(rowKey === 'maskSensitivity' ? p.sensitivity : p.darken);
+    }
     return normalizeFilterParams('mosaic', sources.instance.params).blockSize;
   }
 
@@ -186,6 +221,26 @@ export function readMaskedFilterRowValue(
   if (rowKey === 'maskStrength') {
     const raw = config?.retouchBlurStrength;
     return raw == null ? 60 : clampRound(raw, 0, 100);
+  }
+  if (rowKey === 'maskExposure') {
+    const raw = category === 'burn' ? config?.retouchBurnExposure : config?.retouchDodgeExposure;
+    return raw == null
+      ? DODGE_BURN_EXPOSURE_DEFAULT
+      : clampRound(raw, DODGE_BURN_EXPOSURE_MIN, DODGE_BURN_EXPOSURE_MAX);
+  }
+  if (rowKey === 'maskFlow') {
+    const raw = config?.retouchSpongeFlow;
+    return raw == null ? SPONGE_FLOW_DEFAULT : clampRound(raw, SPONGE_FLOW_MIN, SPONGE_FLOW_MAX);
+  }
+  if (rowKey === 'maskDarken') {
+    const raw = config?.retouchRedEyeDarken;
+    return raw == null ? RED_EYE_DARKEN_DEFAULT : clampRound(raw, RED_EYE_DARKEN_MIN, RED_EYE_DARKEN_MAX);
+  }
+  if (rowKey === 'maskSensitivity') {
+    const raw = config?.retouchRedEyeSensitivity;
+    return raw == null
+      ? RED_EYE_SENSITIVITY_DEFAULT
+      : clampRound(raw, RED_EYE_SENSITIVITY_MIN, RED_EYE_SENSITIVITY_MAX);
   }
   const raw = config?.retouchBlockSize;
   return raw == null
@@ -214,7 +269,86 @@ export function maskedFilterParamsPatch(
   if (category === 'mosaic' && rowKey === 'maskBlockSize') {
     return { blockSize: clampRound(value, MOSAIC_BLOCK_SIZE_MIN, MOSAIC_BLOCK_SIZE_MAX) };
   }
+  if ((category === 'dodge' || category === 'burn') && rowKey === 'maskExposure') {
+    return {
+      exposure: clampRound(value, DODGE_BURN_EXPOSURE_MIN, DODGE_BURN_EXPOSURE_MAX),
+    };
+  }
+  if (category === 'sponge' && rowKey === 'maskFlow') {
+    return { flow: clampRound(value, SPONGE_FLOW_MIN, SPONGE_FLOW_MAX) };
+  }
+  if (category === 'redEye' && rowKey === 'maskDarken') {
+    return { darken: clampRound(value, RED_EYE_DARKEN_MIN, RED_EYE_DARKEN_MAX) };
+  }
+  if (category === 'redEye' && rowKey === 'maskSensitivity') {
+    return { sensitivity: clampRound(value, RED_EYE_SENSITIVITY_MIN, RED_EYE_SENSITIVITY_MAX) };
+  }
   return null;
+}
+
+/** Reads the displayed mode for Sponge, honoring ownership. */
+export function readSpongeMode(sources: MaskedFilterValueSources): SpongeMode {
+  if (sources.instance) {
+    return normalizeFilterParams('sponge', sources.instance.params).mode;
+  }
+  return normalizeSpongeMode(sources.config?.retouchSpongeMode);
+}
+
+/** Reads the displayed vibrance toggle for Sponge, honoring ownership. */
+export function readSpongeVibrance(sources: MaskedFilterValueSources): boolean {
+  if (sources.instance) {
+    return normalizeFilterParams('sponge', sources.instance.params).vibrance;
+  }
+  return typeof sources.config?.retouchSpongeVibrance === 'boolean'
+    ? sources.config.retouchSpongeVibrance
+    : SPONGE_VIBRANCE_DEFAULT;
+}
+
+/** Reads the displayed tonal range for Dodge / Burn, honoring ownership. */
+export function readDodgeBurnRange(
+  category: 'dodge' | 'burn',
+  sources: MaskedFilterValueSources,
+): TonalRange {
+  if (sources.instance) {
+    return category === 'burn'
+      ? normalizeFilterParams('burn', sources.instance.params).range
+      : normalizeFilterParams('dodge', sources.instance.params).range;
+  }
+  const raw = category === 'burn' ? sources.config?.retouchBurnRange : sources.config?.retouchDodgeRange;
+  return normalizeTonalRange(raw);
+}
+
+/** Builds the tool-config patch for a Dodge / Burn tonal-range selection. */
+export function dodgeBurnRangeConfigPatch(
+  category: 'dodge' | 'burn',
+  range: TonalRange,
+): Partial<RetouchOverlayConfig> {
+  const normalized = normalizeTonalRange(range);
+  return category === 'burn'
+    ? { retouchBurnRange: normalized }
+    : { retouchDodgeRange: normalized };
+}
+
+/** Reads the displayed tone-protection switch for Dodge / Burn from config. */
+export function readDodgeBurnProtectTones(
+  category: 'dodge' | 'burn',
+  sources: MaskedFilterValueSources,
+): boolean {
+  const raw =
+    category === 'burn'
+      ? sources.config?.retouchBurnProtectTones
+      : sources.config?.retouchDodgeProtectTones;
+  return typeof raw === 'boolean' ? raw : DODGE_BURN_PROTECT_TONES_DEFAULT;
+}
+
+/** Builds the tool-config patch for a Dodge / Burn tone-protection toggle. */
+export function dodgeBurnProtectTonesConfigPatch(
+  category: 'dodge' | 'burn',
+  protectTones: boolean,
+): Partial<RetouchOverlayConfig> {
+  return category === 'burn'
+    ? { retouchBurnProtectTones: protectTones }
+    : { retouchDodgeProtectTones: protectTones };
 }
 
 /**
@@ -238,6 +372,27 @@ export function maskedFilterConfigPatch(
   }
   if (category === 'sharpen' && rowKey === 'maskStrength') {
     return { retouchBlurStrength: clampRound(value, 0, 100) };
+  }
+  if (category === 'dodge' && rowKey === 'maskExposure') {
+    return {
+      retouchDodgeExposure: clampRound(value, DODGE_BURN_EXPOSURE_MIN, DODGE_BURN_EXPOSURE_MAX),
+    };
+  }
+  if (category === 'burn' && rowKey === 'maskExposure') {
+    return {
+      retouchBurnExposure: clampRound(value, DODGE_BURN_EXPOSURE_MIN, DODGE_BURN_EXPOSURE_MAX),
+    };
+  }
+  if (category === 'sponge' && rowKey === 'maskFlow') {
+    return { retouchSpongeFlow: clampRound(value, SPONGE_FLOW_MIN, SPONGE_FLOW_MAX) };
+  }
+  if (category === 'redEye' && rowKey === 'maskDarken') {
+    return { retouchRedEyeDarken: clampRound(value, RED_EYE_DARKEN_MIN, RED_EYE_DARKEN_MAX) };
+  }
+  if (category === 'redEye' && rowKey === 'maskSensitivity') {
+    return {
+      retouchRedEyeSensitivity: clampRound(value, RED_EYE_SENSITIVITY_MIN, RED_EYE_SENSITIVITY_MAX),
+    };
   }
   return { retouchBlockSize: clampRound(value, MOSAIC_BLOCK_SIZE_MIN, MOSAIC_BLOCK_SIZE_MAX) };
 }

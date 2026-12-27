@@ -74,7 +74,9 @@ import {
   getFilterChain,
   filterInstanceOrdinal,
   filterInstanceLabel,
+  FILTER_CATEGORY_LABELS,
 } from '@opengpex/editor/core/layer/filters';
+import { FILTER_CATEGORY_ICONS } from '@opengpex/editor/icons';
 import { useEditorServices } from '@opengpex/editor/core/context';
 import { useMaskTintActive, useAnyMaskTintActive } from '@opengpex/editor/core/state/volatile';
 import { GroupPopover } from './GroupPopover';
@@ -165,6 +167,28 @@ export function FilterMemberRow({
       >
         F
       </div>
+      {/* Instance scope indicator — the mask families' two-state pattern:
+          a maskless instance is a whole-image application (the filter panel's
+          own binding) and shows the whole-canvas violet dot; a painted
+          instance shows its category's tool glyph (brush strokes are the only
+          thing that ever attaches a mask here, so the glyph is always the
+          tool that painted it). */}
+      {!instance.mask ? (
+        <div
+          className={`w-1.5 h-1.5 rounded-full shrink-0 bg-violet-500 ${dim}`}
+          title="Whole canvas"
+        />
+      ) : (() => {
+        const CategoryIcon = FILTER_CATEGORY_ICONS[instance.category];
+        return (
+          <span
+            className={`shrink-0 flex items-center text-[var(--text-muted)] ${dim}`}
+            title={FILTER_CATEGORY_LABELS[instance.category]}
+          >
+            <CategoryIcon size={12} />
+          </span>
+        );
+      })()}
       <span className={`text-[10px] font-bold truncate text-[var(--text-main)] ${dim}`}>
         {filterInstanceLabel(instance, ordinal)}
       </span>

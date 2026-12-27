@@ -201,7 +201,7 @@ export function ColorBalancePanel() {
               role="tab"
               aria-selected={active}
               onClick={() => setToneRegion(tr.key)}
-              className={`flex-1 h-5 rounded-md text-[9px] font-black tracking-widest transition-colors outline-none focus:outline-none ${
+              className={`flex-1 h-5 rounded-md text-[9px] font-black uppercase tracking-widest transition-colors outline-none focus:outline-none ${
                 active
                   ? "bg-white dark:bg-zinc-700 shadow-sm dark:shadow-[inset_0_1px_1px_rgba(255,255,255,0.05)] text-[var(--text-main)]"
                   : "hover:bg-white/40 dark:hover:bg-white/5 text-[var(--text-muted)]"

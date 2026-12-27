@@ -31,8 +31,10 @@
 import {
   asLocalRect,
   type BlurFilterParams,
+  type BurnFilterParams,
   type ClarityFilterParams,
   type DehazeFilterParams,
+  type DodgeFilterParams,
   type FilterMask,
   type FilterParamsByCategory,
   type Layer,
@@ -42,8 +44,12 @@ import {
   type MotionBlurFilterParams,
   type NoiseFilterParams,
   type FilterCategory,
+  type RedEyeFilterParams,
   type SharpenFilterParams,
+  type SpongeFilterParams,
+  type SpongeMode,
   type TextureFilterParams,
+  type TonalRange,
   type VignetteFilterParams,
 } from '@opengpex/editor/core/types';
 
@@ -60,6 +66,10 @@ export const FILTER_CATEGORY_LABELS: Readonly<Record<FilterCategory, string>> = 
   clarity: 'Clarity',
   texture: 'Texture',
   dehaze: 'Dehaze',
+  dodge: 'Dodge',
+  burn: 'Burn',
+  sponge: 'Sponge',
+  redEye: 'Red Eye',
 };
 
 /** Inclusive range and default value for Gaussian blur sigma (layer-logical px). */
@@ -123,6 +133,50 @@ export const TEXTURE_STRENGTH_DEFAULT = 0.5;
 export const DEHAZE_AMOUNT_MIN = -100;
 export const DEHAZE_AMOUNT_MAX = 100;
 export const DEHAZE_AMOUNT_DEFAULT = 0;
+
+/** Ordered tonal-range vocabulary for Dodge & Burn filters. */
+export const TONAL_RANGES: readonly TonalRange[] = ['shadows', 'midtones', 'highlights'];
+
+/** Inclusive range and default values for Dodge & Burn exposure and tonal band. */
+export const DODGE_BURN_EXPOSURE_MIN = 0;
+export const DODGE_BURN_EXPOSURE_MAX = 100;
+export const DODGE_BURN_EXPOSURE_DEFAULT = 25;
+export const DODGE_BURN_RANGE_DEFAULT: TonalRange = 'midtones';
+export const DODGE_BURN_PROTECT_TONES_DEFAULT = true;
+
+/** Normalize an unknown value into a valid `TonalRange`, falling back to midtones. */
+export function normalizeTonalRange(value: unknown): TonalRange {
+  if (value === 'shadows' || value === 'midtones' || value === 'highlights') {
+    return value;
+  }
+  return DODGE_BURN_RANGE_DEFAULT;
+}
+
+/** Ordered sponge-mode vocabulary. */
+export const SPONGE_MODES: readonly SpongeMode[] = ['desaturate', 'saturate'];
+
+/** Inclusive ranges and defaults for Sponge saturation brush. */
+export const SPONGE_FLOW_MIN = 0;
+export const SPONGE_FLOW_MAX = 100;
+export const SPONGE_FLOW_DEFAULT = 50;
+export const SPONGE_MODE_DEFAULT: SpongeMode = 'desaturate';
+export const SPONGE_VIBRANCE_DEFAULT = true;
+
+/** Normalize an unknown value into a valid `SpongeMode`, falling back to desaturate. */
+export function normalizeSpongeMode(value: unknown): SpongeMode {
+  if (value === 'saturate' || value === 'desaturate') {
+    return value;
+  }
+  return SPONGE_MODE_DEFAULT;
+}
+
+/** Inclusive ranges and defaults for Red-Eye removal brush. */
+export const RED_EYE_DARKEN_MIN = 0;
+export const RED_EYE_DARKEN_MAX = 100;
+export const RED_EYE_DARKEN_DEFAULT = 50;
+export const RED_EYE_SENSITIVITY_MIN = 0;
+export const RED_EYE_SENSITIVITY_MAX = 100;
+export const RED_EYE_SENSITIVITY_DEFAULT = 50;
 
 function clampFinite(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -196,6 +250,41 @@ export function defaultDehazeFilterParams(): DehazeFilterParams {
   return { amount: DEHAZE_AMOUNT_DEFAULT };
 }
 
+/** Default parameters for a dodge filter instance. */
+export function defaultDodgeFilterParams(): DodgeFilterParams {
+  return {
+    exposure: DODGE_BURN_EXPOSURE_DEFAULT,
+    range: DODGE_BURN_RANGE_DEFAULT,
+    protectTones: DODGE_BURN_PROTECT_TONES_DEFAULT,
+  };
+}
+
+/** Default parameters for a burn filter instance. */
+export function defaultBurnFilterParams(): BurnFilterParams {
+  return {
+    exposure: DODGE_BURN_EXPOSURE_DEFAULT,
+    range: DODGE_BURN_RANGE_DEFAULT,
+    protectTones: DODGE_BURN_PROTECT_TONES_DEFAULT,
+  };
+}
+
+/** Default parameters for a sponge filter instance. */
+export function defaultSpongeFilterParams(): SpongeFilterParams {
+  return {
+    flow: SPONGE_FLOW_DEFAULT,
+    mode: SPONGE_MODE_DEFAULT,
+    vibrance: SPONGE_VIBRANCE_DEFAULT,
+  };
+}
+
+/** Default parameters for a red-eye removal filter instance. */
+export function defaultRedEyeFilterParams(): RedEyeFilterParams {
+  return {
+    darken: RED_EYE_DARKEN_DEFAULT,
+    sensitivity: RED_EYE_SENSITIVITY_DEFAULT,
+  };
+}
+
 /** Default parameters for the requested pixel filter category. */
 export function defaultFilterParamsFor<C extends FilterCategory>(
   category: C,
@@ -209,6 +298,10 @@ export function defaultFilterParamsFor(category: FilterCategory): LayerFilterPar
   if (category === 'clarity') return defaultClarityFilterParams();
   if (category === 'texture') return defaultTextureFilterParams();
   if (category === 'dehaze') return defaultDehazeFilterParams();
+  if (category === 'dodge') return defaultDodgeFilterParams();
+  if (category === 'burn') return defaultBurnFilterParams();
+  if (category === 'sponge') return defaultSpongeFilterParams();
+  if (category === 'redEye') return defaultRedEyeFilterParams();
   return defaultMosaicFilterParams();
 }
 
@@ -317,6 +410,49 @@ export function normalizeFilterParams(
       ),
     };
   }
+  if (category === 'dodge' || category === 'burn') {
+    return {
+      exposure: clampFinite(
+        raw.exposure,
+        DODGE_BURN_EXPOSURE_MIN,
+        DODGE_BURN_EXPOSURE_MAX,
+        DODGE_BURN_EXPOSURE_DEFAULT,
+      ),
+      range: normalizeTonalRange(raw.range),
+      protectTones:
+        typeof raw.protectTones === 'boolean'
+          ? raw.protectTones
+          : DODGE_BURN_PROTECT_TONES_DEFAULT,
+    };
+  }
+  if (category === 'sponge') {
+    return {
+      flow: clampFinite(
+        raw.flow,
+        SPONGE_FLOW_MIN,
+        SPONGE_FLOW_MAX,
+        SPONGE_FLOW_DEFAULT,
+      ),
+      mode: normalizeSpongeMode(raw.mode),
+      vibrance: typeof raw.vibrance === 'boolean' ? raw.vibrance : SPONGE_VIBRANCE_DEFAULT,
+    };
+  }
+  if (category === 'redEye') {
+    return {
+      darken: clampFinite(
+        raw.darken,
+        RED_EYE_DARKEN_MIN,
+        RED_EYE_DARKEN_MAX,
+        RED_EYE_DARKEN_DEFAULT,
+      ),
+      sensitivity: clampFinite(
+        raw.sensitivity,
+        RED_EYE_SENSITIVITY_MIN,
+        RED_EYE_SENSITIVITY_MAX,
+        RED_EYE_SENSITIVITY_DEFAULT,
+      ),
+    };
+  }
   return {
     blockSize: clampFinite(
       raw.blockSize,
@@ -399,6 +535,10 @@ export function isIdentityFilterParams(
   if (category === 'clarity') return (params as ClarityFilterParams).strength === 0;
   if (category === 'texture') return (params as TextureFilterParams).strength === 0;
   if (category === 'dehaze') return (params as DehazeFilterParams).amount === 0;
+  if (category === 'dodge') return (params as DodgeFilterParams).exposure === 0;
+  if (category === 'burn') return (params as BurnFilterParams).exposure === 0;
+  if (category === 'sponge') return (params as SpongeFilterParams).flow === 0;
+  if (category === 'redEye') return (params as RedEyeFilterParams).darken === 0;
   return false;
 }
 

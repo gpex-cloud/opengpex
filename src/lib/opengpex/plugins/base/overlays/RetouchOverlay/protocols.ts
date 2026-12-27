@@ -24,6 +24,7 @@
  * retouch overlay plugin (Heal / Clone / Mosaic / Blur / Sharpen).
  */
 
+import type { SpongeMode, TonalRange } from '@opengpex/editor/core/types';
 import type { RetouchMode } from './stroke/types';
 
 export const PLUGIN_ID = 'overlays.retouch_overlay';
@@ -95,6 +96,28 @@ export interface RetouchOverlayConfig {
   retouchRadiusUnit?: 'sigma';
   /** Effect strength (0..100) for blur/sharpen stamps. */
   retouchBlurStrength?: number;
+  /** Dodge exposure (0..100%). Default: 25. */
+  retouchDodgeExposure?: number;
+  /** Dodge tonal band ('shadows' | 'midtones' | 'highlights'). Default: 'midtones'. */
+  retouchDodgeRange?: TonalRange;
+  /** Dodge tone protection (luma-scaled + gamut compression). Default: true. */
+  retouchDodgeProtectTones?: boolean;
+  /** Burn exposure (0..100%). Default: 25. */
+  retouchBurnExposure?: number;
+  /** Burn tonal band ('shadows' | 'midtones' | 'highlights'). Default: 'midtones'. */
+  retouchBurnRange?: TonalRange;
+  /** Burn tone protection (luma-scaled + gamut compression). Default: true. */
+  retouchBurnProtectTones?: boolean;
+  /** Sponge flow strength (0..100%). Default: 30. */
+  retouchSpongeFlow?: number;
+  /** Sponge mode ('desaturate' | 'saturate'). Default: 'desaturate'. */
+  retouchSpongeMode?: SpongeMode;
+  /** Sponge vibrance protection flag. Default: true. */
+  retouchSpongeVibrance?: boolean;
+  /** Red-eye pupil darkening strength (0..100%). Default: 50. */
+  retouchRedEyeDarken?: number;
+  /** Red-eye red-dominance detection sensitivity (0..100%). Default: 50. */
+  retouchRedEyeSensitivity?: number;
   /**
    * Explicit mosaic block size in px (2..128) — the value the Mosaic tool's
    * Block Size row edits and a cold mosaic stroke seeds. Absent = derived

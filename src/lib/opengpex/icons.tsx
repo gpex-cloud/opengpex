@@ -20,7 +20,8 @@
 'use client';
 
 import React from 'react';
-import { Sparkle, Stamp } from 'lucide-react';
+import { Circle, Contrast, Droplet, EyeOff, Grid3x3, Haze, Moon, Sparkle, Sparkles, Stamp, Sun, Wind } from 'lucide-react';
+import type { FilterCategory } from './core/types';
 
 // ─── Icons ─────────────────────────────────────────────────────────────────────
 
@@ -539,6 +540,26 @@ export function StampIcon({ size = 20, className }: { size?: number; className?:
   return <Stamp size={size} className={className} aria-hidden="true" />;
 }
 
+/** DodgeIcon: dodge — the lucide Sun glyph (localized brightening). */
+export function DodgeIcon({ size = 20, className }: { size?: number; className?: string }) {
+  return <Sun size={size} className={className} aria-hidden="true" />;
+}
+
+/** BurnIcon: burn — the lucide Moon glyph (localized darkening). */
+export function BurnIcon({ size = 20, className }: { size?: number; className?: string }) {
+  return <Moon size={size} className={className} aria-hidden="true" />;
+}
+
+/** SpongeIcon: sponge — the lucide Droplet glyph (localized saturation). */
+export function SpongeIcon({ size = 20, className }: { size?: number; className?: string }) {
+  return <Droplet size={size} className={className} aria-hidden="true" />;
+}
+
+/** RedEyeIcon: red-eye removal — the lucide EyeOff glyph. */
+export function RedEyeIcon({ size = 20, className }: { size?: number; className?: string }) {
+  return <EyeOff size={size} className={className} aria-hidden="true" />;
+}
+
 /** Map of every retouch mode to its glyph, shared by the panel switch, cursor badge, layer item, and dynamic toolbar trigger. */
 export const RETOUCH_MODE_ICONS = {
   mosaic: MosaicIcon,
@@ -546,4 +567,32 @@ export const RETOUCH_MODE_ICONS = {
   blur: DoubleSquareIcon,
   sharpen: SharpenIcon,
   clone: StampIcon,
+  dodge: DodgeIcon,
+  burn: BurnIcon,
+  sponge: SpongeIcon,
+  redEye: RedEyeIcon,
 } as const;
+
+/** Map of every pixel filter category to its glyph, shared by the layers
+ * drawer's filter member rows. Reuses the retouch mode glyphs for the
+ * dual-surface categories (blur / sharpen / mosaic / dodge / burn / sponge /
+ * red eye) and dedicated lucide glyphs for the whole-image-only ones. Adding
+ * a filter category without a glyph entry is a compile error. */
+export const FILTER_CATEGORY_ICONS: Record<
+  FilterCategory,
+  React.ComponentType<{ size?: number; className?: string }>
+> = {
+  blur: DoubleSquareIcon,
+  sharpen: SharpenIcon,
+  mosaic: MosaicIcon,
+  noise: Sparkles,
+  vignette: Circle,
+  motionBlur: Wind,
+  clarity: Contrast,
+  texture: Grid3x3,
+  dehaze: Haze,
+  dodge: DodgeIcon,
+  burn: BurnIcon,
+  sponge: SpongeIcon,
+  redEye: RedEyeIcon,
+};

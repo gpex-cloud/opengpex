@@ -26,25 +26,73 @@ import type { LocalRect } from './primitives';
 import type { GradientCoverage } from './models';
 
 /**
+ * Which surfaces a pixel filter category is exposed on:
+ * - `'canvas'`  — a whole-image FiltersDrawer row only (applies to the whole
+ *   canvas; no retouch brush mode);
+ * - `'retouch'` — a brush-only retouch tool owned by the RetouchOverlay
+ *   (paints filter-mask coverage through strokes; never a drawer row,
+ *   birth dial, or adjusted-category badge);
+ * - `'all'`     — the same category exists on BOTH surfaces (whole-image
+ *   row and retouch brush mode).
+ */
+export type FilterSurface = 'canvas' | 'retouch' | 'all';
+
+/**
  * Ordered list of supported pixel filter categories — THE single source of
- * truth for the category vocabulary. The `FilterCategory` union derives from
- * this array, so adding a category is a one-entry change here and every
- * exhaustive table, command surface, and UI listing follows.
+ * truth for the category vocabulary AND its surface classification. The
+ * `FilterCategory` union and every derived surface vocabulary (the drawer's
+ * whole-image category set, the retouch brush category set) derive from this
+ * array, so adding a category is a one-entry change here that forces the
+ * surface decision at compile time and every exhaustive table, command
+ * surface, and UI listing follows.
  */
 export const FILTER_CATEGORIES = [
-  'blur',
-  'sharpen',
-  'mosaic',
-  'noise',
-  'vignette',
-  'motionBlur',
-  'clarity',
-  'texture',
-  'dehaze',
+  { name: 'blur',       surface: 'all' },
+  { name: 'sharpen',    surface: 'all' },
+  { name: 'mosaic',     surface: 'all' },
+  { name: 'noise',      surface: 'canvas' },
+  { name: 'vignette',   surface: 'canvas' },
+  { name: 'motionBlur', surface: 'canvas' },
+  { name: 'clarity',    surface: 'canvas' },
+  { name: 'texture',    surface: 'canvas' },
+  { name: 'dehaze',     surface: 'canvas' },
+  { name: 'dodge',      surface: 'retouch' },
+  { name: 'burn',       surface: 'retouch' },
+  { name: 'sponge',     surface: 'retouch' },
+  { name: 'redEye',     surface: 'retouch' },
 ] as const;
 
 /** Supported non-destructive pixel filter categories (derived). */
-export type FilterCategory = (typeof FILTER_CATEGORIES)[number];
+export type FilterCategory = (typeof FILTER_CATEGORIES)[number]['name'];
+
+/** The surfaces each category is exposed on (derived from the descriptor array). */
+export type FilterSurfaceOf<K extends FilterCategory> = Extract<
+  (typeof FILTER_CATEGORIES)[number],
+  { name: K }
+>['surface'];
+
+/** Categories with a whole-image FiltersDrawer surface (`'canvas'` or `'all'`). */
+export type CanvasFilterCategory = {
+  [K in FilterCategory]: FilterSurfaceOf<K> extends 'retouch' ? never : K;
+}[FilterCategory];
+
+/** Categories carried by a retouch brush surface (`'retouch'` or `'all'`). */
+export type RetouchFilterCategory = {
+  [K in FilterCategory]: FilterSurfaceOf<K> extends 'canvas' ? never : K;
+}[FilterCategory];
+
+/** Runtime name → surface lookup derived from the descriptor array (exhaustive
+ * by construction: every category carries exactly one classification). */
+const FILTER_SURFACE_BY_NAME = Object.fromEntries(
+  FILTER_CATEGORIES.map((entry) => [entry.name, entry.surface]),
+) as Record<FilterCategory, FilterSurface>;
+
+/** Narrows a category to one that carries a whole-image FiltersDrawer surface. */
+export function isCanvasFilterCategory(
+  category: FilterCategory,
+): category is CanvasFilterCategory {
+  return FILTER_SURFACE_BY_NAME[category] !== 'retouch';
+}
 
 /** Gaussian blur filter parameters. */
 export interface BlurFilterParams {
@@ -126,6 +174,50 @@ export interface DehazeFilterParams {
   amount: number;
 }
 
+/** Target tonal band for Dodge & Burn weighting. */
+export type TonalRange = 'shadows' | 'midtones' | 'highlights';
+
+/** Dodge filter parameters (localized or masked perceptual brightening). */
+export interface DodgeFilterParams {
+  /** Effect strength in percent (range 0..100). Default: 25. */
+  exposure: number;
+  /** Target tonal band weighting. Default: 'midtones'. */
+  range: TonalRange;
+  /** Preserve hue and saturation via luma-scaled toning with gamut compression. Default: true. */
+  protectTones: boolean;
+}
+
+/** Burn filter parameters (localized or masked perceptual darkening). */
+export interface BurnFilterParams {
+  /** Effect strength in percent (range 0..100). Default: 25. */
+  exposure: number;
+  /** Target tonal band weighting. Default: 'midtones'. */
+  range: TonalRange;
+  /** Preserve hue and saturation via luma-scaled toning with gamut compression. Default: true. */
+  protectTones: boolean;
+}
+
+/** Sponge saturation mode: desaturate toward luma or boost chroma. */
+export type SpongeMode = 'desaturate' | 'saturate';
+
+/** Sponge filter parameters (localized perceptual saturation brush). */
+export interface SpongeFilterParams {
+  /** Effect strength (flow) in percent (range 0..100). Default: 30. */
+  flow: number;
+  /** Desaturate (reduce chroma) or saturate (boost chroma). Default: 'desaturate'. */
+  mode: SpongeMode;
+  /** Protect already-saturated pixels and neutral tones from clipping. Default: true. */
+  vibrance: boolean;
+}
+
+/** Red-eye removal filter parameters (localized perceptual pupil darkening). */
+export interface RedEyeFilterParams {
+  /** Pupil darkening strength in percent (range 0..100). Default: 50. */
+  darken: number;
+  /** Red-dominance detection sensitivity in percent (range 0..100). Default: 50. */
+  sensitivity: number;
+}
+
 /** Mapping from each pixel filter category to its strongly typed parameter shape. */
 export interface FilterParamsByCategory {
   blur: BlurFilterParams;
@@ -137,6 +229,10 @@ export interface FilterParamsByCategory {
   clarity: ClarityFilterParams;
   texture: TextureFilterParams;
   dehaze: DehazeFilterParams;
+  dodge: DodgeFilterParams;
+  burn: BurnFilterParams;
+  sponge: SpongeFilterParams;
+  redEye: RedEyeFilterParams;
 }
 
 /** Union of all supported pixel filter parameter payloads. */
@@ -149,7 +245,11 @@ export type LayerFilterParams =
   | MotionBlurFilterParams
   | ClarityFilterParams
   | TextureFilterParams
-  | DehazeFilterParams;
+  | DehazeFilterParams
+  | DodgeFilterParams
+  | BurnFilterParams
+  | SpongeFilterParams
+  | RedEyeFilterParams;
 
 /**
  * Spatial coverage mask for a single pixel filter instance.

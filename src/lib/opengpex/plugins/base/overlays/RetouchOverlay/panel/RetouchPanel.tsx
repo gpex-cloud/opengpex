@@ -44,12 +44,20 @@ import { RetouchTipPicker } from './RetouchTipPicker';
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
 
+// Display order = 5-column grid rows: the five stamps/space-domain tools fill
+// the first row and the four tonal/colour tools (Dodge / Burn / Sponge /
+// Red Eye) sit on the second row. This is a display-only order — the Tab-cycle
+// ring stays RETOUCH_SESSION_MODES.
 const MODE_OPTIONS = ([
   { value: 'heal', label: 'Heal' },
   { value: 'clone', label: 'Clone' },
   { value: 'mosaic', label: 'Mosaic' },
   { value: 'blur', label: 'Blur' },
   { value: 'sharpen', label: 'Sharp' },
+  { value: 'dodge', label: 'Dodge' },
+  { value: 'burn', label: 'Burn' },
+  { value: 'sponge', label: 'Sponge' },
+  { value: 'redEye', label: 'Red Eye' },
 ] as const).map(({ value, label }) => {
   const Icon = RETOUCH_MODE_ICONS[value];
   // Stacked layout (glyph above, caption below) — matches the size-preset tabs below.
@@ -85,6 +93,17 @@ const SAMPLE_SCOPE_OPTIONS: { value: RetouchSampleScope; label: string }[] = [
   { value: 'up-to', label: 'Current & Below' },
   { value: 'only', label: 'Current Layer' },
 ];
+
+const TONAL_RANGE_OPTIONS = [
+  { value: 'shadows', label: 'Shadows' },
+  { value: 'midtones', label: 'Midtones' },
+  { value: 'highlights', label: 'Highlights' },
+] as const;
+
+const SPONGE_MODE_OPTIONS = [
+  { value: 'desaturate', label: 'Desaturate' },
+  { value: 'saturate', label: 'Saturate' },
+] as const;
 
 /**
  * Labels for the two masked-filter stroke ops. The switch itself is display-
@@ -163,6 +182,17 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
     filterParamValue,
     filterParamChange,
     filterParamDragEnd,
+    dodgeBurnRange,
+    setDodgeBurnRange,
+    dodgeBurnProtectTones,
+    setDodgeBurnProtectTones,
+    spongeMode,
+    setSpongeMode,
+    spongeVibrance,
+    setSpongeVibrance,
+    redEyeSensValue,
+    redEyeSensChange,
+    redEyeSensDragEnd,
   } = useRetouchPanel();
 
   // Live Alt channel for the masked-filter Action indicator (hold Alt =
@@ -312,7 +342,8 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
 
   return (
     <div className="flex flex-col gap-2 p-1">
-      {/* Top: Variant switch (five retouch modes) */}
+      {/* Top: Variant switch (nine retouch modes on a 5-column grid — the
+          second row holds Dodge / Burn / Sponge / Red Eye) */}
       <div className="flex flex-col gap-1.5">
         <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight px-1">
           Tools (Tab to cycle)
@@ -322,6 +353,7 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
           value={toolMode}
           onChange={(v) => setToolMode(v as typeof toolMode)}
           size="sm"
+          columns={5}
         />
       </div>
 
@@ -494,6 +526,73 @@ export const RetouchPanel = React.memo(function RetouchPanel() {
             // receiving every live emission verbatim — no local buffering.
             liveBuffer={false}
           />
+          {(toolMode === 'dodge' || toolMode === 'burn') && (
+            <>
+              <div className="mt-0.5 flex flex-col gap-1.5">
+                <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight px-1">
+                  Range
+                </span>
+                <FunctionTabs
+                  options={TONAL_RANGE_OPTIONS as unknown as { value: string; label: string }[]}
+                  value={dodgeBurnRange}
+                  onChange={(v) => setDodgeBurnRange(v as typeof dodgeBurnRange)}
+                  size="sm"
+                />
+              </div>
+              <ParamSwitchRow
+                spec={{
+                  kind: 'switch',
+                  key: 'dodgeBurnProtectTones',
+                  label: 'Protect Tones',
+                  ariaLabel: 'Protect Tones',
+                  defaultValue: true,
+                  disabled: false,
+                }}
+                checked={dodgeBurnProtectTones}
+                size="default"
+                activeColor="bg-indigo-500"
+                onChange={setDodgeBurnProtectTones}
+              />
+            </>
+          )}
+          {toolMode === 'sponge' && (
+            <>
+              <div className="mt-0.5 flex flex-col gap-1.5">
+                <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-tight px-1">
+                  Mode
+                </span>
+                <FunctionTabs
+                  options={SPONGE_MODE_OPTIONS as unknown as { value: string; label: string }[]}
+                  value={spongeMode}
+                  onChange={(v) => setSpongeMode(v as typeof spongeMode)}
+                  size="sm"
+                />
+              </div>
+              <ParamSwitchRow
+                spec={{
+                  kind: 'switch',
+                  key: 'spongeVibrance',
+                  label: 'Vibrance',
+                  ariaLabel: 'Vibrance protection',
+                  defaultValue: true,
+                  disabled: false,
+                }}
+                checked={spongeVibrance}
+                size="default"
+                activeColor="bg-indigo-500"
+                onChange={setSpongeVibrance}
+              />
+            </>
+          )}
+          {toolMode === 'redEye' && maskedSpecs.maskSensitivity && (
+            <ParamSliderRow
+              spec={maskedSpecs.maskSensitivity}
+              value={redEyeSensValue}
+              onChange={redEyeSensChange}
+              onDragEnd={redEyeSensDragEnd}
+              liveBuffer={false}
+            />
+          )}
           {/* Action indicator (display-only): the stroke op is switched live
               by HOLDING Alt on the canvas (hold = Restore, release = Paint),
               so this row only mirrors the channel's current state and must
