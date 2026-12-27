@@ -19,7 +19,7 @@
 
 "use client";
 
-import React, { useCallback, useMemo } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import {
   Eraser,
@@ -347,6 +347,17 @@ export const CraftContainerComponent = React.memo(
       ? getLayerKind(activeLayer.type).ui(activeLayer)
       : null;
 
+    // Remember the last armed craft so leaving 'craft' mode (for example
+    // pressing Space to pan/clip) keeps the panel in a quasi-open inferred
+    // state instead of flashing empty.
+    const [lastCraft, setLastCraft] = useState<CraftType | null>(null);
+    useEffect(() => {
+      if (activeCraft != null) {
+        setLastCraft(activeCraft);
+      }
+    }, [activeCraft]);
+    const displayInferredCraft = inferredCraft ?? lastCraft;
+
     const panels = useMemo<ContributedPanel[]>(() => {
       const targetSlot = CraftContainerAPI.slots.panel;
       const result: ContributedPanel[] = [];
@@ -373,7 +384,7 @@ export const CraftContainerComponent = React.memo(
       return result;
     }, [pluginList, activeFrame, plugins]);
 
-    const effectiveCraft = activeCraft ?? inferredCraft;
+    const effectiveCraft = activeCraft ?? displayInferredCraft;
     const activeEntries = useMemo(() => {
       if (!effectiveCraft) return [];
       const panelGroupCraft =
@@ -413,7 +424,7 @@ export const CraftContainerComponent = React.memo(
             <>
               <CraftContainerButtonGroup
                 activeCraft={activeCraft}
-                inferredCraft={inferredCraft}
+                inferredCraft={displayInferredCraft}
               />
               <SplitButton
                 icon={<Settings size={12} />}
