@@ -18,6 +18,7 @@
  */
 
 import { EditorPlugin } from "@opengpex/editor/core/types";
+import { groupSlotOf } from "@opengpex/editor/core/helpers/drawer";
 import { Cpu } from "lucide-react";
 import { AIToolsDrawerContent } from "./components";
 import { AIToolsSettings } from "./settings";
@@ -69,7 +70,8 @@ export const plugin: EditorPlugin = {
 
   // --- 2. UI Entry ---
   icon: <AIToolsIcon />,
-  slot: "SIDE_BAR",
+  // Folded into the shell's AI drawer group; the group owns bar placement.
+  slot: groupSlotOf('ai'),
   show: 'frame-required',
 
   order: 2300,
@@ -91,7 +93,6 @@ export const plugin: EditorPlugin = {
       return frame?.latestClipTool === 'sam';
     },
     collapseWhenFalse: 'restore',
-    priority: 150,
   },
 
   // --- 5. Initial Config ---

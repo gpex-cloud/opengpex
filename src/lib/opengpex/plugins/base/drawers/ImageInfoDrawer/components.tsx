@@ -26,7 +26,7 @@ import { getClipBox, getClipSelectionDims } from "@opengpex/editor/core/helpers/
 
 import { useImageInfoMetadata, useExportConfig, useClipMode } from "./hooks";
 import { isComfyUiWorkflow, fileCarriesHdr } from "@opengpex/editor/core/files";
-import { DrawerHeader } from "@opengpex/editor/workspace/components/DrawerHeader";
+import { DrawerHeader } from "@opengpex/editor/workspace/components/drawer/DrawerPanel";
 import { FrameInfoPanel } from "./components/FrameInfoPanel";
 import { AiGenerationPanel } from "./components/AiGenerationPanel";
 import { ResizeExportControls } from "./components/ResizeExportControls";
@@ -118,7 +118,7 @@ export function ImageInfoComponent() {
     <div className="flex flex-col gap-2 px-2 pt-1 pb-1">
       {/* Header */}
       <DrawerHeader
-        icon={<Info size={12} className="text-indigo-600 dark:text-indigo-400" />}
+        icon={<Info size={18} className="text-indigo-600 dark:text-indigo-400" />}
         title={
           <span className="text-[10px] font-black uppercase tracking-[0.15em] text-[var(--text-muted)]">
             Informations

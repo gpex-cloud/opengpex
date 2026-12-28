@@ -26,7 +26,7 @@ import FancyButton from '@opengpex/editor/widgets/FancyButton';
 import ActionButton from '@opengpex/editor/widgets/ActionButton';
 import ActionDropdown from '@opengpex/editor/widgets/ActionDropdown';
 import type { ActionOption } from '@opengpex/editor/widgets/ActionDropdown';
-import { DrawerHeader } from '@opengpex/editor/workspace/components/DrawerHeader';
+import { DrawerHeader } from '@opengpex/editor/workspace/components/drawer/DrawerPanel';
 import Tooltip from '@opengpex/editor/widgets/Tooltip';
 import { usePluginSelfBusy, useEditorState } from '@opengpex/editor/core/context';
 import { ComfyBridgeIcon } from '../icon';
@@ -226,7 +226,7 @@ export const ComfyBridgeDrawer = React.memo(function ComfyBridgeDrawer() {
     <div className="flex flex-col gap-2 px-2 pt-1 pb-1 overflow-hidden">
       {/* ─── Header ──────────────────────────────────────────────── */}
       <DrawerHeader
-        icon={<ComfyBridgeIcon size={12} className="text-emerald-600 dark:text-emerald-400" />}
+        icon={<ComfyBridgeIcon size={18} className="text-emerald-600 dark:text-emerald-400" />}
         title={
           environments.length <= 1 ? (
             <div className="flex items-center gap-1.5">

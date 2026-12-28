@@ -147,7 +147,7 @@ export const getWorkspaceStyles = (
         },
 
         drawerBarItem: {
-            className: `relative flex items-center justify-center transition-all duration-300 cursor-pointer active:scale-95 [&_svg]:!w-5 [&_svg]:!h-5 w-[34px] h-[34px] rounded-lg bg-[var(--bg-panel)]/80 backdrop-blur-xl border border-[var(--border-subtle)] shadow-xl pointer-events-auto`
+            className: `relative flex items-center justify-center transition-all duration-300 cursor-pointer active:scale-95 [&_svg]:!w-5 [&_svg]:!h-5 w-[34px] h-[34px] rounded-lg bg-[var(--bg-panel)]/80 backdrop-blur-xl border border-black/12 dark:border-white/15 shadow-xl pointer-events-auto`
         },
 
         drawerBarItemActive: {

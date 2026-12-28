@@ -18,6 +18,7 @@
  */
 
 import { EditorPlugin } from '@opengpex/editor/core/types';
+import { groupSlotOf } from '@opengpex/editor/core/helpers/drawer';
 import { Link } from 'lucide-react';
 import { ComfyBridgeDrawer } from './components';
 import { ComfyBridgeSettings } from './settings';
@@ -43,7 +44,8 @@ export const plugin: EditorPlugin = {
 
   // --- 2. UI Entry ---
   icon: <ComfyBridgeIcon />,
-  slot: 'SIDE_BAR',
+  // Folded into the shell's AI drawer group; the group owns bar placement.
+  slot: groupSlotOf('ai'),
   order: 2200,
   // show: 'frame-required',
 

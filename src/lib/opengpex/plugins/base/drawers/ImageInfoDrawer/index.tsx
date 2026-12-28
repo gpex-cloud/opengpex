@@ -70,7 +70,6 @@ export const plugin: EditorPlugin = {
   autoReveal: {
     // Expand when a frame (image) is opened
     when: (state) => !!state.activeFrameId,
-    priority: 100,
   },
 
   // --- 5. Capabilities ---

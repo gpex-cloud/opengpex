@@ -39,7 +39,7 @@ import {
 import { Layer, Frame } from "@opengpex/editor/core/types";
 import ActionButton from "@opengpex/editor/widgets/ActionButton";
 import ActionDropdown from "@opengpex/editor/widgets/ActionDropdown";
-import { DrawerHeader } from "@opengpex/editor/workspace/components/DrawerHeader";
+import { DrawerHeader } from "@opengpex/editor/workspace/components/drawer/DrawerPanel";
 import { useLayerCommands, useLayerReorderDraft, useMaskEditMonitor, useMergeSelected } from "../hooks";
 import { computeClipDisplayMap, computeClipBaseAvailability } from "@opengpex/editor/core/layer/cmask";
 import { canMergeBackFragment, countLiveCutFragments } from "@opengpex/editor/core/layer/cut-link";
@@ -331,7 +331,7 @@ export function LayersPanel({
   return (
     <div className="flex flex-col gap-2 px-2 pt-1 pb-1 overflow-hidden">
       <DrawerHeader
-        icon={<Layers size={12} className="text-indigo-600 dark:text-indigo-400" />}
+        icon={<Layers size={18} className="text-indigo-600 dark:text-indigo-400" />}
         title={
           <ActionDropdown
             options={[

@@ -75,7 +75,6 @@ export const plugin: EditorPlugin = {
             return layer?.metadata?.gifSequenceId != null;
          });
       },
-      priority: 110,
    },
 
    // --- 5. Capabilities ---

@@ -2,6 +2,10 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.6.3
+
+- Workspace: Related drawers now fold into a single bar slot — the **AI** group (AI Bridge, Comfy Bridge, AI Tools) and the **Tune** group (Adjustment, Filters, Layer Effects). Hover a group pill to see its members, click to open, and switch members from tabs inside the panel.
+
 ## 2.6.2
 
 - Retouch: Four new toning brushes join the panel — Dodge brightens, Burn darkens, Sponge boosts or tames saturation, and Red Eye clears flash red-eye — each with its own dials, and Dodge and Burn gain a Protect Tones switch that keeps colours true while toning.

@@ -49,7 +49,7 @@ import FancyGroup, {
 } from "@opengpex/editor/widgets/FancyGroup";
 import SplitButton from "@opengpex/editor/widgets/SplitButton";
 import Tooltip from "@opengpex/editor/widgets/Tooltip";
-import { DrawerHeader } from "@opengpex/editor/workspace/components/DrawerHeader";
+import { DrawerHeader } from "@opengpex/editor/workspace/components/drawer/DrawerPanel";
 import { PluginErrorBoundary } from "@opengpex/editor/workspace/components/PluginErrorBoundary";
 import { SettingsPanelAPI } from "../../panels/SettingsPanel/protocols";
 import { MosaicIcon, RETOUCH_MODE_ICONS } from "@opengpex/editor/icons";
@@ -411,7 +411,7 @@ export const CraftContainerComponent = React.memo(
         <DrawerHeader
           icon={
             <PencilRuler
-              size={12}
+              size={18}
               className="text-indigo-600 dark:text-indigo-400"
             />
           }

@@ -18,6 +18,7 @@
  */
 
 import { EditorPlugin } from "@opengpex/editor/core/types";
+import { groupSlotOf } from "@opengpex/editor/core/helpers/drawer";
 import { Key } from "lucide-react";
 import { AIGenerationDrawer } from "./components";
 import { AIBridgeSettings } from "./panels/EndPointSettings";
@@ -45,7 +46,8 @@ export const plugin: EditorPlugin = {
 
   // --- 2. UI Entry ---
   icon: <AIBridgeIcon />,
-  slot: "SIDE_BAR",
+  // Folded into the shell's AI drawer group; the group owns bar placement.
+  slot: groupSlotOf("ai"),
   order: 2100,
 
   // --- 3. Core Implementation ---
@@ -72,19 +74,21 @@ export const plugin: EditorPlugin = {
   commands: Object.values(AI_BRIDGE_COMMANDS),
 
   // --- 6. Contributions ---
-  contributions: { ui: [
-    {
-      slot: "SETTINGS_CONFIG_PANEL",
-      group: "ai-bridge",
-      component: AIBridgeSettings,
-      title: "AI Bridge Keys",
-      icon: <Key size={12} />,
-      order: 532,
-    },
-    {
-      slot: "DOCK_ACTIONS",
-      component: AgentDockButton,
-      order: 10,
-    },
-  ] },
+  contributions: {
+    ui: [
+      {
+        slot: "SETTINGS_CONFIG_PANEL",
+        group: "ai-bridge",
+        component: AIBridgeSettings,
+        title: "AI Bridge Keys",
+        icon: <Key size={12} />,
+        order: 532,
+      },
+      {
+        slot: "DOCK_ACTIONS",
+        component: AgentDockButton,
+        order: 10,
+      },
+    ],
+  },
 };

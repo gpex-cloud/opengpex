@@ -197,3 +197,54 @@ export const SNAP_ENABLED: boolean = true;
  * disables it globally on the server side.
  */
 export const SYSTEM_UPDATES_AUTO_CHECK: boolean = true;
+
+
+/** -----------------------------------------------------------------*/
+/** Workspace Shell · Drawer Groups ---------------------------------*/
+/** -----------------------------------------------------------------*/
+
+/**
+ * Fixed drawer group declarations for the workspace drawer bar.
+ *
+ * A group folds several SIDE_BAR drawer plugins into one bar slot: a drawer
+ * joins by pointing its `slot` at the group's slot (`groupSlotOf(id)`), and
+ * drawers keeping `slot: 'SIDE_BAR'` stay standalone. Members render inside
+ * one panel headed by the group's member tab strip.
+ *
+ * Shape per entry: id (stable ascii), slot (must equal groupSlotOf(id)),
+ * label (pill fallback glyph), icon (optional NAME — resolved at render:
+ * project icons.tsx exports by signature first, curated lucide names
+ * second), side ('left' | 'right' default dock), order (fallback sort).
+ * Structural typing is applied by the mechanism layer (core/helpers/drawer
+ * DrawerGroupCore); this file stays plain configuration — no imports, no
+ * annotations.
+ *
+ * INTERNAL preset — deliberately NOT listed in PRESET_MANIFEST: groups are
+ * code-declared today, invisible to the Preferences panel and never
+ * persisted as overrides. To expose them later, add a manifest entry for
+ * this key (a structured group editor will be needed — the manifest control
+ * types only cover scalars today).
+ *
+ * The icon value is an icon NAME (not a visual): resolution happens at
+ * render time via resolveNamedIcon (project icons.tsx exports by
+ * signature first, curated lucide names second), keeping this module free
+ * of React and visual assets.
+ */
+export const DRAWER_GROUPS = [
+  {
+    id: 'ai',
+    slot: 'DRAWER_GROUP_AI',
+    label: 'AI',
+    icon: 'ai_text',
+    side: 'right',
+    order: 2100,
+  },
+  {
+    id: 'tune',
+    slot: 'DRAWER_GROUP_TUNE',
+    label: 'Tune',
+    icon: 'SlidersHorizontal',
+    side: 'right',
+    order: 3150,
+  },
+] as const;

@@ -23,7 +23,7 @@ import React, { useState, useCallback, useEffect } from 'react';
 import { Settings, ChevronDown } from 'lucide-react';
 import { useEditorState, useEditorServices, usePluginCommands, usePluginSelfConfig } from '@opengpex/editor/core/context';
 import ActionDropdown from '@opengpex/editor/widgets/ActionDropdown';
-import { DrawerHeader } from '@opengpex/editor/workspace/components/DrawerHeader';
+import { DrawerHeader } from '@opengpex/editor/workspace/components/drawer/DrawerPanel';
 import { initBusySync } from './_shared';
 import { bgRemoverStore } from './bgremover/store';
 import { segStore } from './segmentation/store';

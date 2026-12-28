@@ -21,6 +21,9 @@
 
 
 import { EditorContextValue, EditorCommand } from '@opengpex/editor/core/types';
+import {
+  ensureDrawerOpen,
+} from '@opengpex/editor/core/helpers/drawer';
 import type {
   AdjustmentState,
   Layer,
@@ -90,12 +93,9 @@ function clearEditTarget(ctx: EditorContextValue) {
 function openDrawerWithTool(ctx: EditorContextValue, tool: GradingTool) {
   if (!ctx.activeFrame) return;
 
-  // 1. Ensure drawer is open
-  const pluginUid = `${P.PLUGIN_AUTHOR}.${P.PLUGIN_ID}`;
-  const currentIds = ctx.state.ui.activeSidebarIds || [];
-  if (!currentIds.includes(pluginUid)) {
-    ctx.actions.updateUI({ activeSidebarIds: [...currentIds, pluginUid] });
-  }
+  // 1. Ensure drawer is open — the shared "open me" mechanism (idempotent,
+  // group-aware; already open = no write at all).
+  ensureDrawerOpen(ctx, `${P.PLUGIN_AUTHOR}.${P.PLUGIN_ID}`);
 
   // 2. Switch to the target tool panel
   setActiveTool(ctx, tool);

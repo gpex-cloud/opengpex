@@ -67,7 +67,6 @@ export const plugin: EditorPlugin = {
       const frame = state.frames.byId[state.activeFrameId];
       return !!frame && frame.layers.order.length > 1;
     },
-    priority: 90,
   },
 
   // --- 5. Capabilities ---

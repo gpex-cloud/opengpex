@@ -25,7 +25,7 @@ import { ChartSpline, Check, NotebookText, RotateCcw as ResetIcon, Settings } fr
 import { useEditorState, useEditorServices, usePluginCommands } from "@opengpex/editor/core/context";
 import type { AdjustmentDrawerCommandsMap } from "./commands.d";
 import SplitButton from "@opengpex/editor/widgets/SplitButton";
-import { DrawerHeader } from "@opengpex/editor/workspace/components/DrawerHeader";
+import { DrawerHeader } from "@opengpex/editor/workspace/components/drawer/DrawerPanel";
 import { type ActionOption } from "@opengpex/editor/widgets/ActionDropdown";
 import ActionGroup, { type ActionGroupItem } from "@opengpex/editor/widgets/ActionGroup";
 import { BasicPanel } from "./panels/basic";
@@ -307,7 +307,7 @@ export const AdjustmentDrawerComponent = React.memo(function AdjustmentDrawerCom
   return (
     <div className="flex flex-col gap-2 px-2 pt-1 pb-1">
       <DrawerHeader
-        icon={<ChartSpline size={12} className="text-indigo-600 dark:text-indigo-400" />}
+        icon={<ChartSpline size={18} className="text-indigo-600 dark:text-indigo-400" />}
         title={
           <span className="text-[10px] font-black uppercase tracking-[0.15em] text-[var(--text-muted)]">
             Adjmt

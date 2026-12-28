@@ -17,28 +17,20 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
+import { useId } from "react";
+
+const CLOUD_PATH =
+  "M19.8 21.6H12.2a2.9 2.9 0 0 1-.45-5.76 3.9 3.9 0 0 1 7.4-.95 3.15 3.15 0 0 1 .65 6.71Z";
+
 /**
- * AIBridgeIcon: Modern sidebar icon — bold "AI" text + sparkle (top-right) + link chain (bottom-right).
- *
- * The busy/generating animation is now handled generically by DrawerBar via
- * the PluginService.isBusy() mechanism — no per-plugin animation code needed.
- *
- * Design:
- * • Bold "AI" text (left) — immediate recognition.
- * • 4-pointed sparkle star (top-right) — modern AI indicator.
- * • Link/chain icon (bottom-right) — echoes "Bridge" name, indicates connection to external API.
- *
- * Visual layout (24×24 viewBox):
- *   ┌────────────────────────┐
- *   │               ✦        │  sparkle (top-right)
- *   │  ██   ██              │
- *   │  █ █   █              │  Bold "AI" (left)
- *   │  ███   █              │
- *   │  █ █   █              │
- *   │  █ █  ███    🔗       │  Link/chain (bottom-right)
- *   └────────────────────────┘
+ * AIBridgeIcon: Modern sidebar icon — bold "AI" text layered behind a solid
+ * cloud badge with a crisp knockout cutout so the overlap reads cleanly on
+ * any light, dark, or accent background down to 14px.
  */
 export function AIBridgeIcon({ size = 24, className }: { size?: number; className?: string } = {}) {
+  const rawId = useId();
+  const maskId = `ai-bridge-cloud-cutout-${rawId.replace(/:/g, "")}`;
+
   return (
     <svg
       width={size}
@@ -49,33 +41,65 @@ export function AIBridgeIcon({ size = 24, className }: { size?: number; classNam
       className={className}
       aria-hidden="true"
     >
-      {/* 1. "AI" Text — Shifted upward (y changed from 18 to 15) */}
+      <defs>
+        {/* Cutout halo around the foreground cloud so it separates cleanly from "AI". */}
+        <mask id={maskId}>
+          <rect x="0" y="0" width="24" height="24" fill="white" />
+          <path
+            d={CLOUD_PATH}
+            fill="black"
+            stroke="black"
+            strokeWidth="2.4"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          />
+        </mask>
+      </defs>
+
+      {/* 1. Larger bold "AI" anchor, masked where the cloud overlaps */}
       <text
-        x="0"
-        y="15"
-        fontSize="14"
+        x="0.2"
+        y="15.5"
+        fontSize="16.5"
         fontWeight="900"
         fill="currentColor"
         fontFamily="system-ui, -apple-system, sans-serif"
-        letterSpacing="-0.5"
+        letterSpacing="-0.7"
+        mask={`url(#${maskId})`}
       >
         AI
       </text>
 
-      {/* 2. Chain Link Group — Translated downward and rotated 90 degrees */}
-      <g
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        fill="none"
-        opacity="0.75"
-        transform="translate(0, 1.5) rotate(90, 18, 16.5)"
-      >
-        {/* Upper Link */}
-        <rect x="15" y="12" width="3.5" height="6" rx="1.75" transform="rotate(-45, 16.75, 15)" />
-        {/* Lower Link */}
-        <rect x="17.5" y="16" width="3.5" height="6" rx="1.75" transform="rotate(-45, 19.25, 19)" />
-      </g>
+      {/* 2. Solid foreground cloud badge (bottom-right) */}
+      <path d={CLOUD_PATH} fill="currentColor" />
+    </svg>
+  );
+}
+
+/**
+ * LLMIcon: High-contrast geometric "LLM" badge designed to stay large and
+ * legible from 24px rail slots down to 14px group tabs across all platforms.
+ */
+export function LLMIcon({ size = 24, className }: { size?: number; className?: string } = {}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      className={className}
+      aria-hidden="true"
+    >
+      {/* L1 */}
+      <path d="M1.5 5.5H3.6V16.4H6V18.5H1.5V5.5Z" fill="currentColor" />
+      {/* L2 */}
+      <path d="M7.5 5.5H9.6V16.4H12V18.5H7.5V5.5Z" fill="currentColor" />
+      {/* M */}
+      <path
+        d="M13.5 5.5H15.7L18 11.4L20.3 5.5H22.5V18.5H20.4V9.8L18.75 14.1H17.25L15.6 9.8V18.5H13.5V5.5Z"
+        fill="currentColor"
+      />
     </svg>
   );
 }

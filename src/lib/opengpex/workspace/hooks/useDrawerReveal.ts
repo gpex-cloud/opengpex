@@ -21,6 +21,13 @@
 
 import { useRef, useEffect, useMemo, useCallback } from 'react';
 import type { EditorState, EditorActions, BuiltPlugin } from '@opengpex/editor/core/types';
+import {
+  activeMemberUidOf,
+  closeDrawerUid,
+  instanceOfMember,
+  openDrawerUid,
+  ResolvedDrawerGroup,
+} from '@opengpex/editor/core/helpers/drawer';
 
 /**
  * useDrawerReveal — Declarative Drawer auto-reveal engine
@@ -37,6 +44,12 @@ import type { EditorState, EditorActions, BuiltPlugin } from '@opengpex/editor/c
  *      Opens on false→true, always closes on true→false.
  * 3. First-render immunity: On mount, conditions are seeded without triggering edges.
  *    This prevents persisted state from causing spurious opens on page refresh.
+ * 4. Group-aware writes: every activation/close goes through the drawer
+ *    verb layer, so activating a group member evicts its active siblings
+ *    (the group renders one panel at most). For 'restore' members the
+ *    activation edge snapshots the sibling it evicted and the exit edge
+ *    refills it when the user never engaged the panel — "return to where
+ *    the group was" instead of collapsing the whole group.
  *
  * Performance:
  * - useMemo computes conditions from minimal state slices (not the full state object).
@@ -44,16 +57,125 @@ import type { EditorState, EditorActions, BuiltPlugin } from '@opengpex/editor/c
  * - activeSidebarIds is read via ref to avoid snapshot overwrites in 'restore' mode.
  * - Single updateUI call per batch.
  */
+
+/** Plain rule view of one plugin's auto-reveal config (pure-function input). */
+export interface RevealRuleView {
+  uid: string;
+  collapseWhenFalse?: 'sticky' | 'restore' | 'collapse';
+}
+
+/** Mutable-across-edges bookkeeping owned by the hook (snapshots). */
+export interface RevealEdgeState {
+  prevConditions: Record<string, boolean>;
+  /** For 'restore' mode: whether the drawer was open before activation. */
+  preActivationOpen: Record<string, boolean>;
+  /** For 'restore' group members: the sibling uid the activation clamp
+   * evicted (0 or 1 members), refilled on an un-engaged exit. */
+  preActivationSibling: Record<string, string | null>;
+}
+
+/**
+ * Pure edge application for one batch of reveal rules. Reads the current
+ * activation array, applies each false→true / true→false transition and
+ * returns the next array plus the advanced snapshot state. No React, no
+ * dispatch — the hook commits the result.
+ */
+export function applyRevealEdges(params: {
+  rules: readonly RevealRuleView[];
+  conditionResults: Record<string, boolean>;
+  currentIds: readonly string[];
+  instances: readonly ResolvedDrawerGroup[];
+  /** uids actually rendered on this side; only visible siblings refill. */
+  renderedUids: ReadonlySet<string>;
+  state: RevealEdgeState;
+}): { nextIds: string[]; changed: boolean; state: RevealEdgeState } {
+  const prevConditions = { ...params.state.prevConditions };
+  const preActivationOpen = { ...params.state.preActivationOpen };
+  const preActivationSibling = { ...params.state.preActivationSibling };
+  let nextIds = [...params.currentIds];
+  let changed = false;
+
+  for (const rule of params.rules) {
+    const uid = rule.uid;
+    const shouldShow = params.conditionResults[uid] ?? false;
+    const wasShowing = prevConditions[uid] ?? false;
+    // Read the working array so a previous iteration's group clamp (an
+    // earlier member's activation evicting this one) is reflected.
+    const isActive = nextIds.includes(uid);
+
+    if (shouldShow && !wasShowing) {
+      // Edge false→true: snapshot the sibling the open verb is about to
+      // evict BEFORE rewriting the array (restore-mode refill source).
+      const instance = instanceOfMember(uid, params.instances);
+      let evictedSibling: string | null = null;
+      if (instance && !isActive) {
+        const siblings = instance.members.filter((m) => m.uid !== uid);
+        evictedSibling = activeMemberUidOf(nextIds, siblings);
+      }
+      if (!isActive) {
+        nextIds = openDrawerUid(nextIds, uid, params.instances);
+        changed = true;
+      }
+      if (rule.collapseWhenFalse === 'restore') {
+        preActivationOpen[uid] = isActive;
+        preActivationSibling[uid] = evictedSibling;
+      }
+    } else if (!shouldShow && wasShowing) {
+      // Edge true→false
+      if (rule.collapseWhenFalse === 'collapse' && isActive) {
+        // Always collapse
+        nextIds = closeDrawerUid(nextIds, uid, params.instances);
+        changed = true;
+      } else if (rule.collapseWhenFalse === 'restore') {
+        // Restore pre-activation state
+        const wasOpenBefore = preActivationOpen[uid] ?? true;
+        if (!wasOpenBefore && isActive) {
+          // Close the transient member and refill the evicted sibling in
+          // ONE committed result, so the group lands back on its original
+          // member instead of collapsing. A sibling that has become
+          // invisible (pruned/hidden since activation) is skipped — the
+          // render layer degrades the group to its collapsed pill anyway.
+          nextIds = closeDrawerUid(nextIds, uid, params.instances);
+          const sibling = preActivationSibling[uid] ?? null;
+          if (sibling !== null && params.renderedUids.has(sibling)) {
+            nextIds = openDrawerUid(nextIds, sibling, params.instances);
+          }
+          changed = true;
+        }
+        delete preActivationOpen[uid];
+        delete preActivationSibling[uid];
+      }
+      // 'sticky' (default/undefined): do nothing
+    }
+
+    prevConditions[uid] = shouldShow;
+  }
+
+  return {
+    nextIds,
+    changed,
+    state: { prevConditions, preActivationOpen, preActivationSibling },
+  };
+}
+
 export function useDrawerReveal(
   revealPlugins: BuiltPlugin[],
   state: EditorState,
   actions: EditorActions,
+  /** uids rendered on this side (standalone entries + group members) —
+   * bounds the sibling refill to drawers the user can actually see. */
+  renderedUids: ReadonlySet<string>,
+  /** Resolved drawer groups; every write goes through the group-aware
+   * verb layer, so activations clamp to one member per group. */
+  groupInstances: readonly ResolvedDrawerGroup[],
 ) {
   const prevConditions = useRef<Record<string, boolean>>({});
   /** Establish baseline on initial render before edge detection begins */
   const isInitialized = useRef(false);
   /** For 'restore' mode plugins: snapshot of whether drawer was open before activation */
   const preActivationOpen = useRef<Record<string, boolean>>({});
+  /** For 'restore' mode group members: sibling uid evicted at activation */
+  const preActivationSibling = useRef<Record<string, string | null>>({});
 
   // Keep a ref to activeSidebarIds so we can read the latest value without
   // adding it to the conditionResults memo (which would cause snapshot overwrites).
@@ -93,49 +215,28 @@ export function useDrawerReveal(
       return;
     }
 
-    const currentIds = activeSidebarIdsRef.current || [];
-    let nextIds = [...currentIds];
-    let changed = false;
+    const result = applyRevealEdges({
+      rules: revealPlugins.map((p) => ({
+        uid: p.uid,
+        collapseWhenFalse: p.autoReveal?.collapseWhenFalse,
+      })),
+      conditionResults,
+      currentIds: activeSidebarIdsRef.current || [],
+      instances: groupInstances,
+      renderedUids,
+      state: {
+        prevConditions: prevConditions.current,
+        preActivationOpen: preActivationOpen.current,
+        preActivationSibling: preActivationSibling.current,
+      },
+    });
 
-    for (const plugin of revealPlugins) {
-      const shouldShow = conditionResults[plugin.uid] ?? false;
-      const wasShowing = prevConditions.current[plugin.uid] ?? false;
-      const isActive = currentIds.includes(plugin.uid);
-      const rule = plugin.autoReveal!;
+    prevConditions.current = result.state.prevConditions;
+    preActivationOpen.current = result.state.preActivationOpen;
+    preActivationSibling.current = result.state.preActivationSibling;
 
-      if (shouldShow && !wasShowing) {
-        // Edge false→true: open drawer if not already open
-        if (!isActive) {
-          nextIds.push(plugin.uid);
-          changed = true;
-        }
-        // 'restore' mode: snapshot pre-activation open state
-        if (rule.collapseWhenFalse === 'restore') {
-          preActivationOpen.current[plugin.uid] = isActive;
-        }
-      } else if (!shouldShow && wasShowing) {
-        // Edge true→false
-        if (rule.collapseWhenFalse === 'collapse' && isActive) {
-          // Always collapse
-          nextIds = nextIds.filter(id => id !== plugin.uid);
-          changed = true;
-        } else if (rule.collapseWhenFalse === 'restore') {
-          // Restore pre-activation state
-          const wasOpenBefore = preActivationOpen.current[plugin.uid] ?? true;
-          if (!wasOpenBefore && isActive) {
-            nextIds = nextIds.filter(id => id !== plugin.uid);
-            changed = true;
-          }
-          delete preActivationOpen.current[plugin.uid];
-        }
-        // 'sticky' (default/undefined): do nothing
-      }
-
-      prevConditions.current[plugin.uid] = shouldShow;
-    }
-
-    if (changed) {
-      actions.updateUI({ activeSidebarIds: nextIds });
+    if (result.changed) {
+      actions.updateUI({ activeSidebarIds: result.nextIds });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conditionResults]);

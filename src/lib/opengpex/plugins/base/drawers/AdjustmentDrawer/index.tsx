@@ -18,6 +18,7 @@
  */
 
 import { EditorPlugin } from "@opengpex/editor/core/types";
+import { groupSlotOf } from "@opengpex/editor/core/helpers/drawer";
 import { AdjustmentDrawerComponent } from "./components";
 import { ADJUSTMENT_COMMANDS } from "./commands";
 import { TatTool } from "./tat/TatTool";
@@ -66,7 +67,7 @@ export const plugin: EditorPlugin = {
 
   // --- 2. UI Entry ---
   icon: <ChartSpline size={20} />,
-  slot: "SIDE_BAR",
+  slot: groupSlotOf('tune'),
   show: "frame-required",
   order: 3150,
 

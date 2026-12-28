@@ -24,7 +24,7 @@ import { Layers, ChevronDown, Undo2 } from "lucide-react";
 import { useEditorState, useEditorServices } from "@opengpex/editor/core/context";
 import ActionButton from "@opengpex/editor/widgets/ActionButton";
 import ActionDropdown from "@opengpex/editor/widgets/ActionDropdown";
-import { DrawerHeader } from "@opengpex/editor/workspace/components/DrawerHeader";
+import { DrawerHeader } from "@opengpex/editor/workspace/components/drawer/DrawerPanel";
 import { DISPLAY_CHANNEL_SIGNAL_KEY, CHANNEL_MASK_RGB } from "@opengpex/editor/core/engine";
 import { LayersPanel } from "./LayersPanel";
 import { ChannelsPanel } from "./ChannelsPanel";
@@ -55,7 +55,7 @@ export const LayersComponent = React.memo(function LayersComponent() {
     return (
       <div className="flex flex-col gap-2 px-2 pt-1 pb-1 overflow-hidden">
         <DrawerHeader
-          icon={<Layers size={12} className="text-indigo-600 dark:text-indigo-400" />}
+          icon={<Layers size={18} className="text-indigo-600 dark:text-indigo-400" />}
           title={
             <ActionDropdown
               options={[

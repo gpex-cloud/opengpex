@@ -43,7 +43,7 @@ import { AIBridgeIcon } from './icon';
 import FancyButton from "@opengpex/editor/widgets/FancyButton";
 import ActionButton from "@opengpex/editor/widgets/ActionButton";
 import ActionDropdown from "@opengpex/editor/widgets/ActionDropdown";
-import { DrawerHeader } from "@opengpex/editor/workspace/components/DrawerHeader";
+import { DrawerHeader } from "@opengpex/editor/workspace/components/drawer/DrawerPanel";
 import ComboInput from "@opengpex/editor/widgets/ComboInput";
 import FunctionTabs from "@opengpex/editor/widgets/FunctionTabs";
 import ComfyNumberInput from "@opengpex/editor/widgets/ComfyNumberInput";
@@ -263,7 +263,7 @@ export const AIGenerationDrawer = React.memo(function AIGenerationDrawer() {
     <div className="flex flex-col gap-2 px-2 pt-1 pb-1 overflow-hidden">
       {/* Header (always visible) */}
       <DrawerHeader
-        icon={<AIBridgeIcon size={12} className="text-indigo-600 dark:text-indigo-400" />}
+        icon={<AIBridgeIcon size={18} className="text-indigo-600 dark:text-indigo-400" />}
         title={
           config.endpoints.length <= 1 ? (
             <span className="text-[10px] font-black uppercase tracking-[0.15em] text-[var(--text-muted)]">

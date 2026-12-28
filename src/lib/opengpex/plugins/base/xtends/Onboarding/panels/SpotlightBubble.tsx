@@ -77,20 +77,15 @@ function computeBubblePosition(
 }
 
 /**
- * Check if any drawer panel is currently expanded (DOM-based detection).
- * Looks for wide panel elements (> 100px) inside the drawer bar containers.
+ * Check if any drawer bar currently reports active UI (either an expanded
+ * drawer panel or a hover-expanded group dock) via the shell's explicit
+ * `data-drawer-active` contract.
  */
-function isAnyDrawerExpanded(): boolean {
-  const bars = document.querySelectorAll("[data-drawer-bar]");
-  for (const bar of bars) {
-    const wideElements = bar.querySelectorAll('[style*="width"]');
-    for (const el of wideElements) {
-      const style = (el as HTMLElement).style;
-      const width = parseInt(style.width, 10);
-      if (width > 100) return true;
-    }
-  }
-  return false;
+function isAnyDrawerActive(): boolean {
+  return (
+    document.querySelector('[data-drawer-bar][data-drawer-active="true"]') !==
+    null
+  );
 }
 
 // ─── SpotlightBubble ─────────────────────────────────────────────────────────
@@ -138,37 +133,58 @@ export function SpotlightBubble({
     return () => window.removeEventListener("resize", handleResize);
   }, [visible, locateTarget]);
 
-  // Hide when any drawer panel is expanded AND re-locate when drawer shifts
-  //
-  // ⚠️ subtree:false — intentional. Setting subtree:true would cause the observer
-  // to re-fire on the bubble's own style updates (written by locateTarget/setPosStyle),
-  // creating an infinite repaint loop. We only need to watch direct children of the
-  // drawer bar to detect panel open/close transitions.
-  // RAF debounce further prevents multiple synchronous firings from batching into
-  // a single paint frame.
+  // Hide immediately when any drawer bar activates (expanded panel or hover-
+  // expanded group dock) via the shell's `data-drawer-active` attribute.
+  // When returning to inactive, wait for the drawer's exit/shrink transition
+  // (~300ms) to finish before re-measuring the target and showing the bubble,
+  // otherwise `getBoundingClientRect()` captures a mid-animation rect and
+  // strands the bubble offset from the resting icon.
+  // `subtree` stays false so frame-by-frame drag/transition style updates
+  // inside the bar never wake this observer.
   useEffect(() => {
     if (!visible) return;
     let rafId: ReturnType<typeof requestAnimationFrame>;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
     const check = () => {
       cancelAnimationFrame(rafId);
+      if (settleTimer) {
+        clearTimeout(settleTimer);
+        settleTimer = null;
+      }
       rafId = requestAnimationFrame(() => {
-        setHidden(isAnyDrawerExpanded());
-        locateTarget();
+        if (isAnyDrawerActive()) {
+          setHidden(true);
+          return;
+        }
+        settleTimer = setTimeout(() => {
+          settleTimer = null;
+          if (isAnyDrawerActive()) return;
+          locateTarget();
+          setHidden(false);
+        }, 320);
       });
     };
-    check();
+    rafId = requestAnimationFrame(() => {
+      if (isAnyDrawerActive()) {
+        setHidden(true);
+      } else {
+        locateTarget();
+        setHidden(false);
+      }
+    });
     const observer = new MutationObserver(check);
     const bars = document.querySelectorAll("[data-drawer-bar]");
     bars.forEach((bar) =>
       observer.observe(bar, {
         childList: true,
-        subtree: false, // do NOT watch subtree — avoids self-triggering loop
+        subtree: false,
         attributes: true,
-        attributeFilter: ["style"],
+        attributeFilter: ["data-drawer-active", "style"],
       }),
     );
     return () => {
       cancelAnimationFrame(rafId);
+      if (settleTimer) clearTimeout(settleTimer);
       observer.disconnect();
     };
   }, [visible, locateTarget]);

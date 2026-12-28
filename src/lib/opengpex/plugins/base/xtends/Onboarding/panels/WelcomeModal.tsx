@@ -20,7 +20,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { X, Zap, ArrowUpRight, Blend, Brush, SquareDashed, Sparkles } from "lucide-react";
+import { X, Zap, ArrowUpRight, Blend, Brush, SquareDashed, Sparkles, Layers } from "lucide-react";
 
 // ─── WelcomeModal ─────────────────────────────────────────────────────────────
 
@@ -112,6 +112,21 @@ export function WelcomeModal({
 
           {/* Body */}
           <div className="space-y-3 text-[12.5px] text-[var(--text-main)]/85 leading-[1.55]">
+            <div className="flex items-start gap-2.5">
+              <Layers size={14} className="text-indigo-400 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-semibold text-[var(--text-main)]">
+                  Grouped Drawers
+                </span>
+                {" — "}
+                the AI Bridge, Comfy Bridge, AI Tools, Adjustment, Filters and
+                Layer Effects drawers fold into two compact slots. Hover a
+                pill to reveal every member, click to open, and switch
+                members from the tab strip — tab order is yours to
+                rearrange.
+              </div>
+            </div>
+
             <div className="flex items-start gap-2.5">
               <Brush size={14} className="text-indigo-400 shrink-0 mt-0.5" />
               <div>

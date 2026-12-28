@@ -19,26 +19,22 @@
 
 "use client";
 
+import { useId } from "react";
+
+const WRENCH_HANDLE_RECT = { x: -6.8, y: -1.45, width: 8.6, height: 2.9, rx: 1.45 };
+const WRENCH_HEAD_PATH =
+  "M1.2 -3.1 L5.4 -3.1 A1.1 1.1 0 0 1 6.1 -1.2 L4.1 -1.2 A1.2 1.2 0 0 0 4.1 1.2 L6.1 1.2 A1.1 1.1 0 0 1 5.4 3.1 L1.2 3.1 Z";
+const WRENCH_TRANSFORM = "translate(16.2, 17.5) rotate(-42)";
+
 /**
- * AIToolsIcon: Drawer sidebar icon — bold "AI" text + wrench graphic.
- *
- * Design:
- * • Bold "AI" text (upper-left) — immediate recognition.
- * • Wrench icon (lower-right, tilted -40°) — universal "tools" metaphor,
- *   replaces the previous tiny unreadable "Tools" text (8.5px).
- * • The wrench consists of a rounded handle bar + open-end jaw head.
- *
- * Visual layout (24×24 viewBox):
- *   ┌────────────────────────┐
- *   │  ██   ██              │
- *   │  █ █   █              │  Bold "AI" (upper-left)
- *   │  ███   █              │
- *   │  █ █   █     🔧      │
- *   │  █ █  ███   /        │  Wrench (lower-right, tilted)
- *   │            /          │
- *   └────────────────────────┘
+ * AIToolsIcon: Drawer sidebar icon — bold "AI" text layered behind a solid
+ * wrench badge with a crisp knockout cutout matching AIBridgeIcon's visual
+ * language down to 14px.
  */
 export function AIToolsIcon({ size = 24, className }: { size?: number; className?: string } = {}) {
+  const rawId = useId();
+  const maskId = `ai-tools-wrench-cutout-${rawId.replace(/:/g, "")}`;
+
   return (
     <svg
       width={size}
@@ -49,25 +45,42 @@ export function AIToolsIcon({ size = 24, className }: { size?: number; className
       className={className}
       aria-hidden="true"
     >
-      {/* Bold "AI" — upper-left, prominent */}
+      <defs>
+        {/* Cutout halo around the foreground wrench so it separates cleanly from "AI". */}
+        <mask id={maskId}>
+          <rect x="0" y="0" width="24" height="24" fill="white" />
+          <g
+            transform={WRENCH_TRANSFORM}
+            fill="black"
+            stroke="black"
+            strokeWidth="2.4"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          >
+            <rect {...WRENCH_HANDLE_RECT} />
+            <path d={WRENCH_HEAD_PATH} />
+          </g>
+        </mask>
+      </defs>
+
+      {/* Bold "AI" anchor, matching AIBridgeIcon scale and masked at the overlap */}
       <text
-        x="1"
-        y="13"
-        fontSize="13"
+        x="0.2"
+        y="15.5"
+        fontSize="16.5"
         fontWeight="900"
         fill="currentColor"
         fontFamily="system-ui, -apple-system, sans-serif"
-        letterSpacing="-0.5"
+        letterSpacing="-0.7"
+        mask={`url(#${maskId})`}
       >
         AI
       </text>
 
-      {/* Wrench — lower-right area, tilted -40° for dynamic feel */}
-      <g transform="translate(15, 19) rotate(-40)" fill="currentColor">
-        {/* Handle: rounded bar */}
-        <rect x="-7" y="-1.2" width="8.5" height="2.4" rx="1.2" />
-        {/* Head with open jaw (U-shape opening on the right) */}
-        <path d="M1.5 -2.6 L5.2 -2.6 L5.2 -0.7 L3.8 -0.7 L3.8 0.7 L5.2 0.7 L5.2 2.6 L1.5 2.6 Z" />
+      {/* Solid foreground wrench badge (lower-right) */}
+      <g transform={WRENCH_TRANSFORM} fill="currentColor">
+        <rect {...WRENCH_HANDLE_RECT} />
+        <path d={WRENCH_HEAD_PATH} />
       </g>
     </svg>
   );

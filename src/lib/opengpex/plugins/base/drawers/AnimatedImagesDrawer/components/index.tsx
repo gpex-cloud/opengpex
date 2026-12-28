@@ -21,7 +21,7 @@
 
 import { Clapperboard } from "lucide-react";
 import { GifHandler } from "@opengpex/editor/core/files/handlers/gif";
-import { DrawerHeader } from "@opengpex/editor/workspace/components/DrawerHeader";
+import { DrawerHeader } from "@opengpex/editor/workspace/components/drawer/DrawerPanel";
 
 import { useAnimatedImagesPlayer, useAnimatedImagesExport } from "../hooks";
 import { frameDelayOf } from "../sequence";
@@ -50,7 +50,7 @@ export function AnimatedImagesComponent() {
       <div className="flex flex-col gap-2 px-2 pt-1 pb-1">
          {/* Header — always visible */}
          <DrawerHeader
-            icon={<Clapperboard size={12} className="text-indigo-600 dark:text-indigo-400" />}
+            icon={<Clapperboard size={18} className="text-indigo-600 dark:text-indigo-400" />}
             title={
                <span className="text-[10px] font-black uppercase tracking-[0.15em] text-[var(--text-muted)]">
                   Animated Images

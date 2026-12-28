@@ -76,6 +76,7 @@ import {
 } from '@opengpex/editor/core/layer/filters';
 import { FILTER_CATEGORY_ICONS } from '@opengpex/editor/icons';
 import { useEditorServices, useEditorState } from '@opengpex/editor/core/context';
+import { ensureDrawerOpen } from '@opengpex/editor/core/helpers/drawer';
 import { CMD_SET_FILTER_GROUP, FILTERS_DRAWER_UID } from '@opengpex/editor/plugins/base/drawers/FiltersDrawer/protocols';
 import {
   isEditingFilterInstance,
@@ -143,7 +144,7 @@ export function FilterMemberRow({
   layerId: string;
   instance: LayerFilterInstance;
 }) {
-  const { actions } = useEditorServices();
+  const { actions, plugins } = useEditorServices();
   const { activeFrame, state } = useEditorState();
 
   const enabled = instance.enabled;
@@ -239,10 +240,8 @@ export function FilterMemberRow({
                 actions.setActiveEdit(null);
                 return;
               }
-              const currentIds = state.ui?.activeSidebarIds || [];
-              if (!currentIds.includes(FILTERS_DRAWER_UID)) {
-                actions.updateUI({ activeSidebarIds: [...currentIds, FILTERS_DRAWER_UID] });
-              }
+              // Shared "open me" mechanism: idempotent, group-aware.
+              ensureDrawerOpen({ state, actions, plugins }, FILTERS_DRAWER_UID);
               if (activeFrame) {
                 actions.history.commitCheckpoint(activeFrame.id);
               }

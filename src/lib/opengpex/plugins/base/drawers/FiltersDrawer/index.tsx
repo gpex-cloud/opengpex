@@ -18,6 +18,7 @@
  */
 
 import { EditorPlugin } from "@opengpex/editor/core/types";
+import { groupSlotOf } from "@opengpex/editor/core/helpers/drawer";
 import { FiltersDrawerComponent } from "./components";
 import { FiltersPrismIcon } from "./icon";
 import { FILTER_COMMANDS } from "./commands";
@@ -68,7 +69,7 @@ export const plugin: EditorPlugin = {
 
   // --- 2. UI Entry ---
   icon: <FiltersPrismIcon size={20} />,
-  slot: "SIDE_BAR",
+  slot: groupSlotOf('tune'),
   show: "frame-required",
   order: 3155,
 

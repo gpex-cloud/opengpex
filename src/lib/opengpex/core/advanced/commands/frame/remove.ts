@@ -29,7 +29,7 @@ export const FrameRemoveCommand = {
       `Delete "${frame.name}"?`,
       "This action is permanent and cannot be undone. All associated history and assets will be purged.",
       'danger',
-      'rect',
+      'square',
     );
 
     if (confirmed) {

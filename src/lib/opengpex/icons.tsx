@@ -20,10 +20,48 @@
 'use client';
 
 import React from 'react';
-import { Circle, Contrast, Droplet, EyeOff, Grid3x3, Haze, Moon, Sparkle, Sparkles, Stamp, Sun, Wind } from 'lucide-react';
+import { Bot, Circle, Contrast, Droplet, EyeOff, Grid3x3, Haze, Moon, SlidersHorizontal, Sparkle, Sparkles, Stamp, Sun, Wind } from 'lucide-react';
 import type { FilterCategory } from './core/types';
+// Self namespace import: lets resolveNamedIcon match configured icon names
+// against this module's own export names by signature (standard ESM — a
+// module may import itself; bundlers resolve it as the same module).
+import * as gpexExports from './icons';
 
 // ─── Icons ─────────────────────────────────────────────────────────────────────
+
+/**
+ * AITextIcon: bold "AI" text glyph, optically centered — the drawer group's
+ * identity (a generic AI grouping, not any single tool). Text-based like the
+ * AIToolsIcon / AIBridgeIcon precedents; inherits color via currentColor so
+ * the bar's hover/active states tint it naturally. Declared in configuration
+ * by the name 'ai_text'.
+ */
+export function AITextIcon({ size = 18, className }: { size?: number; className?: string } = {}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      className={className}
+      aria-hidden="true"
+    >
+      <text
+        x="12"
+        y="18.5"
+        textAnchor="middle"
+        fontSize="18"
+        fontWeight="900"
+        fill="currentColor"
+        fontFamily="system-ui, -apple-system, sans-serif"
+        letterSpacing="-1"
+      >
+        AI
+      </text>
+    </svg>
+  );
+}
 
 /**
  * Custom SVG: Merge Down Icon
@@ -596,3 +634,75 @@ export const FILTER_CATEGORY_ICONS: Record<
   sponge: SpongeIcon,
   redEye: RedEyeIcon,
 };
+
+
+// ─── Named Icon Resolution ─────────────────────────────────────────────────────
+
+/**
+ * Curated lucide glyph names available to name-based icon resolution (drawer
+ * group declarations today). Deliberately a static map over named imports —
+ * NOT the full `icons` index from lucide-react, which would defeat
+ * tree-shaking and pull every glyph (~1500 icons) into the client bundle.
+ * To support a new name: import the component above and add one entry here.
+ */
+const LUCIDE_BY_NAME: Record<string, React.ComponentType<{ size?: number; className?: string }>> = {
+  Bot,
+  SlidersHorizontal,
+  Sparkles,
+  Circle,
+  Contrast,
+  Grid3x3,
+  Haze,
+  Moon,
+  Stamp,
+  Sun,
+  Wind,
+};
+
+/**
+ * Resolve an icon declared by NAME in plain configuration (e.g. the drawer
+ * group preset's `icon` field — config stays a string, never a React node):
+ *
+ * 1. Project-owned glyphs first — matches this module's exported components.
+ *    Matching is case-insensitive, ignores `_`/`-` separators, and treats a
+ *    trailing `Icon` on the export as optional: 'ai_text' resolves
+ *    AITextIcon, 'Paintbrush' resolves PaintbrushIcon.
+ * 2. Lucide glyph by exact curated name (LUCIDE_BY_NAME).
+ * 3. No match — returns null; callers fall back to their text rendering.
+ *
+ * Only function values from the module namespace are treated as components,
+ * so the module's non-component exports (cursor data URLs, helpers) can
+ * never be rendered by accident.
+ */
+export function resolveNamedIcon(
+  name: string | undefined,
+  size: number,
+  className?: string,
+): React.ReactNode {
+  if (!name) return null;
+  const GpexIcon = gpexIconComponent(name);
+  if (GpexIcon) return <GpexIcon size={size} className={className} />;
+  const LucideIcon = LUCIDE_BY_NAME[name];
+  if (LucideIcon) return <LucideIcon size={size} className={className} />;
+  return null;
+}
+
+/** Signature-match normalization: case-insensitive, separator-blind. */
+function normalizeIconKey(key: string): string {
+  return key.toLowerCase().replace(/[_\-\s]/g, '');
+}
+
+function gpexIconComponent(
+  name: string,
+): React.ComponentType<{ size?: number; className?: string }> | null {
+  const wanted = normalizeIconKey(name);
+  for (const exportName of Object.keys(gpexExports)) {
+    const value = (gpexExports as Record<string, unknown>)[exportName];
+    if (typeof value !== 'function') continue;
+    const keys = [exportName, exportName.replace(/Icon$/, '')];
+    if (keys.some((k) => normalizeIconKey(k) === wanted)) {
+      return value as React.ComponentType<{ size?: number; className?: string }>;
+    }
+  }
+  return null;
+}

@@ -363,12 +363,6 @@ export interface AutoRevealRule {
    * - `'collapse'`: Always collapse the drawer when the condition becomes false.
    */
   collapseWhenFalse?: 'sticky' | 'restore' | 'collapse';
-
-  /**
-   * Priority: higher value = higher precedence when multiple drawers reveal simultaneously.
-   * Default: 0.
-   */
-  priority?: number;
 }
 
 export interface EditorPlugin {

@@ -42,7 +42,7 @@ import ExtendButton from "./components/ExtendButton";
 import FancyOverlay from "@opengpex/editor/widgets/FancyOverlay";
 import GpuUnavailableHint from "./components/GpuUnavailableHint";
 import { GPU_UNAVAILABLE_SIGNAL_KEY } from "@opengpex/editor/core/engine/gpu/GpuAvailability";
-import DrawerBar from "./components/DrawerBar";
+import DrawerBar from "./components/drawer/DrawerBar";
 
 import { EDITOR_Z_INDEX } from "@opengpex/editor/core/helpers/config";
 import HotkeyManager from "./components/HotkeyManager";

@@ -18,6 +18,7 @@
  */
 
 import { EditorPlugin } from "@opengpex/editor/core/types";
+import { groupSlotOf } from "@opengpex/editor/core/helpers/drawer";
 import { LayerEffectsDrawerComponent } from "./components";
 import { EfxIcon } from "./icon";
 import { EFFECT_COMMANDS } from "./commands";
@@ -61,7 +62,7 @@ export const plugin: EditorPlugin = {
 
   // --- 2. UI Entry ---
   icon: <EfxIcon size={20} />,
-  slot: "SIDE_BAR",
+  slot: groupSlotOf('tune'),
   show: "frame-required",
   order: 3160,
 

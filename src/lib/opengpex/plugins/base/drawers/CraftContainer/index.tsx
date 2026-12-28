@@ -94,7 +94,6 @@ export const plugin: EditorPlugin = {
     when: (state) =>
       state.interaction.signals[CraftContainerAPI.signals.activeCraft] != null,
     collapseWhenFalse: "restore",
-    priority: 200,
   },
 
   // --- 6. Bidirectional Linkage ---

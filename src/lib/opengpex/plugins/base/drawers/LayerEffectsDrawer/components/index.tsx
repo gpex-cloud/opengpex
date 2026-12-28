@@ -57,7 +57,7 @@ import { motion } from "framer-motion";
 import { Eye, EyeOff, Plus, RotateCcw as ResetIcon, Trash2 } from "lucide-react";
 import { EfxIcon } from "../icon";
 import { useEditorState, useEditorServices, usePluginCommands, usePluginSignals } from "@opengpex/editor/core/context";
-import { DrawerHeader } from "@opengpex/editor/workspace/components/DrawerHeader";
+import { DrawerHeader } from "@opengpex/editor/workspace/components/drawer/DrawerPanel";
 import ActionDropdown from "@opengpex/editor/widgets/ActionDropdown";
 import VerticalTabs, { type VerticalTabItem } from "@opengpex/editor/widgets/VerticalTabs";
 import { ChevronDown } from "lucide-react";
@@ -407,7 +407,7 @@ export const LayerEffectsDrawerComponent = React.memo(function LayerEffectsDrawe
     <div className="flex flex-col gap-1 pt-1 pb-1">
       <div className="px-2">
         <DrawerHeader
-          icon={<EfxIcon size={12} className="text-indigo-600 dark:text-indigo-400" />}
+          icon={<EfxIcon size={18} className="text-indigo-600 dark:text-indigo-400" />}
           title={
             // "Effects <dropdown>" — fixed product label + category picker; the
             // dropdown and the tab rail are the SAME data's two entry points

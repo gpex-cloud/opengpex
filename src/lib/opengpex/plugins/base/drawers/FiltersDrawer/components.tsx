@@ -25,7 +25,7 @@ import { Check, RotateCcw as ResetIcon } from "lucide-react";
 import { isCanvasFilterCategory } from "@opengpex/editor/core/types";
 import { useEditorServices, useEditorState, usePluginCommands } from "@opengpex/editor/core/context";
 import type { FiltersDrawerCommandsMap } from "./commands.d";
-import { DrawerHeader } from "@opengpex/editor/workspace/components/DrawerHeader";
+import { DrawerHeader } from "@opengpex/editor/workspace/components/drawer/DrawerPanel";
 import ActionButton from "@opengpex/editor/widgets/ActionButton";
 import SplitButton from "@opengpex/editor/widgets/SplitButton";
 import { getFilterChain } from "@opengpex/editor/core/layer/filters";
@@ -209,7 +209,7 @@ export const FiltersDrawerComponent = React.memo(function FiltersDrawerComponent
   return (
     <div className="flex flex-col gap-2 px-2 pt-1 pb-1">
       <DrawerHeader
-        icon={<FiltersPrismIcon size={12} className="text-indigo-600 dark:text-indigo-400" />}
+        icon={<FiltersPrismIcon size={18} className="text-indigo-600 dark:text-indigo-400" />}
         title={
           <span className="text-[10px] font-black uppercase tracking-[0.15em] text-[var(--text-muted)]">
             Filters

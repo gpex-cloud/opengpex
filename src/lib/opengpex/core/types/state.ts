@@ -108,6 +108,8 @@ export interface UIConfig {
   appearance: AppearanceMode;
   activeSidebarIds: string[];
   sidebarOrder: Record<'left' | 'right', string[]>;
+  /** Optional per-group member display order keyed by group slot. */
+  drawerGroupOrder?: Record<string, string[]>;
   sidebarMode: 'DOCKED' | 'FLOATING';
   isToolMenuPinned?: boolean;
   /**

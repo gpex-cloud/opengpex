@@ -45,6 +45,9 @@
  */
 
 import { EditorContextValue, EditorCommand } from '@opengpex/editor/core/types';
+import {
+  ensureDrawerOpen,
+} from '@opengpex/editor/core/helpers/drawer';
 import type { EffectCategory, Layer, StrokeParams, ShadowParams, ColorOverlayParams, OuterGlowParams, GradientOverlayParams, InnerGlowParams, InnerShadowParams } from '@opengpex/editor/core/types/models';
 import {
   removeEffectInstance,
@@ -138,11 +141,8 @@ export const EFFECT_COMMANDS = {
       // drawer's render-derived tab resolution distinguish a FRESH jump from
       // a stale signal and from the user's later manual tab clicks — no
       // effects, no set-state-in-effect.
-      const pluginUid = `${P.PLUGIN_AUTHOR}.${P.PLUGIN_ID}`;
-      const currentIds = ctx.state.ui.activeSidebarIds || [];
-      if (!currentIds.includes(pluginUid)) {
-        ctx.actions.updateUI({ activeSidebarIds: [...currentIds, pluginUid] });
-      }
+      // Shared "open me" mechanism: idempotent, group-aware.
+      ensureDrawerOpen(ctx, `${P.PLUGIN_AUTHOR}.${P.PLUGIN_ID}`);
       ctx.actions.setStateSignal(P.EffectsDrawerAPI.signals.jump, {
         instanceId: payload.instanceId,
         nonce: Date.now(),
