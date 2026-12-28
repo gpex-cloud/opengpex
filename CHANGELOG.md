@@ -2,6 +2,13 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.6.6
+
+- Presets: **Sepia** now renders as a true warm-brown toned monochrome — it previously came out as plain black-and-white.
+- Presets: **Teal & Orange** and **Cinematic Look** now read as a lighter dose of themselves at Weak and Medium strength — their colour character no longer drifts at lower strengths.
+- Presets: A fidelity pass over the built-in grades — **Film Warm** gains neutral shadows and quieter greens, **Food** keeps greens fresh instead of neon while tomatoes and sauces still pop, **Golden Hour** keeps some blue in the sky under the amber, **Moody** protects skin and orange tones from its earthy desaturation, **Vintage** warms its highlights, **Slide** keeps neutrals clean, **Teal & Orange** deepens its teal floor, and **Vivid** keeps whites bright.
+- Looks: **Tri-X Grain** now reads clearly grainier and coarser than the Film Grain look — closer to the real stock's heavy silver grain — and **Flash Film** falls off much harder toward the frame edges, like an on-camera flash.
+
 ## 2.6.5
 
 - Presets: A new **Presets** drawer joins the Tune group — 22 colour grades, six ready-made Looks that combine a grade with film texture or a vignette, and your own saved looks in one wall. Save, rename, export and import looks as files; grades and the whole look reset with one click, and hand-made edits always survive.

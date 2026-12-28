@@ -416,6 +416,20 @@ const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 
 /**
+ * Per-row identity for channelMix strength interpolation. The three rows do
+ * NOT share one constant: blending each row toward the preset from its own
+ * diagonal keeps the interpolated matrix a proper identity↔target blend.
+ * Sharing the red row's `[1,0,0]` across green/blue would lerp their
+ * off-diagonal members from 1 instead of 0 (green `[1→0.02, 0→0.98, …]`) and
+ * bend the whole colour matrix at every t < 1.
+ */
+const CHANNEL_MIX_ROW_IDENTITY: Record<'red' | 'green' | 'blue', [number, number, number]> = {
+  red: [1, 0, 0],
+  green: [0, 1, 0],
+  blue: [0, 0, 1],
+};
+
+/**
  * Evaluate a base curve's output at anchor `x` (linear interpolation between
  * the surrounding anchors — good enough for strength interpolation, which
  * only needs a sensible "where the base curve sits" reference).
@@ -533,7 +547,8 @@ export function applyPresetStrength(
     for (const key of ['red', 'green', 'blue', 'constant'] as const) {
       const target = preset.channelMix[key];
       if (!target) continue;
-      const identity = key === 'constant' ? PRESET_IDENTITY.channelMixConstant : PRESET_IDENTITY.channelMixRow;
+      const identity =
+        key === 'constant' ? PRESET_IDENTITY.channelMixConstant : CHANNEL_MIX_ROW_IDENTITY[key];
       const from = src[key] ?? identity;
       merged[key] = [
         lerp(from[0], target[0], k),

@@ -64,9 +64,10 @@ export const GRADE_PRESETS: GradePreset[] = [
       // global contrast multiplier; a tiny blue-leaning midtone cast (positive
       // yellow-blue axis) keeps skies blue.
       curves: { rgb: curve([[0, 0], [0.25, 0.22], [0.75, 0.82], [1, 1]]) },
-      // Modest highlight pull-back + shadow lift recover detail at both
-      // histogram ends, so the punch reads as clarity instead of clipping.
-      adjustments: { saturation: 106, contrast: 104, highlights: -8, shadows: 8 },
+      // A small shadow lift keeps the dark end readable while the white point
+      // stays bright — the classic filter look pushes lights BRIGHTER, never
+      // dimmer, so only a whisper of highlight pull-back survives here.
+      adjustments: { saturation: 106, contrast: 104, highlights: -2, shadows: 8 },
       colorBalance: { midtones: [0, 0, 5] },
     },
   },
@@ -108,11 +109,17 @@ export const GRADE_PRESETS: GradePreset[] = [
       // that selectivity is what separates a food grade from a generic
       // saturation bump.
       curves: { rgb: curve([[0, 0.04], [0.35, 0.4], [0.75, 0.8], [1, 1]]) },
-      adjustments: { saturation: 106, contrast: 103, temperature: 6, highlights: -6, shadows: 5 },
+      // Saturation stays at identity: the push is HSL-band selective, not a
+      // global bump — a global lift drags greens and neutrals along and reads
+      // as a generic filter instead of a food grade.
+      adjustments: { saturation: 100, contrast: 103, temperature: 6, highlights: -6, shadows: 5 },
       colorBalance: { midtones: [6, 2, -4], highlights: [8, 2, -6] },
       hsl: {
         red: { saturation: 8 },
         orange: { saturation: 6, lightness: 3 },
+        // A small give-back keeps foliage honest under the warm base: fresh,
+        // not neon.
+        green: { saturation: -5 },
       },
     },
   },
@@ -188,17 +195,23 @@ export const GRADE_PRESETS: GradePreset[] = [
     group: 'basic',
     origin: 'grading',
     state: {
-      // Classic toned monochrome: full desaturation first, then the
-      // split-tone lays ONE warm brown across the whole range (heaviest in
-      // the shadows, lighter in the highlights) — a true archival sepia, not
-      // the faded-magenta-brown hybrid `vintage` carries. The curve stays
-      // soft so the tone reads even in the extremes.
+      // Classic toned monochrome: full desaturation first (saturation 0 is a
+      // category, not a dosage), then ONE warm brown laid across the whole
+      // range — a true archival sepia, not the faded-magenta-brown hybrid
+      // `vintage` carries. The tint rides the channelMix rows because the
+      // fused colour matrix applies that arm AFTER the saturation matrix: a
+      // colorBalance arm would be laid down before the desaturation and
+      // wiped to gray by it, so sepia would render as plain black-and-white.
+      // The rows rescale the gray channels (+8% red, +1% green, −10% blue),
+      // reading as warm chocolate in the shadows through light tan in the
+      // highlights, and the curve stays soft so the tone reads even in the
+      // extremes.
       curves: { rgb: curve([[0, 0.03], [0.3, 0.3], [0.75, 0.8], [1, 0.96]]) },
       adjustments: { saturation: 0 },
-      colorBalance: {
-        shadows: [10, 0, -14],
-        midtones: [8, 2, -11],
-        highlights: [8, 3, -10],
+      channelMix: {
+        red: [1.08, 0, 0],
+        green: [0, 1.01, 0],
+        blue: [0, 0, 0.9],
       },
     },
   },
@@ -211,16 +224,24 @@ export const GRADE_PRESETS: GradePreset[] = [
     origin: 'grading',
     state: {
       // Portra-like: lifted toe, rolled shoulder, blue channel pulled down in
-      // highlights (warm cast), red channel nudged up mid-high.
+      // highlights (warm cast), red channel nudged up mid-high. The blue toe
+      // stays near the identity line — Portra's shadows read near-neutral,
+      // and the warm signature lives in the mids and highlights.
       curves: {
         rgb: curve([[0, 0.05], [0.2, 0.16], [0.8, 0.86], [1, 0.97]]),
-        blue: curve([[0, 0.07], [0.5, 0.5], [1, 0.94]]),
+        blue: curve([[0, 0.02], [0.5, 0.5], [1, 0.94]]),
         red: curve([[0, 0], [0.5, 0.52], [1, 1]]),
       },
       // A small positive temperature sets the warm base the split-tone then
       // amplifies — Portra's amber lean starts at white balance.
-      adjustments: { contrast: 100, saturation: 94, temperature: 8 },
-      colorBalance: { shadows: [-4, 0, 6], highlights: [10, 2, -6] },
+      adjustments: { contrast: 100, saturation: 94, temperature: 5 },
+      // Shadows stay neutral (a whisper of warmth, no teal floor — a cool
+      // floor reads as cinematic night, the opposite of this stock); the
+      // green band gives back a strong slice of saturation so foliage reads
+      // as Portra's muted sage (the neutrality fixes above return some
+      // chroma to greens, so the give-back is sized to net out against it).
+      colorBalance: { shadows: [0, 2, -2], highlights: [10, 2, -6] },
+      hsl: { green: { saturation: -15 } },
     },
   },
   {
@@ -272,12 +293,14 @@ export const GRADE_PRESETS: GradePreset[] = [
     state: {
       // Reversal (slide) film look: strong S-curve with extreme saturation.
       // The green channel gets a gentle mid push — Velvia-style "electric
-      // greens" come from green outrunning red in the midtones; the split
-      // tone keeps shadows slightly cool-green and highlights cool-green
-      // too, so the cast reads as foliage vividness rather than warmth.
+      // greens" come from green outrunning red in the midtones — kept small
+      // enough that neutrals stay clean instead of drifting yellow-green.
+      // The split tone keeps shadows slightly cool-green and highlights
+      // cool-green too, so the cast reads as foliage vividness rather than
+      // warmth.
       curves: {
         rgb: curve([[0, 0], [0.25, 0.22], [0.75, 0.84], [1, 1]]),
-        green: curve([[0, 0], [0.5, 0.52], [1, 1]]),
+        green: curve([[0, 0], [0.5, 0.51], [1, 1]]),
       },
       adjustments: { saturation: 118, contrast: 108 },
       colorBalance: {
@@ -345,7 +368,10 @@ export const GRADE_PRESETS: GradePreset[] = [
         constant: [0.01, 0, -0.02],
       },
       colorBalance: {
-        shadows: [-14, 0, 10],
+        // Deep teal floor: the quadratic shadow weight dilutes small slider
+        // values fast, so the shadow arm is authored strong to survive it and
+        // hold the floor against the orange side's presence.
+        shadows: [-22, 0, 16],
         highlights: [12, 2, -10],
         midtones: [4, 0, -2],
       },
@@ -369,7 +395,11 @@ export const GRADE_PRESETS: GradePreset[] = [
       curves: { rgb: curve([[0, 0.04], [0.3, 0.24], [0.75, 0.74], [1, 0.9]]) },
       levels: { inputBlack: 12, outputWhite: 244 },
       adjustments: { saturation: 78, contrast: 98, highlights: -10 },
-      colorBalance: { shadows: [6, 1, -8], highlights: [-6, 0, 4] },
+      // Skin/orange protection: the earth-tone desaturation must not eat the
+      // warm band (faces live there), so orange gets a small push back while
+      // every other hue mutes toward the palette.
+      hsl: { orange: { saturation: 6, lightness: 4 } },
+      colorBalance: { shadows: [10, 2, -10], highlights: [-6, 0, 4] },
     },
   },
   {
@@ -381,12 +411,13 @@ export const GRADE_PRESETS: GradePreset[] = [
     state: {
       // Heavy fade (big toe lift, dropped white) plus a true sepia cast: the
       // red toe sits clearly ABOVE the green toe so shadows go magenta-brown
-      // (real sepia) instead of yellow-green, and the split-tone keeps a
-      // slight red/magenta lean in shadows with warm highlights.
+      // (real sepia) instead of yellow-green, and the red/green highlight
+      // ceilings sit above blue so the split-tone reads warm through the
+      // highlights instead of magenta.
       curves: {
         rgb: curve([[0, 0.1], [0.5, 0.53], [1, 0.92]]),
-        red: curve([[0, 0.1], [0.5, 0.54], [1, 0.95]]),
-        green: curve([[0, 0.05], [1, 0.94]]),
+        red: curve([[0, 0.1], [0.5, 0.54], [1, 0.98]]),
+        green: curve([[0, 0.05], [1, 0.97]]),
       },
       adjustments: { saturation: 74, contrast: 96 },
       colorBalance: { shadows: [4, -2, -6], highlights: [10, 2, -8] },
@@ -425,15 +456,17 @@ export const GRADE_PRESETS: GradePreset[] = [
       curves: {
         rgb: curve([[0, 0.03], [0.5, 0.52], [1, 0.98]]),
         red: curve([[0, 0.03], [0.5, 0.54], [1, 1]]),
-        blue: curve([[0, 0], [0.5, 0.46], [1, 0.88]]),
+        blue: curve([[0, 0], [0.5, 0.46], [1, 0.94]]),
       },
       // Golden-hour light is physically warm (low color temperature), so the
       // warmth starts as a positive temperature before the amber split-tone.
+      // The blue pull stays moderate: dusk skies keep a visible blue share
+      // under the amber, instead of graying out entirely.
       adjustments: { saturation: 106, contrast: 102, temperature: 10 },
       colorBalance: {
         shadows: [4, 0, -6],
         midtones: [4, 2, -4],
-        highlights: [14, 4, -14],
+        highlights: [12, 4, -8],
       },
     },
   },
@@ -585,12 +618,16 @@ export const GRADE_PRESETS: GradePreset[] = [
     filters: [
       {
         category: 'filmGrain',
-        // Push-developed Tri-X: GRITTY and SHARPLY DEFINED — prominent
-        // (the stock is famous for visible grain), carried by a FINE cell
-        // with raised roughness so the texture reads as sharp silver
-        // speckle. Coarse-dominant mixes render as smooth luminance
-        // clouds, which is the opposite of this stock's look.
-        params: { amount: 30, size: 1.6, roughness: 70, seed: 0 },
+        // Push-developed Tri-X: the grain must read clearly STRONGER than a
+        // 400-speed color stock (this stock's visible silver granularity is
+        // several times theirs) and COARSER — soft silver clumps, not fine
+        // sharp speckle. A bigger cell with mid roughness keeps the clumps
+        // grainy-edged; a fine high-roughness cell would read as digital
+        // speckle, while a coarse-dominant low-roughness mix dissolves into
+        // smooth luminance clouds. The calibration sits at the midpoint of
+        // that contract: roughly twice the 400-stock look — unmistakably
+        // Tri-X without turning gritty to the point of harshness.
+        params: { amount: 45, size: 2.1, roughness: 62, seed: 0 },
       },
     ],
   },
@@ -609,7 +646,7 @@ export const GRADE_PRESETS: GradePreset[] = [
         constant: [0.01, 0, -0.02],
       },
       colorBalance: {
-        shadows: [-14, 0, 10],
+        shadows: [-22, 0, 16],
         highlights: [12, 2, -10],
         midtones: [4, 0, -2],
       },
@@ -678,9 +715,12 @@ export const GRADE_PRESETS: GradePreset[] = [
       {
         category: 'vignette',
         // Flash FALLOFF, not a stylistic vignette: an on-camera flash
-        // illuminates the centre and dies toward the edges, so the radial
-        // gain doubles as physics here.
-        params: { amount: -20, midpoint: 40, feather: 55, offsetX: 0, offsetY: 0, roundness: 0 },
+        // illuminates the centre and dies toward the edges. True
+        // inverse-square falloff puts the background whole stops under the
+        // subject — more than any radial gain can express — so this arm is
+        // authored strong to keep the centre-lit snapshot reading rather
+        // than a cosmetic rim darkening.
+        params: { amount: -40, midpoint: 40, feather: 55, offsetX: 0, offsetY: 0, roundness: 0 },
       },
       {
         category: 'filmGrain',
