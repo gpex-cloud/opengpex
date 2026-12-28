@@ -37,6 +37,7 @@ import type {
   CurvesState,
   LevelsState,
 } from '@opengpex/editor/core/types/models';
+import { HSL_BAND_NAMES } from '@opengpex/editor/core/color/hslBands';
 import type { PresetChainEntry, PresetGradeState } from './preset-chain';
 
 
@@ -136,6 +137,11 @@ const TONE_BIPOLAR_MAX = 100;
 // weights are legal); this generous bound only blocks absurd magnitudes.
 const MIX_MIN = -10;
 const MIX_MAX = 10;
+// The HSL mixer's per-band trio members (hue shift, saturation gain, lightness
+// gain) all live on the same ±100 slider domain the panel clamps at its write
+// site.
+const HSL_GAIN_MIN = -100;
+const HSL_GAIN_MAX = 100;
 /** Maximum anchors accepted per curve — more is garbage, not a usable curve. */
 const MAX_CURVE_POINTS = 64;
 
@@ -328,6 +334,40 @@ function parsePresetState(raw: unknown): PresetGradeState | null {
       hasAny = true;
     }
     if (Object.keys(arm).length > 0) state.channelMix = arm;
+  }
+
+  // ── hsl (colour-band mixer arm) ──
+  // SPARSE by band: extraction only carries non-identity bands, each with a
+  // fully-formed trio (`?? 0` fills), and application writes the arm verbatim
+  // — so parsing fills absent trio members with 0 to reproduce exactly the
+  // shape extraction emits, keeping the save → import → apply → re-save
+  // round-trip byte-stable. The band loop follows the single band vocabulary,
+  // so unknown band names cannot leak into a saved preset (they are dropped,
+  // the same whitelist rule every other arm applies to unknown fields).
+  if (src.hsl !== undefined) {
+    const h = src.hsl;
+    if (typeof h !== 'object' || h === null || Array.isArray(h)) return null;
+    const armSrc = h as Record<string, unknown>;
+    const arm: NonNullable<PresetGradeState['hsl']> = {};
+    for (const band of HSL_BAND_NAMES) {
+      if (armSrc[band] === undefined) continue;
+      const trio = armSrc[band];
+      if (typeof trio !== 'object' || trio === null || Array.isArray(trio)) return null;
+      const trioSrc = trio as Record<string, unknown>;
+      // Pre-validate every present member before filling: one non-finite
+      // value poisons the whole envelope, never NaN-carries into the chain.
+      for (const key of ['hue', 'saturation', 'lightness'] as const) {
+        if (trioSrc[key] === undefined) continue;
+        if (!isFiniteNumber(trioSrc[key])) return null;
+      }
+      arm[band] = {
+        hue: numField(trioSrc, 'hue', HSL_GAIN_MIN, HSL_GAIN_MAX) ?? 0,
+        saturation: numField(trioSrc, 'saturation', HSL_GAIN_MIN, HSL_GAIN_MAX) ?? 0,
+        lightness: numField(trioSrc, 'lightness', HSL_GAIN_MIN, HSL_GAIN_MAX) ?? 0,
+      };
+      hasAny = true;
+    }
+    if (Object.keys(arm).length > 0) state.hsl = arm;
   }
 
   return hasAny ? state : null;
