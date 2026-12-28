@@ -24,7 +24,7 @@
  * retouch overlay plugin (Heal / Clone / Mosaic / Blur / Sharpen).
  */
 
-import type { SpongeMode, TonalRange } from '@opengpex/editor/core/types';
+import type { DodgeBurnRange, SpongeMode } from '@opengpex/editor/core/types';
 import type { RetouchMode } from './stroke/types';
 
 export const PLUGIN_ID = 'overlays.retouch_overlay';
@@ -99,13 +99,13 @@ export interface RetouchOverlayConfig {
   /** Dodge exposure (0..100%). Default: 25. */
   retouchDodgeExposure?: number;
   /** Dodge tonal band ('shadows' | 'midtones' | 'highlights'). Default: 'midtones'. */
-  retouchDodgeRange?: TonalRange;
+  retouchDodgeRange?: DodgeBurnRange;
   /** Dodge tone protection (luma-scaled + gamut compression). Default: true. */
   retouchDodgeProtectTones?: boolean;
   /** Burn exposure (0..100%). Default: 25. */
   retouchBurnExposure?: number;
   /** Burn tonal band ('shadows' | 'midtones' | 'highlights'). Default: 'midtones'. */
-  retouchBurnRange?: TonalRange;
+  retouchBurnRange?: DodgeBurnRange;
   /** Burn tone protection (luma-scaled + gamut compression). Default: true. */
   retouchBurnProtectTones?: boolean;
   /** Sponge flow strength (0..100%). Default: 30. */

@@ -77,7 +77,21 @@ import {
   mulAdjustMat3,
   type Mat9,
 } from '@opengpex/editor/core/color/adjustMatrices';
-import type { PresetGradeState } from './preset-chain';
+import {
+  filterNoiseCentered,
+  filterNoiseSeedFromInstanceId,
+  filmGrainDeviation,
+  filmGrainMidtoneWeight,
+  MASKED_FILTER_FILM_GRAIN_CELL_MIN,
+  vignetteRadialWeight,
+} from '@opengpex/editor/core/engine/gpu/shaders/maskedFilterCompose';
+import type {
+  FilmGrainFilterParams,
+  NoiseFilterParams,
+  VignetteFilterParams,
+} from '@opengpex/editor/core/types/filters';
+import { isPresetOwnedFilter } from '@opengpex/editor/core/layer/filters';
+import type { PresetFilterEntry, PresetGradeState } from './preset-chain';
 import { PRESET_IDENTITY } from './preset-chain';
 import type { HslBandsState } from '@opengpex/editor/core/types/models';
 import {
@@ -123,15 +137,27 @@ export function thumbCaptureScale(frame: Frame): number {
  * bake the preset into the base miniature and the next capture would grade
  * preset-on-preset. So the subset mirrors the default selection (visible,
  * non-group, non-host) but shallow-clones the active layer with its grade
- * chain stripped — an identity grade through the same pipeline. Every other
- * layer passes through untouched, and the original layer objects are never
- * mutated.
+ * chain stripped — an identity grade through the same pipeline — and with
+ * the look's OWN filter instances (`origin: 'preset'`) stripped from its
+ * filter chain for the same reason (a look must never bake itself into the
+ * base it previews). Hand-added filter instances SURVIVE the strip: they are
+ * the user's layer content, part of "this photo" like any other layer's
+ * contribution. Every other layer passes through untouched, and the original
+ * layer objects are never mutated.
  */
 export function baselineCaptureLayers(frame: Frame, activeLayerId: string | undefined): Layer[] {
   return frame.layers.order
     .map((id) => frame.layers.byId[id])
     .filter((l) => !l.hostId && l.visible !== false && l.type !== 'group')
-    .map((l) => (l.id === activeLayerId ? { ...l, adjustMasks: undefined } : l));
+    .map((l) => {
+      if (l.id !== activeLayerId) return l;
+      const stripped: Layer = { ...l, adjustMasks: undefined };
+      if (l.filters?.some(isPresetOwnedFilter)) {
+        const remaining = l.filters.filter((f) => !isPresetOwnedFilter(f));
+        stripped.filters = remaining.length > 0 ? remaining : undefined;
+      }
+      return stripped;
+    });
 }
 
 /**
@@ -603,4 +629,227 @@ export function renderPresetChainThumb(
     src = stage;
   }
   renderPresetThumb(src, target, {}, colorSpace);
+}
+
+// ─── Look filter-segment mirrors (noise + vignette) ────────────────────────────
+
+/**
+ * Preview-fixed grain instance seed source. Live layer instances derive
+ * their grain seed from their own instance id; a thumbnail has no instance,
+ * so every look card hashes this fixed id instead — stable across captures
+ * and reloads, and mixed with the entry's user seed exactly the way
+ * `MaskedFilterPass` mixes it for live instances (0 = AUTO keeps the
+ * instance seed; non-zero is hashed in).
+ */
+const THUMB_NOISE_INSTANCE_ID = 'preset-thumb';
+
+export function previewNoiseSeed(userSeed: number): number {
+  const instanceSeed = filterNoiseSeedFromInstanceId(THUMB_NOISE_INSTANCE_ID);
+  const s = Math.floor(userSeed);
+  return s === 0 ? instanceSeed : (Math.imul(s, 0x9e3779b1) ^ instanceSeed) >>> 0;
+}
+
+/**
+ * Add Noise on one thumbnail texel — the CPU mirror of the WGSL
+ * `noise_target`. Preview bytes are ALREADY in the encoded display domain
+ * (the capture folded the gamut), which is exactly the domain the WGSL
+ * injects grain in (`enc + centered * amount * alpha`), so the move applies
+ * directly with no TRC round trip. The grain PATTERN is the shared-source
+ * hash (`filterNoiseCentered` — bit-identical integer arithmetic, so the
+ * pattern cannot drift the way a transcription could); only the pixel
+ * coordinates differ from a live instance (the thumbnail's own grid, with a
+ * preview-fixed seed), which makes the pattern an approximation of the
+ * applied layer's grain — same amplitude, same distribution, different
+ * per-texel draw. KEEP IN SYNC WITH maskedFilterCompose `noise_target`.
+ */
+export function applyNoiseGrainRgb(
+  rgb: readonly [number, number, number],
+  pxX: number,
+  pxY: number,
+  params: NoiseFilterParams,
+  seed: number,
+  alpha = 1,
+): [number, number, number] {
+  const amount = Math.min(1, Math.max(0, params.amount / 100));
+  if (amount <= 0) return [rgb[0], rgb[1], rgb[2]];
+  const centered = filterNoiseCentered(
+    seed,
+    pxX,
+    pxY,
+    params.monochrome !== false,
+    params.distribution === 'gaussian',
+  );
+  return [
+    clamp01(rgb[0] + centered[0] * (amount * alpha)),
+    clamp01(rgb[1] + centered[1] * (amount * alpha)),
+    clamp01(rgb[2] + centered[2] * (amount * alpha)),
+  ];
+}
+
+/**
+ * Vignette on one thumbnail texel — the CPU mirror of the WGSL
+ * `vignette_target`: multiplicative radial gain in the encoded domain. The
+ * GEOMETRY is the shared-source `vignetteRadialWeight` (the exact falloff
+ * the GPU evaluates — offset, roundness and the smoothstep window are
+ * bit-identical by construction); only the texture dimensions differ (the
+ * thumbnail's own). Percent params normalize exactly the way
+ * `MaskedFilterPass` packs the uniforms (amount /100, geometry /100,
+ * offset /200). KEEP IN SYNC WITH maskedFilterCompose `vignette_target`.
+ */
+export function applyVignetteRgb(
+  rgb: readonly [number, number, number],
+  pxX: number,
+  pxY: number,
+  texWidth: number,
+  texHeight: number,
+  params: VignetteFilterParams,
+  alpha = 1,
+): [number, number, number] {
+  const amount = Math.min(1, Math.max(-1, params.amount / 100));
+  if (amount === 0) return [rgb[0], rgb[1], rgb[2]];
+  const w = vignetteRadialWeight(
+    pxX,
+    pxY,
+    texWidth,
+    texHeight,
+    params.midpoint / 100,
+    params.feather / 100,
+    params.offsetX / 200,
+    params.offsetY / 200,
+    params.roundness / 100,
+  );
+  if (w <= 0) return [rgb[0], rgb[1], rgb[2]];
+  const gain = 1 + amount * w * alpha;
+  return [clamp01(rgb[0] * gain), clamp01(rgb[1] * gain), clamp01(rgb[2] * gain)];
+}
+
+/**
+ * Film Grain on one thumbnail texel — the CPU mirror of the WGSL
+ * `film_grain_target`. The deviation / midtone weighting are the
+ * SHARED-SOURCE mirrors (`filmGrainDeviation` / `filmGrainMidtoneWeight` —
+ * the exact functions the TS evaluator pins, so the pattern and the
+ * luminance response cannot drift).
+ *
+ * `grainScale` maps the clump cell into the thumbnail's grid — via a
+ * FLOOR-COMPRESSED linear mapping, not a raw multiply: the live filter runs
+ * at layer resolution, while the thumb source is downscaled to
+ * `THUMB_SOURCE_MAX` (a 4000px image captures at ~0.064, where a
+ * proportional cell would collapse below one thumb texel and ALL octaves
+ * would alias into per-pixel white noise). Instead the cell compresses
+ * toward the 1px floor: `cell = 1 + (size - 1) * clamp(grainScale, 0.3, 1)`
+ * — exact at full resolution (scale 1), monotone and per-look DISTINCT on
+ * cards (a size 3.5 look keeps visibly coarser clumps than a size 1.5
+ * look). KEEP IN SYNC WITH maskedFilterCompose `film_grain_target`.
+ */
+export function applyFilmGrainRgb(
+  rgb: readonly [number, number, number],
+  pxX: number,
+  pxY: number,
+  params: FilmGrainFilterParams,
+  seed: number,
+  grainScale: number,
+  alpha = 1,
+): [number, number, number] {
+  const amount = Math.min(1, Math.max(0, params.amount / 100));
+  if (amount <= 0) return [rgb[0], rgb[1], rgb[2]];
+  // rgb arrives as the encoded display-domain value (same domain the WGSL
+  // injects in).
+  const luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  const weight = filmGrainMidtoneWeight(luma);
+  const k = Math.min(1, Math.max(0.3, grainScale));
+  const cell = Math.max(MASKED_FILTER_FILM_GRAIN_CELL_MIN, 1 + (params.size - 1) * k);
+  const deviation = filmGrainDeviation(seed, pxX, pxY, cell, params.roughness / 100);
+  const delta = deviation * weight * (amount * alpha);
+  return [
+    clamp01(rgb[0] + delta),
+    clamp01(rgb[1] + delta),
+    clamp01(rgb[2] + delta),
+  ];
+}
+
+/**
+ * Render one look's FULL payload onto a thumbnail — the grade chain first
+ * (see {@link renderPresetChainThumb}), then the filter segment applied
+ * per-texel in chain order. The filter mirrors cover the whole-image
+ * categories the official looks use (noise + filmGrain + vignette); any
+ * other category degrades to a passthrough stage in the preview only (the
+ * applied layer always uses the real GPU pipeline — the same degradation
+ * rule the formula-mirror grade operators follow). Entries marked localized
+ * (painted mask / gradient / selection coverage) are skipped: a thumbnail
+ * shows the whole-image look; localization is post-apply editing.
+ *
+ * `grainScale` is the thumb capture scale (`thumbCaptureScale(frame)`):
+ * grain cell sizes are layer-logical px, and the thumb source is downscaled,
+ * so the film grain's clump cells must shrink proportionally on the card
+ * (see {@link applyFilmGrainRgb}).
+ */
+export function renderPresetLookThumb(
+  base: HTMLCanvasElement,
+  target: HTMLCanvasElement,
+  chain: ReadonlyArray<{ grade: PresetGradeState; enabled?: boolean }>,
+  filters: readonly PresetFilterEntry[] | undefined,
+  colorSpace: PredefinedColorSpace,
+  grainScale = 1,
+): void {
+  if (!filters || filters.length === 0) {
+    renderPresetChainThumb(base, target, chain, colorSpace);
+    return;
+  }
+  // Grade chain onto an intermediate, then the filter segment onto `target`.
+  const graded = document.createElement('canvas');
+  renderPresetChainThumb(base, graded, chain, colorSpace);
+  target.width = graded.width;
+  target.height = graded.height;
+  const tctx = target.getContext('2d', { colorSpace });
+  const gctx = graded.getContext('2d', { colorSpace });
+  if (!tctx || !gctx) return;
+  tctx.drawImage(graded, 0, 0);
+  const active = filters.filter(
+    (f) =>
+      f.enabled !== false &&
+      (f.category === 'noise' || f.category === 'filmGrain' || f.category === 'vignette'),
+  );
+  if (active.length === 0) return;
+  const w = target.width;
+  const h = target.height;
+  const img = tctx.getImageData(0, 0, w, h, { colorSpace });
+  const d = img.data;
+  // Mirror the live application order: one filter stage at a time over the
+  // whole image, entries in segment order.
+  for (const entry of active) {
+    const seed =
+      entry.category === 'noise' || entry.category === 'filmGrain'
+        ? previewNoiseSeed(
+            (entry.params as NoiseFilterParams | FilmGrainFilterParams).seed ?? 0,
+          )
+        : 0;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const a = d[i + 3] / 255;
+        let r = d[i] / 255;
+        let g = d[i + 1] / 255;
+        let b = d[i + 2] / 255;
+        if (entry.category === 'noise') {
+          [r, g, b] = applyNoiseGrainRgb([r, g, b], x, y, entry.params as NoiseFilterParams, seed, a);
+        } else if (entry.category === 'filmGrain') {
+          [r, g, b] = applyFilmGrainRgb(
+            [r, g, b],
+            x,
+            y,
+            entry.params as FilmGrainFilterParams,
+            seed,
+            grainScale,
+            a,
+          );
+        } else {
+          [r, g, b] = applyVignetteRgb([r, g, b], x, y, w, h, entry.params as VignetteFilterParams, a);
+        }
+        d[i] = r * 255;
+        d[i + 1] = g * 255;
+        d[i + 2] = b * 255;
+      }
+    }
+  }
+  tctx.putImageData(img, 0, 0);
 }

@@ -46,7 +46,7 @@ export const plugin: EditorPlugin = {
   icon: <ComfyBridgeIcon />,
   // Folded into the shell's AI drawer group; the group owns bar placement.
   slot: groupSlotOf('ai'),
-  order: 2200,
+  order: 2100,
   // show: 'frame-required',
 
   // --- 3. Core Implementation ---

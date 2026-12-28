@@ -51,6 +51,7 @@ export const FILTER_CATEGORIES = [
   { name: 'sharpen',    surface: 'all' },
   { name: 'mosaic',     surface: 'all' },
   { name: 'noise',      surface: 'canvas' },
+  { name: 'filmGrain',  surface: 'canvas' },
   { name: 'vignette',   surface: 'canvas' },
   { name: 'motionBlur', surface: 'canvas' },
   { name: 'clarity',    surface: 'canvas' },
@@ -141,6 +142,43 @@ export interface NoiseFilterParams {
   seed: number;
 }
 
+/**
+ * Film Grain filter parameters — the silver-halide grain emulation. Unlike
+ * {@link NoiseFilterParams} (the per-pixel digital noise, kept byte-stable
+ * for anti-banding / sensor-noise uses), this category models the physical
+ * film response: spatially CORRELATED clumps (multi-octave smooth value
+ * noise — real grain is clumps of silver crystals, not independent
+ * speckle), amplitude weighted toward the MIDTONES (dense film layers respond
+ * less in deep shadows and saturated highlights), and a near-gaussian
+ * deviation (the octave sum, never the flat uniform distribution whose full
+ * amplitude spikes read as sandpaper).
+ */
+export interface FilmGrainFilterParams {
+  /** Peak grain amplitude in percent (range 0..100). 0 = the exact identity. */
+  amount: number;
+  /**
+   * Grain clump (cell) size in layer-logical px (range 1..3 — deliberately
+   * tight: the coarse octave rides at size×2, and a wide coarse cell is
+   * what renders as smooth luminance clouds instead of grain). 1 = fine
+   * near-noise texture; 2 approximates the generic 35mm look. The octaves
+   * ride at size×2 / size / size×0.5 around this base cell.
+   */
+  size: number;
+  /**
+   * Roughness — the fine-vs-coarse octave mix weight in percent (0..100).
+   * 50 is the neutral film profile (octave weights 17/33/50 coarse to
+   * fine, FINE-band dominant: film texture lives at the grain-particle
+   * scale); 0 leans toward soft smooth clumps, 100 pushes a harsh,
+   * digital-leaning fine speckle.
+   */
+  roughness: number;
+  /**
+   * User grain seed (0 = AUTO: the seed derives from the filter instance
+   * id, the same convention and mixing as the noise filter's seed).
+   */
+  seed: number;
+}
+
 /** Vignette filter parameters (radial exposure falloff toward the corners). */
 export interface VignetteFilterParams {
   /**
@@ -206,14 +244,14 @@ export interface DehazeFilterParams {
 }
 
 /** Target tonal band for Dodge & Burn weighting. */
-export type TonalRange = 'shadows' | 'midtones' | 'highlights';
+export type DodgeBurnRange = 'shadows' | 'midtones' | 'highlights';
 
 /** Dodge filter parameters (localized or masked perceptual brightening). */
 export interface DodgeFilterParams {
   /** Effect strength in percent (range 0..100). Default: 25. */
   exposure: number;
   /** Target tonal band weighting. Default: 'midtones'. */
-  range: TonalRange;
+  range: DodgeBurnRange;
   /** Preserve hue and saturation via luma-scaled toning with gamut compression. Default: true. */
   protectTones: boolean;
 }
@@ -223,7 +261,7 @@ export interface BurnFilterParams {
   /** Effect strength in percent (range 0..100). Default: 25. */
   exposure: number;
   /** Target tonal band weighting. Default: 'midtones'. */
-  range: TonalRange;
+  range: DodgeBurnRange;
   /** Preserve hue and saturation via luma-scaled toning with gamut compression. Default: true. */
   protectTones: boolean;
 }
@@ -255,6 +293,7 @@ export interface FilterParamsByCategory {
   sharpen: SharpenFilterParams;
   mosaic: MosaicFilterParams;
   noise: NoiseFilterParams;
+  filmGrain: FilmGrainFilterParams;
   vignette: VignetteFilterParams;
   motionBlur: MotionBlurFilterParams;
   clarity: ClarityFilterParams;
@@ -272,6 +311,7 @@ export type LayerFilterParams =
   | SharpenFilterParams
   | MosaicFilterParams
   | NoiseFilterParams
+  | FilmGrainFilterParams
   | VignetteFilterParams
   | MotionBlurFilterParams
   | ClarityFilterParams
@@ -338,4 +378,17 @@ export interface LayerFilterInstance {
    * product the adjustment entries compose).
    */
   shape?: LocalPolygon;
+  /**
+   * Provenance of one chain instance (absent = user-written), the same
+   * provenance contract the adjustment-mask entries carry
+   * (`AdjustmentMask.origin`): a preset application owns exactly the
+   * instances it wrote and look swaps / look resets remove them wholesale,
+   * while untagged (manual) instances are user work that survives.
+   */
+  origin?: 'preset';
+  /**
+   * The applying preset's id — present only alongside `origin: 'preset'`
+   * (drives the presets panel's selected-card highlight by identity).
+   */
+  fromPreset?: string;
 }

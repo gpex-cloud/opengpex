@@ -237,16 +237,17 @@ export function filterStageReachEdgesTexels(
     }
     case 'mosaic':
     case 'noise':
+    case 'filmGrain':
     case 'vignette':
     case 'dehaze':
     case 'dodge':
     case 'burn':
     case 'sponge':
     case 'redEye':
-      // No convolution window: mosaic block values, the noise / vignette
-      // contributions, the dehaze veil map, dodge / burn, sponge, and red eye
-      // derive deterministically from the stage texel (and its layer-local
-      // coordinate) alone (see the module header).
+      // No convolution window: mosaic block values, the noise / film grain /
+      // vignette contributions, the dehaze veil map, dodge / burn, sponge,
+      // and red eye derive deterministically from the stage texel (and its
+      // layer-local coordinate) alone (see the module header).
       return { x: 0, y: 0 };
   }
 }

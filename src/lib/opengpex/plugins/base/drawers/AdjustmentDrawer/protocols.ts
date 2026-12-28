@@ -42,7 +42,6 @@
  */
 
 import type { CurvePoints, CurvesState, LevelsState, ChannelMixState, ColorBalanceState, AdjustmentState, GradientCoverage, HslBandsState, HslBandTrio, GradeCategory } from '@opengpex/editor/core/types/models';
-import type { GradePreset } from '@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/grading/presets/preset-chain';
 
 /**
  * Re-export `CurvePoints` from the domain model so the auto-generated
@@ -501,19 +500,15 @@ export const CMD_UPDATE_COLOR_BALANCE = 'cmd.update_color_balance';
  * expose the entry-level adjustments before Curves/Levels/Mixer, and we
  * default new documents to it via `DEFAULT_GRADING_TOOL` below.
  *
- * The `'presets'` tool is the one-click preset wall (14 built-in looks in a
- * 2-column thumbnail grid). It leads the union because it is the DEFAULT
- * (see `DEFAULT_GRADING_TOOL` below): amateur users open the drawer and see
- * the preset grid first, then dive into the manual panels when they want
- * pixel-precise control.
- *
  * Backwards-compatibility note: `pluginConfig.lastGradingTool` may hold a
  * legacy value of `'curves' | 'levels' | 'mixer'` from before `'basic'`
  * shipped; those values remain part of the union so persisted preferences
  * continue to round-trip without needing a migration. The retired
  * `'filters'` value (the pixel-filter panel moved to its own FiltersDrawer)
- * is NOT part of the union — a stale persisted `'filters'` degrades to the
- * default panel through `resolveActiveGradingTool`'s fallback chain.
+ * and the retired `'presets'` value (the preset wall moved to its own
+ * PresetsDrawer) are NOT part of the union — a stale persisted value
+ * degrades to the default panel through `resolveActiveGradingTool`'s
+ * fallback chain, so no ghost state survives either retirement.
  */
 /**
  * Ordered grading tools — THE single source of truth: the `GradingTool`
@@ -522,31 +517,16 @@ export const CMD_UPDATE_COLOR_BALANCE = 'cmd.update_color_balance';
  * shrinks the whitelist automatically.
  */
 export const GRADING_TOOLS = [
-  'presets',
   'basic',
   'curves',
   'levels',
-  'mixer',
+  'channelMix',
   'colorBalance',
   'hsl',
 ] as const;
 
 /** The adjustment drawer's tool surface (derived). */
 export type GradingTool = (typeof GRADING_TOOLS)[number];
-
-// ─── Grade preset commands ───────────────────────────────────────────
-//
-// One preset click = one undo step: the panel bookends the write with the
-// shared `beginAdjustmentsEdit` checkpoint, so `applyGradePreset` itself is
-// NON-undoable (same gesture-coalescing contract as every other write).
-// `updateGradePreset` re-writes the same preset at a new strength during the
-// strength-slider drag — also non-undoable, covered by the same checkpoint.
-
-/** Atomically write a built-in grade preset. Payload: `{ presetId, strength }` where `strength` is the interpolation parameter t in [0, 1] (panels convert their percent sliders). */
-export const CMD_APPLY_GRADE_PRESET = 'cmd.apply_grade_preset';
-
-/** Re-write the current preset at a new strength (drag path). Payload: `{ presetId, strength }` with `strength` as t in [0, 1]. */
-export const CMD_UPDATE_GRADE_PRESET = 'cmd.update_grade_preset';
 
 
 /** Which per-channel curve is being edited inside the Curves panel. */
@@ -588,13 +568,12 @@ export type ActiveGradingTool = GradingTool;
 /**
  * Default sub-panel when the plugin first mounts.
  *
- * `'presets'` (the one-click preset wall) is the entry surface: amateur users
- * open the drawer to make a photo look better with ONE click, so the preset
- * grid fronts the drawer. Manual panels (basic/curves/levels/...) remain one
- * header-icon away for pixel-precise tonal control. Once the user picks any
- * other sub-panel, `lastGradingTool` remembers it across reloads.
+ * `'basic'` is the entry surface: the entry-level tonal sliders front the
+ * drawer (the preset wall lives in its own PresetsDrawer, one tab over in
+ * the Tune group). Once the user picks another sub-panel, `lastGradingTool`
+ * remembers it across reloads.
  */
-export const DEFAULT_GRADING_TOOL: GradingTool = 'presets';
+export const DEFAULT_GRADING_TOOL: GradingTool = 'basic';
 
 
 /**
@@ -611,15 +590,10 @@ export interface AdjustmentDrawerConfig {
    * open defaults to `DEFAULT_GRADING_TOOL`).
    */
   lastGradingTool?: ActiveGradingTool;
-  /**
-   * User-saved grade presets ("save current look"). Persists via
-   * `pluginConfig` so saved looks survive editor reloads. Capped at
-   * `CUSTOM_GRADE_PRESET_CAP` entries (oldest evicted first).
-   *
-   * Legacy name kept for stored-config compatibility; the presets are
-   * grade presets.
-   */
-  customFilterPresets?: GradePreset[];
+  // NOTE: `customFilterPresets` (the user-saved grade presets) MOVED to the
+  // PresetsDrawer plugin config — this drawer no longer reads or writes it.
+  // The persisted key stays in stored configs untouched; the PresetsDrawer's
+  // one-shot ownership migration reads it once and copies the entries over.
 }
 
 /**

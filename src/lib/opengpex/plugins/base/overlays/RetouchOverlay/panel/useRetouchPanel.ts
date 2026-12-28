@@ -27,7 +27,7 @@ import {
   usePluginConfig,
 } from '@opengpex/editor/core/context';
 import { updateFilterParams } from '@opengpex/editor/core/layer/filters';
-import type { LayerFilterParams, SpongeMode, TonalRange } from '@opengpex/editor/core/types';
+import type { DodgeBurnRange, LayerFilterParams, SpongeMode } from '@opengpex/editor/core/types';
 import { finiteOr } from '@opengpex/editor/core/brush/library';
 import { BUILTIN_BRUSHES } from '@opengpex/editor/core/brush/builtins';
 import {
@@ -822,14 +822,14 @@ export function useRetouchPanel() {
     maskedCategory === 'dodge' || maskedCategory === 'burn' ? maskedCategory : null;
   // Tool-selector ownership: Range / Mode / Vibrance describe the NEXT stroke's
   // intent and never retroactively rewrite previously painted applications.
-  const dodgeBurnRange: TonalRange = dodgeBurnCategory
+  const dodgeBurnRange: DodgeBurnRange = dodgeBurnCategory
     ? readDodgeBurnRange(dodgeBurnCategory, {
         instance: null,
         config: seedingConfig,
       })
     : 'midtones';
   const setDodgeBurnRange = useCallback(
-    (range: TonalRange) => {
+    (range: DodgeBurnRange) => {
       if (!dodgeBurnCategory) return;
       setOwnConfig(dodgeBurnRangeConfigPatch(dodgeBurnCategory, range));
     },

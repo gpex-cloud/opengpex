@@ -95,21 +95,17 @@ const TAT_PICK_ATTR = "data-tat-pick";
  * drawers/panels FLOAT over it, so a rect hit-test reports "on the image"
  * while the pointer is actually on drawer chrome — drawing the bullseye
  * under the panel's own cursor (and, worse, letting a panel press start a
- * TAT gesture). The pointer is on the image only when the topmost hit
- * target at that pixel belongs to the VIEWPORT container: drawer bodies,
- * portaled floating panels and HUD chrome all live outside it, while the
- * viewport's own gesture-capture layers (the div stacked over the canvas)
- * live inside. Pointer-events-none overlays are skipped by elementFromPoint.
- * Returns false when the container is unknown (not armed yet).
+ * TAT gesture). The pointer is on the image only when the event's hit
+ * target belongs to the VIEWPORT container: drawer bodies, portaled
+ * floating panels and HUD chrome all live outside it, while the viewport's
+ * own gesture-capture layers live inside. Using `event.target` avoids
+ * forcing a synchronous layout flush via `document.elementFromPoint`.
  */
-function pointerOverViewportSurface(
-  clientX: number,
-  clientY: number,
+function targetInViewportSurface(
+  target: EventTarget | null,
   container: Element | null,
 ): boolean {
-  if (!container) return false;
-  const el = document.elementFromPoint(clientX, clientY);
-  return !!el && container.contains(el);
+  return !!container && target instanceof Node && container.contains(target);
 }
 
 /** The armed row's label in the drag readout (house title-case). */
@@ -325,12 +321,12 @@ export function TatTool() {
      * The rect test (docContains) is necessary but not sufficient: floating
      * panels over the canvas share the document rect, so the viewport-
      * containment guard has the final say. */
-    const updateInside = (world: { x: number; y: number } | null, clientX: number, clientY: number) => {
+    const updateInside = (world: { x: number; y: number } | null, target: EventTarget | null) => {
       const inside =
         !!world &&
         !!activeFrame &&
         docContains(world) &&
-        pointerOverViewportSurface(clientX, clientY, containerRef.current);
+        targetInViewportSurface(target, containerRef.current);
       if (inside === insideImageRef.current) return;
       insideImageRef.current = inside;
       setInsideImage(inside);
@@ -339,6 +335,8 @@ export function TatTool() {
       if (inside) c.setAttribute(TAT_PICK_ATTR, "");
       else c.removeAttribute(TAT_PICK_ATTR);
     };
+
+    let lastTarget: EventTarget | null = null;
 
     /**
      * Coalesce pointer work into one animation frame (the sampler's
@@ -355,19 +353,21 @@ export function TatTool() {
           prev.x === p.x && prev.y === p.y ? prev : { x: p.x, y: p.y },
         );
         const world = worldAt(p.x, p.y);
-        updateInside(world, p.x, p.y);
+        updateInside(world, lastTarget);
         if (pressingRef.current) dispatchDragRef.current(p.y);
       });
     };
 
     const handleMouseMove = (e: MouseEvent) => {
       lastPosRef.current = { x: e.clientX, y: e.clientY };
+      lastTarget = e.target;
       scheduleFrame();
     };
 
     // Zoom moves the document under a stationary pointer — re-project next
     // frame (the viewport's own wheel handler commits the camera first).
-    const handleWheel = () => {
+    const handleWheel = (e: WheelEvent) => {
+      lastTarget = e.target;
       scheduleFrame();
     };
 
@@ -377,7 +377,7 @@ export function TatTool() {
       // A drag starts ONLY on the document SURFACE; the pasteboard stays
       // native, and floating panels over the document rect are chrome — a
       // press on them must reach the panel, never start a TAT gesture.
-      if (!pointerOverViewportSurface(e.clientX, e.clientY, containerRef.current)) return;
+      if (!targetInViewportSurface(e.target, containerRef.current)) return;
       const world = worldAt(e.clientX, e.clientY);
       if (!world || !docContains(world)) return;
       e.preventDefault();

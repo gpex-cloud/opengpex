@@ -23,7 +23,7 @@ const CLOUD_PATH =
   "M19.8 21.6H12.2a2.9 2.9 0 0 1-.45-5.76 3.9 3.9 0 0 1 7.4-.95 3.15 3.15 0 0 1 .65 6.71Z";
 
 /**
- * AIBridgeIcon: Modern sidebar icon — bold "AI" text layered behind a solid
+ * AIBridgeIcon: Modern sidebar icon — bold "AI" text layered behind a hollow
  * cloud badge with a crisp knockout cutout so the overlap reads cleanly on
  * any light, dark, or accent background down to 14px.
  *
@@ -32,7 +32,7 @@ const CLOUD_PATH =
  *   | ███   ██               |
  *   | █  █   █               |  Bold "AI" (16.5px, masked at overlap)
  *   | ████   █    (cloud)    |
- *   | █  █   █   (       )   |  Solid cloud (lower-right, 2.4px cutout)
+ *   | █  █   █   (       )   |  Hollow cloud (lower-right, 2.4px cutout)
  *   | █  █  ███   `-----'    |
  *   +------------------------+
  */
@@ -79,8 +79,15 @@ export function AIBridgeIcon({ size = 24, className }: { size?: number; classNam
         AI
       </text>
 
-      {/* 2. Solid foreground cloud badge (bottom-right) */}
-      <path d={CLOUD_PATH} fill="currentColor" />
+      {/* 2. Hollow foreground cloud badge (bottom-right) */}
+      <path
+        d={CLOUD_PATH}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }

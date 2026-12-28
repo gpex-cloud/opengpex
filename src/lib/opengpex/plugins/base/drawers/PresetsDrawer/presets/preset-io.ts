@@ -37,14 +37,45 @@ import type {
   CurvesState,
   LevelsState,
 } from '@opengpex/editor/core/types/models';
+import type {
+  CanvasFilterCategory,
+  FilterCategory,
+  LayerFilterParams,
+} from '@opengpex/editor/core/types/filters';
+import { FILTER_CATEGORIES } from '@opengpex/editor/core/types/filters';
+import { normalizeFilterParams } from '@opengpex/editor/core/layer/filters';
 import { HSL_BAND_NAMES } from '@opengpex/editor/core/color/hslBands';
-import type { PresetChainEntry, PresetGradeState } from './preset-chain';
+import type { PresetChainEntry, PresetFilterEntry, PresetGradeState } from './preset-chain';
 
 
 // ─── Preset file import / export ───────────────────────────────────────────────
 
 /** Version bound for an imported chain — more stages is garbage, not a look. */
 const MAX_PRESET_CHAIN_ENTRIES = 64;
+/** Version bound for an imported filter segment — more entries is garbage. */
+const MAX_PRESET_FILTER_ENTRIES = 16;
+
+/** Runtime canvas-category name whitelist for the filter segment (a look
+ * never carries a retouch brush tool). */
+const CANVAS_FILTER_CATEGORY_NAMES: ReadonlySet<string> = new Set(
+  FILTER_CATEGORIES.filter((c) => c.surface !== 'retouch').map((c) => c.name),
+);
+
+/**
+ * Every string literal a filter parameter schema may legally carry (the
+ * distribution / tonal-range / sponge-mode enums). A string outside this set
+ * is a typo or poison, never a value — it rejects the file instead of
+ * silently normalizing into a default.
+ */
+const FILTER_PARAM_ENUMS: ReadonlySet<string> = new Set([
+  'uniform',
+  'gaussian',
+  'shadows',
+  'midtones',
+  'highlights',
+  'desaturate',
+  'saturate',
+]);
 
 /**
  * Versioned envelope a custom preset travels in when exported as a JSON file.
@@ -56,13 +87,18 @@ const MAX_PRESET_CHAIN_ENTRIES = 64;
  *   model (a compounded look merged into one state renders differently than
  *   the screen). v1 files are still imported: the state converts to a
  *   single-entry chain, which is semantically exact for what v1 stored.
- * - v2 carries the ordered `chain` verbatim.
+ * - v2 carries the ordered `chain` verbatim, plus (optionally) the filter
+ *   segment of a cross-domain look — whole-image filter entries applied as
+ *   preset-owned instances. v1 files predate filters and never carry one;
+ *   their semantics stay frozen.
  */
 export interface GradePresetEnvelope {
   format: 'opengpex-filter-preset';
   version: 2;
   name: string;
   chain: PresetChainEntry[];
+  /** Filter segment of a cross-domain look (absent on pure grade presets). */
+  filters?: PresetFilterEntry[];
 }
 
 /**
@@ -76,16 +112,23 @@ export const PRESET_FILE_FORMAT = 'opengpex-filter-preset';
 export const PRESET_FILE_VERSION = 2;
 
 /**
- * Build the exact JSON text of an exported preset file from a name and a
- * grade chain. Pure (no DOM): the panel owns the browser download mechanics,
- * and this builder is what the unit tests lock.
+ * Build the exact JSON text of an exported preset file from a name, a grade
+ * chain, and (for a cross-domain look) the filter segment. Pure (no DOM):
+ * the panel owns the browser download mechanics, and this builder is what
+ * the unit tests lock. An absent or empty filter segment omits the field
+ * entirely — pure grade exports stay byte-identical to the pre-look format.
  */
-export function buildPresetEnvelope(name: string, chain: PresetChainEntry[]): string {
+export function buildPresetEnvelope(
+  name: string,
+  chain: PresetChainEntry[],
+  filters?: PresetFilterEntry[],
+): string {
   const envelope: GradePresetEnvelope = {
     format: PRESET_FILE_FORMAT,
     version: PRESET_FILE_VERSION,
     name,
     chain,
+    ...(filters && filters.length > 0 ? { filters } : {}),
   };
   return JSON.stringify(envelope, null, 2);
 }
@@ -114,9 +157,11 @@ export function presetFileName(name: string, now: Date = new Date()): string {
  * message; the panel renders it inline and never touches pluginConfig. The
  * success shape is always the normalized chain (a v1 file converts its single
  * state into a one-entry chain), so imports and local saves share one type.
+ * A v2 file may additionally carry the parsed filter segment of a
+ * cross-domain look (absent on pure grade files).
  */
 export type ParsedImport =
-  | { ok: true; name: string; chain: PresetChainEntry[] }
+  | { ok: true; name: string; chain: PresetChainEntry[]; filters?: PresetFilterEntry[] }
   | { ok: false; error: string };
 
 // Per-field clamp ranges mirroring the slider grids the panels can produce.
@@ -409,6 +454,60 @@ function parsePresetChain(raw: unknown): PresetChainEntry[] | null {
 }
 
 /**
+ * Strictly validate an imported v2 filter segment (a cross-domain look): a
+ * bounded array of whole-image filter entries. Per entry: the category must
+ * name a canvas-surface filter (a look never carries a retouch brush tool);
+ * `enabled` may only be a boolean; every parameter value must be a finite
+ * number, a boolean, or a schema enum literal — anything else (objects,
+ * wrong-typed scalars, unknown strings) rejects the whole segment, the same
+ * "structurally impossible rejects the file" rule the grade arms follow.
+ * The stored payload then goes through `normalizeFilterParams`, which strips
+ * foreign keys, clamps numbers into the category's ranges, and fills schema
+ * defaults — so what lands in pluginConfig is always schema-exact.
+ */
+function parsePresetFilters(raw: unknown): PresetFilterEntry[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_PRESET_FILTER_ENTRIES) {
+    return null;
+  }
+  const out: PresetFilterEntry[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) return null;
+    const src = item as Record<string, unknown>;
+    if (typeof src.category !== 'string' || !CANVAS_FILTER_CATEGORY_NAMES.has(src.category)) {
+      return null;
+    }
+    if (src.enabled !== undefined && typeof src.enabled !== 'boolean') return null;
+    if (typeof src.params !== 'object' || src.params === null || Array.isArray(src.params)) {
+      return null;
+    }
+    const paramsSrc = src.params as Record<string, unknown>;
+    // Normalize FIRST (strips foreign keys, clamps numbers, fills schema
+    // defaults), then strictly validate only the values of keys the schema
+    // KEPT — a foreign key is dropped by the whitelist convention (the same
+    // rule the grade arms apply to unknown fields), never a rejection; a
+    // schema key carrying an object, a wrong-typed scalar, or an unknown
+    // string rejects the whole segment.
+    const normalized = normalizeFilterParams(
+      src.category as FilterCategory,
+      paramsSrc as Partial<LayerFilterParams>,
+    );
+    const schemaKeys = new Set(Object.keys(normalized));
+    for (const [key, value] of Object.entries(paramsSrc)) {
+      if (!schemaKeys.has(key)) continue;
+      if (typeof value === 'number' || typeof value === 'boolean') continue;
+      if (typeof value === 'string' && FILTER_PARAM_ENUMS.has(value)) continue;
+      return null;
+    }
+    out.push({
+      category: src.category as CanvasFilterCategory,
+      params: normalized,
+      ...(src.enabled === false ? { enabled: false as const } : {}),
+    });
+  }
+  return out;
+}
+
+/**
  * Parse and strictly validate the text of an imported preset file. This is
  * the ONLY path imported data may take toward the custom-preset list: every
  * field is whitelisted per the preset shapes, clamped into range, and
@@ -452,13 +551,24 @@ export function parseImportedPresetEnvelope(raw: string): ParsedImport {
   if (!chain) {
     return { ok: false, error: 'Preset file has no valid adjustments' };
   }
+  // The filter segment is a v2 field (v1 files predate looks and their
+  // semantics stay frozen). Present-but-malformed rejects the whole file —
+  // importing half a look would silently change its output.
+  let filters: PresetFilterEntry[] | undefined;
+  if (env.version === 2 && env.filters !== undefined) {
+    const parsedFilters = parsePresetFilters(env.filters);
+    if (!parsedFilters) {
+      return { ok: false, error: 'Preset file has invalid filter entries' };
+    }
+    filters = parsedFilters;
+  }
   // Sanitize the name: trimmed, single-line, bounded; empty names fall back
   // to the panel's collision-aware default.
   const name =
     typeof env.name === 'string'
       ? env.name.replace(/\s+/g, ' ').trim().slice(0, 40)
       : '';
-  return { ok: true, name, chain };
+  return { ok: true, name, chain, ...(filters ? { filters } : {}) };
 }
 
 // ─── Strength interpolation ────────────────────────────────────────────────────

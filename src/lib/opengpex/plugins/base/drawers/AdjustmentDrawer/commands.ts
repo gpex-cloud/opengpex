@@ -34,13 +34,13 @@ import type {
   ColorBalanceState,
   HslBandsState,
 } from '@opengpex/editor/core/types';
-import { GRADE_ARM_KEY, dropManualCategoryMasks, dropPresetOwnedMasks } from '@opengpex/editor/core/layer/amask';
+import { GRADE_ARM_KEY, dropManualCategoryMasks } from '@opengpex/editor/core/layer/amask';
 import { FILTER_PREVIEW_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/filter';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 
 import { LayerFactory } from '@opengpex/editor/core/layer/factory';
 import * as P from './protocols';
-import { resolveEditableTail, toolCategory, categoryTool } from './utils-hotTail';
+import { resolveEditableTail } from './utils-hotTail';
 import { readActiveAdjustEdit } from './utils';
 import {
   writeArm,
@@ -49,8 +49,7 @@ import {
   applyGradient,
   mergeCurves,
   insertPointSorted,
-} from './grading/manual-apply';
-import { buildPresetMasks, resolvePresetForApply } from './grading/presets/preset-apply';
+} from './utils-apply';
 import { SettingsPanelAPI } from '../../panels/SettingsPanel/protocols';
 import type {
   GradingTool,
@@ -196,7 +195,7 @@ export const ADJUSTMENT_COMMANDS = {
     category: 'Color Grading',
     shortcuts: [{ key: 'x', meta: true, shift: true }, { key: 'x', ctrl: true, shift: true }],
     execute: (ctx: EditorContextValue) => {
-      openDrawerWithTool(ctx, 'mixer');
+      openDrawerWithTool(ctx, 'channelMix');
     },
   } as EditorCommand<void, void>,
 
@@ -249,7 +248,7 @@ export const ADJUSTMENT_COMMANDS = {
       const config = ((state as EditorContextValue['state'] | undefined)?.pluginConfig as Record<string, P.AdjustmentDrawerConfig> | undefined)?.[pluginUid];
       const signalTool = scoped!.getSignal(P.SIGNAL_ACTIVE_GRADING_TOOL, null) as P.ActiveGradingTool | null;
       const tool = P.resolveActiveGradingTool(signalTool, config);
-      const category = toolCategory(tool);
+      const category = tool;
       // Ruling 2026-12-25: with an EDIT TARGET active on this panel's
       // category, Reset deletes exactly THAT mask — the secondary-editing
       // counterpart of "delete the adjustment layer" — instead of dropping
@@ -267,19 +266,10 @@ export const ADJUSTMENT_COMMANDS = {
         clearEditTarget(ctx);
         return;
       }
-      // The presets tool spans several grade categories, so its reset is not
-      // a single-category drop: it removes exactly the preset-owned masks
-      // (`origin: 'preset'`) and keeps every hand-written grade intact
-      // (see the reset-semantics comment above).
-      // Edge Feather's routed carriers are not preset-written, so they are
-      // left untouched here.
-      if (tool === 'presets') {
-        actions.updateLayer(activeFrame.id, activeLayer.id, dropPresetOwnedMasks(activeLayer));
-        return;
-      }
-      // Every other tool resets ONE category, and only its hand-written
-      // masks (see dropManualCategoryMasks) — the preset's contribution to
-      // this category stays because it belongs to the applied look.
+      // Every tool resets ONE category, and only its hand-written
+      // masks (see dropManualCategoryMasks) — a preset's contribution to
+      // this category stays because it belongs to the applied look (the
+      // PresetsDrawer owns look resets).
       // Basic owns the Edge Feather slider — its routed carriers must reset
       // with the panel (other tools never touched them).
       actions.updateLayer(
@@ -1025,67 +1015,14 @@ export const ADJUSTMENT_COMMANDS = {
     },
   } as EditorCommand<HslBandFastPayload, void>,
 
-  // ─── Grade preset commands ────────────────────────────────────────
+  // ─── Grade preset commands (RETIRED) ──────────────────────────────
   //
-  // A preset click is a PRESET-OWNED REPLACEMENT: the masks the previous
-  // preset wrote (`origin: 'preset'`) are discarded and the chosen preset's
-  // strength-resolved masks are appended, while every hand-written grade mask
-  // on the layer survives untouched. Undo comes from the panel's
-  // `beginAdjustmentsEdit` checkpoint, so both commands here are non-undoable.
-  // Capturing a look that combines a preset with manual edits is the separate
-  // "Save as Preset" flow (chain-snapshot extraction: one saved stage per
-  // enabled grade mask, in chain order).
-  //
-  // `presetId: 'none'` is the second-click reset: only the preset-owned
-  // masks are dropped — the layer keeps its manual grades.
-
-  applyGradePreset: {
-    id: P.CMD_APPLY_GRADE_PRESET,
-    name: 'Apply Preset',
-    execute: (
-      ctx: EditorContextValue,
-      payload: { presetId: string; strength: number },
-    ) => {
-      const { activeFrame, activeLayer, actions } = ctx;
-      if (!activeFrame || !activeLayer) return;
-      if (payload.presetId === 'none') {
-        actions.updateLayer(activeFrame.id, activeLayer.id, dropPresetOwnedMasks(activeLayer));
-        return;
-      }
-      const preset = resolvePresetForApply(ctx, payload.presetId);
-      if (!preset) return; // Silently ignore unknown ids.
-      const masks = buildPresetMasks(ctx, activeFrame, activeLayer, preset, payload.strength);
-      if (!masks) return;
-      // Preset apply rebuilds the chain with fresh ids — any edit target
-      // would point at a removed entry, so drop it with the chain.
-      clearEditTarget(ctx);
-      actions.updateLayer(activeFrame.id, activeLayer.id, {
-        adjustMasks: masks.length ? masks : undefined,
-      });
-    },
-  } as EditorCommand<{ presetId: string; strength: number }, void>,
-
-  updateGradePreset: {
-    id: P.CMD_UPDATE_GRADE_PRESET,
-    name: 'Update Preset Strength',
-    execute: (
-      ctx: EditorContextValue,
-      payload: { presetId: string; strength: number },
-    ) => {
-      const { activeFrame, activeLayer, actions } = ctx;
-      if (!activeFrame || !activeLayer) return;
-      const preset = resolvePresetForApply(ctx, payload.presetId);
-      if (!preset) return;
-      const masks = buildPresetMasks(ctx, activeFrame, activeLayer, preset, payload.strength);
-      if (!masks) return;
-      // Preset apply rebuilds the chain with fresh ids — any edit target
-      // would point at a removed entry, so drop it with the chain.
-      clearEditTarget(ctx);
-      actions.updateLayer(activeFrame.id, activeLayer.id, {
-        adjustMasks: masks.length ? masks : undefined,
-      });
-    },
-  } as EditorCommand<{ presetId: string; strength: number }, void>,
+  // `applyGradePreset` / `updateGradePreset` moved to the PresetsDrawer
+  // plugin (the look-library ownership model: the commands live with the
+  // drawer that owns the custom list and renders the cards). This drawer's
+  // panels no longer reference them; the preset-owned chain entries they
+  // wrote stay fully valid layer state, and the shared kernel
+  // (`PresetsDrawer/presets/preset-apply.ts`) still serves the new owner.
 
   openSettings: {
     id: P.CMD_OPEN_SETTINGS,
@@ -1113,7 +1050,7 @@ export const ADJUSTMENT_COMMANDS = {
       // session effect (armed iff the target is active AND carries a
       // gradient) — arming is deliberately NOT done here: one owner, one
       // projection.
-      openDrawerWithTool(ctx, categoryTool(mask.category));
+      openDrawerWithTool(ctx, mask.category);
       // Entry checkpoint: snapshot the chain BEFORE the first in-session
       // (noundo) write lands, so the editing session forms its own undo step
       // instead of fusing with the previous unrelated edit.

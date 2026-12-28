@@ -27,25 +27,11 @@
 import type { Frame, InteractionEvent } from '@opengpex/editor/core/types';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import {
-  DODGE_BURN_EXPOSURE_DEFAULT,
-  DODGE_BURN_EXPOSURE_MAX,
-  DODGE_BURN_EXPOSURE_MIN,
   DODGE_BURN_PROTECT_TONES_DEFAULT,
-  MOSAIC_BLOCK_SIZE_DEFAULT,
-  MOSAIC_BLOCK_SIZE_MAX,
-  MOSAIC_BLOCK_SIZE_MIN,
-  RED_EYE_DARKEN_DEFAULT,
-  RED_EYE_DARKEN_MAX,
-  RED_EYE_DARKEN_MIN,
-  RED_EYE_SENSITIVITY_DEFAULT,
-  RED_EYE_SENSITIVITY_MAX,
-  RED_EYE_SENSITIVITY_MIN,
-  SPONGE_FLOW_DEFAULT,
-  SPONGE_FLOW_MAX,
-  SPONGE_FLOW_MIN,
-  SPONGE_VIBRANCE_DEFAULT,
+  FILTER_PARAM_DOMAINS,
   normalizeSpongeMode,
   normalizeTonalRange,
+  SPONGE_VIBRANCE_DEFAULT,
 } from '@opengpex/editor/core/layer/filters';
 import { RETOUCH_SIZE_PRESETS } from '../paramSpecs';
 import { RetouchOverlayAPI, type RetouchOverlayConfig } from '../protocols';
@@ -124,17 +110,17 @@ export function createRetouchSession(e: InteractionEvent): StrokeSession | null 
   const blockSize =
     retouchConfig.retouchBlockSize != null
       ? Math.max(
-          MOSAIC_BLOCK_SIZE_MIN,
-          Math.min(MOSAIC_BLOCK_SIZE_MAX, Math.round(retouchConfig.retouchBlockSize)),
+          FILTER_PARAM_DOMAINS.mosaic.blockSize.min,
+          Math.min(FILTER_PARAM_DOMAINS.mosaic.blockSize.max, Math.round(retouchConfig.retouchBlockSize)),
         )
-      : MOSAIC_BLOCK_SIZE_DEFAULT;
+      : FILTER_PARAM_DOMAINS.mosaic.blockSize.default;
 
   const sigma = retouchConfig.retouchBlurRadius ?? 4;
   const strength = (retouchConfig.retouchBlurStrength ?? 60) / 100;
   const rawExposure = mode === 'burn' ? retouchConfig.retouchBurnExposure : retouchConfig.retouchDodgeExposure;
   const exposure = rawExposure == null
-    ? DODGE_BURN_EXPOSURE_DEFAULT
-    : Math.max(DODGE_BURN_EXPOSURE_MIN, Math.min(DODGE_BURN_EXPOSURE_MAX, Math.round(rawExposure)));
+    ? FILTER_PARAM_DOMAINS.dodge.exposure.default
+    : Math.max(FILTER_PARAM_DOMAINS.dodge.exposure.min, Math.min(FILTER_PARAM_DOMAINS.dodge.exposure.max, Math.round(rawExposure)));
   const range = normalizeTonalRange(
     mode === 'burn' ? retouchConfig.retouchBurnRange : retouchConfig.retouchDodgeRange,
   );
@@ -144,20 +130,20 @@ export function createRetouchSession(e: InteractionEvent): StrokeSession | null 
     typeof rawProtectTones === 'boolean' ? rawProtectTones : DODGE_BURN_PROTECT_TONES_DEFAULT;
   const rawSpongeFlow = retouchConfig.retouchSpongeFlow;
   const spongeFlow = rawSpongeFlow == null
-    ? SPONGE_FLOW_DEFAULT
-    : Math.max(SPONGE_FLOW_MIN, Math.min(SPONGE_FLOW_MAX, Math.round(rawSpongeFlow)));
+    ? FILTER_PARAM_DOMAINS.sponge.flow.default
+    : Math.max(FILTER_PARAM_DOMAINS.sponge.flow.min, Math.min(FILTER_PARAM_DOMAINS.sponge.flow.max, Math.round(rawSpongeFlow)));
   const spongeMode = normalizeSpongeMode(retouchConfig.retouchSpongeMode);
   const spongeVibrance = typeof retouchConfig.retouchSpongeVibrance === 'boolean'
     ? retouchConfig.retouchSpongeVibrance
     : SPONGE_VIBRANCE_DEFAULT;
   const rawRedEyeDarken = retouchConfig.retouchRedEyeDarken;
   const redEyeDarken = rawRedEyeDarken == null
-    ? RED_EYE_DARKEN_DEFAULT
-    : Math.max(RED_EYE_DARKEN_MIN, Math.min(RED_EYE_DARKEN_MAX, Math.round(rawRedEyeDarken)));
+    ? FILTER_PARAM_DOMAINS.redEye.darken.default
+    : Math.max(FILTER_PARAM_DOMAINS.redEye.darken.min, Math.min(FILTER_PARAM_DOMAINS.redEye.darken.max, Math.round(rawRedEyeDarken)));
   const rawRedEyeSensitivity = retouchConfig.retouchRedEyeSensitivity;
   const redEyeSensitivity = rawRedEyeSensitivity == null
-    ? RED_EYE_SENSITIVITY_DEFAULT
-    : Math.max(RED_EYE_SENSITIVITY_MIN, Math.min(RED_EYE_SENSITIVITY_MAX, Math.round(rawRedEyeSensitivity)));
+    ? FILTER_PARAM_DOMAINS.redEye.sensitivity.default
+    : Math.max(FILTER_PARAM_DOMAINS.redEye.sensitivity.min, Math.min(FILTER_PARAM_DOMAINS.redEye.sensitivity.max, Math.round(rawRedEyeSensitivity)));
   const hardness = retouchConfig.retouchHardness ?? 75;
 
   const sampleScopeMode = normalizeRetouchSampleScope(retouchConfig.retouchSampleScope);

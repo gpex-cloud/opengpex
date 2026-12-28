@@ -40,6 +40,12 @@ import type {
   HslBandsState,
   LevelsState,
 } from '@opengpex/editor/core/types/models';
+import type {
+  CanvasFilterCategory,
+  FilterCategory,
+  LayerFilterParams,
+} from '@opengpex/editor/core/types/filters';
+import { isCanvasFilterCategory } from '@opengpex/editor/core/types/filters';
 import { HSL_BAND_NAMES } from '@opengpex/editor/core/color/hslBands';
 
 export const PRESET_IDENTITY = {
@@ -114,10 +120,38 @@ export interface PresetChainEntry {
 }
 
 /**
+ * One filter segment entry of a cross-domain look. Application writes each
+ * entry as a MASKLESS whole-image `LayerFilterInstance` on the host layer
+ * (a look is a whole-image style; localizing is post-apply editing through
+ * the existing gradient/selection coverage), stamped `origin: 'preset'` so
+ * look swaps and look resets remove them wholesale without ever touching
+ * hand-added filters. Whole-image surface categories only — a look never
+ * carries a retouch brush tool.
+ */
+export interface PresetFilterEntry {
+  /** Whole-image (canvas-surface) filter category. */
+  category: CanvasFilterCategory;
+  /** Schema-exact parameters for the category (normalized at apply time). */
+  params: LayerFilterParams;
+  /** `false` marks an entry application skips; absent means enabled. */
+  enabled?: boolean;
+}
+
+/**
  * Preset groups. `'custom'` is user-saved looks (never authored in the
  * built-in table); the panel renders it as its own trailing section.
  */
 export type GradePresetGroup = 'basic' | 'film' | 'tone' | 'mood' | 'custom';
+
+/**
+ * Domain provenance of one preset: `'grading'` = the classic pure color
+ * grade (the entire pre-look vocabulary, and every custom save/import that
+ * carries no filter segment); `'look'` = a cross-domain look whose payload
+ * may also carry the filter segment. THE INVARIANT a preset must satisfy:
+ * carrying `filters` requires `origin: 'look'` — a grading preset never
+ * writes filter instances (pinned by the identity guard test).
+ */
+export type GradePresetOrigin = 'grading' | 'look';
 
 /**
  * Display metadata + grade payload for one preset.
@@ -139,10 +173,18 @@ export interface GradePreset {
   /** English fallback label shown when no translation exists. */
   name: string;
   group: GradePresetGroup;
+  /** Domain provenance — see {@link GradePresetOrigin}. */
+  origin: GradePresetOrigin;
   /** Single-stage grade payload (built-in presets). */
   state?: PresetGradeState;
   /** Ordered grade stages (saved / imported custom presets). */
   chain?: PresetChainEntry[];
+  /**
+   * Filter segment of a cross-domain look (`origin: 'look'`): applied as
+   * whole-image instances on the host layer's `Layer.filters`, preset-owned
+   * replacement semantics both sides. Absent on pure grading presets.
+   */
+  filters?: PresetFilterEntry[];
 }
 
 /**
@@ -445,6 +487,19 @@ export function applyPresetStrength(
     const merged: Partial<AdjustmentState> = { ...base.adjustments };
     const src = base.adjustments ?? {};
     for (const [key, target] of Object.entries(preset.adjustments) as Array<[keyof AdjustmentState, number]>) {
+      // FULL DESATURATION IS A CATEGORY, NOT A DOSAGE: a preset authoring
+      // `saturation: 0` declares the MONOCHROME STATE, so every tier stays
+      // monochrome — the strength tier scales the look's remaining arms
+      // (contrast curve, levels crush, grain amount) instead. Lerping
+      // 100 -> 0 would smear "washed-out color" over the lower tiers,
+      // which is a different look, not a weaker one. (t = 0 already
+      // returned the neutral baseline above; production callers always
+      // blend from the neutral baseline, where the identity saturation is
+      // 100 — a target of 0 snaps to the state, never part-way.)
+      if (key === 'saturation' && target === 0) {
+        merged[key] = 0;
+        continue;
+      }
       merged[key] = lerp(src[key] ?? PRESET_IDENTITY[key as 'brightness'], target, k);
     }
     out.adjustments = merged;
@@ -555,6 +610,112 @@ export function applyPresetChainStrength(
       grade: applyPresetStrength(NEUTRAL_PRESET_STATE, entry.grade, k),
       enabled: true,
     });
+  }
+  return out;
+}
+
+// ─── Filter-segment strength & extraction ─────────────────────────────────────
+
+/**
+ * The filter-chain shape look extraction reads. Structural subset of a real
+ * `LayerFilterInstance` (provenance tags and ids are irrelevant to a look)
+ * so the function stays pure and trivially unit-testable.
+ */
+export interface LookFilterSourceLike {
+  category: FilterCategory;
+  /** Disabled instances carry no look — the visible style skips them. */
+  enabled?: boolean;
+  params: unknown;
+  /** Painted coverage → a localized application, never part of a look. */
+  mask?: unknown;
+  /** Gradient coverage → a spatial concern, dropped by construction. */
+  gradient?: unknown;
+  /** Frozen selection snapshot → a spatial concern, dropped by construction. */
+  shape?: unknown;
+}
+
+/**
+ * Extract a look's FILTER SEGMENT from a layer's filter chain: one entry per
+ * ENABLED MASKLESS WHOLE-IMAGE instance, in chain order, params verbatim
+ * (application re-normalizes). This is the filter-side twin of
+ * `extractPresetChainFromMasks`' whole-combined-look rule — hand-added
+ * whole-image filters are part of what the screen shows, so "save the
+ * current look" captures them exactly like it captures hand-written grades.
+ * Everything spatial (painted masks, gradient terms, selection snapshots)
+ * and every retouch brush category drops by construction: a look is a
+ * whole-image style, and localized editing is post-apply work.
+ *
+ * Returns `null` when the chain carries no whole-image instance at all —
+ * alongside a null grade extraction that means "nothing to save".
+ */
+export function extractLookFiltersFromChain(
+  filters: readonly LookFilterSourceLike[] | undefined,
+): PresetFilterEntry[] | null {
+  if (!filters || filters.length === 0) return null;
+  const out: PresetFilterEntry[] = [];
+  for (const f of filters) {
+    if (f.enabled === false) continue;
+    if (f.mask !== undefined || f.gradient !== undefined || f.shape !== undefined) continue;
+    if (!isCanvasFilterCategory(f.category)) continue;
+    out.push({ category: f.category, params: f.params as LayerFilterParams, enabled: true });
+  }
+  return out.length > 0 ? out : null;
+}
+
+/**
+ * The CONTINUOUS STRENGTH field(s) of each whole-image filter category — the
+ * keys a look's strength tier scales toward zero. Everything else in the
+ * category's schema (switches like `noise.monochrome` / `noise.distribution`,
+ * geometry like `vignette.midpoint` / `vignette.feather` / `vignette.offsetX`
+ * / `vignette.offsetY` / `vignette.roundness` / `mosaic.blockSize` /
+ * `motionBlur.angle`) is authored intent, not dosage: it keeps its authored
+ * value at every tier. Entries carry schema-exact keys per category; the
+ * scaled payload goes back through `normalizeFilterParams` at apply time, so
+ * a stray key would be stripped anyway — this table stays declarative.
+ */
+const FILTER_STRENGTH_FIELDS: Record<CanvasFilterCategory, readonly string[]> = {
+  blur: ['sigma'],
+  sharpen: ['strength'],
+  mosaic: [],
+  noise: ['amount'],
+  filmGrain: ['amount'],
+  vignette: ['amount'],
+  motionBlur: ['distance'],
+  clarity: ['strength'],
+  texture: ['strength'],
+  dehaze: ['amount'],
+};
+
+/**
+ * Scale a look's filter segment to a strength parameter `t` (0 = neutral,
+ * 1 = authored): each entry's continuous strength fields lerp toward 0
+ * (`value × t`, sign-preserving for the signed vignette/dehaze amounts),
+ * every other field passes through verbatim. `t = 1` reproduces the segment
+ * exactly; a `t` of 0 yields entries whose strength is zero (the apply path
+ * treats an all-zero filter segment as nothing to write). Disabled entries
+ * are dropped — a skipped stage contributes nothing, mirroring the grade
+ * chain's rule.
+ */
+export function applyPresetFiltersStrength(
+  entries: PresetFilterEntry[],
+  t: number,
+): PresetFilterEntry[] {
+  const k = t < 0 ? 0 : t > 1 ? 1 : t;
+  const out: PresetFilterEntry[] = [];
+  for (const entry of entries) {
+    if (entry.enabled === false) continue;
+    const fields = FILTER_STRENGTH_FIELDS[entry.category];
+    if (fields.length === 0 || k === 1) {
+      out.push(entry);
+      continue;
+    }
+    const src = entry.params as unknown as Record<string, unknown>;
+    const scaled: Record<string, unknown> = { ...src };
+    for (const field of fields) {
+      const v = src[field];
+      if (typeof v === 'number' && Number.isFinite(v)) scaled[field] = v * k;
+    }
+    out.push({ ...entry, params: scaled as unknown as LayerFilterParams });
   }
   return out;
 }

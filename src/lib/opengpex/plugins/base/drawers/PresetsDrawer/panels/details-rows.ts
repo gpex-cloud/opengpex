@@ -20,11 +20,16 @@
 "use client";
 
 import type { AdjustmentMask, HslBandsState } from "@opengpex/editor/core/types/models";
+import type { LayerFilterInstance } from "@opengpex/editor/core/types/filters";
 import { HSL_BAND_NAMES } from "@opengpex/editor/core/color/hslBands";
-import { DEFAULT_LEVELS_STATE } from "../../protocols";
+import { DEFAULT_LEVELS_STATE } from "@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/protocols";
+import {
+  FILTER_CATEGORY_LABELS,
+  FILTER_PARAM_DOMAINS,
+} from "@opengpex/editor/core/layer/filters";
 
 
-// ─── Details tab: per-mask value summaries ─────────────────────────────────────
+// ─── Details tab: per-entry value summaries ────────────────────────────────────
 
 /** One row of the Details list: the category plus a compact value summary. */
 export interface AdjustmentDetailRow {
@@ -34,6 +39,17 @@ export interface AdjustmentDetailRow {
   /** Compact value summary (e.g. "Brightness 104 · Contrast 112"). */
   summary: string;
   /** A disabled mask is shown but marked so the list stays truthful. */
+  disabled: boolean;
+}
+
+/** One row of the Details list for a filter instance (same row language). */
+export interface FilterDetailRow {
+  instanceId: string;
+  /** Human-readable category label (e.g. "Add Noise"). */
+  categoryLabel: string;
+  /** Compact value summary (e.g. "Amount 30 · mono · gaussian"). */
+  summary: string;
+  /** A disabled instance is shown but marked so the list stays truthful. */
   disabled: boolean;
 }
 
@@ -134,4 +150,86 @@ export function summarizeMask(mask: AdjustmentMask): { categoryLabel: string; su
       return { categoryLabel: 'HSL', summary: parts.length ? `(${parts.join(' + ')})` : '(neutral)' };
     }
   }
+}
+
+/**
+ * Human-readable summary of one filter instance's parameters — the Details
+ * list's filter-side row language, mirroring `summarizeMask`'s "only
+ * non-identity values" rule: fields sitting at their schema default read as
+ * nothing, so a lightly-tuned instance stays one scannable line. Localized
+ * applications (painted / gradient / selection coverage) are marked so the
+ * list stays truthful about what a saved look would carry (whole-image
+ * entries only).
+ */
+export function summarizeFilterInstance(
+  instance: Pick<LayerFilterInstance, 'category' | 'params' | 'mask' | 'gradient' | 'shape'>,
+): { categoryLabel: string; summary: string } {
+  const label = FILTER_CATEGORY_LABELS[instance.category];
+  const localized = instance.mask !== undefined || instance.gradient !== undefined || instance.shape !== undefined;
+  const p = instance.params as unknown as Record<string, unknown>;
+  const num = (key: string): number | undefined => (typeof p[key] === 'number' ? (p[key] as number) : undefined);
+  const parts: string[] = [];
+  switch (instance.category) {
+    case 'blur':
+      if (num('sigma') !== FILTER_PARAM_DOMAINS.blur.sigma.default) parts.push(`Sigma ${fmt(num('sigma') ?? 0)}`);
+      break;
+    case 'sharpen':
+      if (num('strength') !== FILTER_PARAM_DOMAINS.sharpen.strength.default) parts.push(`Strength ${fmt(num('strength') ?? 0)}`);
+      break;
+    case 'mosaic':
+      if (num('blockSize') !== FILTER_PARAM_DOMAINS.mosaic.blockSize.default) parts.push(`Block ${fmt(num('blockSize') ?? 0)}`);
+      break;
+    case 'noise': {
+      const amount = num('amount');
+      if (amount !== undefined && amount !== 0) parts.push(`Amount ${fmt(amount)}`);
+      if (p.monochrome === false) parts.push('color');
+      if (p.distribution === 'gaussian') parts.push('gaussian');
+      if (typeof p.seed === 'number' && p.seed !== 0) parts.push(`Seed ${p.seed}`);
+      break;
+    }
+    case 'filmGrain': {
+      const amount = num('amount');
+      if (amount !== undefined && amount !== 0) parts.push(`Amount ${fmt(amount)}`);
+      const size = num('size');
+      if (size !== undefined && size !== 2) parts.push(`${fmt(size)}px`);
+      const roughness = num('roughness');
+      if (roughness !== undefined && roughness !== 50) parts.push(`Rough ${fmt(roughness)}`);
+      if (typeof p.seed === 'number' && p.seed !== 0) parts.push(`Seed ${p.seed}`);
+      break;
+    }
+    case 'vignette': {
+      const amount = num('amount');
+      if (amount !== undefined && amount !== 0) parts.push(`Amount ${fmt(amount)}`);
+      const ox = num('offsetX') ?? 0;
+      const oy = num('offsetY') ?? 0;
+      if (ox !== 0 || oy !== 0) parts.push(`Offset ${fmt(ox)}/${fmt(oy)}`);
+      const roundness = num('roundness') ?? 0;
+      if (roundness !== 0) parts.push(`Round ${fmt(roundness)}`);
+      break;
+    }
+    case 'motionBlur': {
+      const angle = num('angle');
+      if (angle !== undefined && angle !== FILTER_PARAM_DOMAINS.motionBlur.angle.default) parts.push(`Angle ${fmt(angle)}°`);
+      const distance = num('distance');
+      if (distance !== undefined && distance !== FILTER_PARAM_DOMAINS.motionBlur.distance.default) parts.push(`Distance ${fmt(distance)}`);
+      break;
+    }
+    case 'clarity':
+      if (num('strength') !== FILTER_PARAM_DOMAINS.clarity.strength.default) parts.push(`Strength ${fmt(num('strength') ?? 0)}`);
+      break;
+    case 'texture':
+      if (num('strength') !== FILTER_PARAM_DOMAINS.texture.strength.default) parts.push(`Strength ${fmt(num('strength') ?? 0)}`);
+      break;
+    case 'dehaze': {
+      const amount = num('amount');
+      if (amount !== undefined && amount !== 0) parts.push(`Amount ${fmt(amount)}`);
+      break;
+    }
+    default:
+      // Retouch brush categories are listed bare (their parameters live on
+      // the retouch surface, not here).
+      break;
+  }
+  if (localized) parts.push('localized');
+  return { categoryLabel: label, summary: parts.length ? parts.join(' · ') : 'Neutral' };
 }

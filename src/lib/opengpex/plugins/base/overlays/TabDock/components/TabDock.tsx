@@ -112,7 +112,7 @@ function BranchMenu({
       onMouseLeave={() => unhoverTrunk()}
       style={anchor ?? (isRight ? { right: 0 } : { left: 0 })}
       className={`absolute z-[1100] flex flex-col pointer-events-none ${
-        isBottom ? "bottom-full mb-8" : "top-full mt-8"
+        isBottom ? "bottom-full mb-5" : "top-full mt-5"
       }`}
     >
       {/* 1. Real menu content (events enabled) */}
@@ -151,13 +151,13 @@ function BranchMenu({
                 <button
                   onClick={() => switchFrame(snapFrame.id)}
                   className={`flex items-center gap-2 p-0.5 pr-6 rounded-lg transition-all w-full relative
-                  ${isBranchActive ? "bg-orange-500/10 ring-1 ring-orange-600/30 dark:ring-orange-500/30" : "hover:bg-[var(--bg-stage)]"}
+                  ${isBranchActive ? "bg-zinc-900/[0.08] dark:bg-white/[0.12] ring-1 ring-zinc-900/25 dark:ring-white/30" : "hover:bg-[var(--bg-stage)]"}
                   `}
                 >
                   {isBranchActive && (
                     <motion.div
                       layoutId="active-branch-indicator"
-                      className="absolute left-0.5 w-0.5 h-4 rounded-full bg-orange-600 dark:bg-orange-500 shadow-[0_0_8px_rgba(234,88,12,0.6)] dark:shadow-[0_0_8px_rgba(249,115,22,0.6)]"
+                      className="absolute left-0.5 w-0.5 h-4 rounded-full bg-zinc-900 dark:bg-white shadow-[0_0_6px_rgba(0,0,0,0.2)] dark:shadow-[0_0_6px_rgba(255,255,255,0.35)]"
                       transition={{
                         type: "spring",
                         stiffness: 300,
@@ -176,7 +176,7 @@ function BranchMenu({
                     <span
                       className={`text-[10px] truncate max-w-[90px] transition-colors ${
                         isBranchActive
-                          ? "text-orange-600 dark:text-orange-400 font-extrabold"
+                          ? "text-zinc-950 dark:text-white font-extrabold"
                           : "font-bold text-[var(--text-main)]"
                       }`}
                     >
@@ -202,28 +202,41 @@ function BranchMenu({
       </div>
 
       {/* 2. Bridge layer: prevents pointer disconnection on diagonal movement.
-          Stops ~16px short of the thumbnail edge: the hovered trunk scales up
-          (originY at the dock side) and must stay hoverable up to its top edge,
-          otherwise the trunk delete button (CSS group-hover) loses :hover. */}
+          Sized to span the tightened 20px gap without reaching the hovered
+          trunk's scaled top edge, so its delete button keeps CSS :hover. */}
       <div
         className={`absolute pointer-events-auto -left-6 -right-6 ${
-          isBottom ? "top-full -mt-2 h-6" : "bottom-full -mb-2 h-6"
+          isBottom ? "top-full -mt-1 h-3" : "bottom-full -mb-1 h-3"
         }`}
       />
     </motion.div>
   );
 }
 
+// GPU-only sibling push when a thumbnail is hovered (px per side). Shifting
+// every sibling on that side keeps inter-sibling gaps uniform without touching
+// layout margins, so the dock pill width never changes on hover.
+const NEIGHBOR_PUSH_PX = 8;
+// Horizontal overhang per side when a 40px thumbnail scales to 1.35x around
+// its center: 40 * (1.35 - 1) / 2 = 7px.
+const HOVER_SCALE_OVERHANG_PX = 7;
+
 // ─── FrameThumbnail ───────────────────────────────────────────────────────────
 
 function FrameThumbnail({
   frame,
+  index,
+  hoveredIndex,
   isActive,
   isBottom,
+  isRight,
 }: {
   frame: Frame;
+  index: number;
+  hoveredIndex: number;
   isActive: boolean;
   isBottom: boolean;
+  isRight: boolean;
 }) {
   const {
     state,
@@ -246,16 +259,26 @@ function FrameThumbnail({
     state.activeTrunkId === frame.id && !isTrunkActive;
 
   const shadowClass = isTrunkActive
-    ? "shadow-xl shadow-orange-600/45 dark:shadow-orange-500/40 z-10"
+    ? "shadow-lg shadow-black/25 dark:shadow-white/20 z-10"
     : isBranchActiveOfThisTrunk
-      ? "shadow-xl shadow-indigo-600/45 dark:shadow-indigo-500/40 z-10"
+      ? "shadow-md shadow-black/15 dark:shadow-white/10 z-10"
       : "";
 
+  // Neutral high-contrast hierarchy: solid ring when the trunk itself is active,
+  // dashed border when one of its branches is active (same hue, distinct form).
   const ringClass = isTrunkActive
-    ? "ring-2 ring-orange-600 dark:ring-orange-500"
+    ? "ring-2 ring-zinc-900 dark:ring-white"
     : isBranchActiveOfThisTrunk
-      ? "ring-2 ring-indigo-600 dark:ring-indigo-500"
-      : "group-hover:ring-2 group-hover:ring-white/20";
+      ? "border-2 border-dashed border-zinc-900/70 dark:border-white/75"
+      : "group-hover:ring-2 group-hover:ring-zinc-900/20 dark:group-hover:ring-white/25";
+
+  const isHovered = state.hoveredTrunkId === frame.id;
+  // In rtl strips (right-snapped dock) lower indices sit visually to the right.
+  const dirSign = isRight ? -1 : 1;
+  const siblingOffsetX =
+    hoveredIndex !== -1 && !isHovered
+      ? (index < hoveredIndex ? -1 : 1) * dirSign * NEIGHBOR_PUSH_PX
+      : 0;
 
   if (!isVisible) return null;
 
@@ -285,7 +308,10 @@ function FrameThumbnail({
       }}
       onMouseEnter={() => {
         hoverTrunk(frame.id);
-        updateMenuAnchor(frame.id);
+        // Only frames that own a branch menu may claim the menu anchor; grazing
+        // a branchless neighbor while moving diagonally toward the popup must
+        // never steal the active menu's position.
+        if (branches.length > 0) updateMenuAnchor(frame.id);
       }}
       onMouseLeave={() => unhoverTrunk()}
       className="pointer-events-auto relative flex items-center justify-center"
@@ -309,24 +335,25 @@ function FrameThumbnail({
           originY: isBottom ? 1 : 0,
         }}
         animate={{
-          scale: state.hoveredTrunkId === frame.id ? 1.35 : 1,
-          marginLeft:
-            state.hoveredTrunkId === frame.id ? 10 : 0,
-          marginRight:
-            state.hoveredTrunkId === frame.id ? 10 : 0,
-          marginTop: 0,
-          marginBottom: 0,
+          scale: isHovered ? 1.35 : 1,
+          x: siblingOffsetX,
           // Rest at z-index 0, never 1: Reorder.Item owns the li's z-index and
           // holds it at 1 while the item is dragged. The li's z-index creates
           // a stacking context, but resting siblings' li z-index is unset, so
           // their inner z-index resolves in the dock-level context — an inner
           // resting at 1 would tie with the dragged li and lose to DOM order
           // when dragging rightward.
-          zIndex: state.hoveredTrunkId === frame.id ? 1060 : 0,
+          zIndex: isHovered ? 1060 : 0,
         }}
       >
         {branches.length > 0 && (
-          <div className="absolute -top-1 -left-1 z-20 flex items-center justify-center min-w-[15px] h-3.5 px-0.5 rounded-full bg-orange-500 text-white text-[8px] font-black shadow-md border border-[var(--bg-panel)] select-none pointer-events-none">
+          <div
+            className={`absolute -top-1 -left-1 z-20 flex items-center justify-center min-w-[15px] h-3.5 px-0.5 rounded-full text-[8px] font-black shadow-md border border-[var(--bg-panel)] select-none pointer-events-none transition-colors ${
+              isBranchActiveOfThisTrunk
+                ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-950"
+                : "bg-zinc-600/90 text-white dark:bg-zinc-700 dark:text-zinc-100"
+            }`}
+          >
             {branches.length}
           </div>
         )}
@@ -411,11 +438,12 @@ export function TabDockComponent() {
   const showMetrics = state.config.showMetricsHud ?? false;
 
   // Branch menu anchor: horizontal position of the hovered thumbnail measured
-  // against the dock, in dock-local pixels. Recomputed on strip scroll so the
-  // menu tracks the thumbnails while the strip scrolls underneath.
-  const [menuAnchor, setMenuAnchor] = useState<
-    { left: number } | { right: number } | null
-  >(null);
+  // against the dock, in dock-local pixels, tagged with its owning frameId so
+  // one frame's menu can never render at another frame's coordinate.
+  const [menuAnchor, setMenuAnchor] = useState<{
+    frameId: string;
+    style: { left: number } | { right: number };
+  } | null>(null);
 
   const updateMenuAnchor = useCallback(
     (frameId: string) => {
@@ -425,12 +453,28 @@ export function TabDockComponent() {
       const dockRect = dockEl.getBoundingClientRect();
       const itemRect = itemEl.getBoundingClientRect();
       // Keep the menu (min-width 170px) within the dock's horizontal extent.
+      // Subtract the dock border (absolute children anchor to the padding box)
+      // and the hovered thumbnail's 1.35x scale overhang so edges flush-align.
       const maxOffset = Math.max(0, dockRect.width - 180);
+      const borderInset = dockEl.clientLeft;
       const offset = isRight
-        ? dockRect.right - itemRect.right
-        : itemRect.left - dockRect.left;
+        ? dockRect.right - itemRect.right - borderInset - HOVER_SCALE_OVERHANG_PX
+        : itemRect.left - dockRect.left - borderInset - HOVER_SCALE_OVERHANG_PX;
       const clamped = Math.max(0, Math.min(offset, maxOffset));
-      setMenuAnchor(isRight ? { right: clamped } : { left: clamped });
+      const style: { left: number } | { right: number } = isRight
+        ? { right: clamped }
+        : { left: clamped };
+      setMenuAnchor((prev) => {
+        if (prev && prev.frameId === frameId) {
+          if ("left" in prev.style && "left" in style && Math.abs(prev.style.left - style.left) < 0.5) {
+            return prev;
+          }
+          if ("right" in prev.style && "right" in style && Math.abs(prev.style.right - style.right) < 0.5) {
+            return prev;
+          }
+        }
+        return { frameId, style };
+      });
     },
     [isRight],
   );
@@ -489,6 +533,9 @@ export function TabDockComponent() {
   const hoveredTrunk = state.hoveredTrunkId
     ? state.trunkFrames.find(f => f.id === state.hoveredTrunkId)
     : undefined;
+  const hoveredIndex = state.hoveredTrunkId
+    ? state.trunkFrames.findIndex((f) => f.id === state.hoveredTrunkId)
+    : -1;
   const hoveredBranches = hoveredTrunk
     ? state.branchesByParent[hoveredTrunk.id]
     : undefined;
@@ -565,7 +612,11 @@ export function TabDockComponent() {
                 branches={branchMenu.branches}
                 isBottom={isBottom}
                 isRight={isRight}
-                anchor={menuAnchor}
+                anchor={
+                  menuAnchor?.frameId === branchMenu.frame.id
+                    ? menuAnchor.style
+                    : null
+                }
               />
             )}
           </AnimatePresence>
@@ -601,14 +652,17 @@ export function TabDockComponent() {
             onScroll={() => {
               if (state.hoveredTrunkId) updateMenuAnchor(state.hoveredTrunkId);
             }}
-            className="pointer-events-none flex flex-row items-center gap-2 px-3 py-6 -mx-2 -my-6 min-w-0 overflow-x-auto max-w-[min(50vw,560px)] [scrollbar-width:none] [overscroll-behavior-x:contain] [&::-webkit-scrollbar]:hidden"
+            className="pointer-events-none flex flex-row items-center gap-2 px-4 py-6 -mx-3 -my-6 min-w-0 overflow-x-auto max-w-[min(50vw,560px)] [scrollbar-width:none] [overscroll-behavior-x:contain] [&::-webkit-scrollbar]:hidden"
           >
-            {state.trunkFrames.map((frame) => (
+            {state.trunkFrames.map((frame, index) => (
               <FrameThumbnail
                 key={frame.id}
                 frame={frame}
+                index={index}
+                hoveredIndex={hoveredIndex}
                 isActive={frame.id === state.activeTrunkId}
                 isBottom={isBottom}
+                isRight={isRight}
               />
             ))}
           </Reorder.Group>

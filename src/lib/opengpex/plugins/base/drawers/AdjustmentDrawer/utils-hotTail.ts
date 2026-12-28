@@ -73,15 +73,6 @@ import {
 } from '@opengpex/editor/core/helpers/adjustments';
 import type { GradingTool } from './protocols';
 
-/** Grading tool (panel id) → grade category (chain discriminator). */
-export function toolCategory(tool: GradingTool): GradeCategory {
-  // The presets panel writes across several categories; its reset semantics
-  // are handled by the preset commands, so the generic panel-reset path maps
-  // it onto the basic arm (the category every preset rewrites).
-  if (tool === 'presets') return 'basic';
-  return tool === 'mixer' ? 'channelMix' : tool;
-}
-
 /**
  * Whether one category's grade arm sits at its identity — the per-category
  * dispatch behind the presence-dot truth. The basic arm tests
@@ -123,11 +114,6 @@ export function collectHotTailAdjustedCategories(
   return adjusted;
 }
 
-/** Grade category → grading tool (panel id). */
-export function categoryTool(category: GradeCategory): GradingTool {
-  return category === 'channelMix' ? 'mixer' : category;
-}
-
 /**
  * The chain entry the CURRENT panel's edit banner should name: the edit
  * target when it is live on this layer, of THIS panel's category, and its
@@ -142,7 +128,7 @@ export function resolvePanelEditBanner(
 ): AdjustmentMask | null {
   if (!editTarget || !activeLayer) return null;
   if (editTarget.layerId !== activeLayer.id) return null;
-  if (categoryTool(editTarget.category) !== activeTool) return null;
+  if (editTarget.category !== activeTool) return null;
   return (activeLayer.adjustMasks ?? []).find((m) => m.id === editTarget.maskId) ?? null;
 }
 

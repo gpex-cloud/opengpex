@@ -20,7 +20,7 @@
 'use client';
 
 import React from 'react';
-import { Bot, Circle, Contrast, Droplet, EyeOff, Grid3x3, Haze, Moon, SlidersHorizontal, Sparkle, Sparkles, Stamp, Sun, Wind } from 'lucide-react';
+import { Bot, Circle, Contrast, Droplet, EyeOff, Film, Grid3x3, Haze, Moon, SlidersHorizontal, Sparkle, Sparkles, Stamp, Sun, Wind } from 'lucide-react';
 import type { FilterCategory } from './core/types';
 // Self namespace import: lets resolveNamedIcon match configured icon names
 // against this module's own export names by signature (standard ESM — a
@@ -624,6 +624,7 @@ export const FILTER_CATEGORY_ICONS: Record<
   sharpen: SharpenIcon,
   mosaic: MosaicIcon,
   noise: Sparkles,
+  filmGrain: Film,
   vignette: Circle,
   motionBlur: Wind,
   clarity: Contrast,

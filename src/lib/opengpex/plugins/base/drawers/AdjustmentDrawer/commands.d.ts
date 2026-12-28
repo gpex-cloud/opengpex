@@ -44,12 +44,10 @@ export interface AdjustmentDrawerCommandsMap {
   beginHslBandsEditCmd: CommandInstance;
   updateHslBandsCmd: CommandInstance<HslBandWritePayload>;
   fastUpdateHslBandsCmd: CommandInstance<HslBandFastPayload>;
-  applyGradePresetCmd: CommandInstance<{ presetId: string; strength: number }>;
-  updateGradePresetCmd: CommandInstance<{ presetId: string; strength: number }>;
   openSettingsCmd: CommandInstance;
   openAdjustMaskPanelCmd: CommandInstance<{ layerId: string; maskId: string }>;
   applyGradientCmd: CommandInstance<ApplyGradientPayload, string | null>;
-  previewGradientCmd: CommandInstance<ApplyGradientPayload, void>;
+  previewGradientCmd: CommandInstance<ApplyGradientPayload>;
 }
 
 /** Type map for usePluginSignals<AdjustmentDrawerSignalsMap>() */

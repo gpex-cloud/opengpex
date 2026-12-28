@@ -23,7 +23,7 @@ import type {
   Layer,
   LocalPolygon,
   SpongeMode,
-  TonalRange,
+  DodgeBurnRange,
 } from '@opengpex/editor/core/types';
 import type { BrushDefinition } from '@opengpex/editor/core/types/brush';
 import type { RetouchTipDials } from '@opengpex/editor/core/brush/strokeSampling';
@@ -39,7 +39,7 @@ export interface RetouchToolContext {
   readonly sigma: number;
   readonly strength: number;
   readonly exposure: number;
-  readonly range: TonalRange;
+  readonly range: DodgeBurnRange;
   readonly protectTones: boolean;
   readonly spongeFlow: number;
   readonly spongeMode: SpongeMode;

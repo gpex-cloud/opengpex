@@ -304,6 +304,7 @@ import {
   MASKED_FILTER_COMPOSE_MODE_MOSAIC,
   MASKED_FILTER_COMPOSE_MODE_MOTION_BLUR,
   MASKED_FILTER_COMPOSE_MODE_NOISE,
+  MASKED_FILTER_COMPOSE_MODE_FILM_GRAIN,
   MASKED_FILTER_COMPOSE_MODE_RED_EYE,
   MASKED_FILTER_COMPOSE_MODE_SHARPEN,
   MASKED_FILTER_COMPOSE_MODE_SPONGE,
@@ -683,6 +684,7 @@ function stageCategoryMode(stage: MaskedFilterStageDesc): number {
   if (stage.category === 'sharpen') return MASKED_FILTER_COMPOSE_MODE_SHARPEN;
   if (stage.category === 'mosaic') return MASKED_FILTER_COMPOSE_MODE_MOSAIC;
   if (stage.category === 'noise') return MASKED_FILTER_COMPOSE_MODE_NOISE;
+  if (stage.category === 'filmGrain') return MASKED_FILTER_COMPOSE_MODE_FILM_GRAIN;
   if (stage.category === 'vignette') return MASKED_FILTER_COMPOSE_MODE_VIGNETTE;
   if (stage.category === 'motionBlur') return MASKED_FILTER_COMPOSE_MODE_MOTION_BLUR;
   if (stage.category === 'texture') return MASKED_FILTER_COMPOSE_MODE_TEXTURE;
@@ -748,6 +750,29 @@ function stageAuxPayload(
       // Distribution selector (0 uniform / 1 gaussian) — the slot the
       // minimal set left empty.
       aux2: raw.distribution === 'gaussian' ? 1 : 0,
+      aux3Seed,
+    };
+  }
+  if (stage.category === 'filmGrain') {
+    const raw = stage.params as {
+      readonly amount?: number;
+      readonly size?: number;
+      readonly roughness?: number;
+      readonly seed?: number;
+    };
+    // Same user-seed mixing as the noise filter (0 = AUTO keeps the
+    // instance-derived seed; non-zero hashes in) so the two grain
+    // categories stay deterministic in the identical way.
+    const userSeed = Math.floor(stageParamNumber(raw.seed, 0));
+    const instanceSeed = filterNoiseSeedFromInstanceId(stage.instanceId);
+    const aux3Seed =
+      userSeed === 0
+        ? instanceSeed
+        : (Math.imul(userSeed, 0x9e3779b1) ^ instanceSeed) >>> 0;
+    return {
+      aux0: Math.min(1, Math.max(0, stageParamNumber(raw.amount, 0) / 100)),
+      aux1: Math.max(1, stageParamNumber(raw.size, 2)),
+      aux2: Math.min(1, Math.max(0, stageParamNumber(raw.roughness, 50) / 100)),
       aux3Seed,
     };
   }

@@ -2,6 +2,13 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.6.5
+
+- Presets: A new **Presets** drawer joins the Tune group — 22 colour grades, six ready-made Looks that combine a grade with film texture or a vignette, and your own saved looks in one wall. Save, rename, export and import looks as files; grades and the whole look reset with one click, and hand-made edits always survive.
+- Presets: Four new Looks — **Film Grain** (cool film + soft grain), **Tri-X Grain** (hard black-and-white grain), **Faded Film** (washed print with light grain) and **Cinematic Look** (teal-and-orange with a theatrical vignette) — plus **Portrait Vignette** grounding and everyday scene grades for **Food**, **Landscape**, **Moody**, **Sepia** and **Warm Airy**. Strength tiers keep true monochrome black-and-white at every level.
+- Filters: A new **Film Grain** filter renders real silver-halide grain — clumped, stronger in midtones, fading to nothing in deep shadows and highlights — with **Amount**, **Size** and **Roughness** dials. The existing Add Noise filter is unchanged. Looks now preview the actual grain and vignette on their cards.
+- Workspace: Drawer group tabs collapse to icons when inactive, the Presets header shows its preset count, and drawer tabs, icons and the Tab Dock receive visual polish.
+
 ## 2.6.4
 
 - Filters: Add Noise gains a **Gaussian Grain** switch — bell-shaped, photo-like grain as an alternative to the flat film grain — and a **Seed** dial (0 keeps each filter's own pattern; a number pins it).

@@ -130,22 +130,11 @@ export function usePeelCursor() {
   const classifyRef = useRef<(x: number, y: number) => void>(() => {});
   useLayoutEffect(() => {
     classifyRef.current = (x: number, y: number) => {
-      // The gizmo hit zones own their own hover declaration (the gizmo's
-      // internal CursorService sync) — hands off without clearing so the
-      // two writers never fight over the same probe. elementFromPoint (not
-      // a pointer event target) so a key-press reclassification with a
-      // stationary pointer resolves the same element.
-      const el = document.elementFromPoint(x, y);
-      if (el?.closest?.('[data-gizmo-cursor]')) return;
-
       const channels = channelsRef.current;
 
-      // Pointer outside peel jurisdiction (modal active, wrong mode, gesture
-      // in flight, spring released): retract OUR declaration exactly once and
-      // stay silent afterwards, leaving the slot to the other writers. The
-      // retract-once pattern is what removes a lingering peel cursor after a
-      // Cmd release or a mode switch in pan mode, where no other writer
-      // would overwrite it.
+      // Cheap jurisdiction check BEFORE any DOM hit-test: elementFromPoint
+      // forces a synchronous style/layout flush, so pointer moves outside peel
+      // mode (or without Cmd/Meta held) must retract once and bail early.
       if (!admissionRef.current || isInteractingRef.current || !channels.meta) {
         declareRef.current(null);
         return;
@@ -153,6 +142,14 @@ export function usePeelCursor() {
 
       const frame = frameRef.current;
       if (!frame) { declareRef.current(null); return; }
+
+      // The gizmo hit zones own their own hover declaration (the gizmo's
+      // internal CursorService sync) — hands off without clearing so the
+      // two writers never fight over the same probe. elementFromPoint (not
+      // a pointer event target) so a key-press reclassification with a
+      // stationary pointer resolves the same element.
+      const el = document.elementFromPoint(x, y);
+      if (el?.closest?.('[data-gizmo-cursor]')) return;
 
       const box = getClipBox(frame);
       if (!box) { declareRef.current(null); return; }

@@ -24,22 +24,22 @@ import { motion } from "framer-motion";
 import { Check, RotateCcw as ResetIcon } from "lucide-react";
 import { isCanvasFilterCategory } from "@opengpex/editor/core/types";
 import { useEditorServices, useEditorState, usePluginCommands } from "@opengpex/editor/core/context";
-import type { FiltersDrawerCommandsMap } from "./commands.d";
+import type { FiltersDrawerCommandsMap } from "../commands.d";
 import { DrawerHeader } from "@opengpex/editor/workspace/components/drawer/DrawerPanel";
 import ActionButton from "@opengpex/editor/widgets/ActionButton";
 import SplitButton from "@opengpex/editor/widgets/SplitButton";
 import { getFilterChain } from "@opengpex/editor/core/layer/filters";
 import {
   FILTER_GROUPS,
-  FiltersPanel,
   collectAdjustedFilterCategories,
   resolveExplicitFilterInstanceId,
   summarizeFilterInstance,
-} from "./panels/filters";
+} from "./panels/models";
+import { FiltersPanel } from "./panels/filters";
 import ActionGroup, { type ActionGroupItem } from "@opengpex/editor/widgets/ActionGroup";
-import { FiltersPrismIcon } from "./icon";
-import { useFilterGroupSwitch } from "./hooks";
-import type { FilterGroupKey } from "./protocols";
+import { FiltersPrismIcon } from "../icon";
+import { useFilterGroupSwitch } from "../hooks";
+import type { FilterGroupKey } from "../protocols";
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
 

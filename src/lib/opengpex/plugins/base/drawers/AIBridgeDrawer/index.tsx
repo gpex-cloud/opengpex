@@ -48,7 +48,7 @@ export const plugin: EditorPlugin = {
   icon: <AIBridgeIcon />,
   // Folded into the shell's AI drawer group; the group owns bar placement.
   slot: groupSlotOf("ai"),
-  order: 2100,
+  order: 2200,
 
   // --- 3. Core Implementation ---
   component: AIGenerationDrawer,

@@ -20,7 +20,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import type { GradePreset } from "@opengpex/editor/plugins/base/drawers/AdjustmentDrawer/grading/presets/preset-chain";
+import type { GradePreset } from "@opengpex/editor/plugins/base/drawers/PresetsDrawer/presets/preset-chain";
 
 
 // ─── PresetCard ────────────────────────────────────────────────────────────────

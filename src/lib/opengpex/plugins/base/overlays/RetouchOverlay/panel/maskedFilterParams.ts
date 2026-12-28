@@ -57,33 +57,16 @@ import type {
   LayerFilterInstance,
   LayerFilterParams,
   SpongeMode,
-  TonalRange,
+  DodgeBurnRange,
 } from '@opengpex/editor/core/types';
 import {
-  BLUR_SIGMA_DEFAULT,
-  BLUR_SIGMA_MAX,
-  BLUR_SIGMA_MIN,
-  DODGE_BURN_EXPOSURE_DEFAULT,
-  DODGE_BURN_EXPOSURE_MAX,
-  DODGE_BURN_EXPOSURE_MIN,
   DODGE_BURN_PROTECT_TONES_DEFAULT,
-  MOSAIC_BLOCK_SIZE_DEFAULT,
-  MOSAIC_BLOCK_SIZE_MAX,
-  MOSAIC_BLOCK_SIZE_MIN,
-  RED_EYE_DARKEN_DEFAULT,
-  RED_EYE_DARKEN_MAX,
-  RED_EYE_DARKEN_MIN,
-  RED_EYE_SENSITIVITY_DEFAULT,
-  RED_EYE_SENSITIVITY_MAX,
-  RED_EYE_SENSITIVITY_MIN,
-  SPONGE_FLOW_DEFAULT,
-  SPONGE_FLOW_MAX,
-  SPONGE_FLOW_MIN,
-  SPONGE_VIBRANCE_DEFAULT,
+  FILTER_PARAM_DOMAINS,
   findLastPaintedApplication,
   normalizeFilterParams,
   normalizeSpongeMode,
   normalizeTonalRange,
+  SPONGE_VIBRANCE_DEFAULT,
 } from '@opengpex/editor/core/layer/filters';
 import type { MaskedFilterRowKey } from '../paramSpecs';
 import type { RetouchOverlayConfig } from '../protocols';
@@ -216,7 +199,7 @@ export function readMaskedFilterRowValue(
   const config = sources.config;
   if (rowKey === 'maskRadius') {
     const raw = config?.retouchBlurRadius;
-    return raw == null ? BLUR_SIGMA_DEFAULT : clampRound(raw, BLUR_SIGMA_MIN, BLUR_SIGMA_MAX);
+    return raw == null ? FILTER_PARAM_DOMAINS.blur.sigma.default : clampRound(raw, FILTER_PARAM_DOMAINS.blur.sigma.min, FILTER_PARAM_DOMAINS.blur.sigma.max);
   }
   if (rowKey === 'maskStrength') {
     const raw = config?.retouchBlurStrength;
@@ -225,27 +208,27 @@ export function readMaskedFilterRowValue(
   if (rowKey === 'maskExposure') {
     const raw = category === 'burn' ? config?.retouchBurnExposure : config?.retouchDodgeExposure;
     return raw == null
-      ? DODGE_BURN_EXPOSURE_DEFAULT
-      : clampRound(raw, DODGE_BURN_EXPOSURE_MIN, DODGE_BURN_EXPOSURE_MAX);
+      ? FILTER_PARAM_DOMAINS.dodge.exposure.default
+      : clampRound(raw, FILTER_PARAM_DOMAINS.dodge.exposure.min, FILTER_PARAM_DOMAINS.dodge.exposure.max);
   }
   if (rowKey === 'maskFlow') {
     const raw = config?.retouchSpongeFlow;
-    return raw == null ? SPONGE_FLOW_DEFAULT : clampRound(raw, SPONGE_FLOW_MIN, SPONGE_FLOW_MAX);
+    return raw == null ? FILTER_PARAM_DOMAINS.sponge.flow.default : clampRound(raw, FILTER_PARAM_DOMAINS.sponge.flow.min, FILTER_PARAM_DOMAINS.sponge.flow.max);
   }
   if (rowKey === 'maskDarken') {
     const raw = config?.retouchRedEyeDarken;
-    return raw == null ? RED_EYE_DARKEN_DEFAULT : clampRound(raw, RED_EYE_DARKEN_MIN, RED_EYE_DARKEN_MAX);
+    return raw == null ? FILTER_PARAM_DOMAINS.redEye.darken.default : clampRound(raw, FILTER_PARAM_DOMAINS.redEye.darken.min, FILTER_PARAM_DOMAINS.redEye.darken.max);
   }
   if (rowKey === 'maskSensitivity') {
     const raw = config?.retouchRedEyeSensitivity;
     return raw == null
-      ? RED_EYE_SENSITIVITY_DEFAULT
-      : clampRound(raw, RED_EYE_SENSITIVITY_MIN, RED_EYE_SENSITIVITY_MAX);
+      ? FILTER_PARAM_DOMAINS.redEye.sensitivity.default
+      : clampRound(raw, FILTER_PARAM_DOMAINS.redEye.sensitivity.min, FILTER_PARAM_DOMAINS.redEye.sensitivity.max);
   }
   const raw = config?.retouchBlockSize;
   return raw == null
-    ? MOSAIC_BLOCK_SIZE_DEFAULT
-    : clampRound(raw, MOSAIC_BLOCK_SIZE_MIN, MOSAIC_BLOCK_SIZE_MAX);
+    ? FILTER_PARAM_DOMAINS.mosaic.blockSize.default
+    : clampRound(raw, FILTER_PARAM_DOMAINS.mosaic.blockSize.min, FILTER_PARAM_DOMAINS.mosaic.blockSize.max);
 }
 
 // ─── Patch builders ───────────────────────────────────────────────────────────
@@ -261,27 +244,27 @@ export function maskedFilterParamsPatch(
   value: number,
 ): Partial<LayerFilterParams> | null {
   if (category === 'blur' && rowKey === 'maskRadius') {
-    return { sigma: clampRound(value, BLUR_SIGMA_MIN, BLUR_SIGMA_MAX) };
+    return { sigma: clampRound(value, FILTER_PARAM_DOMAINS.blur.sigma.min, FILTER_PARAM_DOMAINS.blur.sigma.max) };
   }
   if (category === 'sharpen' && rowKey === 'maskStrength') {
     return { strength: clampRound(value, 0, 100) / 100 };
   }
   if (category === 'mosaic' && rowKey === 'maskBlockSize') {
-    return { blockSize: clampRound(value, MOSAIC_BLOCK_SIZE_MIN, MOSAIC_BLOCK_SIZE_MAX) };
+    return { blockSize: clampRound(value, FILTER_PARAM_DOMAINS.mosaic.blockSize.min, FILTER_PARAM_DOMAINS.mosaic.blockSize.max) };
   }
   if ((category === 'dodge' || category === 'burn') && rowKey === 'maskExposure') {
     return {
-      exposure: clampRound(value, DODGE_BURN_EXPOSURE_MIN, DODGE_BURN_EXPOSURE_MAX),
+      exposure: clampRound(value, FILTER_PARAM_DOMAINS.dodge.exposure.min, FILTER_PARAM_DOMAINS.dodge.exposure.max),
     };
   }
   if (category === 'sponge' && rowKey === 'maskFlow') {
-    return { flow: clampRound(value, SPONGE_FLOW_MIN, SPONGE_FLOW_MAX) };
+    return { flow: clampRound(value, FILTER_PARAM_DOMAINS.sponge.flow.min, FILTER_PARAM_DOMAINS.sponge.flow.max) };
   }
   if (category === 'redEye' && rowKey === 'maskDarken') {
-    return { darken: clampRound(value, RED_EYE_DARKEN_MIN, RED_EYE_DARKEN_MAX) };
+    return { darken: clampRound(value, FILTER_PARAM_DOMAINS.redEye.darken.min, FILTER_PARAM_DOMAINS.redEye.darken.max) };
   }
   if (category === 'redEye' && rowKey === 'maskSensitivity') {
-    return { sensitivity: clampRound(value, RED_EYE_SENSITIVITY_MIN, RED_EYE_SENSITIVITY_MAX) };
+    return { sensitivity: clampRound(value, FILTER_PARAM_DOMAINS.redEye.sensitivity.min, FILTER_PARAM_DOMAINS.redEye.sensitivity.max) };
   }
   return null;
 }
@@ -308,7 +291,7 @@ export function readSpongeVibrance(sources: MaskedFilterValueSources): boolean {
 export function readDodgeBurnRange(
   category: 'dodge' | 'burn',
   sources: MaskedFilterValueSources,
-): TonalRange {
+): DodgeBurnRange {
   if (sources.instance) {
     return category === 'burn'
       ? normalizeFilterParams('burn', sources.instance.params).range
@@ -321,7 +304,7 @@ export function readDodgeBurnRange(
 /** Builds the tool-config patch for a Dodge / Burn tonal-range selection. */
 export function dodgeBurnRangeConfigPatch(
   category: 'dodge' | 'burn',
-  range: TonalRange,
+  range: DodgeBurnRange,
 ): Partial<RetouchOverlayConfig> {
   const normalized = normalizeTonalRange(range);
   return category === 'burn'
@@ -366,7 +349,7 @@ export function maskedFilterConfigPatch(
   }
   if (category === 'blur' && rowKey === 'maskRadius') {
     return {
-      retouchBlurRadius: clampRound(value, BLUR_SIGMA_MIN, BLUR_SIGMA_MAX),
+      retouchBlurRadius: clampRound(value, FILTER_PARAM_DOMAINS.blur.sigma.min, FILTER_PARAM_DOMAINS.blur.sigma.max),
       retouchRadiusUnit: 'sigma',
     };
   }
@@ -375,26 +358,26 @@ export function maskedFilterConfigPatch(
   }
   if (category === 'dodge' && rowKey === 'maskExposure') {
     return {
-      retouchDodgeExposure: clampRound(value, DODGE_BURN_EXPOSURE_MIN, DODGE_BURN_EXPOSURE_MAX),
+      retouchDodgeExposure: clampRound(value, FILTER_PARAM_DOMAINS.dodge.exposure.min, FILTER_PARAM_DOMAINS.dodge.exposure.max),
     };
   }
   if (category === 'burn' && rowKey === 'maskExposure') {
     return {
-      retouchBurnExposure: clampRound(value, DODGE_BURN_EXPOSURE_MIN, DODGE_BURN_EXPOSURE_MAX),
+      retouchBurnExposure: clampRound(value, FILTER_PARAM_DOMAINS.burn.exposure.min, FILTER_PARAM_DOMAINS.burn.exposure.max),
     };
   }
   if (category === 'sponge' && rowKey === 'maskFlow') {
-    return { retouchSpongeFlow: clampRound(value, SPONGE_FLOW_MIN, SPONGE_FLOW_MAX) };
+    return { retouchSpongeFlow: clampRound(value, FILTER_PARAM_DOMAINS.sponge.flow.min, FILTER_PARAM_DOMAINS.sponge.flow.max) };
   }
   if (category === 'redEye' && rowKey === 'maskDarken') {
-    return { retouchRedEyeDarken: clampRound(value, RED_EYE_DARKEN_MIN, RED_EYE_DARKEN_MAX) };
+    return { retouchRedEyeDarken: clampRound(value, FILTER_PARAM_DOMAINS.redEye.darken.min, FILTER_PARAM_DOMAINS.redEye.darken.max) };
   }
   if (category === 'redEye' && rowKey === 'maskSensitivity') {
     return {
-      retouchRedEyeSensitivity: clampRound(value, RED_EYE_SENSITIVITY_MIN, RED_EYE_SENSITIVITY_MAX),
+      retouchRedEyeSensitivity: clampRound(value, FILTER_PARAM_DOMAINS.redEye.sensitivity.min, FILTER_PARAM_DOMAINS.redEye.sensitivity.max),
     };
   }
-  return { retouchBlockSize: clampRound(value, MOSAIC_BLOCK_SIZE_MIN, MOSAIC_BLOCK_SIZE_MAX) };
+  return { retouchBlockSize: clampRound(value, FILTER_PARAM_DOMAINS.mosaic.blockSize.min, FILTER_PARAM_DOMAINS.mosaic.blockSize.max) };
 }
 
 // ─── Single-Undo-per-drag slider channel ──────────────────────────────────────

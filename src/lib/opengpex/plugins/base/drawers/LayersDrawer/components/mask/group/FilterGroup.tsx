@@ -79,10 +79,10 @@ import { useEditorServices, useEditorState } from '@opengpex/editor/core/context
 import { ensureDrawerOpen } from '@opengpex/editor/core/helpers/drawer';
 import { CMD_SET_FILTER_GROUP, FILTERS_DRAWER_UID } from '@opengpex/editor/plugins/base/drawers/FiltersDrawer/protocols';
 import {
-  isEditingFilterInstance,
   resolveFilterGroupForCategory,
   summarizeFilterInstance,
-} from '@opengpex/editor/plugins/base/drawers/FiltersDrawer/panels/filters';
+  isEditingFilterInstance,
+} from '@opengpex/editor/plugins/base/drawers/FiltersDrawer/components/panels/models';
 import {
   LinearGradientIcon,
   RadialGradientIcon,

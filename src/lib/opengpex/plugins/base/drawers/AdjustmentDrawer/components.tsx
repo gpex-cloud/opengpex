@@ -21,7 +21,7 @@
 
 import React from "react";
 import { motion } from "framer-motion";
-import { ChartSpline, Check, NotebookText, RotateCcw as ResetIcon, Settings } from "lucide-react";
+import { ChartSpline, Check, RotateCcw as ResetIcon, Settings } from "lucide-react";
 import { useEditorState, useEditorServices, usePluginCommands } from "@opengpex/editor/core/context";
 import type { AdjustmentDrawerCommandsMap } from "./commands.d";
 import SplitButton from "@opengpex/editor/widgets/SplitButton";
@@ -34,11 +34,9 @@ import { LevelsPanel } from "./panels/levels";
 import { ChannelMixerPanel } from "./panels/mixer";
 import { ColorBalancePanel } from "./panels/balance";
 import { HslPanel } from "./panels/hsl";
-import { PresetsPanel } from "./panels/presets/PresetsPanel";
 
 import { useAdjustmentDrawer, useGradingToolSwitch, useHotTailGrade } from "./hooks";
-import { collectHotTailAdjustedCategories, toolCategory, categoryTool, resolvePanelEditBanner } from "./utils-hotTail";
-import { findSelectedPresetId } from "./grading/presets/preset-chain";
+import { collectHotTailAdjustedCategories, resolvePanelEditBanner } from "./utils-hotTail";
 import { AdjustmentDrawerAPI, type GradingTool } from "./protocols";
 import { GradientOverlayAPI, type GradientDrawState } from "@opengpex/editor/plugins/base/overlays/GradientOverlay/protocols";
 import { readActiveAdjustEdit, summarizeAdjustMask } from "./utils";
@@ -74,11 +72,6 @@ const GRADING_BUTTONS: {
   label: string;
 }[] = [
   {
-    tool: "presets",
-    iconSmall: <NotebookText size={11} />,
-    label: "Presets",
-  },
-  {
     tool: "basic",
     iconSmall: <LetterIcon letter="U" />,
     label: "Basic",
@@ -107,7 +100,7 @@ const GRADING_BUTTONS: {
     label: "Color Balance",
   },
   {
-    tool: "mixer",
+    tool: "channelMix",
     iconSmall: <span className="text-[9px] font-black leading-none select-none underline decoration-2 underline-offset-2">X</span>,
     label: "Channel Mixer",
   },
@@ -138,19 +131,10 @@ const GradingPanelButtonGroup = React.memo(function GradingPanelButtonGroup() {
   // live entry carrying a NON-identity arm ("this panel would edit real
   // committed values right now"). Historical entries never light a dot —
   // their values live on the LayersDrawer rows, not on the header — so at
-  // most ONE button carries a dot. The presets button never carries one: it
-  // launches looks, it doesn't hold an arm.
+  // most ONE button carries a dot.
   const adjustedCategories = React.useMemo(
     () => collectHotTailAdjustedCategories(activeFrame, activeLayer),
     [activeFrame, activeLayer],
-  );
-  // Presets accent: the button's icon goes BLUE while a preset-derived chain
-  // is live on the layer (`fromPreset` masks present — the same lookup the
-  // panel's card highlight uses), signalling "the current look came from
-  // here" even after the user navigates to another panel.
-  const presetApplied = React.useMemo(
-    () => findSelectedPresetId(activeLayer?.adjustMasks) !== null,
-    [activeLayer],
   );
   // Secondary-editing tone: while an edit target is active on this layer,
   // the target category's panel button wears the pink wash — the same
@@ -164,9 +148,8 @@ const GradingPanelButtonGroup = React.memo(function GradingPanelButtonGroup() {
     icon: btn.iconSmall,
     label: btn.label,
     active: activeTool === btn.tool,
-    hint: btn.tool !== "presets" && adjustedCategories.has(toolCategory(btn.tool)),
-    accented: btn.tool === "presets" && presetApplied,
-    activeTone: btn.tool !== "presets" && editingCategory === toolCategory(btn.tool) ? "pink" : undefined,
+    hint: adjustedCategories.has(btn.tool),
+    activeTone: editingCategory === btn.tool ? "pink" : undefined,
   }));
 
   return <ActionGroup items={items} onSelect={selectTool} />;
@@ -246,7 +229,7 @@ export const AdjustmentDrawerComponent = React.memo(function AdjustmentDrawerCom
         kind: gradient.kind,
         mode: 'edit',
         layerId: activeLayer!.id,
-        armKey: categoryTool(target.category),
+        armKey: target.category,
         maskId: target.id,
         editGradient: gradient,
         preset: true,
@@ -281,7 +264,7 @@ export const AdjustmentDrawerComponent = React.memo(function AdjustmentDrawerCom
   // Panel-switch guard: editing a mask is bound to its category panel.
   React.useEffect(() => {
     if (!editTarget || !activeLayer) return;
-    if (categoryTool(editTarget.category) === activeTool) return;
+    if (editTarget.category === activeTool) return;
     actions.setActiveEdit(null);
   }, [activeTool, editTarget, activeLayer, actions]);
 
@@ -366,11 +349,10 @@ export const AdjustmentDrawerComponent = React.memo(function AdjustmentDrawerCom
             </div>
           )}
           <ChainStatusLine tool={activeTool} />
-          {activeTool === "presets" && <PresetsPanel />}
           {activeTool === "basic" && <BasicPanel />}
           {activeTool === "curves" && <CurvesPanel />}
           {activeTool === "levels" && <LevelsPanel />}
-          {activeTool === "mixer" && <ChannelMixerPanel />}
+          {activeTool === "channelMix" && <ChannelMixerPanel />}
           {activeTool === "colorBalance" && <ColorBalancePanel />}
           {activeTool === "hsl" && <HslPanel />}
         </motion.div>
@@ -399,7 +381,7 @@ export const AdjustmentDrawerComponent = React.memo(function AdjustmentDrawerCom
 function ChainStatusLine({ tool }: { tool: GradingTool }) {
   // Hidden: always render nothing (see the JSDoc above for the rationale).
   return null;
-  const { tailId, committedCount } = useHotTailGrade(toolCategory(tool));
+  const { tailId, committedCount } = useHotTailGrade(tool);
   if (committedCount === 0) return null;
   const noun = committedCount === 1 ? "step" : "steps";
   const mode = tailId ? "editing the latest" : "next edit adds a new step";

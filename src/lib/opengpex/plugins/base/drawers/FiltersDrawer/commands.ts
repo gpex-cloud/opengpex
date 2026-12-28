@@ -60,7 +60,7 @@ import {
 import { selectionShapeToLayerLocal } from '@opengpex/editor/core/helpers/selection';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { FILTER_PREVIEW_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/filter';
-import { FILTER_BIRTH_KEYS, resolveExplicitFilterInstanceId } from './panels/filters';
+import { FILTER_BIRTH_KEYS, resolveExplicitFilterInstanceId } from './components/panels/models';
 import * as P from './protocols';
 import type { FilterParamsPatch, FilterGroupKey } from './protocols';
 

@@ -229,6 +229,8 @@ export const MASKED_FILTER_COMPOSE_MODE_SHARPEN = 1;
 export const MASKED_FILTER_COMPOSE_MODE_MOSAIC = 2;
 /** `mode` selector: inject deterministic uniform noise in the perceptual domain. */
 export const MASKED_FILTER_COMPOSE_MODE_NOISE = 3;
+/** `mode` selector: film silver-halide grain (correlated clumps, midtone-weighted). */
+export const MASKED_FILTER_COMPOSE_MODE_FILM_GRAIN = 13;
 /** `mode` selector: multiplicative perceptual radial vignette. */
 export const MASKED_FILTER_COMPOSE_MODE_VIGNETTE = 4;
 /** `mode` selector: directional box-average motion blur over the base. */
@@ -259,7 +261,7 @@ export function spongeModeToCode(mode: string | undefined): number {
   return mode === 'saturate' ? SPONGE_MODE_CODE.saturate : SPONGE_MODE_CODE.desaturate;
 }
 
-/** Numeric encoding of `TonalRange` packed into compose uniform `aux1`. */
+/** Numeric encoding of `DodgeBurnRange` packed into compose uniform `aux1`. */
 export const TONAL_RANGE_CODE = {
   shadows: 0,
   midtones: 1,
@@ -382,6 +384,31 @@ export const MASKED_FILTER_NOISE_COORD_PRIME_X = 1973;
 export const MASKED_FILTER_NOISE_COORD_PRIME_Y = 9277;
 
 /**
+ * Base hash-lane constants of the film grain's smooth value-noise octaves
+ * (XORed into the grid-corner coordinates). Distinct from the noise filter's
+ * lanes on purpose: the two categories must never share the same underlying
+ * pattern at the same layer coordinates.
+ */
+export const MASKED_FILTER_FILM_GRAIN_LANE_COARSE = 0x6f4f2b1d;
+export const MASKED_FILTER_FILM_GRAIN_LANE_BASE = 0x2c9f7fb3;
+export const MASKED_FILTER_FILM_GRAIN_LANE_FINE = 0xa1d3e7c5;
+
+/** The shared floor of the film grain's base cell across the WGSL, the TS
+ * evaluator and the preview mirror — one constant so the three render
+ * surfaces can never disagree on the clamp. */
+export const MASKED_FILTER_FILM_GRAIN_CELL_MIN = 1;
+
+/** The film grain roughness-mix coefficients (see
+ * `filmGrainRoughnessWeights` for the shape). Exported so the WGSL template
+ * interpolates the SAME numbers — a TS/WGSL formula fork is structurally
+ * impossible (the defect class this replaces: the WGSL kept the old
+ * coarse-dominant profile after the TS mirror was inverted). */
+export const MASKED_FILTER_FILM_GRAIN_W_COARSE_BASE = 0.34;
+export const MASKED_FILTER_FILM_GRAIN_W_COARSE_SLOPE = 0.34;
+export const MASKED_FILTER_FILM_GRAIN_W_FINE_BASE = 0.17;
+export const MASKED_FILTER_FILM_GRAIN_W_FINE_SLOPE = 0.66;
+
+/**
  * Upper clamp of the normalized vignette midpoint: 1.0 exactly would make the
  * smoothstep's two edges coincide (a WGSL division-by-zero domain), while the
  * 100% user value means "almost no effect" — a transition crammed into the
@@ -479,31 +506,32 @@ export interface MaskedFilterComposeUniformParams {
   readonly maskAlphaWeight?: boolean;
   /**
    * Mode payload A (float slot 20), packed verbatim — the CALL SITE owns the
-   * mode-specific clamping. noise: amount 0..1. vignette: amount -1..1.
-   * motionBlur: direction x = cos(angle). dehaze: amount -1..1
-   * (positive = dehaze).
+   * mode-specific clamping. noise: amount 0..1. filmGrain: amount 0..1.
+   * vignette: amount -1..1. motionBlur: direction x = cos(angle). dehaze:
+   * amount -1..1 (positive = dehaze).
    */
   readonly aux0?: number;
   /**
    * Mode payload B (float slot 21). noise: monochrome flag (1/0).
-   * vignette: midpoint 0..1. motionBlur: direction y = -sin(angle) — the
-   * Y-down screen form of the PS counterclockwise dial (45 degrees trails
-   * along the "/" diagonal).
+   * filmGrain: clump cell size in px (>= 1). vignette: midpoint 0..1.
+   * motionBlur: direction y = -sin(angle) — the Y-down screen form of the PS
+   * counterclockwise dial (45 degrees trails along the "/" diagonal).
    */
   readonly aux1?: number;
   /**
-   * Mode payload C (float slot 22). noise: unused. vignette: feather 0..1.
-   * motionBlur: KERNEL radius in texels (>= 0) — half the user-facing
-   * distance, whose semantics follow PS as the TOTAL trail length (kernel
-   * length = distance + 1). The call site divides; the shader sees the
-   * inner radius only.
+   * Mode payload C (float slot 22). noise: unused. filmGrain: roughness
+   * 0..1. vignette: feather 0..1. motionBlur: KERNEL radius in texels
+   * (>= 0) — half the user-facing distance, whose semantics follow PS as
+   * the TOTAL trail length (kernel length = distance + 1). The call site
+   * divides; the shader sees the inner radius only.
    */
   readonly aux2?: number;
   /**
-   * Mode payload D (u32 slot 23). noise: the INSTANCE seed — the deterministic
-   * hash of the stage's instance id (see `filterNoiseSeedFromInstanceId`), so
-   * the same instance regenerates the identical grain every frame. Unused by
-   * the other modes (packs 0).
+   * Mode payload D (u32 slot 23). noise / filmGrain: the INSTANCE seed —
+   * the deterministic hash of the stage's instance id (see
+   * `filterNoiseSeedFromInstanceId`), mixed with the user seed at pack time,
+   * so the same instance regenerates the identical grain every frame.
+   * Unused by the other modes (packs 0).
    */
   readonly aux3Seed?: number;
   /**
@@ -689,6 +717,123 @@ export function filterNoiseCentered(
     filterNoiseLane(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_G) * 2 - 1,
     filterNoiseLane(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_B) * 2 - 1,
   ];
+}
+
+// ─── Film Grain: the silver-halide emulation (shared TS mirror) ───────────────
+
+/**
+ * The per-octave weights of the film grain's three-octave value noise, from
+ * the roughness mix parameter in [0, 1] — FINE-BAND-DOMINANT, because film
+ * texture lives at the grain-particle scale while the coarse octave is only
+ * a low-amplitude density modulation (a coarse-dominant mix renders as
+ * large smooth luminance clouds, the "mold" defect):
+ *
+ *   wCoarse = 0.34 - 0.34 r      (0.34 / 0.17 / 0.00 at r = 0 / .5 / 1)
+ *   wFine   = 0.17 + 0.66 r      (0.17 / 0.50 / 0.83)
+ *   wBase   = 1 - wCoarse - wFine  (0.49 / 0.33 / 0.17)
+ *
+ * The neutral r = 0.5 split is the three-band reference share (17 / 33 /
+ * 50 coarse-to-fine); r = 0 leans toward soft smooth clumps, r = 1 pushes
+ * the fine octave toward a harsh, digital-leaning speckle. The weights are
+ * non-negative on [0, 1] and sum to 1. NOTE the deviation VARIANCE still
+ * grows with r (independent octaves add variances weighted by w², and
+ * Σw² rises from ~0.38 at r = 0 to ~0.72 at r = 1) — high roughness reads
+ * LOUDER as well as finer; keep authored amounts modest there.
+ *
+ * KEEP IN SYNC WITH the WGSL `film_grain_roughness_weights`, which
+ * interpolates the same exported coefficients.
+ */
+export function filmGrainRoughnessWeights(roughness01: number): [number, number, number] {
+  const r = Math.min(1, Math.max(0, roughness01));
+  const wCoarse =
+    MASKED_FILTER_FILM_GRAIN_W_COARSE_BASE - MASKED_FILTER_FILM_GRAIN_W_COARSE_SLOPE * r;
+  const wFine =
+    MASKED_FILTER_FILM_GRAIN_W_FINE_BASE + MASKED_FILTER_FILM_GRAIN_W_FINE_SLOPE * r;
+  return [wCoarse, 1 - wCoarse - wFine, wFine];
+}
+
+/**
+ * The film grain's midtone response weight on the ENCODED Rec.709 luma:
+ * `1 - |2l - 1|^1.5` — full amplitude at mid grey, falling to (near) zero at
+ * pure black and pure white. This is the property that separates film grain
+ * from digital noise: dense emulsion layers respond weakly at the exposure
+ * extremes, so real grain lives in the midtones.
+ */
+export function filmGrainMidtoneWeight(encodedLuma: number): number {
+  const l = Math.min(1, Math.max(0, encodedLuma));
+  return 1 - Math.pow(Math.abs(2 * l - 1), 1.5);
+}
+
+/**
+ * ONE octave of the film grain's smooth value noise in [-1, 1]: the PCG hash
+ * sampled at the four corners of the cell containing the (layer-local,
+ * fractional) coordinate, bilinearly interpolated through a smoothstep fade
+ * and centred. The cell size in px sets the clump scale — this spatial
+ * correlation is what makes the pattern read as silver-halide clumps instead
+ * of per-pixel sensor speckle. `pxX / pxY` are fractional layer-local px;
+ * negative grid coordinates hash through the same u32 bitcast the integer
+ * noise path uses.
+ */
+export function filmGrainOctave(
+  seed: number,
+  pxX: number,
+  pxY: number,
+  cell: number,
+  laneBase: number,
+): number {
+  const c = Math.max(MASKED_FILTER_FILM_GRAIN_CELL_MIN, cell);
+  // HALF-TEXEL PHASE OFFSET on the sample coordinate — load-bearing twice:
+  // with integer-only texel coordinates, cell 1 would reduce fx/fy to 0
+  // (raw corner hash = per-pixel white noise) and cell 2 would alternate
+  // fx between 0 and 0.5 (a checkerboard variance stripe). The offset gives
+  // every octave a full fractional range at every cell size.
+  const gx = (pxX + 0.5) / c;
+  const gy = (pxY + 0.5) / c;
+  const ix = Math.floor(gx);
+  const iy = Math.floor(gy);
+  const fx = gx - ix;
+  const fy = gy - iy;
+  // smoothstep fade — zero-slope cell transitions (no grid-line artefacts).
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const i0 = (ix | 0) >>> 0;
+  const i1 = ((ix | 0) + 1) >>> 0;
+  const j0 = (iy | 0) >>> 0;
+  const j1 = ((iy | 0) + 1) >>> 0;
+  // ONE lane for all four corners — the cell VERTEX must hash identically
+  // no matter which cell is sampling it, or the interpolated surface tears
+  // at every grid boundary (the octave identity comes from laneBase alone:
+  // coarse / base / fine each carry their own constant).
+  const n00 = filterNoiseLane(seed, i0, j0, laneBase);
+  const n10 = filterNoiseLane(seed, i1, j0, laneBase);
+  const n01 = filterNoiseLane(seed, i0, j1, laneBase);
+  const n11 = filterNoiseLane(seed, i1, j1, laneBase);
+  const top = n00 + (n10 - n00) * ux;
+  const bottom = n01 + (n11 - n01) * ux;
+  return (top + (bottom - top) * uy) * 2 - 1;
+}
+
+/**
+ * The film grain's centred deviation in [-1, 1] for one texel BEFORE the
+ * amount / alpha / midtone weighting: the three-octave value noise summed
+ * with the roughness weights (coarse cell = size×2, base cell = size, fine
+ * cell = size×0.5 floored at 1). The octave sum of smoothed uniforms is
+ * bell-shaped — the near-gaussian profile film grain needs, with none of the
+ * flat uniform distribution's full-amplitude spikes.
+ */
+export function filmGrainDeviation(
+  seed: number,
+  pxX: number,
+  pxY: number,
+  size: number,
+  roughness01: number,
+): number {
+  const [wCoarse, wBase, wFine] = filmGrainRoughnessWeights(roughness01);
+  const s = Math.max(MASKED_FILTER_FILM_GRAIN_CELL_MIN, size);
+  const coarse = filmGrainOctave(seed, pxX, pxY, s * 2, MASKED_FILTER_FILM_GRAIN_LANE_COARSE);
+  const base = filmGrainOctave(seed, pxX, pxY, s, MASKED_FILTER_FILM_GRAIN_LANE_BASE);
+  const fine = filmGrainOctave(seed, pxX, pxY, Math.max(1, s * 0.5), MASKED_FILTER_FILM_GRAIN_LANE_FINE);
+  return coarse * wCoarse + base * wBase + fine * wFine;
 }
 
 /** Decode a straight RGB triple to linear light unless it is already linear. */
@@ -1301,6 +1446,14 @@ export interface MaskedFilterTexelInput {
    * (noise mode only).
    */
   readonly noiseDistributionGaussian?: boolean;
+  /** Film grain peak amplitude, normalized 0..1 (film grain mode only). */
+  readonly filmGrainAmount?: number;
+  /** Film grain clump (cell) size in stage-texture px (film grain mode only). */
+  readonly filmGrainSize?: number;
+  /** Film grain roughness (fine-vs-coarse octave mix), normalized 0..1. */
+  readonly filmGrainRoughness?: number;
+  /** The FINAL film grain seed — user seed mixed at pack time (same rule as noise). */
+  readonly filmGrainSeed?: number;
   /** Vignette strength, normalized -1..1 (vignette mode only). */
   readonly vignetteAmount?: number;
   /** Vignette falloff start, normalized 0..1 (vignette mode only). */
@@ -1402,6 +1555,36 @@ export function evaluateMaskedFilterTexel(input: MaskedFilterTexelInput): Texel 
         srgbToLinearChannel(enc[0] + delta[0] * amount * baseA),
         srgbToLinearChannel(enc[1] + delta[1] * amount * baseA),
         srgbToLinearChannel(enc[2] + delta[2] * amount * baseA),
+      ];
+    }
+  } else if (input.mode === MASKED_FILTER_COMPOSE_MODE_FILM_GRAIN) {
+    // Film silver-halide grain on one texel — the TS mirror of the WGSL
+    // `film_grain_target`. Same perceptual-domain injection as the noise
+    // branch (encode -> add -> decode), but the deviation is the film
+    // model: three-octave CORRELATED value noise (clumped, near-gaussian),
+    // weighted toward the midtones on the ENCODED Rec.709 luma (dense
+    // emulsion responds weakly at the exposure extremes). Amount 0
+    // short-circuits to the exact base. The explicit [0, 1] clamp before
+    // the decode TRC keeps the transfer function in its domain (the
+    // deviation is small by the midtone weight, but never relies on it).
+    const amount = Math.min(1, Math.max(0, input.filmGrainAmount ?? 0));
+    if (amount <= 0) {
+      targetRgb = baseRgb;
+    } else {
+      const enc = encodePerceptualRgb(baseRgb);
+      const localX = input.stageX + input.texOriginX;
+      const localY = input.stageY + input.texOriginY;
+      const seed = (input.filmGrainSeed ?? 0) >>> 0;
+      const size = Math.max(1, input.filmGrainSize ?? 2);
+      const roughness = Math.min(1, Math.max(0, input.filmGrainRoughness ?? 0.5));
+      const luma = 0.2126 * enc[0] + 0.7152 * enc[1] + 0.0722 * enc[2];
+      const weight = filmGrainMidtoneWeight(luma);
+      const deviation = filmGrainDeviation(seed, localX, localY, size, roughness);
+      const delta = deviation * weight * (amount * baseA);
+      targetRgb = [
+        srgbToLinearChannel(Math.min(1, Math.max(0, enc[0] + delta))),
+        srgbToLinearChannel(Math.min(1, Math.max(0, enc[1] + delta))),
+        srgbToLinearChannel(Math.min(1, Math.max(0, enc[2] + delta))),
       ];
     }
   } else if (input.mode === MASKED_FILTER_COMPOSE_MODE_VIGNETTE) {
@@ -1893,6 +2076,89 @@ fn noise_target(c_src : vec3<f32>, alpha : f32, stage_xy : vec2<i32>) -> vec3<f3
   return srgb_to_linear(enc + centered * (amount * alpha));
 }
 
+// Film Grain: the silver-halide emulation. Same perceptual-domain injection
+// contract as the noise filter (encode -> add -> decode), but the deviation
+// is the FILM model, not per-pixel speckle:
+//   - THREE OCTAVES of smooth value noise (bilinear-interpolated PCG hash
+//     over a cell grid, smoothstep fade) at cells size*2 / size / size*0.5,
+//     mixed by the roughness weights — spatially CORRELATED clumps (real
+//     grain is clumps of silver crystals), and the octave sum is
+//     bell-shaped, so the deviation is near-gaussian with none of the flat
+//     uniform distribution's full-amplitude spikes;
+//   - MIDTONE-WEIGHTED on the encoded Rec.709 luma (1 - |2l-1|^1.5): dense
+//     emulsion layers respond weakly at the exposure extremes, so grain
+//     lives in the midtones and dies toward pure black / white;
+//   - luminance (mono) by nature: ONE deviation shared by the three
+//     channels — the film look, vs the noise filter's per-channel option.
+// Uniform slots: aux0 = amount 0..1, aux1 = cell size (px, >= 1),
+// aux2 = roughness 0..1, aux3 = the FINAL seed (user seed mixed with the
+// instance seed at pack time, the noise filter's exact convention).
+// KEEP IN SYNC WITH the TS filmGrainRoughnessWeights mirror — the coefficients
+// are the SAME exported constants the TS mirror uses, interpolated here, so
+// the two render surfaces cannot fork.
+fn film_grain_roughness_weights(r : f32) -> vec3<f32> {
+  let rr = clamp(r, 0.0, 1.0);
+  let wc = ${MASKED_FILTER_FILM_GRAIN_W_COARSE_BASE} - ${MASKED_FILTER_FILM_GRAIN_W_COARSE_SLOPE} * rr;
+  let wf = ${MASKED_FILTER_FILM_GRAIN_W_FINE_BASE} + ${MASKED_FILTER_FILM_GRAIN_W_FINE_SLOPE} * rr;
+  return vec3<f32>(wc, 1.0 - wc - wf, wf);
+}
+
+fn film_grain_midtone_weight(l : f32) -> f32 {
+  return 1.0 - pow(abs(2.0 * clamp(l, 0.0, 1.0) - 1.0), 1.5);
+}
+
+// ONE octave of smooth value noise in [-1, 1]: the hash at the four corners
+// of the cell containing the (fractional) layer-local coordinate, bilinearly
+// interpolated through a smoothstep fade and centred. Grid coordinates hash
+// through the same u32 bitcast the integer noise path uses, so negative
+// layer-local cells are stable.
+fn film_grain_octave(seed : u32, px : vec2<f32>, cell : f32, lane_base : u32) -> f32 {
+  // HALF-TEXEL PHASE OFFSET (see the TS mirror): integer-only texel
+  // coordinates would collapse cell 1 to raw corner hash and cell 2 to a
+  // checkerboard variance stripe.
+  let c = max(cell, ${MASKED_FILTER_FILM_GRAIN_CELL_MIN}.0);
+  let g = (px + vec2<f32>(0.5)) / c;
+  let i = floor(g);
+  let f = g - i;
+  let u = f * f * (3.0 - 2.0 * f);
+  let ix = i32(i.x);
+  let iy = i32(i.y);
+  // ONE lane for all four corners — the shared vertex must hash identically
+  // from both neighbouring cells or the surface tears at every boundary.
+  let n00 = noise_lane(seed, vec2<u32>(bitcast<u32>(ix), bitcast<u32>(iy)), lane_base);
+  let n10 = noise_lane(seed, vec2<u32>(bitcast<u32>(ix + 1), bitcast<u32>(iy)), lane_base);
+  let n01 = noise_lane(seed, vec2<u32>(bitcast<u32>(ix), bitcast<u32>(iy + 1)), lane_base);
+  let n11 = noise_lane(seed, vec2<u32>(bitcast<u32>(ix + 1), bitcast<u32>(iy + 1)), lane_base);
+  let top = n00 + (n10 - n00) * u.x;
+  let bottom = n01 + (n11 - n01) * u.x;
+  return (top + (bottom - top) * u.y) * 2.0 - 1.0;
+}
+
+fn film_grain_deviation(seed : u32, px : vec2<f32>, size : f32, roughness : f32) -> f32 {
+  let w = film_grain_roughness_weights(roughness);
+  let s = max(size, ${MASKED_FILTER_FILM_GRAIN_CELL_MIN}.0);
+  let coarse = film_grain_octave(seed, px, s * 2.0, ${MASKED_FILTER_FILM_GRAIN_LANE_COARSE}u);
+  let base = film_grain_octave(seed, px, s, ${MASKED_FILTER_FILM_GRAIN_LANE_BASE}u);
+  let fine = film_grain_octave(seed, px, max(s * 0.5, 1.0), ${MASKED_FILTER_FILM_GRAIN_LANE_FINE}u);
+  return coarse * w.x + base * w.y + fine * w.z;
+}
+
+fn film_grain_target(c_src : vec3<f32>, alpha : f32, stage_xy : vec2<i32>) -> vec3<f32> {
+  let amount = clamp(u.aux0, 0.0, 1.0);
+  if (amount <= 0.0) {
+    return c_src;
+  }
+  let enc = linear_to_srgb(c_src);
+  let l = 0.2126 * enc.x + 0.7152 * enc.y + 0.0722 * enc.z;
+  let weight = film_grain_midtone_weight(l);
+  let px = vec2<f32>(stage_xy + u.tex_origin);
+  let dev = film_grain_deviation(u.aux3, px, max(u.aux1, 1.0), u.aux2);
+  let delta = dev * weight * (amount * alpha);
+  // The midtone weight keeps the excursion small, but clamp explicitly so
+  // the decode TRC stays inside its domain.
+  return srgb_to_linear(clamp(enc + vec3<f32>(delta), vec3<f32>(0.0), vec3<f32>(1.0)));
+}
+
 // Vignette: multiplicative radial gain in the PERCEPTUAL domain (the same
 // domain decision as the noise injection). The distance is normalized per
 // axis by the stage texture's half extent (aspect corrected) and scaled so
@@ -2015,6 +2281,8 @@ fn cs_masked_filter_compose(@builtin(global_invocation_id) gid : vec3<u32>) {
     target_rgb = mosaic_rgb(stage_xy);
   } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_NOISE}u) {
     target_rgb = noise_target(c_src, base.a, stage_xy);
+  } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_FILM_GRAIN}u) {
+    target_rgb = film_grain_target(c_src, base.a, stage_xy);
   } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_VIGNETTE}u) {
     target_rgb = vignette_target(c_src, base.a, stage_xy);
   } else if (u.mode == ${MASKED_FILTER_COMPOSE_MODE_MOTION_BLUR}u) {

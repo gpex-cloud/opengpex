@@ -26,7 +26,7 @@
  * carry NO `origin` tag — absence means user-owned, so preset applications
  * and presets-panel resets never delete hand-written grades.
  *
- * @module plugins/base/drawers/AdjustmentDrawer/grading/manual-apply
+ * @module plugins/base/drawers/AdjustmentDrawer/utils-apply
  */
 
 import type {
@@ -48,10 +48,10 @@ import { MAX_ADJUSTMENT_MASKS_PER_LAYER } from '@opengpex/editor/core/types/mode
 import { GRADE_ARM_KEY, createAdjustMask } from '@opengpex/editor/core/layer/amask';
 import { LayerFactory } from '@opengpex/editor/core/layer/factory';
 import type { EditorContextValue } from '@opengpex/editor/core/types';
-import type { CurveChannel } from '../protocols';
-import { readActiveAdjustEdit } from '../utils';
+import type { CurveChannel } from './protocols';
+import { readActiveAdjustEdit } from './utils';
 import { selectionShapeToLayerLocal } from '@opengpex/editor/core/helpers/selection';
-import { resolveEditableTail } from '../utils-hotTail';
+import { resolveEditableTail } from './utils-hotTail';
 import { isIdentityGrade } from '@opengpex/editor/core/helpers/adjustments';
 
 /**
