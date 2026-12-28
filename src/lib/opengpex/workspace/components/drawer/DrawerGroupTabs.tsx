@@ -96,7 +96,7 @@ export function DrawerGroupTabs({
       axis="x"
       values={members}
       onReorder={(next) => onReorder?.(next.map((m) => m.uid))}
-      className="group/tabs flex w-full items-end gap-[2px] px-1 border-b border-black/10 dark:border-white/10 overflow-x-auto scrollbar-none"
+      className="group/tabs flex w-full items-end gap-[2px] px-1 border-b border-black/20 dark:border-white/20 overflow-x-auto scrollbar-none"
       style={{ scrollbarWidth: "none", msOverflowStyle: "none" }}
     >
       {members.map((member) => {

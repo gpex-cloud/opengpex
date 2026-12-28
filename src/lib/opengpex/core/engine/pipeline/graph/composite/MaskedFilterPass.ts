@@ -720,16 +720,35 @@ function stageParamNumber(value: unknown, fallback: number): number {
  */
 function stageAuxPayload(
   stage: MaskedFilterStageDesc,
-): Pick<MaskedFilterComposeUniformParams, 'aux0' | 'aux1' | 'aux2' | 'aux3Seed'> {
+): Pick<
+  MaskedFilterComposeUniformParams,
+  'aux0' | 'aux1' | 'aux2' | 'aux3Seed' | 'vignetteOffsetX' | 'vignetteOffsetY' | 'vignetteRoundness'
+> {
   if (stage.category === 'noise') {
-    const raw = stage.params as { readonly amount?: number; readonly monochrome?: boolean };
+    const raw = stage.params as {
+      readonly amount?: number;
+      readonly monochrome?: boolean;
+      readonly distribution?: string;
+      readonly seed?: number;
+    };
+    // User seed mixing: 0/AUTO keeps the instance-derived seed (the legacy
+    // behaviour — the same instance regenerates the identical pattern every
+    // frame); a non-zero user seed is hashed with the instance seed so two
+    // instances sharing one user seed still differ, while each stays
+    // deterministic.
+    const userSeed = Math.floor(stageParamNumber(raw.seed, 0));
+    const instanceSeed = filterNoiseSeedFromInstanceId(stage.instanceId);
+    const aux3Seed =
+      userSeed === 0
+        ? instanceSeed
+        : (Math.imul(userSeed, 0x9e3779b1) ^ instanceSeed) >>> 0;
     return {
       aux0: Math.min(1, Math.max(0, stageParamNumber(raw.amount, 0) / 100)),
       aux1: raw.monochrome === false ? 0 : 1,
-      aux2: 0,
-      // The grain seed derives from the instance id alone — the same
-      // instance regenerates the identical pattern every frame.
-      aux3Seed: filterNoiseSeedFromInstanceId(stage.instanceId),
+      // Distribution selector (0 uniform / 1 gaussian) — the slot the
+      // minimal set left empty.
+      aux2: raw.distribution === 'gaussian' ? 1 : 0,
+      aux3Seed,
     };
   }
   if (stage.category === 'vignette') {
@@ -737,11 +756,20 @@ function stageAuxPayload(
       readonly amount?: number;
       readonly midpoint?: number;
       readonly feather?: number;
+      readonly offsetX?: number;
+      readonly offsetY?: number;
+      readonly roundness?: number;
     };
     return {
       aux0: Math.min(1, Math.max(-1, stageParamNumber(raw.amount, 0) / 100)),
-      aux1: Math.min(1, Math.max(0, stageParamNumber(raw.midpoint, 0.5) / 100)),
-      aux2: Math.min(1, Math.max(0, stageParamNumber(raw.feather, 0.5) / 100)),
+      aux1: Math.min(1, Math.max(0, stageParamNumber(raw.midpoint, 50) / 100)),
+      aux2: Math.min(1, Math.max(0, stageParamNumber(raw.feather, 50) / 100)),
+      // Centre offset, percent -100..100 -> normalized -0.5..0.5 per axis;
+      // shape roundness percent 0..100 -> normalized 0..1. Both ride the
+      // dedicated named uniforms (the aux slots are full for this mode).
+      vignetteOffsetX: Math.min(0.5, Math.max(-0.5, stageParamNumber(raw.offsetX, 0) / 200)),
+      vignetteOffsetY: Math.min(0.5, Math.max(-0.5, stageParamNumber(raw.offsetY, 0) / 200)),
+      vignetteRoundness: Math.min(1, Math.max(0, stageParamNumber(raw.roundness, 0) / 100)),
     };
   }
   if (stage.category === 'motionBlur') {

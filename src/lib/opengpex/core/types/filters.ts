@@ -112,7 +112,10 @@ export interface MosaicFilterParams {
   blockSize: number;
 }
 
-/** Add Noise filter parameters (film-grain style uniform noise). */
+/** Add Noise grain distribution. */
+export type NoiseDistribution = 'uniform' | 'gaussian';
+
+/** Add Noise filter parameters (film-grain style noise). */
 export interface NoiseFilterParams {
   /** Noise amplitude in percent (range 0..100; 100 = full-scale deviation). */
   amount: number;
@@ -121,6 +124,21 @@ export interface NoiseFilterParams {
    * false = independent per-channel RGB noise (colour noise).
    */
   monochrome: boolean;
+  /**
+   * Grain distribution: 'uniform' = flat deviation across ±amount (the
+   * classic film-grain); 'gaussian' = bell-shaped deviation centred on zero
+   * (softer, photo-like grain — most mass near zero, rare spikes at the
+   * extremes). Both ride the same amount scaling.
+   */
+  distribution: NoiseDistribution;
+  /**
+   * User grain seed (0 = AUTO: the seed derives from the filter instance id,
+   * the legacy behaviour — the same instance regenerates the identical
+   * pattern every frame). A non-zero value pins the grain pattern so two
+   * differently-tuned noise instances can share identical grain, while
+   * still staying deterministic per instance.
+   */
+  seed: number;
 }
 
 /** Vignette filter parameters (radial exposure falloff toward the corners). */
@@ -134,6 +152,19 @@ export interface VignetteFilterParams {
   midpoint: number;
   /** Edge transition softness in percent (0..100; 0 = hard rim, 100 = full spread). */
   feather: number;
+  /**
+   * Horizontal centre offset in percent (range -100..100; 0 = centred).
+   * 100 shifts the falloff centre half a canvas width to the right.
+   */
+  offsetX: number;
+  /** Vertical centre offset in percent (range -100..100; 0 = centred). */
+  offsetY: number;
+  /**
+   * Falloff shape roundness in percent (0..100): 0 = the classic
+   * frame-fitting ellipse (radii follow the canvas aspect), 100 = a perfect
+   * circle inscribed in the longer canvas axis.
+   */
+  roundness: number;
 }
 
 /** Directional motion blur filter parameters (box average along an angle). */

@@ -26,6 +26,15 @@ const CLOUD_PATH =
  * AIBridgeIcon: Modern sidebar icon — bold "AI" text layered behind a solid
  * cloud badge with a crisp knockout cutout so the overlap reads cleanly on
  * any light, dark, or accent background down to 14px.
+ *
+ * Visual layout (24x24 viewBox):
+ *   +------------------------+
+ *   | ███   ██               |
+ *   | █  █   █               |  Bold "AI" (16.5px, masked at overlap)
+ *   | ████   █    (cloud)    |
+ *   | █  █   █   (       )   |  Solid cloud (lower-right, 2.4px cutout)
+ *   | █  █  ███   `-----'    |
+ *   +------------------------+
  */
 export function AIBridgeIcon({ size = 24, className }: { size?: number; className?: string } = {}) {
   const rawId = useId();

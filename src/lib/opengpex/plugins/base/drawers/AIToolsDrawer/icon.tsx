@@ -30,6 +30,15 @@ const WRENCH_TRANSFORM = "translate(16.2, 17.5) rotate(-42)";
  * AIToolsIcon: Drawer sidebar icon — bold "AI" text layered behind a solid
  * wrench badge with a crisp knockout cutout matching AIBridgeIcon's visual
  * language down to 14px.
+ *
+ * Visual layout (24x24 viewBox):
+ *   +------------------------+
+ *   | ███   ██               |
+ *   | █  █   █               |  Bold "AI" (16.5px, masked at overlap)
+ *   | ████   █     [wrench]  |
+ *   | █  █   █    /          |  Solid wrench (lower-right, tilted -42deg)
+ *   | █  █  ███  /           |
+ *   +------------------------+
  */
 export function AIToolsIcon({ size = 24, className }: { size?: number; className?: string } = {}) {
   const rawId = useId();

@@ -402,9 +402,10 @@ export const MASKED_FILTER_VIGNETTE_CORNER_SCALE = Math.SQRT1_2;
 /**
  * `MaskedFilterComposeUniforms` size in bytes: eight vec2 members
  * (8 x 8 = 64) + eight 4-byte scalars (block_size / strength / mode / flags /
- * aux0 / aux1 / aux2 / aux3) = 96 — already 16-B aligned, no tail pad.
+ * aux0 / aux1 / aux2 / aux3) = 96, plus the vignette centre offset (vec2) and
+ * shape roundness (f32) = 108, tail-padded to the 16-B uniform stride (112).
  */
-export const MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE = 96;
+export const MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE = 112;
 
 /** Number of 4-byte slots in `MaskedFilterComposeUniforms`. */
 export const MASKED_FILTER_COMPOSE_UNIFORM_FLOATS = MASKED_FILTER_COMPOSE_UNIFORM_BUFFER_SIZE / 4;
@@ -427,6 +428,8 @@ export const MASKED_FILTER_COMPOSE_UNIFORM_SLOTS = {
   aux1: 21,
   aux2: 22,
   aux3: 23,
+  vignetteOffset: 24, // vec2<f32> — slots 24 and 25
+  vignetteRoundness: 26,
 } as const;
 
 export interface MaskedFilterComposeUniformParams {
@@ -503,6 +506,19 @@ export interface MaskedFilterComposeUniformParams {
    * the other modes (packs 0).
    */
   readonly aux3Seed?: number;
+  /**
+   * Vignette centre offset, normalized -0.5..0.5 of the stage dimension per
+   * axis (the percent config maps -100..100 -> -0.5..0.5 at the call site).
+   * Omitted/0 = the classic centred vignette (vignette mode only).
+   */
+  readonly vignetteOffsetX?: number;
+  readonly vignetteOffsetY?: number;
+  /**
+   * Falloff-shape roundness, normalized 0..1 — 0 keeps the frame-fitting
+   * ellipse, 1 is a perfect circle inscribed in the longer canvas axis
+   * (vignette mode only).
+   */
+  readonly vignetteRoundness?: number;
 }
 
 /**
@@ -542,6 +558,9 @@ export function packMaskedFilterComposeUniform(p: MaskedFilterComposeUniformPara
   out[s.aux1] = p.aux1 ?? 0;
   out[s.aux2] = p.aux2 ?? 0;
   uints[s.aux3] = (p.aux3Seed ?? 0) >>> 0;
+  out[s.vignetteOffset] = p.vignetteOffsetX ?? 0;
+  out[s.vignetteOffset + 1] = p.vignetteOffsetY ?? 0;
+  out[s.vignetteRoundness] = p.vignetteRoundness ?? 0;
   return out;
 }
 
@@ -619,6 +638,57 @@ export function filterNoiseLane(seed: number, pxX: number, pxY: number, lane: nu
     ((seed >>> 0) ^ (Math.imul(pxX >>> 0, MASKED_FILTER_NOISE_COORD_PRIME_X) >>> 0) ^
     (Math.imul(pxY >>> 0, MASKED_FILTER_NOISE_COORD_PRIME_Y) >>> 0) ^ (lane >>> 0)) >>> 0;
   return filterNoiseHashU32(mixed) / 4294967296;
+}
+
+/**
+ * One GAUSSIAN noise deviate (standard normal, unbounded) for the Add Noise
+ * filter's gaussian distribution — the TS mirror of the WGSL
+ * `noise_gaussian`: Box-Muller over two independent uniform lanes of the
+ * same seed/coordinate stream, with the log argument guarded away from zero
+ * so a zero lane never produces inf.
+ */
+export function filterNoiseGaussian(seed: number, pxX: number, pxY: number, lane: number): number {
+  const u1 = Math.max(filterNoiseLane(seed, pxX, pxY, lane), 1e-6);
+  const u2 = filterNoiseLane(seed, pxX, pxY, lane + 1);
+  return Math.sqrt(-2 * Math.log(u1)) * Math.cos(6.28318530718 * u2);
+}
+
+/**
+ * The centred grain triplet for one texel under the selected distribution —
+ * the TS mirror of the WGSL `noise_centered`: uniform = the classic flat
+ * deviation across ±1 per lane; gaussian = Box-Muller deviates halved (so
+ * ±1 spans two standard deviations) and clamped to the same ±1 output
+ * domain the uniform grain rides.
+ */
+export function filterNoiseCentered(
+  seed: number,
+  pxX: number,
+  pxY: number,
+  mono: boolean,
+  gaussian: boolean,
+): [number, number, number] {
+  if (gaussian) {
+    // 1/3 sigma maps ±3 standard deviations to ±1 (~0.27% clipping vs 4.55%
+    // at 0.5), keeping film grain smooth without heavy highlight/shadow spikes.
+    const thirdSigma = 1 / 3;
+    const clamp1 = (v: number): number => Math.max(-1, Math.min(1, v));
+    const gGray = clamp1(
+      filterNoiseGaussian(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_GRAY) * thirdSigma,
+    );
+    if (mono) return [gGray, gGray, gGray];
+    return [
+      clamp1(filterNoiseGaussian(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_R) * thirdSigma),
+      clamp1(filterNoiseGaussian(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_G) * thirdSigma),
+      clamp1(filterNoiseGaussian(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_B) * thirdSigma),
+    ];
+  }
+  const gray = filterNoiseLane(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_GRAY) * 2 - 1;
+  if (mono) return [gray, gray, gray];
+  return [
+    filterNoiseLane(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_R) * 2 - 1,
+    filterNoiseLane(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_G) * 2 - 1,
+    filterNoiseLane(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_B) * 2 - 1,
+  ];
 }
 
 /** Decode a straight RGB triple to linear light unless it is already linear. */
@@ -1044,13 +1114,28 @@ export function vignetteRadialWeight(
   texHeight: number,
   midpoint: number,
   feather: number,
+  /** Centre offset, normalized -0.5..0.5 of the dimension per axis. */
+  offsetX = 0,
+  offsetY = 0,
+  /** Falloff-shape roundness, normalized 0..1 (0 = frame-fitting ellipse). */
+  roundness = 0,
 ): number {
   const dimsX = Math.max(1, texWidth);
   const dimsY = Math.max(1, texHeight);
   const halfX = Math.max(dimsX * 0.5, 0.5);
   const halfY = Math.max(dimsY * 0.5, 0.5);
-  const relX = (stageX - dimsX * 0.5) / halfX;
-  const relY = (stageY - dimsY * 0.5) / halfY;
+  // Centre offset — written in the WGSL twin's exact operation order
+  // (dims * 0.5 first, then half * offset) for bit parity.
+  const centerX = dimsX * 0.5 + halfX * offsetX;
+  const centerY = dimsY * 0.5 + halfY * offsetY;
+  // Shape morph: the per-axis radii blend toward a circle inscribed in the
+  // shorter axis (mix(a, b, t) written out — the WGSL twin uses the same
+  // expression), keeping corners reachable at roundness = 1 on wide/tall frames.
+  const circle = Math.min(halfX, halfY);
+  const rx = halfX + (circle - halfX) * roundness;
+  const ry = halfY + (circle - halfY) * roundness;
+  const relX = (stageX - centerX) / rx;
+  const relY = (stageY - centerY) / ry;
   const d = Math.sqrt(relX * relX + relY * relY) * MASKED_FILTER_VIGNETTE_CORNER_SCALE;
   const mid = Math.min(MASKED_FILTER_VIGNETTE_MIDPOINT_MAX, Math.max(0, midpoint));
   const hi = Math.max(
@@ -1207,14 +1292,26 @@ export interface MaskedFilterTexelInput {
   readonly noiseAmount?: number;
   /** Noise colour mode; false = independent RGB lanes (noise mode only). */
   readonly noiseMonochrome?: boolean;
-  /** The instance's deterministic u32 seed (noise mode only). */
+  /** The FINAL grain seed — the user seed (if any) is mixed with the
+   * instance seed at pack time (noise mode only). */
   readonly noiseSeed?: number;
+  /**
+   * True = bell-shaped gaussian grain (Box-Muller over the same lane
+   * stream); false/omitted = the classic flat uniform deviation
+   * (noise mode only).
+   */
+  readonly noiseDistributionGaussian?: boolean;
   /** Vignette strength, normalized -1..1 (vignette mode only). */
   readonly vignetteAmount?: number;
   /** Vignette falloff start, normalized 0..1 (vignette mode only). */
   readonly vignetteMidpoint?: number;
   /** Vignette transition softness, normalized 0..1 (vignette mode only). */
   readonly vignetteFeather?: number;
+  /** Vignette centre offset, normalized -0.5..0.5 per axis (vignette only). */
+  readonly vignetteOffsetX?: number;
+  readonly vignetteOffsetY?: number;
+  /** Vignette shape roundness, normalized 0..1 (vignette mode only). */
+  readonly vignetteRoundness?: number;
   /**
    * Dehaze veil amount, normalized -1..1 — positive DEHAZES, negative ADDS
    * haze, 0 is the exact identity (dehaze mode only).
@@ -1299,14 +1396,8 @@ export function evaluateMaskedFilterTexel(input: MaskedFilterTexelInput): Texel 
       const pxY = localY >>> 0;
       const seed = (input.noiseSeed ?? 0) >>> 0;
       const mono = input.noiseMonochrome !== false;
-      const gray = filterNoiseLane(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_GRAY) * 2 - 1;
-      const delta: [number, number, number] = mono
-        ? [gray, gray, gray]
-        : [
-            filterNoiseLane(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_R) * 2 - 1,
-            filterNoiseLane(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_G) * 2 - 1,
-            filterNoiseLane(seed, pxX, pxY, MASKED_FILTER_NOISE_LANE_B) * 2 - 1,
-          ];
+      const gaussian = input.noiseDistributionGaussian === true;
+      const delta = filterNoiseCentered(seed, pxX, pxY, mono, gaussian);
       targetRgb = [
         srgbToLinearChannel(enc[0] + delta[0] * amount * baseA),
         srgbToLinearChannel(enc[1] + delta[1] * amount * baseA),
@@ -1330,6 +1421,9 @@ export function evaluateMaskedFilterTexel(input: MaskedFilterTexelInput): Texel 
         input.texHeight,
         input.vignetteMidpoint ?? 0,
         input.vignetteFeather ?? 1,
+        input.vignetteOffsetX ?? 0,
+        input.vignetteOffsetY ?? 0,
+        input.vignetteRoundness ?? 0,
       );
       // Inside the midpoint radius the weight is EXACTLY zero — short-circuit
       // so inner texels keep the base bit-exact (no encode/decode round trip).
@@ -1458,7 +1552,10 @@ struct MaskedFilterComposeUniforms {
   aux0        : f32,        // mode payload A (noise/vignette/dehaze amount / motion dir x / dodge-burn exposure / sponge flow / red-eye darken)
   aux1        : f32,        // mode payload B (noise mono / vignette midpoint / motion dir y / dodge-burn range / sponge mode / red-eye sensitivity)
   aux2        : f32,        // mode payload C (vignette feather / motion radius texels / dodge-burn protect tones / sponge vibrance)
-  aux3        : u32,        // mode payload D (noise instance seed u32)
+  aux3        : u32,        // mode payload D (noise instance seed u32,
+                            //   user seed mixed at pack time)
+  vignette_offset   : vec2<f32>,  // vignette centre offset, -0.5..0.5 per axis
+  vignette_roundness: f32,        // falloff shape roundness, 0..1
 };
 
 @group(0) @binding(0) var<uniform> u : MaskedFilterComposeUniforms;
@@ -1734,6 +1831,46 @@ fn noise_lane(seed : u32, px : vec2<u32>, lane : u32) -> f32 {
   return f32(hash_u32(mixed)) * (1.0 / 4294967296.0);
 }
 
+// One GAUSSIAN noise deviate (standard normal, unbounded) for the Add Noise
+// filter's gaussian distribution: Box-Muller over two independent uniform
+// lanes of the same seed/coordinate stream. The log argument guards away
+// from zero so u1 == 0 never produces inf.
+fn noise_gaussian(seed : u32, px : vec2<u32>, lane : u32) -> f32 {
+  let u1 = max(noise_lane(seed, px, lane), 1e-6);
+  let u2 = noise_lane(seed, px, lane + 1u);
+  return sqrt(-2.0 * log(u1)) * cos(6.28318530718 * u2);
+}
+
+// The centred grain triplet for one texel under the selected distribution:
+// uniform = the classic flat deviation across ±1 per lane; gaussian =
+// Box-Muller deviates halved (so ±1 spans two standard deviations) and
+// clamped to the same ±1 output domain the uniform grain rides.
+fn noise_centered(seed : u32, px : vec2<u32>, mono : bool, gaussian : bool) -> vec3<f32> {
+  if (gaussian) {
+    // 1/3 sigma maps ±3 standard deviations to ±1 (~0.27% clipping vs 4.55%
+    // at 0.5), keeping film grain smooth without heavy highlight/shadow spikes.
+    let third_sigma = 1.0 / 3.0;
+    let g_gray = clamp(noise_gaussian(seed, px, ${MASKED_FILTER_NOISE_LANE_GRAY}u) * third_sigma, -1.0, 1.0);
+    if (mono) {
+      return vec3<f32>(g_gray);
+    }
+    return clamp(vec3<f32>(
+      noise_gaussian(seed, px, ${MASKED_FILTER_NOISE_LANE_R}u) * third_sigma,
+      noise_gaussian(seed, px, ${MASKED_FILTER_NOISE_LANE_G}u) * third_sigma,
+      noise_gaussian(seed, px, ${MASKED_FILTER_NOISE_LANE_B}u) * third_sigma,
+    ), vec3<f32>(-1.0), vec3<f32>(1.0));
+  }
+  let gray = noise_lane(seed, px, ${MASKED_FILTER_NOISE_LANE_GRAY}u) * 2.0 - 1.0;
+  if (mono) {
+    return vec3<f32>(gray);
+  }
+  return vec3<f32>(
+    noise_lane(seed, px, ${MASKED_FILTER_NOISE_LANE_R}u) * 2.0 - 1.0,
+    noise_lane(seed, px, ${MASKED_FILTER_NOISE_LANE_G}u) * 2.0 - 1.0,
+    noise_lane(seed, px, ${MASKED_FILTER_NOISE_LANE_B}u) * 2.0 - 1.0,
+  );
+}
+
 // Add Noise: uniform grain injected in the sRGB-ENCODED (perceptual) domain.
 // Uniform noise in LINEAR light reads weak in the shadows (the encoding
 // compresses it back), so the decoded base is re-encoded first, the centred
@@ -1752,15 +1889,7 @@ fn noise_target(c_src : vec3<f32>, alpha : f32, stage_xy : vec2<i32>) -> vec3<f3
   }
   let enc = linear_to_srgb(c_src);
   let px = vec2<u32>(bitcast<vec2<u32>>(stage_xy + u.tex_origin));
-  let gray = noise_lane(u.aux3, px, ${MASKED_FILTER_NOISE_LANE_GRAY}u) * 2.0 - 1.0;
-  var centered = vec3<f32>(gray);
-  if (u.aux1 < 0.5) {
-    centered = vec3<f32>(
-      noise_lane(u.aux3, px, ${MASKED_FILTER_NOISE_LANE_R}u) * 2.0 - 1.0,
-      noise_lane(u.aux3, px, ${MASKED_FILTER_NOISE_LANE_G}u) * 2.0 - 1.0,
-      noise_lane(u.aux3, px, ${MASKED_FILTER_NOISE_LANE_B}u) * 2.0 - 1.0,
-    );
-  }
+  let centered = noise_centered(u.aux3, px, u.aux1 >= 0.5, u.aux2 >= 0.5);
   return srgb_to_linear(enc + centered * (amount * alpha));
 }
 
@@ -1783,7 +1912,18 @@ fn vignette_target(c_src : vec3<f32>, alpha : f32, stage_xy : vec2<i32>) -> vec3
   }
   let dims = vec2<f32>(u.tex_dims);
   let half_dims = max(dims * 0.5, vec2<f32>(0.5));
-  let rel = (vec2<f32>(stage_xy) - dims * 0.5) / half_dims;
+  // Centre offset: aux-free named uniforms, -0.5..0.5 per axis — the centre
+  // slides by half a canvas dimension at the extremes. Operation order is
+  // the TS mirror's (half first, then the offset term) for bit parity.
+  let center = dims * vec2<f32>(0.5) + half_dims * vec2<f32>(u.vignette_offset);
+  let roundness = clamp(u.vignette_roundness, 0.0, 1.0);
+  // Shape morph: frame-fitting ellipse radii blend toward a circle
+  // inscribed in the shorter axis so corners stay reachable on wide/tall
+  // frames. mix() == a + (b - a) * t, written out in the TS mirror for bit parity.
+  let circle = min(half_dims.x, half_dims.y);
+  let rx = half_dims.x + (circle - half_dims.x) * roundness;
+  let ry = half_dims.y + (circle - half_dims.y) * roundness;
+  let rel = (vec2<f32>(stage_xy) - center) / vec2<f32>(rx, ry);
   let d = length(rel) * ${MASKED_FILTER_VIGNETTE_CORNER_SCALE};
   let mid = clamp(u.aux1, 0.0, ${MASKED_FILTER_VIGNETTE_MIDPOINT_MAX});
   let hi = max(mid + (1.0 - mid) * clamp(u.aux2, 0.0, 1.0), mid + ${MASKED_FILTER_VIGNETTE_FEATHER_MIN_SPAN});

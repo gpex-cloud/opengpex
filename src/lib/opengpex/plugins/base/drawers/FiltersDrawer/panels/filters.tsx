@@ -103,6 +103,10 @@ import {
   NOISE_AMOUNT_DEFAULT,
   NOISE_AMOUNT_MAX,
   NOISE_AMOUNT_MIN,
+  NOISE_MONOCHROME_DEFAULT,
+  NOISE_SEED_DEFAULT,
+  NOISE_SEED_MAX,
+  NOISE_SEED_MIN,
   SHARPEN_STRENGTH_DEFAULT,
   TEXTURE_STRENGTH_DEFAULT,
   VIGNETTE_AMOUNT_DEFAULT,
@@ -111,6 +115,12 @@ import {
   VIGNETTE_FEATHER_DEFAULT,
   VIGNETTE_FEATHER_MAX,
   VIGNETTE_FEATHER_MIN,
+  VIGNETTE_OFFSET_DEFAULT,
+  VIGNETTE_OFFSET_MAX,
+  VIGNETTE_OFFSET_MIN,
+  VIGNETTE_ROUNDNESS_DEFAULT,
+  VIGNETTE_ROUNDNESS_MAX,
+  VIGNETTE_ROUNDNESS_MIN,
   VIGNETTE_MIDPOINT_DEFAULT,
   VIGNETTE_MIDPOINT_MAX,
   VIGNETTE_MIDPOINT_MIN,
@@ -122,9 +132,11 @@ import {
 import { selectionShapeToLayerLocal } from "@opengpex/editor/core/helpers/selection";
 import {
   ParamSliderRow,
+  ParamSwitchRow,
   resolveParams,
-  type NumericParamSpec,
+  type ParamSpec,
   type ResolvedNumericParamSpec,
+  type ResolvedSwitchParamSpec,
 } from "@opengpex/editor/core/helpers/param-engine";
 import { useDragEditGesture } from "@opengpex/editor/widgets/hooks/useDragEditGesture";
 import type { FiltersDrawerCommandsMap } from "../commands.d";
@@ -148,6 +160,12 @@ export type FilterRowKey =
   | 'amount'
   | 'midpoint'
   | 'feather'
+  | 'offsetX'
+  | 'offsetY'
+  | 'roundness'
+  | 'monochrome'
+  | 'distribution'
+  | 'seed'
   | 'angle'
   | 'distance';
 
@@ -244,9 +262,9 @@ export function isBirthDialKey(category: CanvasFilterCategory, key: FilterRowKey
  *
  * The sharpen / clarity / texture rows are the display-scale conversions in
  * the table: the stored `strength` is a 0..1 fraction while the dial shows
- * whole percent (the exact convention the retouch rows use). `monochrome`
- * (noise) has no dial in the minimal set — births carry the core default
- * luminance grain.
+ * whole percent (the exact convention the retouch rows use). Noise's
+ * `monochrome` and `distribution` are SWITCH rows (booleans bypass the dial
+ * machinery), rendered through the same spec-driven loop.
  *
  * Row order follows the birth-dial ruling: each category's BIRTH dial (the
  * only dial that can drag an unborn category into existence — see
@@ -254,7 +272,7 @@ export function isBirthDialKey(category: CanvasFilterCategory, key: FilterRowKey
  * Distance → Angle.
  */
 export const FILTER_PANEL_PARAM_SPECS: Readonly<
-  Record<CanvasFilterCategory, readonly NumericParamSpec<undefined, FilterRowKey>[]>
+  Record<CanvasFilterCategory, readonly ParamSpec<undefined, FilterRowKey>[]>
 > = {
   blur: [
     {
@@ -326,6 +344,38 @@ export const FILTER_PANEL_PARAM_SPECS: Readonly<
       numericField: true,
       defaultValue: NOISE_AMOUNT_DEFAULT,
     },
+    {
+      kind: 'switch',
+      key: 'monochrome',
+      label: 'Monochrome',
+      ariaLabel: 'Monochrome Grain',
+      defaultValue: NOISE_MONOCHROME_DEFAULT,
+    },
+    {
+      kind: 'switch',
+      key: 'distribution',
+      label: 'Gaussian Grain',
+      ariaLabel: 'Gaussian Grain Distribution',
+      // On = the bell-shaped gaussian grain; off = the flat uniform film
+      // grain. Both ride the same Amount scaling.
+      defaultValue: false,
+    },
+    {
+      kind: 'numeric',
+      key: 'seed',
+      label: 'Seed',
+      ariaLabel: 'Noise Seed',
+      // 0 = AUTO: the grain seed derives from the filter instance id.
+      sliderMin: NOISE_SEED_MIN,
+      sliderMax: NOISE_SEED_MAX,
+      sliderStep: 1,
+      valueMin: NOISE_SEED_MIN,
+      valueMax: NOISE_SEED_MAX,
+      precision: 0,
+      unit: '',
+      numericField: true,
+      defaultValue: NOISE_SEED_DEFAULT,
+    },
   ],
   vignette: [
     {
@@ -374,6 +424,51 @@ export const FILTER_PANEL_PARAM_SPECS: Readonly<
       unit: '%',
       numericField: true,
       defaultValue: VIGNETTE_FEATHER_DEFAULT,
+    },
+    {
+      kind: 'numeric',
+      key: 'offsetX',
+      label: 'Offset X',
+      ariaLabel: 'Vignette Offset X',
+      sliderMin: VIGNETTE_OFFSET_MIN,
+      sliderMax: VIGNETTE_OFFSET_MAX,
+      sliderStep: 1,
+      valueMin: VIGNETTE_OFFSET_MIN,
+      valueMax: VIGNETTE_OFFSET_MAX,
+      precision: 0,
+      unit: '%',
+      numericField: true,
+      defaultValue: VIGNETTE_OFFSET_DEFAULT,
+    },
+    {
+      kind: 'numeric',
+      key: 'offsetY',
+      label: 'Offset Y',
+      ariaLabel: 'Vignette Offset Y',
+      sliderMin: VIGNETTE_OFFSET_MIN,
+      sliderMax: VIGNETTE_OFFSET_MAX,
+      sliderStep: 1,
+      valueMin: VIGNETTE_OFFSET_MIN,
+      valueMax: VIGNETTE_OFFSET_MAX,
+      precision: 0,
+      unit: '%',
+      numericField: true,
+      defaultValue: VIGNETTE_OFFSET_DEFAULT,
+    },
+    {
+      kind: 'numeric',
+      key: 'roundness',
+      label: 'Roundness',
+      ariaLabel: 'Vignette Roundness',
+      sliderMin: VIGNETTE_ROUNDNESS_MIN,
+      sliderMax: VIGNETTE_ROUNDNESS_MAX,
+      sliderStep: 1,
+      valueMin: VIGNETTE_ROUNDNESS_MIN,
+      valueMax: VIGNETTE_ROUNDNESS_MAX,
+      precision: 0,
+      unit: '%',
+      numericField: true,
+      defaultValue: VIGNETTE_ROUNDNESS_DEFAULT,
     },
   ],
   motionBlur: [
@@ -471,11 +566,16 @@ export const FILTER_PANEL_PARAM_SPECS: Readonly<
 export function resolveFilterPanelSpecs(
   category: CanvasFilterCategory,
 ): Readonly<Record<FilterRowKey, ResolvedNumericParamSpec<FilterRowKey>>> {
+  // Boolean rows (noise monochrome / distribution) resolve through the same
+  // engine but render via dedicated ParamSwitchRow wiring below, so this
+  // numeric-keyed map only carries the dial rows.
   return Object.fromEntries(
-    resolveParams(FILTER_PANEL_PARAM_SPECS[category], undefined).map((s) => [
-      s.key,
-      s as ResolvedNumericParamSpec<FilterRowKey>,
-    ]),
+    resolveParams(FILTER_PANEL_PARAM_SPECS[category], undefined)
+      .filter((s): s is ResolvedNumericParamSpec<FilterRowKey> => s.kind === 'numeric')
+      .map((s) => [
+        s.key,
+        s as ResolvedNumericParamSpec<FilterRowKey>,
+      ]),
   ) as Readonly<Record<FilterRowKey, ResolvedNumericParamSpec<FilterRowKey>>>;
 }
 
@@ -824,6 +924,7 @@ function FilterCategoryBlock({
   onChange,
   onDragEnd,
   onFieldCommit,
+  onSwitchChange,
 }: {
   category: CanvasFilterCategory;
   binding: LayerFilterInstance | undefined;
@@ -834,9 +935,24 @@ function FilterCategoryBlock({
   onChange: (key: FilterRowKey, value: number, isLive: boolean) => void;
   onDragEnd: () => void;
   onFieldCommit: (key: FilterRowKey, value: number) => void;
+  /** Boolean spec rows (noise monochrome / gaussian distribution). */
+  onSwitchChange: (key: FilterRowKey, checked: boolean) => void;
 }) {
   const specs = useMemo(() => resolveFilterPanelSpecs(category), [category]);
   const enabled = binding?.enabled !== false;
+  // Boolean rows read through the same normalize the dials use — a bound
+  // instance shows its stored flag; an unborn category shows the spec
+  // default, disabled.
+  const noiseFlags = binding
+    ? (normalizeFilterParams(category, binding.params) as unknown as Record<string, unknown>)
+    : null;
+  const readChecked = (key: FilterRowKey, specDefault: boolean): boolean => {
+    if (noiseFlags === null) return specDefault;
+    if (category === 'noise' && key === 'distribution') {
+      return noiseFlags.distribution === 'gaussian';
+    }
+    return noiseFlags[key] === true;
+  };
 
   return (
     <div className="flex flex-col gap-1.5">
@@ -850,7 +966,22 @@ function FilterCategoryBlock({
         {gradientArm}
       </div>
       <div className="flex flex-col gap-2">
-        {FILTER_PANEL_PARAM_SPECS[category].map((spec) => (
+        {FILTER_PANEL_PARAM_SPECS[category].map((spec) =>
+          spec.kind === 'switch' ? (
+            <ParamSwitchRow
+              key={spec.key}
+              spec={spec as ResolvedSwitchParamSpec}
+              checked={readChecked(
+                spec.key,
+                typeof spec.defaultValue === 'boolean' ? spec.defaultValue : false,
+              )}
+              disabled={!binding}
+              onChange={(checked) => onSwitchChange(spec.key, checked)}
+              layout="stacked"
+              rowClassName="flex flex-col gap-1"
+              labelClassName="block text-[9px] leading-none font-medium text-[var(--text-muted)] tracking-tight"
+            />
+          ) : (
           <ParamSliderRow
             key={spec.key}
             spec={specs[spec.key]}
@@ -890,7 +1021,8 @@ function FilterCategoryBlock({
             onDragEnd={onDragEnd}
             onFieldCommit={(value) => onFieldCommit(spec.key, value)}
           />
-        ))}
+          )
+        )}
       </div>
     </div>
   );
@@ -1101,6 +1233,31 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
     [activeLayer, hostId, bindings, actions],
   );
 
+  // Boolean spec rows (noise monochrome / gaussian distribution): a ONE-SHOT
+  // undoable updateParams per toggle — instant switches, no drag lifecycle.
+  // Unborn categories render these rows disabled, so a stray event is a
+  // no-op (same gate the numeric side dials enforce).
+  const handleSwitchChange = useCallback(
+    (category: CanvasFilterCategory) => (key: FilterRowKey, checked: boolean) => {
+      if (!activeLayer || !hostId) return;
+      const binding = bindings[category];
+      if (!binding) return;
+      const params =
+        key === 'monochrome'
+          ? { monochrome: checked }
+          : key === 'distribution'
+            ? { distribution: checked ? ('gaussian' as const) : ('uniform' as const) }
+            : null;
+      if (!params) return;
+      actions.adv.layer.filter.updateParams.execute({
+        layerId: hostId,
+        instanceId: binding.id,
+        params,
+      });
+    },
+    [activeLayer, hostId, bindings, actions],
+  );
+
   // Belt-and-suspenders: if the panel unmounts mid-drag (drawer close), close
   // the gesture cleanly and land the pending draft — the same guardrail the
   // grade panels use.
@@ -1155,6 +1312,7 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
             onChange={handleChange(category)}
             onDragEnd={handleDragEnd(category)}
             onFieldCommit={handleFieldCommit(category)}
+            onSwitchChange={handleSwitchChange(category)}
           />
         </React.Fragment>
       ))}

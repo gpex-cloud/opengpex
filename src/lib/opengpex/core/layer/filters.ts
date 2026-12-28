@@ -42,6 +42,7 @@ import {
   type LayerFilterParams,
   type MosaicFilterParams,
   type MotionBlurFilterParams,
+  type NoiseDistribution,
   type NoiseFilterParams,
   type FilterCategory,
   type RedEyeFilterParams,
@@ -99,6 +100,13 @@ export const NOISE_AMOUNT_MAX = 100;
 export const NOISE_AMOUNT_DEFAULT = 20;
 /** Default noise colour mode: luminance grain (the film-look default). */
 export const NOISE_MONOCHROME_DEFAULT = true;
+/** Default grain distribution: flat uniform deviation (the classic film grain). */
+export const NOISE_DISTRIBUTION_DEFAULT: NoiseDistribution = 'uniform';
+/** Inclusive range and default value for the user grain seed (0 = AUTO —
+ * the seed derives from the filter instance id). */
+export const NOISE_SEED_MIN = 0;
+export const NOISE_SEED_MAX = 999999;
+export const NOISE_SEED_DEFAULT = 0;
 
 /** Inclusive range and default value for vignette strength (percent, signed). */
 export const VIGNETTE_AMOUNT_MIN = -100;
@@ -114,6 +122,18 @@ export const VIGNETTE_MIDPOINT_DEFAULT = 50;
 export const VIGNETTE_FEATHER_MIN = 0;
 export const VIGNETTE_FEATHER_MAX = 100;
 export const VIGNETTE_FEATHER_DEFAULT = 50;
+
+/** Inclusive range and default value for the vignette centre offset
+ * (percent of the canvas dimension; 0 = centred). */
+export const VIGNETTE_OFFSET_MIN = -100;
+export const VIGNETTE_OFFSET_MAX = 100;
+export const VIGNETTE_OFFSET_DEFAULT = 0;
+
+/** Inclusive range and default value for the falloff-shape roundness
+ * (percent; 0 = frame-fitting ellipse, 100 = perfect circle). */
+export const VIGNETTE_ROUNDNESS_MIN = 0;
+export const VIGNETTE_ROUNDNESS_MAX = 100;
+export const VIGNETTE_ROUNDNESS_DEFAULT = 0;
 
 /** Inclusive range and default value for the motion blur direction (degrees). */
 export const MOTION_BLUR_ANGLE_MIN = 0;
@@ -221,7 +241,12 @@ export function defaultMosaicFilterParams(): MosaicFilterParams {
 
 /** Default parameters for an Add Noise filter instance. */
 export function defaultNoiseFilterParams(): NoiseFilterParams {
-  return { amount: NOISE_AMOUNT_DEFAULT, monochrome: NOISE_MONOCHROME_DEFAULT };
+  return {
+    amount: NOISE_AMOUNT_DEFAULT,
+    monochrome: NOISE_MONOCHROME_DEFAULT,
+    distribution: NOISE_DISTRIBUTION_DEFAULT,
+    seed: NOISE_SEED_DEFAULT,
+  };
 }
 
 /** Default parameters for a vignette filter instance. */
@@ -230,6 +255,9 @@ export function defaultVignetteFilterParams(): VignetteFilterParams {
     amount: VIGNETTE_AMOUNT_DEFAULT,
     midpoint: VIGNETTE_MIDPOINT_DEFAULT,
     feather: VIGNETTE_FEATHER_DEFAULT,
+    offsetX: VIGNETTE_OFFSET_DEFAULT,
+    offsetY: VIGNETTE_OFFSET_DEFAULT,
+    roundness: VIGNETTE_ROUNDNESS_DEFAULT,
   };
 }
 
@@ -346,6 +374,20 @@ export function normalizeFilterParams(
       // A boolean (not a clamped number): anything else falls back to the
       // default luminance-grain mode.
       monochrome: typeof raw.monochrome === 'boolean' ? raw.monochrome : NOISE_MONOCHROME_DEFAULT,
+      // Whitelist: anything but the literal falls back to the flat uniform
+      // grain (the classic film look and the storage default).
+      distribution:
+        raw.distribution === 'gaussian' || raw.distribution === 'uniform'
+          ? raw.distribution
+          : NOISE_DISTRIBUTION_DEFAULT,
+      // Integer seed (0 = AUTO — instance-derived). Anything non-finite
+      // falls back to AUTO; finite values round to the integer grid.
+      seed: clampFinite(
+        Math.round(typeof raw.seed === 'number' ? raw.seed : NOISE_SEED_DEFAULT),
+        NOISE_SEED_MIN,
+        NOISE_SEED_MAX,
+        NOISE_SEED_DEFAULT,
+      ),
     };
   }
   if (category === 'vignette') {
@@ -361,6 +403,24 @@ export function normalizeFilterParams(
         VIGNETTE_MIDPOINT_MIN,
         VIGNETTE_MIDPOINT_MAX,
         VIGNETTE_MIDPOINT_DEFAULT,
+      ),
+      offsetX: clampFinite(
+        raw.offsetX,
+        VIGNETTE_OFFSET_MIN,
+        VIGNETTE_OFFSET_MAX,
+        VIGNETTE_OFFSET_DEFAULT,
+      ),
+      offsetY: clampFinite(
+        raw.offsetY,
+        VIGNETTE_OFFSET_MIN,
+        VIGNETTE_OFFSET_MAX,
+        VIGNETTE_OFFSET_DEFAULT,
+      ),
+      roundness: clampFinite(
+        raw.roundness,
+        VIGNETTE_ROUNDNESS_MIN,
+        VIGNETTE_ROUNDNESS_MAX,
+        VIGNETTE_ROUNDNESS_DEFAULT,
       ),
       feather: clampFinite(
         raw.feather,

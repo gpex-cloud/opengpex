@@ -2,6 +2,12 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.6.4
+
+- Filters: Add Noise gains a **Gaussian Grain** switch — bell-shaped, photo-like grain as an alternative to the flat film grain — and a **Seed** dial (0 keeps each filter's own pattern; a number pins it).
+- Filters: Vignette gains **Offset X / Offset Y** to slide the falloff centre, and **Roundness** to morph the shape from a frame-fitting ellipse to a perfect circle.
+- Filters: The noise panel now shows a **Monochrome** switch (luminance grain vs colour noise) — previously this was an implicit default with no control.
+
 ## 2.6.3
 
 - Workspace: Related drawers now fold into a single bar slot — the **AI** group (AI Bridge, Comfy Bridge, AI Tools) and the **Tune** group (Adjustment, Filters, Layer Effects). Hover a group pill to see its members, click to open, and switch members from tabs inside the panel.
