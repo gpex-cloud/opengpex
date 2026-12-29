@@ -20,91 +20,99 @@
 'use client';
 
 /**
- * useModelManager — High-level hook combining download, cache, and lifecycle.
+ * useModelManager — Thin React hook subscribing to modelRegistryStore and the
+ * global download singleton for a single AI model.
  *
- * Redesigned to eliminate flash-of-incorrect-state (FOIS) on mount:
- *   - `cacheState` starts as 'checking' — UI shows nothing until resolved
- *   - Once resolved, transitions to 'cached' or 'not-cached' deterministically
- *   - During inference execution, the panel never re-checks cache state
- *
- * Now backed by the download singleton, so downloads persist across
- * component mounts/unmounts. All panels (main + settings) share the
- * same download state — progress syncs everywhere, cancel syncs everywhere.
+ * All cache presence state lives in modelRegistryStore so remounting a drawer
+ * renders the true state synchronously on frame 1 and stays synchronized with
+ * the Settings panel.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { useDownloadTask } from './useDownloadTask';
-import { areFilesCached, deleteModelCache, exportModelAsZip, importModelFromZip } from './model-cache';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { INITIAL_DOWNLOAD_PROGRESS } from './model-download';
 import type { ModelFile, DownloadProgress } from './model-download';
+import { importModelFromZip } from './model-cache';
+import { useDownloadTask } from './useDownloadTask';
+import {
+  buildModelCacheKey,
+  checkModelCache,
+  deleteCachedModel,
+  exportModelZip,
+  getModelCacheState,
+  setModelCacheState,
+  subscribeModelCache,
+  type CacheState,
+} from './model-registry';
 
-// ─── Types ───────────────────────────────────────────────────────────────────
+export type { CacheState };
 
-/** Deterministic cache state — no ambiguous boolean combinations */
-export type CacheState = 'checking' | 'cached' | 'not-cached';
-
-export interface ModelManagerOptions {
-  /** HuggingFace model ID (e.g. 'SharpAI/sam2-hiera-tiny-onnx') */
-  modelId: string | undefined;
-  /** Human-readable model name (for HUD messages) */
-  modelName: string | undefined;
-  /** Tool/module identifier for export filename (e.g. 'bgremover', 'upscale', 'seg') */
-  toolId?: string;
-  /** Files to download */
-  files: ModelFile[];
-  /** Editor actions (for HUD messages) */
-  actions: { setInteraction: (patch: { hud: { message: string; type: 'info' | 'success' | 'error' } }) => void };
-  /**
-   * AI tool store — when provided, auto-generates onDone/onCancelled/onError:
-   *   - onDone:      store.setState({ task: null })
-   *   - onCancelled: store.reset()
-   *   - onError:     store.setState({ task: null, error: msg })
-   *
-   * Eliminates the need for repetitive callback definitions in each panel.
-   */
-  store?: { setState(patch: { task?: null; error?: string | null }): void; reset(): void };
-  /** Called when download completes successfully (overrides store-derived) */
-  onDone?: () => void;
-  /** Called when download is cancelled (overrides store-derived) */
-  onCancelled?: () => void;
-  /** Called when download errors (overrides store-derived) */
-  onError?: (message: string) => void;
-}
-
-/** Progress state for import operations */
+/** Progress snapshot for zip import operation. */
 export interface ImportProgress {
-  /** Current file being processed (1-based) */
   current: number;
-  /** Total number of files */
   total: number;
-  /** Name of the file currently being written */
   currentFile: string;
 }
 
+/** Minimal store interface for auto-deriving download lifecycle callbacks. */
+export interface MinimalTaskStore {
+  setState(patch: { task?: null; error?: string | null }): void;
+  reset(): void;
+}
+
+/** Minimal actions interface for HUD toast messages. */
+export interface MinimalHudActions {
+  setInteraction(patch: { hud?: { message: string; type: 'error' | 'info' | 'success' } }): void;
+}
+
+export interface ModelManagerOptions {
+  /** Model identifier (e.g. HuggingFace repo ID). */
+  modelId: string | undefined;
+  /** Human-readable model name (used in HUD messages). */
+  modelName: string | undefined;
+  /** Tool category identifier (e.g. 'bgremover', 'upscaler') — used in export filename. */
+  toolId?: string;
+  /** Files required for this model (passed to startDownload and cache check). */
+  files: ModelFile[];
+  /** Editor actions (for HUD toast messages). */
+  actions: MinimalHudActions;
+  /**
+   * Optional tool store — when provided, onDone/onCancelled/onError are
+   * auto-derived (`setState({ task: null })`, `reset()`, `setState({ task: null, error })`).
+   * Explicit callbacks override the store-derived ones.
+   */
+  store?: MinimalTaskStore;
+  /** Called when download completes (stage -> 'done'). Overrides store. */
+  onDone?: () => void;
+  /** Called when download is cancelled (stage -> 'cancelled'). Overrides store. */
+  onCancelled?: () => void;
+  /** Called when download fails (stage -> 'error'). Overrides store. */
+  onError?: (errorMessage: string) => void;
+}
+
 export interface ModelManagerReturn {
-  /** Deterministic cache state: 'checking' | 'cached' | 'not-cached' */
+  /** Deterministic cache state from modelRegistryStore. */
   cacheState: CacheState;
-  /** Convenience: whether the active model is cached locally */
+  /** Convenience: cacheState === 'cached'. */
   isCached: boolean;
-  /** Whether cache status is being checked (alias for cacheState === 'checking') */
+  /** Convenience: cacheState === 'checking'. */
   checkingCache: boolean;
-  /** Whether a download is actively in progress (for this model) */
+  /** True when THIS model is actively downloading. */
   isDownloading: boolean;
-  /** Full download state (for ModelDownloadSection props) */
+  /** Current download progress (INITIAL_DOWNLOAD_PROGRESS when idle). */
   downloadState: DownloadProgress;
-  /** Start downloading the model */
+  /** Start downloading this model. */
   startDownload: () => void;
-  /** Cancel the current download */
+  /** Cancel the active download. */
   cancelDownload: () => void;
-  /** Delete cached model files */
+  /** Delete cached files for this model. */
   deleteCache: () => Promise<void>;
-  /** Export cached model as zip file download */
+  /** Export cached model files as a downloadable zip. */
   exportModel: () => Promise<void>;
-  /** Import model from local zip file */
+  /** Import model files from a local zip file. */
   importModel: (file: File) => Promise<void>;
-  /** Whether an import is in progress */
+  /** True while importing a local zip file. */
   isImporting: boolean;
-  /** Import progress state (null when not importing) */
+  /** Current import progress (null when idle). */
   importProgress: ImportProgress | null;
 }
 
@@ -113,7 +121,7 @@ export interface ModelManagerReturn {
 export function useModelManager(options: ModelManagerOptions): ModelManagerReturn {
   const { modelId, modelName, toolId, files, actions, store } = options;
 
-  // Derive callbacks: explicit callbacks take priority over store-derived ones
+  // Derive callbacks: explicit callbacks take priority over store-derived ones.
   const onDoneRef = useRef(options.onDone ?? (store ? () => store.setState({ task: null }) : undefined));
   const onCancelledRef = useRef(options.onCancelled ?? (store ? () => store.reset() : undefined));
   const onErrorRef = useRef(options.onError ?? (store ? (msg: string) => store.setState({ task: null, error: msg }) : undefined));
@@ -126,42 +134,35 @@ export function useModelManager(options: ModelManagerOptions): ModelManagerRetur
   // ─── Download (singleton) ─────────────────────────────────────────────────
   const { task, isDownloading: singletonBusy, start, cancel, clear } = useDownloadTask();
 
-  // Is this model being downloaded?
   const isThisModel = task?.modelId === modelId;
   const isDownloading = isThisModel && singletonBusy;
   const downloadState: DownloadProgress = isThisModel && task
     ? task.progress
     : INITIAL_DOWNLOAD_PROGRESS;
 
-  // ─── Cache status (single deterministic state) ────────────────────────────
-  // CRITICAL: Start as 'checking' so we NEVER show "Not downloaded yet"
-  // before the async check completes. This eliminates the flash-of-incorrect-state.
-  const [cacheState, setCacheState] = useState<CacheState>('checking');
+  // ─── Cache status (per-key subscription to modelRegistryStore) ────────────
+  const cacheKey = buildModelCacheKey(modelId, files);
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => subscribeModelCache(cacheKey, onStoreChange),
+    [cacheKey],
+  );
+  const getSnapshot = useCallback(
+    () => getModelCacheState(cacheKey),
+    [cacheKey],
+  );
+  const cacheState = useSyncExternalStore(subscribe, getSnapshot, () => 'checking' as CacheState);
 
-  // Stable key derived from filenames — triggers re-check when files change
-  // even if modelId stays the same (e.g. same HF repo, different ONNX variant)
-  const filesKey = files.map(f => f.filename).join('|');
+  // Trigger a deduplicated background IndexedDB check on mount / manifest change.
+  // Subscribers only re-render if the resolved value actually changed.
+  const filesRef = useRef(files);
+  useEffect(() => { filesRef.current = files; });
 
   useEffect(() => {
-    let cancelled = false;
-    const check = async () => {
-      if (!modelId) {
-        setCacheState('not-cached');
-        return;
-      }
-      setCacheState('checking');
-      const filenames = files.map(f => f.filename);
-      const cached = await areFilesCached(modelId, filenames);
-      if (!cancelled) {
-        setCacheState(cached ? 'cached' : 'not-cached');
-      }
-    };
-    check();
-    return () => { cancelled = true; };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modelId, filesKey]);
+    if (!modelId) return;
+    void checkModelCache(modelId, filesRef.current);
+  }, [modelId, cacheKey]);
 
-  // ─── Lifecycle callbacks on state transitions ────────────────────────────
+  // ─── Lifecycle callbacks on download stage transitions ────────────────────
   const prevStageRef = useRef<string>('idle');
   useEffect(() => {
     if (!isThisModel || !task) return;
@@ -169,33 +170,29 @@ export function useModelManager(options: ModelManagerOptions): ModelManagerRetur
     const stage = task.progress.stage;
     const prev = prevStageRef.current;
     prevStageRef.current = stage;
-    if (prev === stage) return; // only fire on transitions
+    if (prev === stage) return;
 
-    const handleTransition = async () => {
-      if (stage === 'done') {
-        // Download completed — model is definitely cached now
-        setCacheState('cached');
-        actions.setInteraction({ hud: { message: `Model downloaded: ${modelName ?? 'unknown'}`, type: 'success' } });
-        onDoneRef.current?.();
-        clear();
-      } else if (stage === 'cancelled') {
-        actions.setInteraction({ hud: { message: 'Download cancelled', type: 'info' } });
-        onCancelledRef.current?.();
-        clear();
-      } else if (stage === 'error') {
-        const msg = task.progress.error ?? 'Download failed';
-        onErrorRef.current?.(msg);
-        clear();
-      }
-    };
-    handleTransition();
-  }, [task, isThisModel, actions, modelName, modelId, clear]);
+    if (stage === 'done') {
+      setModelCacheState(cacheKey, 'cached');
+      actions.setInteraction({ hud: { message: `Model downloaded: ${modelName ?? 'unknown'}`, type: 'success' } });
+      onDoneRef.current?.();
+      clear();
+    } else if (stage === 'cancelled') {
+      actions.setInteraction({ hud: { message: 'Download cancelled', type: 'info' } });
+      onCancelledRef.current?.();
+      clear();
+    } else if (stage === 'error') {
+      const msg = task.progress.error ?? 'Download failed';
+      onErrorRef.current?.(msg);
+      clear();
+    }
+  }, [task, isThisModel, actions, modelName, cacheKey, clear]);
 
-  // ─── Actions ─────────────────────────────────────────────────────────────
+  // ─── Actions ──────────────────────────────────────────────────────────────
   const startDownload = useCallback(() => {
     if (!modelId) return;
-    start(modelId, files);
-  }, [modelId, files, start]);
+    start(modelId, filesRef.current);
+  }, [modelId, start]);
 
   const cancelDownload = useCallback(() => {
     cancel();
@@ -204,10 +201,8 @@ export function useModelManager(options: ModelManagerOptions): ModelManagerRetur
   const deleteCache = useCallback(async () => {
     if (!modelId) return;
     try {
-      const filenames = files.map(f => f.filename);
-      const deleted = await deleteModelCache(modelId, filenames);
+      const deleted = await deleteCachedModel(modelId, filesRef.current);
       if (deleted) {
-        setCacheState('not-cached');
         actions.setInteraction({ hud: { message: `Model cache cleared: ${modelName}`, type: 'success' } });
       } else {
         actions.setInteraction({ hud: { message: 'No cached files found for this model', type: 'info' } });
@@ -215,7 +210,7 @@ export function useModelManager(options: ModelManagerOptions): ModelManagerRetur
     } catch {
       actions.setInteraction({ hud: { message: 'Failed to clear model cache', type: 'error' } });
     }
-  }, [modelId, modelName, files, actions]);
+  }, [modelId, modelName, actions]);
 
   // ─── Export / Import ──────────────────────────────────────────────────────
   const [isImporting, setIsImporting] = useState(false);
@@ -224,43 +219,32 @@ export function useModelManager(options: ModelManagerOptions): ModelManagerRetur
   const exportModel = useCallback(async () => {
     if (!modelId || !modelName) return;
     try {
-      const blob = await exportModelAsZip(modelId, modelName, files);
-      if (!blob) {
+      const ok = await exportModelZip(modelId, modelName, filesRef.current, toolId);
+      if (!ok) {
         actions.setInteraction({ hud: { message: 'Model not fully cached — cannot export', type: 'error' } });
         return;
       }
-      // Trigger browser download — filename: {modelName}.{categorySlug}.gpex.zip
-      const safeName = modelName.replace(/[^a-zA-Z0-9._-]/g, '-');
-      const toolSuffix = toolId ? `.${toolId.replace(/\s+/g, '-')}` : '';
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${safeName}${toolSuffix}.gpex.zip`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
       actions.setInteraction({ hud: { message: `Model exported: ${modelName}`, type: 'success' } });
     } catch {
       actions.setInteraction({ hud: { message: 'Failed to export model', type: 'error' } });
     }
-  }, [modelId, modelName, toolId, files, actions]);
+  }, [modelId, modelName, toolId, actions]);
 
   const importModel = useCallback(async (file: File) => {
     if (!modelId) return;
     setIsImporting(true);
-    setImportProgress({ current: 0, total: files.length, currentFile: '' });
+    setImportProgress({ current: 0, total: filesRef.current.length, currentFile: '' });
     try {
       const result = await importModelFromZip(
         modelId,
-        files,
+        filesRef.current,
         file,
         (current, total, currentFile) => {
           setImportProgress({ current, total, currentFile });
         },
       );
       if (result.success) {
-        setCacheState('cached');
+        setModelCacheState(cacheKey, 'cached');
         actions.setInteraction({ hud: { message: `Model imported: ${modelName ?? 'unknown'}`, type: 'success' } });
       } else {
         actions.setInteraction({ hud: { message: result.error ?? 'Import failed', type: 'error' } });
@@ -271,16 +255,12 @@ export function useModelManager(options: ModelManagerOptions): ModelManagerRetur
       setIsImporting(false);
       setImportProgress(null);
     }
-  }, [modelId, modelName, files, actions]);
-
-  // ─── Derived convenience values ──────────────────────────────────────────
-  const isCached = cacheState === 'cached';
-  const checkingCache = cacheState === 'checking';
+  }, [modelId, modelName, cacheKey, actions]);
 
   return {
     cacheState,
-    isCached,
-    checkingCache,
+    isCached: cacheState === 'cached',
+    checkingCache: cacheState === 'checking',
     isDownloading: !!isDownloading,
     downloadState,
     startDownload,

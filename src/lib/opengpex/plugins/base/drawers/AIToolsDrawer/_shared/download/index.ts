@@ -28,6 +28,20 @@ export {
   cleanupPartialModelCache,
 } from './model-cache';
 
+// Shared model cache registry store
+export {
+  buildModelCacheKey,
+  getModelCacheState,
+  setModelCacheState,
+  setModelCacheStateById,
+  subscribeModelCache,
+  subscribeModelCacheAny,
+  checkModelCache,
+  deleteCachedModel,
+  exportModelZip,
+} from './model-registry';
+export type { ResolvedCacheState } from './model-registry';
+
 // React hooks
 export { useModelManager } from './useModelManager';
 export type { CacheState, ModelManagerOptions, ModelManagerReturn } from './useModelManager';

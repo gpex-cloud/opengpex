@@ -73,7 +73,7 @@ export function SettingsPanel() {
       scrollable={false}
       className="w-[750px] h-[640px] max-h-[720px]"
     >
-      <div className="flex flex-col flex-1 min-h-0 p-4">
+      <div className="flex flex-col flex-1 min-h-0 p-3">
         <TabbedPluginSlot
           name="SETTINGS_CONFIG_PANEL"
           activeTabId={activeTabId}

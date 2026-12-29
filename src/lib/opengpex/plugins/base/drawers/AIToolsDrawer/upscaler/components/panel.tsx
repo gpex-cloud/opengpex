@@ -29,6 +29,7 @@ import Switch from '@opengpex/editor/widgets/Switch';
 import Tooltip from '@opengpex/editor/widgets/Tooltip';
 import { useEditorState, useEditorServices, usePluginCommands } from '@opengpex/editor/core/context';
 import { FancyButton } from '@opengpex/editor/widgets/FancyButton';
+import FunctionTabs from '@opengpex/editor/widgets/FunctionTabs';
 import { upscaleStore } from '../store';
 import type { UpscaleResult } from '../store';
 import { ModelPanel, InferencePanel, ErrorPanel, ResultPanel } from '../../_shared';
@@ -120,16 +121,21 @@ export function UpscalerPanel() {
 
       {/* ─── Scale + Output Options ────────────────────────────── */}
       <div className="px-0.5 space-y-2.5 pt-1">
-        <div className="space-y-1">
-          <span className="text-[10px] text-[var(--text-main)]">Scale</span>
-          <div className="flex gap-1.5">
-            <FancyButton variant="ghost" size="xs" shape="rect" className={`flex-1 ${targetScale === 2 ? 'ring-1 ring-indigo-500/60' : ''}`} onClick={() => handleScaleChange(2)} disabled={isBusy}>
-              <span className="text-[9px]">2× Upscale</span>
-            </FancyButton>
-            <FancyButton variant="ghost" size="xs" shape="rect" className={`flex-1 ${targetScale === 4 ? 'ring-1 ring-indigo-500/60' : ''}`} onClick={() => handleScaleChange(4)} disabled={isBusy}>
-              <span className="text-[9px]">4× Upscale</span>
-            </FancyButton>
-          </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] leading-none font-black uppercase tracking-[0.08em] text-[var(--text-main)] shrink-0 min-w-[48px]">
+            Scale
+          </span>
+          <FunctionTabs<2 | 4>
+            size="sm"
+            className="flex-1 min-w-0"
+            value={targetScale}
+            onChange={handleScaleChange}
+            disabled={isBusy}
+            options={[
+              { value: 2, label: '2× Upscale' },
+              { value: 4, label: '4× Upscale' },
+            ]}
+          />
         </div>
 
         {dimensions && (
@@ -159,16 +165,21 @@ export function UpscalerPanel() {
           </div>
         )}
 
-        <div className="space-y-1">
-          <span className="text-[10px] text-[var(--text-main)]">Output</span>
-          <div className="flex gap-1.5">
-            <FancyButton variant="ghost" size="xs" shape="rect" className={`flex-1 ${outputMode === 'new-frame' ? 'ring-1 ring-indigo-500/60' : ''}`} onClick={() => handleOutputModeChange('new-frame')} disabled={isBusy}>
-              <span className="text-[9px]">New Frame</span>
-            </FancyButton>
-            <FancyButton variant="ghost" size="xs" shape="rect" className={`flex-1 ${outputMode === 'replace' ? 'ring-1 ring-indigo-500/60' : ''}`} onClick={() => handleOutputModeChange('replace')} disabled={isBusy}>
-              <span className="text-[9px]">Replace</span>
-            </FancyButton>
-          </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] leading-none font-black uppercase tracking-[0.08em] text-[var(--text-main)] shrink-0 min-w-[48px]">
+            Output
+          </span>
+          <FunctionTabs<'new-frame' | 'replace'>
+            size="sm"
+            className="flex-1 min-w-0"
+            value={outputMode}
+            onChange={handleOutputModeChange}
+            disabled={isBusy}
+            options={[
+              { value: 'new-frame', label: 'New Frame' },
+              { value: 'replace', label: 'Replace' },
+            ]}
+          />
         </div>
 
         <div className="flex justify-between items-center pt-1.5 pb-1 px-1 mt-1 border-t border-[var(--border-subtle)] dark:border-white/10">

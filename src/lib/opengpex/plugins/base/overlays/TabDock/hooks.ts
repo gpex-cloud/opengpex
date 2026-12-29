@@ -219,7 +219,9 @@ export interface PowerMonitor {
 const MOD_THRESHOLD = 30;
 const HIGH_THRESHOLD = 60;
 const SLOW_FRAME_MS = 25;
-const CONFIRM_SAMPLES = 2;
+// Require 3 consecutive samples (~9s sustained load) before changing level
+// so brief interactive bursts like scrolling a panel do not spike to HIGH.
+const CONFIRM_SAMPLES = 3;
 
 const POWER_RANK: Record<PowerLevel, number> = { LOW: 0, MOD: 1, HIGH: 2 };
 

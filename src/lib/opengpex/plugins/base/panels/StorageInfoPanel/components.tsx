@@ -45,7 +45,7 @@ import {
 import { FancyButton } from "@opengpex/editor/widgets/FancyButton";
 import ActionDropdown from "@opengpex/editor/widgets/ActionDropdown";
 import { Hydrating } from "@opengpex/editor/core/storage/state/Hydrating";
-import { PopupPanel } from "@opengpex/editor/widgets/PopupPanel";
+import { InspectorPanel } from "@opengpex/editor/widgets/InspectorPanel";
 import {
   useStorageMetrics,
   useStorageConfig,
@@ -487,23 +487,18 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
 
   // --- DUAL MODE RENDERING ---
   return (
-    <PopupPanel
+    <InspectorPanel
       isVisible={true}
       onClose={onClose}
       title="Storage Audit Console"
       subTitle="CAS Topology & IndexedDB Persistence"
       icon={<Database size={14} />}
-      status="STABLE"
-      mode="responsive"
-      size="sm"
-      position="BR"
-      closeOnOutsideClick={false}
     >
       {(isExpanded) => (
         <>
           {/* HUD MODE (Compact) */}
           {!isExpanded ? (
-            <div className="flex flex-col gap-3 p-5 font-sans text-[var(--text-muted)] select-none h-full">
+            <div className="flex flex-col gap-2.5 p-3 font-sans text-[var(--text-muted)] select-none h-full">
               {/* Refresh button row */}
               <div className="flex items-center justify-between flex-shrink-0">
                 <div className="flex items-center gap-2">
@@ -587,7 +582,7 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
             /* DASHBOARD MODE */
             <div className="flex-1 min-h-0 flex font-sans text-[var(--text-main)] select-none">
               {/* Left Column - Analytics Dashboard */}
-              <div className="w-[380px] border-r border-[var(--border-subtle)] dark:border-r-white/[0.06] p-4 flex flex-col gap-3 overflow-y-auto bg-[var(--bg-stage)] custom-scrollbar">
+              <div className="w-[380px] border-r border-[var(--border-subtle)] dark:border-r-white/[0.06] p-3 flex flex-col gap-3 overflow-y-auto bg-[var(--bg-stage)] custom-scrollbar">
                 {/* MEMORY DOMAIN — session pool (RAM working set) */}
                 <div className="space-y-2">
                   <div className="text-[10px] font-black uppercase tracking-wider text-[var(--text-muted)] flex items-center justify-between">
@@ -850,7 +845,7 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
               {/* Right Column - Topology Tree Explorer & Detail Pane */}
               <div className="flex-1 flex min-w-0">
                 {/* Tree Section */}
-                <div className="flex-1 overflow-y-auto p-4 pt-2 min-w-0 scrollbar-hide space-y-2">
+                <div className="flex-1 overflow-y-auto p-3 pt-2 min-w-0 scrollbar-hide space-y-2">
                   <div className="text-[10px] font-black uppercase tracking-wider text-[var(--text-muted)] flex items-center justify-between">
                     <span>Resource Topology tree</span>
                     <button
@@ -951,7 +946,7 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
                 </div>
 
                 {/* Details Inspector Pane (Right Part of Tree Explorer) */}
-                <div className="w-[300px] border-l border-[var(--border-subtle)] dark:border-l-white/[0.06] p-4 flex flex-col gap-5 overflow-y-auto bg-[var(--bg-stage)] custom-scrollbar relative select-none">
+                <div className="w-[300px] border-l border-[var(--border-subtle)] dark:border-l-white/[0.06] p-3 flex flex-col gap-4 overflow-y-auto bg-[var(--bg-stage)] custom-scrollbar relative select-none">
                   {selectedNode ? (
                     <>
                       {/* Header */}
@@ -1467,7 +1462,7 @@ const StorageAuditPanel = React.memo(function StorageAuditPanel({
           )}
         </>
       )}
-    </PopupPanel>
+    </InspectorPanel>
   );
 });
 

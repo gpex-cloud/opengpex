@@ -374,7 +374,7 @@ function InstalledTab() {
       />
 
       {/* Left Sidebar: Unified Categories, Sources & Upload Action */}
-      <div className="w-52 shrink-0 border-r border-zinc-200 dark:border-zinc-800 p-4 flex flex-col justify-between h-full bg-[var(--bg-panel)]/10">
+      <div className="w-52 shrink-0 border-r border-zinc-200 dark:border-zinc-800 p-3 flex flex-col justify-between h-full bg-[var(--bg-panel)]/10">
         {/* Scrollable Categories List */}
         <div className="flex-1 overflow-y-auto space-y-5 pr-1">
           {/* Section 1: By Type */}
@@ -520,7 +520,7 @@ function InstalledTab() {
       </div>
 
       {/* Right List View */}
-      <div className="flex-1 p-6 overflow-y-auto flex flex-col gap-2 pb-6">
+      <div className="flex-1 p-3 overflow-y-auto flex flex-col gap-2 pb-4">
         {filteredPlugins.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12 border border-dashed border-zinc-200 dark:border-zinc-800 rounded-xl bg-zinc-50/50 dark:bg-zinc-800/10">
             <Package

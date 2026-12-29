@@ -22,21 +22,37 @@
 /* eslint-disable react-hooks/set-state-in-effect */
 
 import React, { useState, useEffect, useRef, useLayoutEffect, useCallback } from "react";
-import { X, Maximize2, Minimize2 } from "lucide-react";
+import { X } from "lucide-react";
 import { Motion } from "@opengpex/editor/core/motion";
 import EditorPortal from "./Portal";
 import { useEditorState } from "@opengpex/editor/core/context";
 
-interface PopupPanelProps {
+export type PopupPanelSize = "sm" | "md" | "lg";
+
+/**
+ * Single source of truth for PopupPanel size presets.
+ * Shared by both Tailwind size classes and BR anchor positioning fallback.
+ */
+export const PANEL_SIZES: Record<
+  PopupPanelSize,
+  { width: number; height: number; widthClass: string; heightClass: string }
+> = {
+  sm: { width: 320, height: 480, widthClass: "w-80", heightClass: "h-[480px] max-h-[480px]" },
+  md: { width: 650, height: 550, widthClass: "w-[650px]", heightClass: "h-[550px] max-h-[550px]" },
+  lg: { width: 1120, height: 720, widthClass: "w-[1120px]", heightClass: "h-[720px] max-h-[720px]" },
+};
+
+const WIDTH_CLASS_RE = /^(?:!|[a-z0-9-]+:)*(?:w-|min-w-|max-w-)/;
+const HEIGHT_CLASS_RE = /^(?:!|[a-z0-9-]+:)*(?:h-|min-h-|max-h-)/;
+
+export interface PopupPanelProps {
   isVisible: boolean;
   onClose: () => void;
   title: string;
   subTitle?: string;
   icon: React.ReactNode;
-  children: React.ReactNode | ((isExpanded: boolean) => React.ReactNode);
-  size?: "sm" | "md" | "lg";
-  mode?: "fixed" | "responsive";
-  defaultExpanded?: boolean;
+  children: React.ReactNode;
+  size?: PopupPanelSize;
   anchor?: string;
   anchorBottom?: number;
   anchorX?: number;
@@ -44,11 +60,12 @@ interface PopupPanelProps {
   closeOnMouseLeave?: boolean;
   closeOnOutsideClick?: boolean;
   position?: "AN" | "CT" | "BL" | "BR";
-  status?: "STABLE" | "MEASURING" | "NONE" | string;
   /** Optional content rendered in the header right area, before the close button */
   headerRight?: React.ReactNode;
   /** Optional scroll configuration for internal content area (default: true) */
   scrollable?: boolean;
+  /** Optional key that resets dragged position when changed (e.g. expanded state) */
+  resetDragKey?: string | number | boolean;
 }
 
 export function PopupPanel({
@@ -59,8 +76,6 @@ export function PopupPanel({
   icon,
   children,
   size = "md",
-  mode = "fixed",
-  defaultExpanded = false,
   anchor,
   anchorBottom = 20,
   anchorX = 20,
@@ -68,18 +83,12 @@ export function PopupPanel({
   closeOnMouseLeave = false,
   closeOnOutsideClick = true,
   position,
-  status = "NONE",
   headerRight,
   scrollable = true,
+  resetDragKey,
 }: PopupPanelProps) {
   const { state } = useEditorState();
   const panelRef = useRef<HTMLDivElement>(null);
-
-  const [isExpanded, setIsExpanded] = useState(defaultExpanded);
-
-  const canToggle = mode === "responsive";
-  const currentExpanded = mode === "fixed" ? size === "lg" : isExpanded;
-  const hasActiveStatus = status && status !== "NONE";
 
   const [coords, setCoords] = useState<{
     x: number | string;
@@ -124,14 +133,8 @@ export function PopupPanel({
   }, [isVisible, hasDragged, finalPosition]);
 
   useEffect(() => {
-    if (mode === "responsive") {
-      setIsExpanded(defaultExpanded);
-    }
-  }, [mode, defaultExpanded]);
-
-  useEffect(() => {
     setHasDragged(false);
-  }, [currentExpanded, size]);
+  }, [size, resetDragKey]);
 
   useEffect(() => {
     if (!isVisible) {
@@ -179,8 +182,7 @@ export function PopupPanel({
       if (finalPosition === "BL") {
         setCoords({ x: anchorX + leftInset + stackOffset, b: anchorBottom });
       } else if (finalPosition === "BR") {
-        const baseWidth = currentExpanded ? 1120 : size === "sm" ? 320 : 650;
-        const w = panelRef.current?.offsetWidth || baseWidth;
+        const w = panelRef.current?.offsetWidth || PANEL_SIZES[size].width;
         setCoords({
           x: window.innerWidth - w - anchorX - rightInset - stackOffset,
           b: anchorBottom,
@@ -213,46 +215,33 @@ export function PopupPanel({
     hasDragged,
     stackOffset,
     isReady,
-    currentExpanded,
     size,
   ]);
 
   useEffect(() => {
-    if (active && panelRef.current) {
-      const initialX =
-        finalPosition === "CT" ? 0 : finalPosition === "BR" ? 20 : -20;
-      Motion.fromTo(
-        panelRef.current,
-        {
-          opacity: 0,
-          x: initialX,
-          y: finalPosition === "CT" ? 20 : 0,
-          scale: 0.95,
-        },
-        {
-          opacity: 1,
-          x: 0,
-          y: 0,
-          scale: 1,
-          duration: 0.4,
-          ease: "expo.out",
-          overwrite: "auto",
-        },
-      );
-    } else if (!isVisible && panelRef.current) {
-      const targetX =
-        finalPosition === "CT" ? 0 : finalPosition === "BR" ? 20 : -20;
-      Motion.to(panelRef.current, {
+    if (!active || !panelRef.current) return;
+    const initialX =
+      finalPosition === "CT" ? 0 : finalPosition === "BR" ? 20 : -20;
+    Motion.fromTo(
+      panelRef.current,
+      {
         opacity: 0,
-        x: targetX,
+        x: initialX,
         y: finalPosition === "CT" ? 20 : 0,
         scale: 0.95,
-        duration: 0.3,
-        ease: "power2.inOut",
+      },
+      {
+        opacity: 1,
+        x: 0,
+        y: 0,
+        scale: 1,
+        duration: 0.4,
+        ease: "expo.out",
         overwrite: "auto",
-      });
-    }
-  }, [active, isVisible, finalPosition]);
+        clearProps: "transform",
+      },
+    );
+  }, [active, finalPosition]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (!panelRef.current) return;
@@ -325,38 +314,15 @@ export function PopupPanel({
         };
 
   const getSizeClasses = () => {
-    if (currentExpanded) return "w-[1120px] h-[720px] max-h-[720px]";
+    const tokens = className.split(/\s+/).filter(Boolean);
+    const hasCustomWidth = tokens.some((c) => WIDTH_CLASS_RE.test(c));
+    const hasCustomHeight = tokens.some((c) => HEIGHT_CLASS_RE.test(c));
+    const preset = PANEL_SIZES[size];
 
-    const hasCustomWidth = className.split(/\s+/).some(c => c.startsWith("w-") || c.startsWith("min-w-") || c.startsWith("max-w-"));
-    const hasCustomHeight = className.split(/\s+/).some(c => c.startsWith("h-") || c.startsWith("min-h-") || c.startsWith("max-h-"));
-
-    let wClass = "";
-    let hClass = "";
-
-    if (!hasCustomWidth) {
-      if (size === "sm") wClass = "w-80";
-      else if (size === "lg") wClass = "w-[1120px]";
-      else wClass = "w-[650px]";
-    }
-
-    if (!hasCustomHeight) {
-      if (size === "sm") hClass = "h-[480px] max-h-[480px]";
-      else if (size === "lg") hClass = "h-[720px] max-h-[720px]";
-      else hClass = "h-[550px] max-h-[550px]";
-    }
+    const wClass = hasCustomWidth ? "" : preset.widthClass;
+    const hClass = hasCustomHeight ? "" : preset.heightClass;
 
     return `${wClass} ${hClass}`.trim();
-  };
-
-  const getStatusColor = (statusText: string) => {
-    switch (statusText) {
-      case "STABLE":
-        return "bg-emerald-500/10 text-emerald-500";
-      case "MEASURING":
-        return "bg-amber-500/10 text-amber-500";
-      default:
-        return "bg-[var(--bg-stage)] text-[var(--text-muted)]";
-    }
   };
 
   return (
@@ -369,9 +335,9 @@ export function PopupPanel({
           }}
           style={{ opacity: active ? 1 : 0 }}
           className={`
-            bg-[var(--bg-panel)]/95 backdrop-blur-2xl border border-[var(--border-subtle)] 
-            rounded-3xl shadow-2xl pointer-events-auto flex flex-col popup-panel-container 
-            transition-all duration-500 overflow-hidden
+            bg-[var(--bg-panel)] border border-[var(--border-subtle)] 
+            rounded-2xl shadow-2xl pointer-events-auto flex flex-col popup-panel-container 
+            transition-[width,height,box-shadow] duration-300 overflow-hidden
             ${isDragging ? "select-none ring-2 ring-indigo-500/35 cursor-grabbing shadow-indigo-500/10" : ""} 
             ${getSizeClasses()}
             ${className}
@@ -380,64 +346,33 @@ export function PopupPanel({
           data-visible={isVisible}
           data-role="ui"
         >
-          {/* ========================================================
-              1. Header with independent padding (now declares px-5 py-4)
-             ======================================================== */}
+          {/* Header */}
           <div
             onMouseDown={handleMouseDown}
-            className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-subtle)] flex-shrink-0 cursor-grab active:cursor-grabbing hover:bg-[var(--bg-stage)] dark:hover:bg-white/[0.06] transition-colors"
+            className="flex items-center justify-between px-4 py-2.5 border-b border-[var(--border-subtle)] flex-shrink-0 cursor-grab active:cursor-grabbing hover:bg-[var(--bg-stage)] dark:hover:bg-white/[0.06] transition-colors"
           >
-            <div className="flex items-center gap-2.5 min-w-0">
-              {hasActiveStatus && (
-                <span className="relative flex h-2 w-2 shrink-0">
-                  <span
-                    className={`inline-flex rounded-full h-2 w-2 ${status === "STABLE" ? "bg-emerald-500" : "bg-amber-500"}`}
-                  />
-                </span>
-              )}
-
-              <div className="w-5 h-5 rounded-full bg-indigo-500/10 flex items-center justify-center shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-5 h-5 rounded-md bg-indigo-500/10 flex items-center justify-center shrink-0">
                 <span className="text-indigo-500 scale-75">{icon}</span>
               </div>
 
               <div className="flex flex-col min-w-0">
-                <span className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--text-main)] font-mono pointer-events-none truncate">
+                <span className="text-[10px] font-black uppercase tracking-[0.16em] text-[var(--text-main)] font-mono pointer-events-none truncate">
                   {title}
                 </span>
                 {subTitle && (
-                  <span className="text-[7.5px] text-[var(--text-muted)] font-bold uppercase tracking-wide leading-none mt-0.5 pointer-events-none truncate">
+                  <span className="text-[8px] text-[var(--text-muted)] font-semibold uppercase tracking-wide leading-none mt-0.5 pointer-events-none truncate">
                     {subTitle}
                   </span>
                 )}
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5 flex-shrink-0">
-              {hasActiveStatus && (
-                <span
-                  className={`text-[8.5px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md font-mono ${getStatusColor(status)}`}
-                >
-                  {status}
-                </span>
-              )}
-
-              {canToggle && (
-                <button
-                  onClick={() => setIsExpanded(!isExpanded)}
-                  className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-stage)] transition-colors"
-                >
-                  {isExpanded ? (
-                    <Minimize2 size={13} />
-                  ) : (
-                    <Maximize2 size={13} />
-                  )}
-                </button>
-              )}
-
+            <div className="flex items-center gap-1.5 flex-shrink-0">
               {headerRight && (
                 <>
                   {headerRight}
-                  <div className="w-px h-4 bg-[var(--border-subtle)]" />
+                  <div className="w-px h-3.5 bg-[var(--border-subtle)] mx-0.5" />
                 </>
               )}
 
@@ -446,20 +381,16 @@ export function PopupPanel({
                   e.stopPropagation();
                   onClose();
                 }}
-                className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-stage)] transition-colors"
+                className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-stage)] transition-colors"
               >
                 <X size={13} />
               </button>
             </div>
           </div>
 
-          {/* ========================================================
-              2. Absolutely pure content area (padding completely determined by children)
-             ======================================================== */}
+          {/* Content area */}
           <div className={`flex-1 min-h-0 relative flex flex-col ${scrollable ? "custom-scrollbar overflow-y-auto" : ""}`}>
-            {typeof children === "function"
-              ? children(currentExpanded)
-              : children}
+            {children}
           </div>
         </div>
       </div>

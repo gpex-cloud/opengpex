@@ -136,8 +136,7 @@ export function DrawerHeader({
   const drag = useDrawerDrag();
 
   return (
-    <motion.div
-      layout="position"
+    <div
       className={`flex items-center justify-between h-6 shrink-0 ${className}`}
     >
       <div className="flex items-center gap-2">
@@ -177,7 +176,7 @@ export function DrawerHeader({
       {actions ? (
         <div className={`flex items-center ${actionsClassName}`}>{actions}</div>
       ) : null}
-    </motion.div>
+    </div>
   );
 }
 

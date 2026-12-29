@@ -22,7 +22,7 @@
 
 /* eslint-disable react-hooks/set-state-in-effect */
 
-import { createContext, useContext, useState, useEffect, useMemo, useCallback, ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef, ReactNode } from 'react';
 
 // Define theme type
 type Theme = 'light' | 'dark' | 'system';
@@ -53,6 +53,29 @@ export function ThemeProvider({
   // Use initial value passed from server to avoid mismatch between client and server (hydration mismatch)
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [isDark, setIsDark] = useState<boolean>(initialIsDark);
+  const transitionTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (transitionTimerRef.current !== null) {
+        window.clearTimeout(transitionTimerRef.current);
+      }
+    };
+  }, []);
+
+  const applyDarkClassWithTransition = useCallback((shouldBeDark: boolean) => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    root.classList.add('theme-transitioning');
+    root.classList.toggle('dark', shouldBeDark);
+    if (transitionTimerRef.current !== null) {
+      window.clearTimeout(transitionTimerRef.current);
+    }
+    transitionTimerRef.current = window.setTimeout(() => {
+      root.classList.remove('theme-transitioning');
+      transitionTimerRef.current = null;
+    }, 350);
+  }, []);
 
   // Client-side initialization (executed after hydration)
   useEffect(() => {
@@ -85,64 +108,30 @@ export function ThemeProvider({
 
   // Theme toggle function - wrapped with useCallback
   const switchTheme = useCallback((newTheme?: Theme) => {
-    // If a specific theme is provided, use it
-    if (newTheme) {
-      setTheme(newTheme);
-      
-      if (newTheme === 'system') {
-        localStorage.removeItem('theme');
-        // Apply system setting immediately
-        const systemIsDark = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
-        setIsDark(systemIsDark);
-        if (typeof document !== 'undefined') {
-          document.documentElement.classList.toggle('dark', systemIsDark);
-        }
-      } else {
-        if (typeof localStorage !== 'undefined') {
-          localStorage.theme = newTheme;
-        }
-        const isDarkMode = newTheme === 'dark';
-        setIsDark(isDarkMode);
-        if (typeof document !== 'undefined') {
-          document.documentElement.classList.toggle('dark', isDarkMode);
-        }
-      }
-      return;
-    }
-    
-    // If no new theme is provided, perform toggle rotation logic
-    let nextTheme: Theme;
-    
-    // Implement rotation: light -> dark -> system -> light...
-    if (theme === 'light') nextTheme = 'dark';
-    else if (theme === 'dark') nextTheme = 'system';
-    else nextTheme = 'light';
-    
-    // Update state
+    const nextTheme: Theme =
+      newTheme ??
+      (theme === 'light' ? 'dark' : theme === 'dark' ? 'system' : 'light');
+
     setTheme(nextTheme);
-    
-    // Save settings and apply theme
+
     if (nextTheme === 'system') {
       if (typeof localStorage !== 'undefined') {
         localStorage.removeItem('theme');
       }
-      // Apply system setting immediately
-      const systemIsDark = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const systemIsDark =
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches;
       setIsDark(systemIsDark);
-      if (typeof document !== 'undefined') {
-        document.documentElement.classList.toggle('dark', systemIsDark);
-      }
+      applyDarkClassWithTransition(systemIsDark);
     } else {
       if (typeof localStorage !== 'undefined') {
         localStorage.theme = nextTheme;
       }
       const isDarkMode = nextTheme === 'dark';
       setIsDark(isDarkMode);
-      if (typeof document !== 'undefined') {
-        document.documentElement.classList.toggle('dark', isDarkMode);
-      }
+      applyDarkClassWithTransition(isDarkMode);
     }
-  }, [theme]);  // Add theme as dependency because the theme variable is used inside the function
+  }, [theme, applyDarkClassWithTransition]);
 
   // Optimize Context value with useMemo, adding switchTheme as dependency
   const contextValue = useMemo(() => ({

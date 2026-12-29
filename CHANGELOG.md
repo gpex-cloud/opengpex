@@ -2,6 +2,13 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.6.7
+
+- AI Tools: model download state now stays truthful and in sync — revisiting a tool tab no longer flashes a "checking" state or shifts the panel height, and downloads, imports and deletions update the AI tools and Settings together.
+- Workspace: **Group Tabs** reordering is rebuilt — a small drag threshold prevents accidental drags on clicks, and neighbouring tabs glide consistently while you reorder.
+- Panels: the **Engine Inspector**, **Storage**, **Layout** and **Format Strategy** floating panels gain an expand/collapse toggle between compact and enlarged sizes, floating panels share one set of size presets, and they anchor more reliably near their trigger.
+- Theme: switching light/dark now cross-fades smoothly instead of snapping.
+
 ## 2.6.6
 
 - Presets: **Sepia** now renders as a true warm-brown toned monochrome — it previously came out as plain black-and-white.

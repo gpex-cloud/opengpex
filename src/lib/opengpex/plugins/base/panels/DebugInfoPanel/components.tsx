@@ -47,7 +47,7 @@ import { useEditorState, useEditorServices } from "@opengpex/editor/core/context
 import { LayersDrawerAPI } from "../../drawers/LayersDrawer/protocols";
 import { useDebugInfo } from "./hooks";
 import type { PerfMetrics, MemoryMetrics, DebugMetrics, AppResourceMetrics } from "./hooks";
-import { PopupPanel } from "@opengpex/editor/widgets/PopupPanel";
+import { InspectorPanel } from "@opengpex/editor/widgets/InspectorPanel";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -174,10 +174,10 @@ const DebugInfoPanel = React.memo(function DebugInfoPanel({
   const showSubLayers = state.getStateSignal(LayersDrawerAPI.signals.showSubLayers) ?? false;
 
   return (
-    <PopupPanel
+    <InspectorPanel
       isVisible={true}
       onClose={onToggle}
-      size="sm"
+      expandable={false}
       title="Engine Inspector"
       subTitle="Drag Header to Move"
       icon={
@@ -186,11 +186,9 @@ const DebugInfoPanel = React.memo(function DebugInfoPanel({
           <span className="relative inline-flex rounded-full h-2 w-2 bg-indigo-500"></span>
         </span>
       }
-      position="BR"
-      closeOnOutsideClick={false}
-      className="!h-[685px] !max-h-[685px]"
+      className="h-[685px] max-h-[685px]"
     >
-      <div className="space-y-3.5 p-4 pr-3 text-[11px] text-[var(--text-main)] select-none overflow-y-auto max-h-[620px] scrollbar-hide">
+      <div className="space-y-3 p-3 text-[11px] text-[var(--text-main)] select-none overflow-y-auto max-h-[620px] scrollbar-hide">
         {/* ─── 1. Performance HUD ─────────────────────────────────────── */}
         <CollapsibleSection
           icon={<Activity size={11} className="text-[var(--text-muted)]" />}
@@ -433,7 +431,7 @@ const DebugInfoPanel = React.memo(function DebugInfoPanel({
           </div>
         </CollapsibleSection>
       </div>
-    </PopupPanel>
+    </InspectorPanel>
   );
 });
 

@@ -247,7 +247,7 @@ export function DiagnosticsTab() {
   );
 
   return (
-    <div className="absolute inset-0 overflow-y-auto p-4 space-y-3">
+    <div className="absolute inset-0 overflow-y-auto p-3 space-y-2.5">
       {/* Search input: read-only view, filter does not mutate anything */}
       <div className="flex items-center gap-2 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-900/40">
         <Search size={13} className="text-zinc-400 shrink-0" />

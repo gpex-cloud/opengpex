@@ -22,27 +22,25 @@
 /**
  * useModelSettings — Unified hook for AI model settings panels.
  *
- * Single hook that provides everything a settings panel needs:
- *   - Flat config access (usePluginSelfConfig)
- *   - Model list sync with builtins (updateModelList)
- *   - CRUD callbacks (update/add/remove model)
- *   - Cache status checking (per model)
- *   - Download control (start/cancel/delete)
- *   - Download task subscription
- *
- * Each settings panel only needs to provide:
- *   - builtins: The built-in model list from code
- *   - defaultNewModel: Factory for creating a new custom model entry
- *   - getFiles: Function to get download manifest for a model
- *
- * Then render `<ModelSettingsShell>` with the returned `settings` object.
+ * Shares modelRegistryStore with drawer panels (useModelManager) so cache
+ * presence checks, deletions, imports, and downloads stay synchronized across
+ * both surfaces without redundant IndexedDB scans.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ModelEntry, ModelCatalog } from '../../types';
 import type { ModelFile } from '../../download/model-download';
-import { isModelCached, deleteModelCache, exportModelAsZip, importModelFromZip } from '../../download/model-cache';
+import { importModelFromZip } from '../../download/model-cache';
 import { useDownloadTask } from '../../download/useDownloadTask';
+import {
+  buildModelCacheKey,
+  checkModelCache,
+  deleteCachedModel,
+  exportModelZip,
+  getModelCacheState,
+  setModelCacheState,
+  subscribeModelCacheAny,
+} from '../../download/model-registry';
 import { updateModelList } from '../../utils';
 import { useToolConfig } from '../../useToolConfig';
 
@@ -99,7 +97,7 @@ export function useModelSettings<TModel extends ModelEntry>(
 ): UseModelSettingsReturn<TModel> {
   const { configKey, toolDisplayName, defaultConfig, builtins, defaultNewModel, getFiles } = options;
 
-  // ─── Config (namespaced access via useToolConfig) ──────────────────────
+  // ─── Config (namespaced access via useToolConfig) ───────────────────────
   const [config, setConfig] = useToolConfig<ModelCatalog>(configKey, defaultConfig);
 
   const models = useMemo(
@@ -107,7 +105,10 @@ export function useModelSettings<TModel extends ModelEntry>(
     [config?.models, builtins],
   );
 
-  // ─── CRUD Callbacks ────────────────────────────────────────────────────
+  const getFilesRef = useRef(getFiles);
+  useEffect(() => { getFilesRef.current = getFiles; });
+
+  // ─── CRUD Callbacks ─────────────────────────────────────────────────────
   const updateModel = useCallback((id: string, patch: Partial<TModel>) => {
     const nextModels = models.map(m => m.id === id ? { ...m, ...patch } : m);
     setConfig({ models: nextModels });
@@ -124,54 +125,67 @@ export function useModelSettings<TModel extends ModelEntry>(
     setConfig({ models: nextModels, activeModelId: nextActiveId });
   }, [config?.activeModelId, models, setConfig]);
 
-  // ─── Cache & Download State ────────────────────────────────────────────
-  const [cacheStatus, setCacheStatus] = useState<Record<string, boolean>>({});
+  // ─── Shared Cache & Download State ──────────────────────────────────────
   const [busyModels, setBusyModels] = useState<Record<string, boolean>>({});
-
   const { task, isDownloading, start: startDownload, cancel: cancelDownload } = useDownloadTask();
 
-  // Check cache status for all models on mount and when models change
+  // Derive cache status snapshot directly from modelRegistryStore.
+  const storeSnapshot = useSyncExternalStore(
+    subscribeModelCacheAny,
+    () =>
+      models
+        .map((m) => {
+          const key = buildModelCacheKey(m.modelId, getFilesRef.current(m));
+          return `${m.modelId}:${getModelCacheState(key)}`;
+        })
+        .join('|'),
+    () => '',
+  );
+
+  const cacheStatus = useMemo(() => {
+    const result: Record<string, boolean> = {};
+    if (!storeSnapshot) return result;
+    for (const entry of storeSnapshot.split('|')) {
+      const idx = entry.lastIndexOf(':');
+      if (idx <= 0) continue;
+      const modelId = entry.slice(0, idx);
+      const state = entry.slice(idx + 1);
+      result[modelId] = state === 'cached';
+    }
+    return result;
+  }, [storeSnapshot]);
+
+  // Run deduplicated background checks for all listed models.
   useEffect(() => {
-    let cancelled = false;
-    const checkAll = async () => {
-      const result: Record<string, boolean> = {};
-      for (const model of models) {
-        if (model.modelId) {
-          result[model.modelId] = await isModelCached(model.modelId);
-        }
+    for (const model of models) {
+      if (model.modelId) {
+        void checkModelCache(model.modelId, getFilesRef.current(model));
       }
-      if (!cancelled) setCacheStatus(result);
-    };
-    checkAll();
-    return () => { cancelled = true; };
+    }
   }, [models]);
 
-  // When download finishes (task auto-cleared by hook), recheck cache
+  // When an active download clears (finished/cancelled/errored), refresh cache
+  // state through the shared store and clear per-model busy indicators.
+  const prevHadTaskRef = useRef(false);
   useEffect(() => {
-    if (task) return;
-    let cancelled = false;
-    const recheck = async () => {
-      const result: Record<string, boolean> = {};
+    const hasTask = task !== null;
+    if (prevHadTaskRef.current && !hasTask) {
       for (const model of models) {
         if (model.modelId) {
-          result[model.modelId] = await isModelCached(model.modelId);
+          void checkModelCache(model.modelId, getFilesRef.current(model));
         }
       }
-      if (!cancelled) {
-        setCacheStatus(result);
-        setBusyModels({});
-      }
-    };
-    recheck();
-    return () => { cancelled = true; };
+      setBusyModels({});
+    }
+    prevHadTaskRef.current = hasTask;
   }, [task, models]);
 
   const handleDownload = useCallback((modelId: string) => {
     const model = models.find(m => m.modelId === modelId);
     if (!model) return;
     setBusyModels(prev => ({ ...prev, [modelId]: true }));
-    startDownload(modelId, getFiles(model));
-  }, [startDownload, models, getFiles]);
+    startDownload(modelId, getFilesRef.current(model));
+  }, [startDownload, models]);
 
   const handleCancelDownload = useCallback(() => {
     cancelDownload();
@@ -179,35 +193,26 @@ export function useModelSettings<TModel extends ModelEntry>(
   }, [cancelDownload]);
 
   const handleDeleteCache = useCallback(async (modelId: string) => {
+    const model = models.find(m => m.modelId === modelId);
     setBusyModels(prev => ({ ...prev, [modelId]: true }));
-    await deleteModelCache(modelId);
-    const stillCached = await isModelCached(modelId);
-    setCacheStatus(prev => ({ ...prev, [modelId]: stillCached }));
-    setBusyModels(prev => ({ ...prev, [modelId]: false }));
-  }, []);
+    try {
+      await deleteCachedModel(modelId, model ? getFilesRef.current(model) : undefined);
+    } finally {
+      setBusyModels(prev => ({ ...prev, [modelId]: false }));
+    }
+  }, [models]);
 
-  // ─── Export / Import ───────────────────────────────────────────────────
-  const getFilesRef = useRef(getFiles);
-  useEffect(() => { getFilesRef.current = getFiles; });
-
+  // ─── Export / Import ────────────────────────────────────────────────────
   const handleExport = useCallback(async (modelId: string) => {
     const model = models.find(m => m.modelId === modelId);
     if (!model) return;
     try {
-      const files = getFilesRef.current(model);
-      const blob = await exportModelAsZip(modelId, model.name, files);
-      if (!blob) return;
-      // Trigger browser download — filename: {modelName}.{categorySlug}.gpex.zip
-      const safeName = model.name.replace(/[^a-zA-Z0-9._-]/g, '-');
-      const categorySlug = (toolDisplayName ?? configKey).replace(/\s+/g, '-');
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${safeName}.${categorySlug}.gpex.zip`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      await exportModelZip(
+        modelId,
+        model.name,
+        getFilesRef.current(model),
+        toolDisplayName ?? configKey,
+      );
     } catch {
       // Silently fail — HUD is only available in ModelPanel context
     }
@@ -221,7 +226,7 @@ export function useModelSettings<TModel extends ModelEntry>(
       const files = getFilesRef.current(model);
       const result = await importModelFromZip(modelId, files, file);
       if (result.success) {
-        setCacheStatus(prev => ({ ...prev, [modelId]: true }));
+        setModelCacheState(buildModelCacheKey(modelId, files), 'cached');
       }
     } catch {
       // Silently fail

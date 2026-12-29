@@ -32,7 +32,7 @@ import {
   Grid2x2,
 } from "lucide-react";
 import { FancyButton } from "@opengpex/editor/widgets/FancyButton";
-import { PopupPanel } from "@opengpex/editor/widgets/PopupPanel";
+import { InspectorPanel } from "@opengpex/editor/widgets/InspectorPanel";
 import { EDITOR_Z_INDEX } from "@opengpex/editor/core/helpers/config";
 import type { EditorSlot } from "@opengpex/editor/core/types";
 import { useLayoutInfo, useLayoutConfig, useRuntimeZAudit, SlotAnalysis, ContributionItem } from "../hooks";
@@ -217,22 +217,18 @@ const LayoutInfoPanel = React.memo(function LayoutInfoPanel({
   );
 
   return (
-    <PopupPanel
+    <InspectorPanel
       isVisible={true}
       onClose={onClose}
       title="Blueprint Inspector"
       subTitle="Workspace Layout & Z-Index Matrix"
       icon={<Target size={14} />}
       status={layout.status}
-      mode="responsive"
-      size="sm"
-      position="BR"
-      closeOnOutsideClick={false}
     >
       {isExpanded => (
         <>
           {isExpanded ? (
-            <div className="flex-1 min-h-0 flex gap-6 animate-in fade-in zoom-in-99 duration-300 p-5">
+            <div className="flex-1 min-h-0 flex gap-4 animate-in fade-in zoom-in-99 duration-300 p-3">
               {/* LEFT: views */}
               <div className="w-[560px] flex flex-col gap-3.5 border-r border-[var(--border-subtle)] pr-6 flex-shrink-0">
                 <div className="flex items-center justify-between text-[var(--text-main)] flex-shrink-0">
@@ -529,7 +525,7 @@ const LayoutInfoPanel = React.memo(function LayoutInfoPanel({
             </div>
           ) : (
             /* COMPACT VIEW */
-            <div className="flex-grow flex flex-col gap-3.5 min-h-0 animate-in fade-in zoom-in-99 duration-300 p-5">
+            <div className="flex-grow flex flex-col gap-3 min-h-0 animate-in fade-in zoom-in-99 duration-300 p-3">
               <div className="space-y-1.5 flex-shrink-0">
                 <div className="flex items-center gap-2 text-[var(--text-main)]">
                   <Box size={11} className="text-[var(--text-muted)]" />
@@ -592,7 +588,7 @@ const LayoutInfoPanel = React.memo(function LayoutInfoPanel({
           )}
         </>
       )}
-    </PopupPanel>
+    </InspectorPanel>
   );
 });
 

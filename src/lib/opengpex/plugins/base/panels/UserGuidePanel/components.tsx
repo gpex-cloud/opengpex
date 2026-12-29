@@ -113,7 +113,7 @@ export function GuidePanel() {
         />
 
         {/* Content Wrapper */}
-        <div className="p-4 flex flex-col flex-1 overflow-hidden min-h-[350px]">
+        <div className="p-3 flex flex-col flex-1 overflow-hidden min-h-[350px]">
           {/* Grouped Commands List */}
           <div className="flex-1 overflow-y-auto space-y-6 pr-1">
             {currentData.map((group) => (

@@ -67,11 +67,13 @@
 }
 
 /* ==========================================================================
-   Global Theme Transitions - Site-wide smooth theme switching
+   Global Theme Transitions - Enabled only during active theme switching
+   to avoid attaching 300ms transitions to every element during hover/scroll.
    ========================================================================== */
-*,
-*::before,
-*::after {
+.theme-transitioning,
+.theme-transitioning *,
+.theme-transitioning *::before,
+.theme-transitioning *::after {
   transition-property: background-color, border-color, color, fill, stroke;
   transition-duration: 300ms;
   transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);

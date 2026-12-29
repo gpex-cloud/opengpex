@@ -352,7 +352,7 @@ export default function TabbedPluginSlot({
   const defaultContent = (
     <div
       key={activeTab.id}
-      className={`h-full animate-in fade-in slide-in-from-bottom-2 duration-300 ${contentClassName}`}
+      className={`min-h-full animate-in fade-in slide-in-from-bottom-2 duration-300 ${contentClassName}`}
     >
       {/* Sequentially render all components in the current Tab */}
       {activeTab.components.map((comp) => {
@@ -389,7 +389,7 @@ export default function TabbedPluginSlot({
       {headerContent}
 
       {/* Tab Content */}
-      <div className="flex-1 relative min-h-0 overflow-y-auto custom-scrollbar">
+      <div className="flex-1 relative min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain custom-scrollbar bg-[var(--bg-panel)] isolate">
         {mainContent}
       </div>
     </div>

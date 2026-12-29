@@ -27,6 +27,7 @@ import React, { useCallback, useMemo } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { useEditorState, useEditorServices, usePluginCommands } from '@opengpex/editor/core/context';
 import { FancyButton } from '@opengpex/editor/widgets/FancyButton';
+import FunctionTabs from '@opengpex/editor/widgets/FunctionTabs';
 import { denoiserStore } from '../store';
 import type { DenoiseResult } from '../store';
 import { ModelPanel, InferencePanel, ErrorPanel, ResultPanel } from '../../_shared';
@@ -112,16 +113,21 @@ export function DenoisePanel() {
           </div>
         )}
 
-        <div className="space-y-1">
-          <span className="text-[10px] text-[var(--text-main)]">Output</span>
-          <div className="flex gap-1.5">
-            <FancyButton variant="ghost" size="xs" shape="rect" className={`flex-1 ${outputMode === 'new-layer' ? 'ring-1 ring-indigo-500/60' : ''}`} onClick={() => handleOutputModeChange('new-layer')} disabled={isBusy}>
-              <span className="text-[9px]">New Layer</span>
-            </FancyButton>
-            <FancyButton variant="ghost" size="xs" shape="rect" className={`flex-1 ${outputMode === 'new-frame' ? 'ring-1 ring-indigo-500/60' : ''}`} onClick={() => handleOutputModeChange('new-frame')} disabled={isBusy}>
-              <span className="text-[9px]">New Frame</span>
-            </FancyButton>
-          </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] leading-none font-black uppercase tracking-[0.08em] text-[var(--text-main)] shrink-0">
+            Output
+          </span>
+          <FunctionTabs<'new-layer' | 'new-frame'>
+            size="sm"
+            className="flex-1 min-w-0"
+            value={outputMode}
+            onChange={handleOutputModeChange}
+            disabled={isBusy}
+            options={[
+              { value: 'new-layer', label: 'New Layer' },
+              { value: 'new-frame', label: 'New Frame' },
+            ]}
+          />
         </div>
       </div>
 

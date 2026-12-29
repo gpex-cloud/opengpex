@@ -22,7 +22,7 @@
 import React, { useState } from "react";
 import { FileSearch, ArrowDownToLine, ArrowUpFromLine } from "lucide-react";
 import { FancyButton } from "@opengpex/editor/widgets/FancyButton";
-import { PopupPanel } from "@opengpex/editor/widgets/PopupPanel";
+import { InspectorPanel } from "@opengpex/editor/widgets/InspectorPanel";
 import FunctionTabs from "@opengpex/editor/widgets/FunctionTabs";
 import { WORKING_GAMUT } from "@opengpex/editor/core/color";
 import { INGEST_DECISION_RULES } from "@opengpex/editor/core/files/strategy/engine/rules";
@@ -70,23 +70,18 @@ export function FormatStrategyComponent() {
   ).size;
 
   return (
-    <PopupPanel
+    <InspectorPanel
       isVisible={true}
       onClose={() => toggleCmd?.execute()}
       title="Format Strategy Inspector"
       subTitle="Ingest & Egest Decision Review"
       icon={<FileSearch size={14} />}
-      status="STABLE"
-      mode="responsive"
-      size="sm"
-      position="BR"
-      closeOnOutsideClick={false}
     >
       {(isExpanded) => (
         <>
           {/* HUD MODE (Compact): headline stats only */}
           {!isExpanded ? (
-            <div className="flex flex-col gap-3 p-5 font-sans text-[var(--text-muted)] select-none h-full">
+            <div className="flex flex-col gap-2.5 p-3 font-sans text-[var(--text-muted)] select-none h-full">
               <div className="flex items-center gap-2 flex-shrink-0">
                 <ArrowDownToLine size={8} className="text-indigo-500" />
                 <span className="text-[8px] font-black text-[var(--text-muted)] uppercase tracking-widest">
@@ -115,7 +110,7 @@ export function FormatStrategyComponent() {
             </div>
           ) : (
             /* DASHBOARD MODE: FunctionTabs between the ingest and egest strategy tables */
-            <div className="flex flex-col gap-2 h-full min-h-0 p-4 font-sans text-[var(--text-main)] select-none flex-1">
+            <div className="flex flex-col gap-2 h-full min-h-0 p-3 font-sans text-[var(--text-main)] select-none flex-1">
               <FunctionTabs<StrategyTab>
                 value={tab}
                 onChange={setTab}
@@ -141,7 +136,7 @@ export function FormatStrategyComponent() {
           )}
         </>
       )}
-    </PopupPanel>
+    </InspectorPanel>
   );
 }
 
