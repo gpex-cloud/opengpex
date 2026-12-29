@@ -147,6 +147,31 @@ export const GRADE_PRESETS: GradePreset[] = [
     },
   },
   {
+    id: 'document',
+    nameKey: 'presets.document',
+    name: 'Document',
+    group: 'basic',
+    origin: 'grading',
+    state: {
+      // Paper-photograph restoration (exam papers / printed sheets shot under
+      // warm indoor light — typically underexposed so the paper itself lands
+      // near L*80 with a strong warm cast). Tuned on cluster medians of a real
+      // exam photo against the industry tone anchors for paper documents
+      // (ISO 5631-2 office paper / FADGI digitization targets): paper lands
+      // L* 95-97, ink L* <= 25. Levels inputWhite 200 + gamma 0.75 do the
+      // heavy lifting — they stretch the whole paper range up to near-white
+      // while the anchored black keeps ink crisp, giving text MORE contrast
+      // than a hard B&W crush. Full-throw negative temperature neutralizes
+      // the lamp cast (an underexposed warm shot needs more correction than a
+      // partial white-balance can supply), and partial desaturation finishes
+      // the cast cleanup scan-style while keeping a whisper of the original
+      // colors. Residual shading unevenness (photo falloff) is a known limit
+      // — global arms cannot flatten illumination.
+      levels: { inputWhite: 200, gamma: 0.75 },
+      adjustments: { temperature: -100, saturation: 30, contrast: 103 },
+    },
+  },
+  {
     id: 'highKey',
     nameKey: 'presets.highKey',
     name: 'High Key',

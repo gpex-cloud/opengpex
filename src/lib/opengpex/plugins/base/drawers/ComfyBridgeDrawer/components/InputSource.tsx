@@ -86,14 +86,19 @@ export function InputSourceSelector({ inputSource, disabled, onChangeSource, has
 
   return (
     <div className="flex flex-col gap-1.5">
-      <FunctionTabs
-        options={options}
-        value={inputSource}
-        onChange={onChangeSource}
-        disabled={disabled}
-        size="sm"
-        className="h-7"
-      />
+      <div className="flex items-center gap-2">
+        <span className="text-[9px] font-black text-[var(--text-muted)] uppercase tracking-widest shrink-0">
+          From
+        </span>
+        <FunctionTabs
+          options={options}
+          value={inputSource}
+          onChange={onChangeSource}
+          disabled={disabled}
+          size="sm"
+          className="h-7 flex-1"
+        />
+      </div>
 
       {/* Hint line — spells out the reason for a disabled or ineffective
           selection-mask choice, which tooltips alone cannot surface. The

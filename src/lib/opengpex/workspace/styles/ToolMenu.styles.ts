@@ -27,28 +27,29 @@ export const getToolMenuStyles = (isCollapsed: boolean, isPinned: boolean = fals
     return {
         // Main shell (floating mode vs pinned mode)
         // [Width control] Pinned mode: w-full + max-w-full fills parent (determined by TOOL_MENU_WIDTH);
-        //                 Floating mode: expand 280px / collapse 34px with transition-all animation.
+        //                 Floating mode: keep the shell anchored at 34x34 so the trigger never jumps or reflows.
         container: {
             className: `
                 relative flex flex-col overflow-visible
                 ${isPinned
                     ? 'w-full max-w-full h-full rounded-none border-none shadow-none bg-transparent'
-                    : `transition-all duration-300 bg-[var(--bg-panel)]/80 backdrop-blur-xl border border-[var(--border-subtle)] shadow-[0_8px_32px_0_rgba(0,0,0,0.12)] rounded-xl
+                    : `bg-[var(--bg-panel)]/80 backdrop-blur-xl border border-[var(--border-subtle)] shadow-[0_8px_32px_0_rgba(0,0,0,0.12)] rounded-xl
                        ${!isCollapsed ? 'w-[280px] h-auto rounded-2xl' : 'w-[34px] h-[34px]'}`
                 }
             `
         },
-        // Top Logo bar
+        // Top Logo bar — always left-aligned in floating mode so the logo stays
+        // pinned to the same anchor point across open/close transitions.
         header: {
             className: isPinned
                 ? "flex flex-col items-center w-full shrink-0 pt-2 pb-1 gap-2"
-                : `flex items-center w-full shrink-0 transition-all duration-300
-                   ${!isCollapsed ? "h-[48px] justify-start pl-[9px] pr-3 gap-3" : "h-[34px] justify-center"}`
+                : `flex items-center w-full shrink-0
+                   ${!isCollapsed ? "h-[48px] justify-start pl-[9px] pr-3 gap-3" : "h-[34px] justify-start"}`
         },
         // Logo trigger button
         trigger: {
             className: `
-                flex items-center justify-center shrink-0 transition-all duration-300
+                flex items-center justify-center shrink-0 transition-colors duration-200
                 outline-none focus:outline-none focus:ring-0 select-none cursor-pointer
                 w-[34px] h-[34px] rounded-xl hover:bg-[var(--bg-panel)]/40 active:scale-90
             `

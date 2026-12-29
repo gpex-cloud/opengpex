@@ -423,6 +423,18 @@ export const ComfyBridgeDrawer = React.memo(function ComfyBridgeDrawer() {
           {/* Hairline divider: parameters above, actions below */}
           <div className="border-t border-zinc-500/50" />
 
+          {/* Input Source Selector (only for img2img workflows) — sits right
+              above the Generate row so the flow reads source -> Generate */}
+          {activeWorkflow?.mode === 'img2img' && (
+            <InputSourceSelector
+              inputSource={config.inputSource || 'active-layer'}
+              disabled={isRunning}
+              onChangeSource={(src: InputSource) => updateConfig({ inputSource: src })}
+              hasSelection={hasSelection}
+              workflowHasMaskNode={workflowHasMaskNode}
+            />
+          )}
+
           {/* Generate + History Buttons */}
           <div className="flex items-center gap-1.5 pt-1">
             <FancyButton
@@ -464,17 +476,6 @@ export const ComfyBridgeDrawer = React.memo(function ComfyBridgeDrawer() {
               </span>
             </FancyButton>
           </div>
-
-          {/* Input Source Selector (only for img2img workflows) */}
-          {activeWorkflow?.mode === 'img2img' && (
-            <InputSourceSelector
-              inputSource={config.inputSource || 'active-layer'}
-              disabled={isRunning}
-              onChangeSource={(src: InputSource) => updateConfig({ inputSource: src })}
-              hasSelection={hasSelection}
-              workflowHasMaskNode={workflowHasMaskNode}
-            />
-          )}
         </>
       )}
     </div>

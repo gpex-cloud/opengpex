@@ -26,12 +26,7 @@ import React, { useEffect } from "react";
 import { Eye, EyeOff, Lock, Unlock, Star, Paintbrush, PenTool, Image as ImageIcon, Folder } from "lucide-react";
 import { ClipMaskIcon, DoubleSquareIcon, HealIcon, MosaicIcon, SharpenIcon, StampIcon } from "@opengpex/editor/icons";
 import type { ClipDisplayInfo } from '@opengpex/editor/core/layer/cmask';
-import {
-  Reorder,
-  useDragControls,
-  motion,
-  AnimatePresence,
-} from "framer-motion";
+import * as AE from "@opengpex/editor/core/motion/ae";
 import { useEditorServices } from "@opengpex/editor/core/context";
 import ActionButton from "@opengpex/editor/widgets/ActionButton";
 import EditableLabel from "@opengpex/editor/widgets/EditableLabel";
@@ -60,8 +55,34 @@ import {
 import { getFilterChain } from '@opengpex/editor/core/layer/filters';
 import { useLayerCommands } from "../../hooks";
 
+export interface LayerItemClipProps {
+  /** Clip display role of this row, derived from the document clip pairing. */
+  info?: ClipDisplayInfo;
+  /** True when this row belongs to the clip run containing the active layer. */
+  isInActiveGroup?: boolean;
+  /** True when a legal unclipped base exists below and this row is not clipped. */
+  canCreate?: boolean;
+}
+
+export interface LayerItemCutLinkProps {
+  /** Merge Back is offered only while both pointers resolve (fragment link + live source). */
+  canMergeBack?: boolean;
+  /** True when hole masks point to at least one living fragment. */
+  canMergeBackAll?: boolean;
+  /** Count behind `canMergeBackAll`, for the menu description. */
+  fragmentsCount?: number;
+}
+
+export interface LayerItemMergeProps {
+  /** Whether this layer is marked in the multi-selection merge system. */
+  isMarked?: boolean;
+  /** Semantic color for the marked badge. */
+  color?: 'green' | 'red';
+  /** Callback to toggle marking state for this layer. */
+  onToggle?: (layerId: string) => void;
+}
+
 interface LayerItemProps {
-  layerId: string;
   layer: Layer;
   index: number;
   activeFrameId: string;
@@ -71,30 +92,18 @@ interface LayerItemProps {
   isScrolling?: boolean;
   childLayers: Layer[];
   showSubLayers: boolean;
-  /** Whether this layer is marked in the multi-selection system */
-  isMarked?: boolean;
-  /** Callback to toggle marking state for this layer */
-  onToggleMarking?: (layerId: string) => void;
-  /** Semantic color for the marked badge — mapped to CSS internally */
-  markedColor?: 'green' | 'red';
-  /** Available group layers this layer can be moved into */
+  /** Available group layers this layer can be moved into. */
   availableGroups?: Array<{ id: string; name: string }>;
-  /** Name of the current group this layer belongs to (for menu display) */
+  /** Name of the current group this layer belongs to (for menu display). */
   currentGroupName?: string;
-  /** Merge Back is offered only while BOTH pointers resolve (fragment link + live source) */
-  canMergeBack?: boolean;
-  /** Clip display role of this row, derived from the document clip pairing */
-  clipInfo?: ClipDisplayInfo;
-  /** This row belongs to the clip run that contains the active layer */
-  isInActiveClipGroup?: boolean;
-  /** A legal unclipped base exists below and this row is not clipped itself */
-  canCreateClipMask?: boolean;
-  /** Hole masks whose assocLayerId still resolves to a living fragment */
-  canMergeBackAll?: boolean;
-  /** Count behind `canMergeBackAll`, for the menu description */
-  mergeFragmentsCount?: number;
-  /** Notifies the panel which row's thumbnail the user pressed to drag — the settle's moved-id ground truth */
-  onReorderDragStart?: (layerId: string) => void;
+  /** Multi-selection merge state and toggle callback. */
+  merge?: LayerItemMergeProps;
+  /** Clipping-mask display state and availability. */
+  clip?: LayerItemClipProps;
+  /** Cut-fragment merge-back availability. */
+  cutLink?: LayerItemCutLinkProps;
+  /** Reorder drag handle supplied by `<AE.Reorder.Item>`. */
+  drag?: AE.ReorderItemHandle;
 }
 
 export const LayerItem = React.memo(
@@ -108,19 +117,24 @@ export const LayerItem = React.memo(
     isScrolling,
     childLayers,
     showSubLayers,
-    isMarked,
-    onToggleMarking,
-    markedColor = 'red',
     availableGroups,
     currentGroupName,
-    canMergeBack,
-    clipInfo,
-    isInActiveClipGroup,
-    canCreateClipMask,
-    canMergeBackAll,
-    mergeFragmentsCount,
-    onReorderDragStart,
+    merge,
+    clip,
+    cutLink,
+    drag,
   }: LayerItemProps) => {
+    const clipInfo = clip?.info;
+    const isInActiveClipGroup = clip?.isInActiveGroup;
+    const canCreateClipMask = clip?.canCreate;
+    const canMergeBack = cutLink?.canMergeBack;
+    const canMergeBackAll = cutLink?.canMergeBackAll;
+    const mergeFragmentsCount = cutLink?.fragmentsCount;
+    const isMarked = merge?.isMarked;
+    const markedColor = merge?.color ?? 'red';
+    const onToggleMarking = merge?.onToggle;
+    const isDraggingReorder = drag?.isDragging ?? false;
+    const collapseForDrag = drag?.isScopeReordering ?? false;
     const { actions, assets, volatileRef } = useEditorServices();
     const {
       visibilityCmd,
@@ -128,7 +142,6 @@ export const LayerItem = React.memo(
       renameCmd,
     } = useLayerCommands();
 
-    const dragControls = useDragControls();
     const [isMasksExpanded, setIsMasksExpanded] = React.useState(true);
     const [isSubLayersExpanded, setIsSubLayersExpanded] = React.useState(false);
     // Effects section visibility: expanded by default while the layer carries
@@ -185,26 +198,33 @@ export const LayerItem = React.memo(
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // Every row is a Reorder.Item with dragListener off — drags start only
-    // from the thumbnail gesture (dragControls). Group children sit inside
-    // their group's nested Reorder.Group, top-level layers inside the main
-    // one; the two handles never conflict because they are separate
-    // elements.
+    const hasAttachedStack =
+      (hasMasks && isMasksExpanded) ||
+      (hasEffects && isEffectsExpanded) ||
+      (hasFilters && isFiltersExpanded) ||
+      (hasSubLayers && isSubLayersExpanded);
+
+    // Pointer-based drag reordering keeps the DOM frozen until pointerup, so
+    // variable-height rows (expanded masks/effects/filters) never oscillate or
+    // collapse mid-drag.
 
     return (
-      <Reorder.Item
-        value={layer}
-        dragListener={false}
-        dragControls={dragControls}
-        id={layer.id}
-        // content-visibility: the browser skips style/layout/paint (and
-        // image decode) for rows outside the viewport while they stay in the
-        // DOM — the rendering-pipeline cost measured at ~44% in the profiling
-        // session scales with rendered rows, and this is what removes it
-        // without unmounting anything. contain-intrinsic-size's `auto`
-        // remembers each row's real height after its first render.
-        className="relative [content-visibility:auto] [contain-intrinsic-size:auto_38px]"
+      <div
+        data-layer-reorder-id={layer.id}
+        className={`relative ${isDraggingReorder ? "shadow-xl opacity-95 rounded-lg" : ""}`}
       >
+        {collapseForDrag && hasAttachedStack && (
+          <>
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-4 top-full mt-[2px] h-[3px] rounded-b-md bg-zinc-200 dark:bg-[#2a2a2a] border border-t-0 border-black/20 dark:border-zinc-500/70"
+            />
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-2 top-full -mt-[1px] h-[3px] rounded-b-md bg-zinc-200 dark:bg-[#2a2a2a] border border-t-0 border-black/20 dark:border-zinc-500/70"
+            />
+          </>
+        )}
         {clipInfo?.runPosition && (
           <div
             // Continuous soft-yellow card spanning the whole layer unit (main
@@ -225,11 +245,9 @@ export const LayerItem = React.memo(
             }`}
           />
         )}
-        <motion.div
-          layout="position"
-          // Self-contained vertical slot (36px card + 1px top/bottom) so the
-          // row card — including inset outlines and left-edge indicator bar —
-          // paints strictly inside Reorder.Item's content-visibility box.
+        <div
+          // Self-contained vertical slot (36px card + 1px top/bottom) moving
+          // rigidly with its attached mask/effect/filter rows inside Reorder.Item.
           className={`group/layer relative py-[1px] cursor-pointer transition-opacity ${isScrolling ? "opacity-90" : "opacity-100"}`}
           onClick={() => {
             actions.setActiveLayer(activeFrameId, layer.id);
@@ -291,8 +309,7 @@ export const LayerItem = React.memo(
             })()}
             <div
               onPointerDown={(e) => {
-                onReorderDragStart?.(layer.id);
-                dragControls.start(e);
+                drag?.startDrag(e);
               }}
               style={{ touchAction: "none" }}
               className={`relative w-[32px] h-[32px] shrink-0 rounded-[5px] overflow-hidden flex items-center justify-center transition-opacity duration-100 cursor-grab active:cursor-grabbing select-none ${!layer.visible ? "opacity-30 grayscale" : "opacity-100"}`}
@@ -583,87 +600,69 @@ export const LayerItem = React.memo(
               />
             </div>
           </div>
-        </motion.div>
+        </div>
 
-        <AnimatePresence>
-          {isSubLayersExpanded && hasSubLayers && (
-            <motion.div
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: "auto", opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              className="relative ml-4 mt-0.5 mb-1 pl-2.5 border-l-2 border-[var(--border-light)] flex flex-col gap-0.5 overflow-hidden"
-            >
-              {childLayers.map((subLayer) => (
-                <SubLayerItem
-                  key={subLayer.id}
-                  layerId={subLayer.id}
+        <AE.Collapse
+          open={!collapseForDrag && isSubLayersExpanded && hasSubLayers}
+          className="relative ml-4 mt-0.5 mb-1 pl-2.5 border-l-2 border-[var(--border-light)] flex flex-col gap-0.5"
+        >
+          {childLayers.map((subLayer) => (
+            <SubLayerItem
+              key={subLayer.id}
+              layerId={subLayer.id}
+            />
+          ))}
+        </AE.Collapse>
+
+        <AE.Collapse
+          open={!collapseForDrag && isMasksExpanded && hasMasks}
+          className="relative ml-1.5 mb-0.5 pl-1.5 border-l border-emerald-500/25 dark:border-emerald-500/40 flex flex-col gap-0.5"
+        >
+          {planMaskGroups(layer).map(({ family, mode }) => {
+            const masks = familyMasks(layer, family);
+            if (mode === "group") {
+              return (
+                <MaskGroup
+                  key={family}
+                  layerId={layer.id}
+                  family={family as MaskFamily}
+                  masks={masks}
                 />
-              ))}
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        <AnimatePresence>
-          {isMasksExpanded && hasMasks && (
-            <motion.div
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: "auto", opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              className="relative ml-1.5 mb-0.5 pl-1.5 border-l border-emerald-500/25 dark:border-emerald-500/40 flex flex-col gap-0.5 overflow-hidden"
-            >
-              {planMaskGroups(layer).map(({ family, mode }) => {
-                const masks = familyMasks(layer, family);
-                if (mode === "group") {
-                  return (
-                    <MaskGroup
-                      key={family}
-                      layerId={layer.id}
-                      family={family as MaskFamily}
-                      masks={masks}
-                    />
-                  );
-                }
-                const first = masks[0];
-                if (family === "vector") {
-                  return <VectorMaskItem key={first.id} layerId={layer.id} mask={first as VectorMask} />;
-                }
-                if (family === "bitmap") {
-                  return <BitmapMaskItem key={first.id} layerId={layer.id} mask={first as BitmapMask} />;
-                }
-                return <AdjustMaskItem key={first.id} layerId={layer.id} mask={first as AdjustmentMask} />;
-              })}
-            </motion.div>
-          )}
-        </AnimatePresence>
+              );
+            }
+            const first = masks[0];
+            if (family === "vector") {
+              return <VectorMaskItem key={first.id} layerId={layer.id} mask={first as VectorMask} />;
+            }
+            if (family === "bitmap") {
+              return <BitmapMaskItem key={first.id} layerId={layer.id} mask={first as BitmapMask} />;
+            }
+            return <AdjustMaskItem key={first.id} layerId={layer.id} mask={first as AdjustmentMask} />;
+          })}
+        </AE.Collapse>
 
         {/* Effects family: expanded by default when the layer carries enabled
             effects, collapsible via the Show/Hide Effects menu entry. */}
-        <AnimatePresence>
-          {isEffectsExpanded && hasEffects && (
-            <motion.div
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: "auto", opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              className="relative ml-1.5 mb-0.5 pl-1.5 border-l border-indigo-500/25 dark:border-indigo-500/40 flex flex-col gap-0.5 overflow-hidden"
-            >
-              {/* The mask families' threshold, effects edition: a single
-                  ENABLED instance renders flat, ≥2 collapse into the group
-                  row with the floating panel (both keyed on the enabled
-                  chain — disabled instances render nowhere). */}
-              {(() => {
-                const chain = getEffectChain(layer);
-                const enabled = sortEffectInstancesForRender(chain).filter((s) => s.enabled);
-                if (enabled.length === 1) {
-                  return <EffectMemberRow layerId={layer.id} instance={enabled[0]} ordinal={effectInstanceOrdinal(chain, enabled[0].id)} />;
-                }
-                if (enabled.length >= 2) {
-                  return <EffectGroup layerId={layer.id} instances={enabled} chain={chain} />;
-                }
-                return null;
-              })()}
-            </motion.div>
-          )}
-        </AnimatePresence>
+        <AE.Collapse
+          open={!collapseForDrag && isEffectsExpanded && hasEffects}
+          className="relative ml-1.5 mb-0.5 pl-1.5 border-l border-indigo-500/25 dark:border-indigo-500/40 flex flex-col gap-0.5"
+        >
+          {/* The mask families' threshold, effects edition: a single
+              ENABLED instance renders flat, ≥2 collapse into the group
+              row with the floating panel (both keyed on the enabled
+              chain — disabled instances render nowhere). */}
+          {(() => {
+            const chain = getEffectChain(layer);
+            const enabled = sortEffectInstancesForRender(chain).filter((s) => s.enabled);
+            if (enabled.length === 1) {
+              return <EffectMemberRow layerId={layer.id} instance={enabled[0]} ordinal={effectInstanceOrdinal(chain, enabled[0].id)} />;
+            }
+            if (enabled.length >= 2) {
+              return <EffectGroup layerId={layer.id} instances={enabled} chain={chain} />;
+            }
+            return null;
+          })()}
+        </AE.Collapse>
 
         {/* Filter family (Layer.filters): expanded by default when the layer
             carries filter instances, collapsible via the Show/Hide Filters
@@ -671,34 +670,28 @@ export const LayerItem = React.memo(
             the group row with the floating member panel. Unlike effects,
             DISABLED instances render too — an eye-off row must stay reachable
             so it can be re-enabled. */}
-        <AnimatePresence>
-          {isFiltersExpanded && hasFilters && (
-            <motion.div
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: "auto", opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              className="relative ml-1.5 mb-0.5 pl-1.5 border-l border-sky-500/25 dark:border-sky-500/40 flex flex-col gap-0.5 overflow-hidden"
-            >
-              {(() => {
-                const chain = getFilterChain(layer);
-                const plan = planFilterGroup(layer);
-                if (plan === 'flat') {
-                  return (
-                    <FilterMemberRow
-                      layerId={layer.id}
-                      instance={chain[0]}
-                    />
-                  );
-                }
-                if (plan === 'group') {
-                  return <FilterGroup layerId={layer.id} instances={[...chain]} />;
-                }
-                return null;
-              })()}
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </Reorder.Item>
+        <AE.Collapse
+          open={!collapseForDrag && isFiltersExpanded && hasFilters}
+          className="relative ml-1.5 mb-0.5 pl-1.5 border-l border-sky-500/25 dark:border-sky-500/40 flex flex-col gap-0.5"
+        >
+          {(() => {
+            const chain = getFilterChain(layer);
+            const plan = planFilterGroup(layer);
+            if (plan === 'flat') {
+              return (
+                <FilterMemberRow
+                  layerId={layer.id}
+                  instance={chain[0]}
+                />
+              );
+            }
+            if (plan === 'group') {
+              return <FilterGroup layerId={layer.id} instances={[...chain]} />;
+            }
+            return null;
+          })()}
+        </AE.Collapse>
+      </div>
     );
   },
 );

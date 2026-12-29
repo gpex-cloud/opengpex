@@ -2,6 +2,11 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.6.8
+
+- Layers: The layer list now runs on the editor's own lightweight motion engine — dragging rows to reorder, the temporary collapse of attached stacks during a drag, and the sublayer / mask / effect / filter fold-outs all animate consistently.
+- Workspace: Group Tabs share the same motion engine — reordering no longer jitters when a sibling drawer changes height or when tabs have different widths.
+
 ## 2.6.7
 
 - AI Tools: model download state now stays truthful and in sync — revisiting a tool tab no longer flashes a "checking" state or shifts the panel height, and downloads, imports and deletions update the AI tools and Settings together.

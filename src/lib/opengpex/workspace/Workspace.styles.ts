@@ -93,7 +93,7 @@ export const getWorkspaceStyles = (
 
         // Top Bar Layout Wrapper
         topBarOuter: {
-            className: `absolute top-0 left-[var(--v-offset-fixed-left)] right-[var(--v-offset-fixed-right)] border-transparent pointer-events-none flex items-center justify-center transition-all duration-500`,
+            className: `absolute top-0 left-[var(--v-offset-fixed-left)] right-[var(--v-offset-fixed-right)] border-transparent pointer-events-none flex items-center justify-center`,
             style: {
                 zIndex: EDITOR_Z_INDEX.CHROME.FLOATING_MENU,
                 height: `${WORKSPACE_GEOMETRY.HEADER_HEIGHT}px`
@@ -102,7 +102,7 @@ export const getWorkspaceStyles = (
 
         // The actual Pill bar content container
         topBarInner: {
-            className: `flex items-center pointer-events-auto transition-all duration-700 h-[34px] animate-in fade-in slide-in-from-top-4`
+            className: `flex items-center pointer-events-auto h-[34px] animate-in fade-in slide-in-from-top-4`
         },
 
         // Stage Area Container
@@ -118,7 +118,7 @@ export const getWorkspaceStyles = (
         toolMenu: {
             className: isToolMenuPinned
                 ? `relative pointer-events-auto h-full shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-panel)]/80 backdrop-blur-xl shadow-[4px_0_24px_rgba(0,0,0,0.05)]`
-                : `absolute pointer-events-auto transition-all duration-300 left-[11px] top-2`,
+                : `absolute pointer-events-auto left-[11px] top-2`,
             style: {
                 zIndex: EDITOR_Z_INDEX.CHROME.FLOATING_MENU,
                 width: isToolMenuPinned ? `${WORKSPACE_GEOMETRY.TOOL_MENU_WIDTH}px` : undefined,
@@ -127,7 +127,7 @@ export const getWorkspaceStyles = (
         },
 
         xtendButton: {
-            className: `absolute pointer-events-auto transition-all duration-300 right-[11px] top-2`,
+            className: `absolute pointer-events-auto right-[11px] top-2`,
             style: {
                 zIndex: EDITOR_Z_INDEX.CHROME.FLOATING_MENU
             }
@@ -135,7 +135,7 @@ export const getWorkspaceStyles = (
 
         // --- Drawer Bar ---
         drawerBar: {
-            className: `shrink-0 flex flex-col items-center gap-0 absolute top-2 bottom-4 pt-0 pb-0 px-0 pointer-events-none transition-all duration-500`,
+            className: `shrink-0 flex flex-col items-center gap-0 absolute top-2 bottom-4 pt-0 pb-0 px-0 pointer-events-none`,
             style: {
                 zIndex: EDITOR_Z_INDEX.CHROME.DRAWER_BAR,
                 width: `${WORKSPACE_GEOMETRY.DRAWER_BAR_WIDTH}px`
@@ -143,11 +143,11 @@ export const getWorkspaceStyles = (
         },
 
         drawerBarHeaderItem: {
-            className: `flex items-center justify-center transition-all duration-300 outline-none focus:outline-none focus:ring-0 select-none w-[34px] h-[34px] rounded-lg bg-[var(--bg-panel)]/70 backdrop-blur-xl border border-[var(--border-subtle)] shadow-[0_8px_32px_0_rgba(0,0,0,0.12)] hover:bg-[var(--bg-panel)]/90 active:scale-95 pointer-events-auto cursor-pointer`
+            className: `flex items-center justify-center transition-[background-color,box-shadow,transform] duration-200 outline-none focus:outline-none focus:ring-0 select-none w-[34px] h-[34px] rounded-lg bg-[var(--bg-panel)]/70 backdrop-blur-xl border border-[var(--border-subtle)] shadow-[0_8px_32px_0_rgba(0,0,0,0.12)] hover:bg-[var(--bg-panel)]/90 active:scale-95 pointer-events-auto cursor-pointer`
         },
 
         drawerBarItem: {
-            className: `relative flex items-center justify-center transition-all duration-300 cursor-pointer active:scale-95 [&_svg]:!w-5 [&_svg]:!h-5 w-[34px] h-[34px] rounded-lg bg-[var(--bg-panel)]/80 backdrop-blur-xl border border-black/12 dark:border-white/15 shadow-xl pointer-events-auto`
+            className: `relative flex items-center justify-center transition-[background-color,box-shadow,transform] duration-200 cursor-pointer active:scale-95 [&_svg]:!w-5 [&_svg]:!h-5 w-[34px] h-[34px] rounded-lg bg-[var(--bg-panel)]/80 backdrop-blur-xl border border-black/12 dark:border-white/15 shadow-xl pointer-events-auto`
         },
 
         drawerBarItemActive: {
@@ -155,12 +155,12 @@ export const getWorkspaceStyles = (
         },
 
         drawerBarFooterItem: {
-            className: `flex items-center justify-center transition-all duration-300 outline-none focus:outline-none focus:ring-0 select-none w-[34px] h-[34px] rounded-lg bg-[var(--bg-panel)]/70 backdrop-blur-xl border border-[var(--border-subtle)] shadow-[0_8px_32px_0_rgba(0,0,0,0.12)] hover:bg-[var(--bg-panel)]/90 active:scale-95 pointer-events-auto cursor-pointer`
+            className: `flex items-center justify-center transition-[background-color,box-shadow,transform] duration-200 outline-none focus:outline-none focus:ring-0 select-none w-[34px] h-[34px] rounded-lg bg-[var(--bg-panel)]/70 backdrop-blur-xl border border-[var(--border-subtle)] shadow-[0_8px_32px_0_rgba(0,0,0,0.12)] hover:bg-[var(--bg-panel)]/90 active:scale-95 pointer-events-auto cursor-pointer`
         },
 
         // Sidebar Container
         sidebar: {
-            className: `shrink-0 h-full flex flex-col transition-all duration-700 animate-in slide-in-from-right absolute right-0 top-0 bottom-0 bg-[var(--bg-panel)]/80 backdrop-blur-xl rounded-none border-l border-[var(--border-subtle)] shadow-[-8px_0_32px_0_rgba(0,0,0,0.12)] z-[100]`,
+            className: `shrink-0 h-full flex flex-col animate-in slide-in-from-right absolute right-0 top-0 bottom-0 bg-[var(--bg-panel)]/80 backdrop-blur-xl rounded-none border-l border-[var(--border-subtle)] shadow-[-8px_0_32px_0_rgba(0,0,0,0.12)] z-[100]`,
             style: { width: `${SIDEBAR_WIDTH}px` }
         },
 
@@ -185,7 +185,7 @@ export const getWorkspaceStyles = (
 
         // Viewport-aware UI overlay container
         stageUIOverlay: {
-            className: `absolute inset-0 pointer-events-none overflow-hidden transition-all duration-500`
+            className: `absolute inset-0 pointer-events-none overflow-hidden`
         }
     };
 };

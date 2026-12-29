@@ -63,13 +63,6 @@
  * @module core/color/hslBands
  */
 
-import type { HslBandTrio } from '@opengpex/editor/core/types/models';
-
-// Re-exported so batch consumers can import the band-state vocabulary from
-// this module; the definition itself lives in `types/models.ts` next to the
-// other grade-arm state types (single type authority).
-export type { HslBandTrio } from '@opengpex/editor/core/types/models';
-
 /** Number of colour bands (red..magenta); the array length of every table below. */
 export const HSL_BAND_COUNT = 8;
 

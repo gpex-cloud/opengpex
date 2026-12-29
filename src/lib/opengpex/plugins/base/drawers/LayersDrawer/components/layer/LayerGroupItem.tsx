@@ -29,7 +29,6 @@ import {
   ImageIcon,
 } from "lucide-react";
 import { useEditorServices } from "@opengpex/editor/core/context";
-import { DragControls } from "framer-motion";
 import { usePluginCommands } from "@opengpex/editor/core/context";
 import ActionButton from "@opengpex/editor/widgets/ActionButton";
 import EditableLabel from "@opengpex/editor/widgets/EditableLabel";
@@ -197,20 +196,18 @@ function GroupMenu({
 }
 
 type GroupCollapsedRowProps = GroupControlsProps & {
-  /** Framer drag controls owned by the wrapping Reorder.Item; the badge
-   * acts as the drag handle. */
-  dragControls: DragControls;
+  /** Starts pointer-based layer reordering; the badge acts as the drag handle. */
+  onDragStart: (e: React.PointerEvent) => void;
 };
 
 /**
  * Collapsed group presentation: a full-height row in the layer list, styled
  * like the mask group rows (stacked badge + name + trailing count). The
- * stacked badge is the drag handle once the drag integration lands (the grip
- * is gesture-inert until then). Expansion lives on the blank stretch between
- * the group name and the visibility buttons.
+ * stacked badge is the drag handle. Expansion lives on the blank stretch
+ * between the group name and the visibility buttons.
  */
 export const GroupCollapsedRow = React.memo(
-  ({ dragControls, ...props }: GroupCollapsedRowProps & { dragControls: DragControls }) => {
+  ({ onDragStart, ...props }: GroupCollapsedRowProps) => {
     const { group, childCount, isActive, hasActiveChild } = props;
     const {
       toggleCollapse, toggleVisibility, toggleLock, rename,
@@ -234,12 +231,11 @@ export const GroupCollapsedRow = React.memo(
         className={`flex items-center gap-2 px-1.5 h-[36px] rounded-lg transition-colors duration-100 ${borderClass}`}
       >
         <div
-          onPointerDown={(e) => dragControls.start(e)}
+          onPointerDown={(e) => onDragStart(e)}
           // Double-click on the drag handle toggles collapse. Coexists with
-          // the drag gesture: framer only starts tracking once the pointer
-          // MOVES, so two quick taps never engage a drag and the dblclick
-          // event reaches this handler intact (DrawerHeader title zone uses
-          // the same pairing for drag + isolate).
+          // the drag gesture: reordering only starts past the move threshold,
+          // so two quick taps never engage a drag and the dblclick reaches
+          // this handler intact.
           onDoubleClick={(e) => {
             e.stopPropagation();
             toggleCollapse();
@@ -278,7 +274,9 @@ export const GroupCollapsedRow = React.memo(
   },
 );
 
-type GroupCapLineProps = GroupControlsProps & { dragControls: DragControls };
+type GroupCapLineProps = GroupControlsProps & {
+  onDragStart: (e: React.PointerEvent) => void;
+};
 
 /**
  * Expanded group presentation: a slim annotation line instead of a full
@@ -288,7 +286,7 @@ type GroupCapLineProps = GroupControlsProps & { dragControls: DragControls };
  * (visibility, lock, ungroup/delete) appear on hover only.
  */
 export const GroupCapLine = React.memo(
-  ({ dragControls, ...props }: GroupCapLineProps) => {
+  ({ onDragStart, ...props }: GroupCapLineProps) => {
     const { group, childCount, isActive, hasActiveChild } = props;
     const {
       toggleCollapse, toggleVisibility, toggleLock, rename,
@@ -320,7 +318,7 @@ export const GroupCapLine = React.memo(
         <div
           onPointerDown={(e) => {
             e.stopPropagation();
-            dragControls.start(e);
+            onDragStart(e);
           }}
           onDoubleClick={(e) => {
             e.stopPropagation();

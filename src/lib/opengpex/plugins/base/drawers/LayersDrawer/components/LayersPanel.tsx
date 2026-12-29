@@ -31,7 +31,6 @@ import {
   Loader2,
   Blend,
 } from "lucide-react";
-import { Reorder, useDragControls, type DragControls } from "framer-motion";
 import {
   usePluginSignals,
   usePluginSelfConfig,
@@ -40,11 +39,27 @@ import { Layer, Frame } from "@opengpex/editor/core/types";
 import ActionButton from "@opengpex/editor/widgets/ActionButton";
 import ActionDropdown from "@opengpex/editor/widgets/ActionDropdown";
 import { DrawerHeader } from "@opengpex/editor/workspace/components/drawer/DrawerPanel";
-import { useLayerCommands, useLayerReorderDraft, useMaskEditMonitor, useMergeSelected } from "../hooks";
-import { computeClipDisplayMap, computeClipBaseAvailability } from "@opengpex/editor/core/layer/cmask";
-import { canMergeBackFragment, countLiveCutFragments } from "@opengpex/editor/core/layer/cut-link";
+import * as AE from "@opengpex/editor/core/motion/ae";
+import {
+  useLayerCommands,
+  useMaskEditMonitor,
+  useMergeSelected,
+} from "../hooks";
+import {
+  computeClipDisplayMap,
+  computeClipBaseAvailability,
+} from "@opengpex/editor/core/layer/cmask";
+import {
+  canMergeBackFragment,
+  countLiveCutFragments,
+} from "@opengpex/editor/core/layer/cut-link";
 import { MergeDownIcon, MergeVisibleIcon } from "@opengpex/editor/icons";
-import { LayerItem } from "./layer/LayerItem";
+import {
+  LayerItem,
+  type LayerItemClipProps,
+  type LayerItemCutLinkProps,
+  type LayerItemMergeProps,
+} from "./layer/LayerItem";
 import { GroupCollapsedRow, GroupCapLine } from "./layer/LayerGroupItem";
 import { LayerPropsBar } from "./LayerPropsBar";
 import type { LayersDrawerSignalsMap } from "../commands.d";
@@ -105,11 +120,21 @@ export function LayersPanel({
   // fragment only while its assocLayerId resolves in the frame. Masks whose
   // fragment is gone are kept content (deletion never heals) and are
   // excluded from the count; Merge Back additionally requires a live source.
-  const cutLinkStats = (l: Layer) => {
-    const liveFragments = countLiveCutFragments(activeFrame.layers, l);
-    const canMergeBack = canMergeBackFragment(activeFrame.layers, l);
-    return { canMergeBack, canMergeBackAll: liveFragments > 0, mergeFragmentsCount: liveFragments };
-  };
+  const cutLinkMap = useMemo(() => {
+    const map = new Map<string, LayerItemCutLinkProps>();
+    for (const id of activeFrame.layers.order) {
+      const l = activeFrame.layers.byId[id];
+      if (!l) continue;
+      const liveFragments = countLiveCutFragments(activeFrame.layers, l);
+      const canMergeBack = canMergeBackFragment(activeFrame.layers, l);
+      map.set(id, {
+        canMergeBack,
+        canMergeBackAll: liveFragments > 0,
+        fragmentsCount: liveFragments,
+      });
+    }
+    return map;
+  }, [activeFrame.layers]);
 
   // Read showSubLayers signal once in parent — pass value to children
   const { showSubLayersSignal } = usePluginSignals<LayersDrawerSignalsMap>();
@@ -183,17 +208,32 @@ export function LayersPanel({
   }, [clipDisplayMap, activeLayerId]);
 
   /** Per-row props shared by the top-level list and the group-children path. */
-  const rowClipProps = (layer: Layer) => {
-    const info = clipDisplayMap.get(layer.id);
-    // A row belongs to the active clip run when its run base (its own id for
-    // a base row, its baseId for a member row) is the active row's base.
-    const rowBaseId = info?.role === "base" ? layer.id : info?.baseId;
-    return {
-      clipInfo: info,
-      isInActiveClipGroup: activeClipBaseId !== undefined && rowBaseId === activeClipBaseId,
-      canCreateClipMask: clipBaseAvailability.get(layer.id) === true,
-    };
-  };
+  const clipMap = useMemo(() => {
+    const map = new Map<string, LayerItemClipProps>();
+    for (const id of activeFrame.layers.order) {
+      const info = clipDisplayMap.get(id);
+      const rowBaseId = info?.role === "base" ? id : info?.baseId;
+      map.set(id, {
+        info,
+        isInActiveGroup:
+          activeClipBaseId !== undefined && rowBaseId === activeClipBaseId,
+        canCreate: clipBaseAvailability.get(id) === true,
+      });
+    }
+    return map;
+  }, [activeFrame.layers.order, clipDisplayMap, activeClipBaseId, clipBaseAvailability]);
+
+  const mergeMap = useMemo(() => {
+    const map = new Map<string, LayerItemMergeProps>();
+    for (const id of activeFrame.layers.order) {
+      map.set(id, {
+        isMarked: mergeSelection.includes(id),
+        color: mergeStatus,
+        onToggle: toggleMergeMark,
+      });
+    }
+    return map;
+  }, [activeFrame.layers.order, mergeSelection, mergeStatus, toggleMergeMark]);
 
   // Reveal the active layer row on an ACTIVE-LAYER CHANGE driven from outside
   // this panel (the seek path: the animation player selects the target frame's
@@ -207,7 +247,9 @@ export function LayersPanel({
     if (!activeLayerId || activeLayerId === lastActiveScrollRef.current) return;
     lastActiveScrollRef.current = activeLayerId;
     if (isScrolling) return;
-    document.getElementById(activeLayerId)?.scrollIntoView({ block: "nearest" });
+    document
+      .getElementById(activeLayerId)
+      ?.scrollIntoView({ block: "nearest" });
   }, [activeLayerId, isScrolling]);
 
   // Group membership map: groupId → child layers (non-host sub-layers excluded)
@@ -287,51 +329,74 @@ export function LayersPanel({
   // painting the scrollbar for a single frame. Started synchronously from
   // the toggle click so the guard is active on the very first committed
   // frame.
-  const collapseGuardTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const collapseGuardTimerRef = React.useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
   const startCollapseGuard = React.useCallback(() => {
-    if (collapseGuardTimerRef.current) clearTimeout(collapseGuardTimerRef.current);
+    if (collapseGuardTimerRef.current)
+      clearTimeout(collapseGuardTimerRef.current);
     setCollapseAnimGuard(true);
-    collapseGuardTimerRef.current = setTimeout(() => setCollapseAnimGuard(false), 220);
+    collapseGuardTimerRef.current = setTimeout(
+      () => setCollapseAnimGuard(false),
+      220,
+    );
   }, []);
 
-  const {
-    renderedDisplayLayers,
-    draftChildrenMap,
-    markDraggedRow,
-    handleReorder,
-  } = useLayerReorderDraft(activeFrame.id, displayLayers, groupChildrenMap, reorder);
+  // ── Shared helper: flatten UI-ordered top-level layers + group children
+  // back into bottom-to-top host storage order. ──
+  const flattenHostOrder = React.useCallback(
+    (
+      nextTopLevel: readonly Layer[],
+      childOverride?: { groupId: string; storedChildren: readonly Layer[] },
+    ): Layer[] => {
+      const fullHostOrder: Layer[] = [];
+      for (const layer of [...nextTopLevel].reverse()) {
+        fullHostOrder.push(layer);
+        if (layer.type === "group") {
+          const children =
+            childOverride && layer.id === childOverride.groupId
+              ? childOverride.storedChildren
+              : groupChildrenMap.get(layer.id);
+          if (children) fullHostOrder.push(...children);
+        }
+      }
+      return fullHostOrder;
+    },
+    [groupChildrenMap],
+  );
 
-  // Renders one group-child layer row; shared by the expanded group block.
-  const renderChild = (child: Layer) => (
+  const [isReordering, setIsReordering] = React.useState(false);
+
+  const renderLayerRow = (
+    target: Layer,
+    handle: AE.ReorderItemHandle,
+  ) => (
     <LayerItem
-      key={child.id}
-      layerId={child.id}
-      layer={child}
-      index={nonGroupOrdinalMap.get(child.id) ?? 0}
+      layer={target}
+      index={nonGroupOrdinalMap.get(target.id) ?? 0}
       activeFrameId={activeFrame.id}
       canvasSize={activeFrame.canvas}
       isActive={
-        child.id === activeLayerId || activeLayerHostId === child.id
+        target.id === activeLayerId || activeLayerHostId === target.id
       }
       canDelete={hostLayers.length > 1}
-      {...cutLinkStats(child)}
-      {...rowClipProps(child)}
       isScrolling={isScrolling}
-      childLayers={childLayersMap.get(child.id) || emptyChildLayers}
+      childLayers={childLayersMap.get(target.id) || emptyChildLayers}
       showSubLayers={showSubLayers}
-      isMarked={mergeSelection.includes(child.id)}
-      onToggleMarking={toggleMergeMark}
-      markedColor={mergeStatus}
       availableGroups={availableGroups}
-      onReorderDragStart={markDraggedRow}
+      merge={mergeMap.get(target.id)}
+      clip={clipMap.get(target.id)}
+      cutLink={cutLinkMap.get(target.id)}
+      drag={handle}
     />
   );
-
 
   return (
     <div className="flex flex-col gap-2 px-2 pt-1 pb-1 overflow-hidden">
       <DrawerHeader
-        icon={<Layers size={18} className="text-indigo-600 dark:text-indigo-400" />}
+        icon={
+          <Layers size={18} className="text-indigo-600 dark:text-indigo-400" />
+        }
         title={
           <ActionDropdown
             options={[
@@ -410,7 +475,13 @@ export function LayersPanel({
                 e.stopPropagation();
                 handleMergeSelected();
               }}
-              icon={merging ? <Loader2 size={12} className="animate-spin" /> : <Merge size={12} className="rotate-180" />}
+              icon={
+                merging ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <Merge size={12} className="rotate-180" />
+                )
+              }
               tooltip={
                 canMergeSelected
                   ? `Merge Selected (${mergeSelection.length})`
@@ -432,9 +503,17 @@ export function LayersPanel({
                 e.stopPropagation();
                 if (anyMergeInFlight) return;
                 setMergingDown(true);
-                void Promise.resolve(mergeDown.execute()).finally(() => setMergingDown(false));
+                void Promise.resolve(mergeDown.execute()).finally(() =>
+                  setMergingDown(false),
+                );
               }}
-              icon={mergingDown ? <Loader2 size={12} className="animate-spin" /> : <MergeDownIcon size={12} />}
+              icon={
+                mergingDown ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <MergeDownIcon size={12} />
+                )
+              }
               tooltip="Merge Down"
               variant="glass"
               size="sm"
@@ -446,9 +525,17 @@ export function LayersPanel({
                 e.stopPropagation();
                 if (anyMergeInFlight) return;
                 setMergingVisible(true);
-                void Promise.resolve(mergeVisible.execute()).finally(() => setMergingVisible(false));
+                void Promise.resolve(mergeVisible.execute()).finally(() =>
+                  setMergingVisible(false),
+                );
               }}
-              icon={mergingVisible ? <Loader2 size={12} className="animate-spin" /> : <MergeVisibleIcon size={12} />}
+              icon={
+                mergingVisible ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <MergeVisibleIcon size={12} />
+                )
+              }
               tooltip="Merge Visible"
               variant="glass"
               size="sm"
@@ -473,7 +560,7 @@ export function LayersPanel({
           style={{ maxHeight: listMaxHeight }}
         >
           <div
-            className={`pt-1 flex flex-col ${isScrolling ? "pointer-events-none" : ""}`}
+            className={`pt-1 flex flex-col ${isScrolling && !isReordering ? "pointer-events-none" : ""}`}
           >
             {hostLayers.length === 0 ? (
               <div className="py-12 flex flex-col items-center justify-center border border-dashed border-[var(--border-subtle)] rounded-2xl bg-transparent mb-2">
@@ -485,126 +572,110 @@ export function LayersPanel({
             ) : (
               <>
                 {renderedRowCount < 6 &&
-                  Array.from({ length: 6 - renderedRowCount }).map(
-                    (_, i) => (
-                      <div
-                        key={`placeholder-${i}`}
-                        className="my-[1px] h-[36px] rounded-lg border border-dashed border-[var(--border-subtle)] bg-transparent flex items-center px-[5px] gap-2 transition-colors shrink-0"
-                      >
-                        <div className="w-[28px] h-[28px] mx-[2px] rounded-[4px] bg-black/[0.06] dark:bg-[var(--border-light)]/50 shrink-0" />
-                        <div className="flex-1 h-1.5 bg-black/[0.06] dark:bg-[var(--border-light)]/50 rounded-full" />
-                      </div>
-                    ),
-                  )}
+                  Array.from({ length: 6 - renderedRowCount }).map((_, i) => (
+                    <div
+                      key={`placeholder-${i}`}
+                      className="my-[1px] h-[36px] rounded-lg border border-dashed border-[var(--border-subtle)] bg-transparent flex items-center px-[5px] gap-2 transition-colors shrink-0"
+                    >
+                      <div className="w-[28px] h-[28px] mx-[2px] rounded-[4px] bg-black/[0.06] dark:bg-[var(--border-light)]/50 shrink-0" />
+                      <div className="flex-1 h-1.5 bg-black/[0.06] dark:bg-[var(--border-light)]/50 rounded-full" />
+                    </div>
+                  ))}
 
-                <Reorder.Group
-                  axis="y"
-                  values={renderedDisplayLayers}
-                  onReorder={handleReorder}
-                  className="flex flex-col"
-                >
-                  {renderedDisplayLayers.map((layer) => {
-                    // ── Group layer: collapsed = a mask-group-style row;
-                    // expanded = a slim cap line over a gray surface holding
-                    // the children. The group itself never renders as a
-                    // LayerItem. ──
-                    if (layer.type === "group") {
-                      const groupChildren =
-                        draftChildrenMap?.get(layer.id) ??
-                        groupChildrenMap.get(layer.id) ??
-                        emptyChildLayers;
-                      const isCollapsed = layer.collapsed ?? false;
-                      const hasActiveChild = groupChildren.some(
-                        (cl) =>
-                          cl.id === activeLayerId ||
-                          activeLayerHostId === cl.id,
-                      );
-                      const groupProps = {
-                        group: layer,
-                        childCount: groupChildren.length,
-                        activeFrameId: activeFrame.id,
-                        isActive: layer.id === activeLayerId,
-                        hasActiveChild,
-                        onCollapseAnimationStart: startCollapseGuard,
-                      };
-
-                      return (
-                        <GroupReorderItem
-                          // Key includes the collapsed state: collapsing/
-                          // expanding remounts the entry instead of letting
-                          // Framer layout-animate the shared Reorder.Item
-                          // from the expanded block height down to the row
-                          // (that remount-squash is the visible "stretch").
-                          key={`${layer.id}:${isCollapsed ? "c" : "e"}`}
-                          layer={layer}
-                          renderContent={(dragControls) =>
-                            isCollapsed ? (
-                              <GroupCollapsedRow
-                                {...groupProps}
-                                dragControls={dragControls}
-                              />
-                            ) : (
-                              <>
+                <AE.Reorder.Scope onActiveChange={setIsReordering}>
+                  <AE.Reorder.Group
+                    items={displayLayers}
+                    axis="y"
+                    resolveCollapsedSize={(item, liveSize) =>
+                      item.type === "group" ? liveSize : 38
+                    }
+                    onReorder={(nextTopLevel, movedId) =>
+                      reorder(flattenHostOrder(nextTopLevel), [movedId])
+                    }
+                    className="flex flex-col"
+                  >
+                    {displayLayers.map((layer) => {
+                      if (layer.type === "group") {
+                        const groupChildren =
+                          groupChildrenMap.get(layer.id) ?? emptyChildLayers;
+                        const displayedChildren = [...groupChildren].reverse();
+                        const isCollapsed = layer.collapsed ?? false;
+                        const hasActiveChild = groupChildren.some(
+                          (cl) =>
+                            cl.id === activeLayerId ||
+                            activeLayerHostId === cl.id,
+                        );
+                        const groupProps = {
+                          group: layer,
+                          childCount: groupChildren.length,
+                          activeFrameId: activeFrame.id,
+                          isActive: layer.id === activeLayerId,
+                          hasActiveChild,
+                          onCollapseAnimationStart: startCollapseGuard,
+                        };
+                        return (
+                          <AE.Reorder.Item
+                            key={layer.id}
+                            id={layer.id}
+                            className="relative py-[1px]"
+                            draggingClassName="shadow-xl opacity-95"
+                          >
+                            {(groupHandle) =>
+                              isCollapsed ? (
+                                <GroupCollapsedRow
+                                  {...groupProps}
+                                  onDragStart={groupHandle.startDrag}
+                                />
+                              ) : (
                                 <div className="rounded-lg bg-black/[0.05] dark:bg-white/[0.05] my-0.5 py-0.5">
-                                  <GroupCapLine {...groupProps} dragControls={dragControls} />
-                                  {groupChildren.length > 0 && (
-                                    <Reorder.Group
-                                  axis="y"
-                                  values={[...groupChildren].reverse()}
-                                  onReorder={(newChildren) =>
-                                    handleReorder(
-                                      renderedDisplayLayers,
-                                      new Map([[layer.id, [...newChildren].reverse()]]),
-                                    )
-                                  }
-                                  className="pb-0.5 flex flex-col"
-                                >
-                                  {[...groupChildren].reverse().map((child) => renderChild(child))}
-                                </Reorder.Group>
-                                  )}
-                                  {groupChildren.length === 0 && (
+                                  <GroupCapLine
+                                    {...groupProps}
+                                    onDragStart={groupHandle.startDrag}
+                                  />
+                                  {displayedChildren.length > 0 ? (
+                                    <AE.Reorder.Group
+                                      items={displayedChildren}
+                                      axis="y"
+                                      resolveCollapsedSize={() => 38}
+                                      onReorder={(nextChildren, movedId) =>
+                                        reorder(
+                                          flattenHostOrder(displayLayers, {
+                                            groupId: layer.id,
+                                            storedChildren: [...nextChildren].reverse(),
+                                          }),
+                                          [movedId],
+                                        )
+                                      }
+                                      className="pb-0.5 flex flex-col"
+                                    >
+                                      {displayedChildren.map((child) => (
+                                        <AE.Reorder.Item key={child.id} id={child.id}>
+                                          {(childHandle) =>
+                                            renderLayerRow(child, childHandle)
+                                          }
+                                        </AE.Reorder.Item>
+                                      ))}
+                                    </AE.Reorder.Group>
+                                  ) : (
                                     <div className="pl-1 pr-0 pb-0.5 text-[10px] font-semibold text-[var(--text-muted)] leading-none tracking-tight">
                                       Empty group
                                     </div>
                                   )}
                                 </div>
-                              </>
-                            )
-                          }
-                        />
-                      );
-                    }
+                              )
+                            }
+                          </AE.Reorder.Item>
+                        );
+                      }
 
-                    // ── Regular (ungrouped) layer ──
-                    return (
-                      <LayerItem
-                        key={layer.id}
-                        layerId={layer.id}
-                        layer={layer}
-                        index={nonGroupOrdinalMap.get(layer.id) ?? 0}
-                        activeFrameId={activeFrame.id}
-                        canvasSize={activeFrame.canvas}
-                        isActive={
-                          layer.id === activeLayerId ||
-                          activeLayerHostId === layer.id
-                        }
-                        canDelete={hostLayers.length > 1}
-                        {...cutLinkStats(layer)}
-                        {...rowClipProps(layer)}
-                        isScrolling={isScrolling}
-                        childLayers={
-                          childLayersMap.get(layer.id) || emptyChildLayers
-                        }
-                        showSubLayers={showSubLayers}
-                        isMarked={mergeSelection.includes(layer.id)}
-                        onToggleMarking={toggleMergeMark}
-                        markedColor={mergeStatus}
-                        availableGroups={availableGroups}
-                        onReorderDragStart={markDraggedRow}
-                      />
-                    );
-                  })}
-                </Reorder.Group>
+                      return (
+                        <AE.Reorder.Item key={layer.id} id={layer.id}>
+                          {(handle) => renderLayerRow(layer, handle)}
+                        </AE.Reorder.Item>
+                      );
+                    })}
+                  </AE.Reorder.Group>
+                </AE.Reorder.Scope>
               </>
             )}
           </div>
@@ -638,38 +709,4 @@ export function LayersPanel({
 
 // Stable empty array reference to prevent unnecessary React.memo invalidation
 const emptyChildLayers: Layer[] = [];
-
-/**
- * Collapsed group row wrapped in its own Reorder.Item. Dragging is started
- * exclusively from the stacked badge inside GroupCollapsedRow (dragListener
- * is off), so row clicks stay clean and the badge doubles as the grab
- * handle — mirroring how a regular layer's thumbnail starts its drag.
- */
-/**
- * Unified Reorder.Item wrapper for both group presentations. Dragging is
- * always gesture-started (dragListener off) from a handle inside the
- * content — the collapsed row's stacked badge or the expanded cap line's
- * grip — so the wrapper carries no click/drag discrimination of its own.
- * No layout-transition overrides: order swaps animate with the same default
- * layout animation as regular layer rows.
- */
-function GroupReorderItem({
-  layer,
-  renderContent,
-}: {
-  layer: Layer;
-  renderContent: (dragControls: DragControls) => React.ReactNode;
-}) {
-  const dragControls = useDragControls();
-  return (
-    <Reorder.Item
-      value={layer}
-      dragListener={false}
-      dragControls={dragControls}
-      className="list-none py-[1px] [content-visibility:auto] [contain-intrinsic-size:auto_38px]"
-    >
-      {renderContent(dragControls)}
-    </Reorder.Item>
-  );
-}
 
