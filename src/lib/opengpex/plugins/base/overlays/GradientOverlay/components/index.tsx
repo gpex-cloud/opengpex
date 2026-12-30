@@ -88,6 +88,8 @@ export function GradientTool() {
   const armRef = useRef<GradientDrawState | null>(null);
   const invertBtnRef = useRef<HTMLButtonElement | null>(null);
   const pointerViewportRef = useRef<{ x: number; y: number } | null>(null);
+  const lastMarkupRef = useRef<string>('');
+  const lastBtnKeyRef = useRef<string>('');
   useEffect(() => {
     // At-rest re-edit target: the consumer snapshots the carrier's committed
     // gradient INTO the arm payload (`editGradient`) — no consumer list
@@ -108,6 +110,8 @@ export function GradientTool() {
   const armNonce = arm?.nonce;
   useEffect(() => {
     resetGradientToolState();
+    lastMarkupRef.current = '';
+    lastBtnKeyRef.current = '';
     clearGradientOverlay();
   }, [armNonce]);
 
@@ -147,8 +151,14 @@ export function GradientTool() {
     const layerTick = layerRef.current;
     const frameTick = frameRef.current;
     if (!g || !layerTick || !frameTick) {
-      clearGradientOverlay();
-      if (invertBtnRef.current) invertBtnRef.current.style.display = 'none';
+      if (lastMarkupRef.current !== '') {
+        lastMarkupRef.current = '';
+        clearGradientOverlay();
+      }
+      if (lastBtnKeyRef.current !== 'hidden') {
+        lastBtnKeyRef.current = 'hidden';
+        if (invertBtnRef.current) invertBtnRef.current.style.display = 'none';
+      }
       return;
     }
     // Freshest camera every tick — pan/zoom never re-renders React.
@@ -184,9 +194,11 @@ export function GradientTool() {
         else if (near(rimB)) hoveredHandle = 'ry';
       }
     }
-    writeGradientOverlay(
-      renderGradientOverlayMarkup(g, project, activeHandle, hoveredHandle),
-    );
+    const nextMarkup = renderGradientOverlayMarkup(g, project, activeHandle, hoveredHandle);
+    if (nextMarkup !== lastMarkupRef.current) {
+      lastMarkupRef.current = nextMarkup;
+      writeGradientOverlay(nextMarkup);
+    }
     const btn = invertBtnRef.current;
     if (btn) {
       if (g.kind === 'linear') {
@@ -198,27 +210,51 @@ export function GradientTool() {
         // Hide while the segment is degenerate (e.g. fresh-draw press where
         // p0 == p1) so the button never parks directly under the pointer.
         if (len < 4) {
-          btn.style.display = 'none';
+          if (lastBtnKeyRef.current !== 'hidden') {
+            lastBtnKeyRef.current = 'hidden';
+            btn.style.display = 'none';
+          }
           return;
         }
         const offset = 26;
         // Extend outward past p0 along the arm axis and align the arrow icon.
         const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI + 90;
-        btn.style.left = `${a.x + (dx / len) * offset}px`;
-        btn.style.top = `${a.y + (dy / len) * offset}px`;
-        btn.style.transform = `translate(-50%, -50%) rotate(${angleDeg}deg)`;
+        const left = `${a.x + (dx / len) * offset}px`;
+        const top = `${a.y + (dy / len) * offset}px`;
+        const transform = `translate(-50%, -50%) rotate(${angleDeg}deg)`;
+        const inverted = g.inverted ? 'true' : 'false';
+        const btnKey = `${left}|${top}|${transform}|${inverted}`;
+        if (btnKey !== lastBtnKeyRef.current) {
+          lastBtnKeyRef.current = btnKey;
+          btn.style.left = left;
+          btn.style.top = top;
+          btn.style.transform = transform;
+          btn.dataset.inverted = inverted;
+          btn.style.display = 'flex';
+        }
       } else {
         if (g.rx < 1 || g.ry < 1) {
-          btn.style.display = 'none';
+          if (lastBtnKeyRef.current !== 'hidden') {
+            lastBtnKeyRef.current = 'hidden';
+            btn.style.display = 'none';
+          }
           return;
         }
         const rimRight = project(g.cx + g.rx, g.cy);
-        btn.style.left = `${rimRight.x + 24}px`;
-        btn.style.top = `${rimRight.y}px`;
-        btn.style.transform = 'translate(-50%, -50%)';
+        const left = `${rimRight.x + 24}px`;
+        const top = `${rimRight.y}px`;
+        const transform = 'translate(-50%, -50%)';
+        const inverted = g.inverted ? 'true' : 'false';
+        const btnKey = `${left}|${top}|${transform}|${inverted}`;
+        if (btnKey !== lastBtnKeyRef.current) {
+          lastBtnKeyRef.current = btnKey;
+          btn.style.left = left;
+          btn.style.top = top;
+          btn.style.transform = transform;
+          btn.dataset.inverted = inverted;
+          btn.style.display = 'flex';
+        }
       }
-      btn.dataset.inverted = g.inverted ? 'true' : 'false';
-      btn.style.display = 'flex';
     }
   }, [actions]);
 

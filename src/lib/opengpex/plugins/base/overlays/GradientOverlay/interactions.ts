@@ -58,6 +58,7 @@ import {
 } from './gradient/toolState';
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
 import { geometry } from '@opengpex/editor/core/geometry';
+import { FILTER_PREVIEW_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/filter';
 
 /** The gradient-draw signal's full uid (the key under interaction.signals). */
 const ARM_UID = GradientOverlayAPI.signals.gradientDraw;
@@ -110,7 +111,14 @@ export function createGradientToolHandler(): InteractionHandler {
    */
   let freshDraw = false;
 
+  const clearPreviewFlag = (e: InteractionEvent) => {
+    if (arm?.commit.previewCmdUid) {
+      e.actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, null);
+    }
+  };
+
   const disarm = (e: InteractionEvent) => {
+    clearPreviewFlag(e);
     pressLocal = null;
     draftAtPress = null;
     activeHandle = null;
@@ -316,8 +324,10 @@ export function createGradientToolHandler(): InteractionHandler {
       }
       // Forward the in-flight draft to the consumer's volatile preview command
       // (when supplied) so rendered pixels track the drag without writing
-      // undoable Redux state.
+      // undoable Redux state. Mark the layer as in interactive preview so the
+      // coverage bake downsamples during drag and re-bakes exact 1:1 on release.
       if (nextDraft && arm.commit.previewCmdUid) {
+        e.actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, arm.layerId);
         e.actions.executeCommand(arm.commit.previewCmdUid, { ...arm.commit.base, gradient: nextDraft });
       }
       // NO DOM write here: the overlay component's ticker loop is the single
@@ -329,7 +339,10 @@ export function createGradientToolHandler(): InteractionHandler {
       const draft = getDraft();
       const previewLayerId = arm?.commit.previewCmdUid ? arm.layerId : null;
       const discardPreview = () => {
-        if (previewLayerId) e.actions.fast.discardLayerDraft(previewLayerId);
+        if (previewLayerId) {
+          e.actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, null);
+          e.actions.fast.discardLayerDraft(previewLayerId);
+        }
       };
       if (!arm || !draft) {
         discardPreview();
@@ -400,6 +413,7 @@ export function createGradientToolHandler(): InteractionHandler {
 
     onCancel(e: InteractionEvent): void {
       if (arm?.commit.previewCmdUid) {
+        e.actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, null);
         e.actions.fast.discardLayerDraft(arm.layerId);
       }
       // Esc cancels the STROKE, not the session: a sticky session restores
