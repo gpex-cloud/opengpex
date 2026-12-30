@@ -305,17 +305,37 @@ export function prepareMaskedFilterSources(
     // light either way, so the linearity fold below is unchanged.
     const srcIsLinear = isSourceLinear(layer, prepared.sourceIsLinear);
     const upstreamPreviewScale = prepared.previewScale ?? 1;
+    // ── Phase 1 stage-targeted preview ──
+    // When the drag flag names a filter STAGE of this layer (the FiltersDrawer
+    // dial write carries `liveInstanceId`), the base stays FULL RESOLUTION:
+    // the Pass reuses the upstream 1:1 cache slots (zero dispatches) and owns
+    // the tail-start reduction itself — cross-frame cached per upstream key,
+    // so the whole-source box-filter DS below would be exactly the per-tick
+    // waste Phase 1 removes. The whole-chain previews keep the legacy
+    // behavior verbatim: a grade/gradient drag (no stage in the payload) or
+    // an upstream preview stamp (the raster feather lane already reduced the
+    // source) reduces the base here and every stage reruns from it — an
+    // upstream grade change invalidates every downstream slot anyway.
+    const liveStageInstanceId =
+      upstreamPreviewScale <= 1 && ctx.hints?.filterPreviewLayerId === layer.id
+        ? ctx.hints.filterLiveInstanceId
+        : undefined;
     const preview = upstreamPreviewScale > 1
       ? { texture: prepared.texture, previewScale: upstreamPreviewScale, isLinear: srcIsLinear }
-      : downsampleForFilterPreview(encoder, ctx, layer, {
-        src: prepared.texture,
-        srcIsLinear,
-        slotName: 'filter-preview',
-        previewLayerId: ctx.hints?.filterPreviewLayerId,
-        texelBudget: ctx.hints?.filterPreviewTexelBudget,
-      });
+      : liveStageInstanceId !== undefined
+        ? { texture: prepared.texture, previewScale: 1, isLinear: srcIsLinear }
+        : downsampleForFilterPreview(encoder, ctx, layer, {
+          src: prepared.texture,
+          srcIsLinear,
+          slotName: 'filter-preview',
+          previewLayerId: ctx.hints?.filterPreviewLayerId,
+          texelBudget: ctx.hints?.filterPreviewTexelBudget,
+        });
     let base = preview.texture;
-    const previewScale = preview.previewScale;
+    // For a stage-targeted frame this stays 1 through the chain call (the
+    // base was never reduced here); the Pass reports the scale it applied at
+    // the tail start and the re-registration below picks it up.
+    let previewScale = preview.previewScale;
     // SRC_LINEAR: after the DS the base holds straight LINEAR light EITHER
     // WAY — decoded here for sRGB sources, passed through for already-linear
     // masters — so the bake and the Gaussian H must not decode a second time.
@@ -491,7 +511,16 @@ export function prepareMaskedFilterSources(
       touchedSlots,
       coverageMask,
       strokeDirtyRect,
-      preview: previewScale > 1,
+      // Whole-chain preview (reduced base) OR the stage-targeted tail (1:1
+      // base, the Pass owns the reduction): both set the flag; the Pass
+      // distinguishes them by `liveStageInstanceId`.
+      preview: previewScale > 1 || liveStageInstanceId !== undefined,
+      ...(liveStageInstanceId !== undefined
+        ? {
+          liveStageInstanceId,
+          previewTexelBudget: ctx.hints?.filterPreviewTexelBudget,
+        }
+        : {}),
       // The builder-side iron gate for the maskless blur's beyondSource
       // expansion: a full-frame VECTOR source only — a cropped raster
       // fragment shares a larger source asset whose cut-away pixels must
@@ -500,6 +529,13 @@ export function prepareMaskedFilterSources(
       allowBeyondSource: layer.source.kind === 'vector' && !!layer.crop,
     };
     const result = maskedFilterPass.run(encoder, ctx, chainParams);
+    // A stage-targeted frame follows the PASS's reduction: the tail may have
+    // started (the Pass reduced the 1:1 upstream and reports its scale — the
+    // re-registration below stamps it), or every stage may have served its
+    // resident slot (scale 1 → a plain 1:1 re-registration). Whole-chain
+    // frames keep the builder's own scale (the Pass reports 1 — it applied
+    // none; the reduction rode the DS above).
+    if (liveStageInstanceId !== undefined) previewScale = result.previewScale ?? 1;
 
     // ── ③ Re-register the SAME sources entry ───────────────────────────
     // WITHOUT an expansion (`result.window` absent) the declaration is

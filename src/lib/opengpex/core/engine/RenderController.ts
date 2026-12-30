@@ -127,9 +127,10 @@ function readVolatileFrame(input: RenderTickInput) {
       ? tick.vectorPreview
       : undefined;
 
-  const { filterPreviewLayerId, filterStrokeDirtyRect } = tick.filterHint;
+  const { filterPreviewLayerId, filterLiveInstanceId, filterStrokeDirtyRect } = tick.filterHint;
   const hints: RenderHints = {
     filterPreviewLayerId,
+    filterLiveInstanceId,
     filterPreviewTexelBudget: filterPreviewLayerId
       ? computePreviewTexelBudget(
           frame.canvas.w,
@@ -420,6 +421,7 @@ export class RenderController {
       vf.tick.vectorPreview !== prevTick?.vectorPreview ||
       vf.tick.rasterPreview !== prevTick?.rasterPreview ||
       vf.tick.filterHint.filterPreviewLayerId !== prevTick?.filterHint.filterPreviewLayerId ||
+      vf.tick.filterHint.filterLiveInstanceId !== prevTick?.filterHint.filterLiveInstanceId ||
       vf.tick.maskTint.pinned !== prevTick?.maskTint.pinned ||
       vf.tick.maskTint.transientTarget !== prevTick?.maskTint.transientTarget;
     const isDirty =

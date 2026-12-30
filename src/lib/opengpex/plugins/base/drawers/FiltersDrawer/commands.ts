@@ -223,10 +223,22 @@ export const FILTER_COMMANDS = {
       // adjustment blur re-runs downstream of this pass either way). The
       // gesture's end callback and `commitFilter` clear it, so a release
       // always restores exact 1:1 rendering.
+      //
+      // STAGE-TARGETED PAYLOAD: the payload names the filter instance
+      // CURRENTLY BEING EDITED (the panel's bound instance, or the just-born
+      // one — a birth appends it last), so the render graph reuses the
+      // upstream 1:1 cache slots and only re-runs the chain tail from that
+      // stage. Without a resolvable instance the object form degrades to the
+      // whole-chain preview (the station's parse helper treats a missing
+      // liveInstanceId exactly like the legacy string payload).
+      const draggedInstanceId = binding?.id ?? nextFilters[nextFilters.length - 1]?.id;
       const engages =
         LayerUtils.hasActivePixelFilter(latest) || (pruned ?? []).some((item) => item.enabled);
       if (engages) {
-        actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, hostId);
+        actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, {
+          layerId: hostId,
+          ...(draggedInstanceId !== undefined ? { liveInstanceId: draggedInstanceId } : {}),
+        });
       }
 
       actions.fast.overrideLayer(activeFrame.id, hostId, { filters: pruned });

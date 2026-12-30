@@ -249,7 +249,7 @@
  * A COVERAGE-bearing stage does reach the compose (through its baked alpha
  * weight); see the coverage section in this header.
  *
- * INTERACTIVE BLUR PREVIEW MODE (batch 7c)
+ * INTERACTIVE BLUR PREVIEW MODE (batch 7c + the Phase 1 stage-targeted tail)
  * ----------------------------------------
  * While a global-recalc slider drags (`params.preview` — set by the builder
  * from the volatile drag flag, never from Scene data), the layer's chain runs
@@ -264,6 +264,20 @@
  * pollute them. The 7a stroke dirty-rect local path is structurally
  * unreachable in preview (it requires a warm incremental slot), so retouch
  * strokes keep their exact 1:1 local increments regardless of the drag flag.
+ *
+ * STAGE-TARGETED PREVIEW TAIL (Phase 1 — `liveStageInstanceId`): a filter
+ * dial drag names the exact stage whose dial moved, and the builder then
+ * hands the chain a FULL-RESOLUTION base. The run loop keeps a per-chain
+ * cache mode: stages UPSTREAM of the first miss keep their exact 1:1 cache
+ * semantics (hits are reused and claimed in touchedSlots — zero dispatches
+ * for untouched upstream), and the first miss — or the dragged stage itself —
+ * starts the TAIL: the current 1:1 upstream is reduced once (cross-frame
+ * cached per upstream key + reduced dims, so a stable drag never re-runs the
+ * reduction) and every stage from there on runs the legacy preview posture
+ * over the reduced base (descriptors re-expressed via the shared
+ * `scaleFilterParams`). The tail's stages never write resident slots, so the
+ * release frame naturally re-runs them 1:1 while the untouched upstream
+ * keeps serving warm slots.
  *
  * CACHE LIFETIME: owned exact-size textures (never pooled — the pool does not
  * preserve content across frames), swept once per frame by the builder for
@@ -336,8 +350,16 @@ import {
 import {
   acquireFilterTransient,
   dispatchGaussian,
+  downsampleForFilterPreview,
   type FilterWindow,
 } from '../support/filterDispatch';
+import {
+  DEFAULT_TEXEL_BUDGET,
+  FAST_DOWNSAMPLING,
+  resolveDownscaleFactor,
+} from '../support/downsampleFactor';
+import { scaleFilterParams } from '@opengpex/editor/core/layer/filters';
+import type { FilterCategory, LayerFilterParams } from '@opengpex/editor/core/types';
 
 /**
  * The render-facilities context THIS Pass reads — owned by this file, satisfied
@@ -465,6 +487,21 @@ class MaskedFilterCache {
 }
 
 /**
+ * One cross-frame STAGE-TARGETED tail-start downsample (the G1 cache slot):
+ * the reduced upstream texture + the validity key it was reduced for. Owned
+ * exact-size texture (never pooled — the pool does not preserve content
+ * across frames), swept with the stage slots on the once-per-frame sweep.
+ */
+interface PreviewDownsampleEntry {
+  /** Full validity key (`layerId|chained upstream key|previewW x previewH`). */
+  key: string;
+  width: number;
+  height: number;
+  texture: GPUTexture;
+  view: GPUTextureView;
+}
+
+/**
  * The expansion window a maskless blur stage (or the whole chain) stamps on
  * its result when the gated `beyondSource` expansion ran: the output texture
  * extends past its INPUT texture's bounds, and `x`/`y` are the input texel
@@ -493,6 +530,19 @@ export interface MaskedFilterChainResult {
    * outside the content edges is real visible output).
    */
   readonly window?: FilterWindow;
+  /**
+   * The reduction the Pass itself applied at the STAGE-TARGETED preview tail
+   * start (Phase 1): absent (≈ 1) when the chain output is full resolution —
+   * every stage served from its resident slot, or the whole-chain preview
+   * whose reduction the CALLER (the builder) owns. When the tail ran a
+   * reduction, the final texture holds tail texels and the builder must
+   * stamp this scale on the re-registered source (preview density
+   * downstream, never upsampled). Also folds into the `window` contract
+   * above: a tail-frame window is reported in CHAIN-BASE texels (the tail
+   * offsets pre-multiplied by this scale), so the builder's logical
+   * conversion is scale-agnostic.
+   */
+  readonly previewScale?: number;
 }
 
 /** Parameters of one layer's masked-filter chain run (see the module header). */
@@ -580,6 +630,29 @@ export interface MaskedFilterChainParams {
    *     truthful wrap) and dies with the frame's scratch release.
    */
   readonly preview?: boolean;
+  /**
+   * STAGE-TARGETED PREVIEW TAIL (Phase 1): the id of the filter instance
+   * CURRENTLY BEING EDITED — the volatile payload's `liveInstanceId`,
+   * forwarded by the builder ONLY when the drag flag names this layer AND
+   * carries a live instance. NOT a preview property: it names the live-edit
+   * target itself. Its presence switches the chain from the legacy
+   * whole-chain preview to the stage-targeted discipline:
+   *   • stages UPSTREAM of the first miss keep consulting and REUSING their
+   *     resident 1:1 cache slots (zero dispatches, claimed in touchedSlots);
+   *   • the first miss — or the edited stage itself, even on a key hit —
+   *     starts the preview TAIL: the pass reduces the current 1:1 upstream
+   *     ONCE (cached, see `previewTexelBudget`) and every stage from there on
+   *     runs on frame transients, never touching the resident cache.
+   * Absent → the legacy whole-chain preview (the builder has already reduced
+   * the base; every stage reruns from scratch — the batch-7c posture).
+   */
+  readonly liveStageInstanceId?: string;
+  /**
+   * The frame's preview texel budget (hints.filterPreviewTexelBudget) for the
+   * tail-start reduction. Read ONLY when `liveStageInstanceId` is set;
+   * absent → DEFAULT_TEXEL_BUDGET (the same fallback the whole-chain DS uses).
+   */
+  readonly previewTexelBudget?: number;
   /**
    * Gate for the maskless blur's beyondSource window expansion: when true, a
    * blur with kernel reach grows its window past every base edge (negative
@@ -876,6 +949,51 @@ interface StageOutcome {
 }
 
 /**
+ * Lead-mode probe result: the stage MISSED its resident 1:1 slot (or IS the
+ * dragged stage) — `run` must start the preview tail HERE. The stage itself
+ * did not run; `run` re-invokes it in tail mode after the tail-start
+ * reduction.
+ */
+interface EnterTailOutcome {
+  readonly enterTail: true;
+}
+
+/** What one `runStage` invocation returns. */
+type StageRunResult = StageOutcome | EnterTailOutcome | undefined;
+
+/**
+ * The per-stage cache discipline `run` threads through `runStage`:
+ *   • `'exact'` — the legacy 1:1 semantics (no drag): the stage consults its
+ *     resident slot, re-runs into it when invalid, and claims it.
+ *   • `'lead'` — a stage-targeted drag BEFORE the tail: identical to 'exact'
+ *     except a miss (or the dragged stage itself) returns the ENTER-TAIL
+ *     sentinel instead of running — `run` transitions to 'tail' and re-runs.
+ *   • `'tail'` — from the transition on: the legacy preview posture — no slot
+ *     reads or writes, frame-transient stand-ins, full re-runs.
+ */
+type StageCacheMode = 'exact' | 'lead' | 'tail';
+
+/**
+ * Scale a texel rect DOWN by `factor` (the preview reduction) with OUTWARD
+ * rounding — floor the origin, ceil the extent — so no content texel is
+ * clipped by the integer rect maths. The same outward treatment the builder's
+ * whole-chain preview applies to the content rects (prepareMaskedFilterSources'
+ * `scaleRectDown`); duplicated here so the tail re-expression stays inside the
+ * Pass. A `factor` of 1 round-trips integer rects bit-exactly.
+ */
+function scaleRectDown(
+  rect: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+  factor: number,
+): { x: number; y: number; w: number; h: number } {
+  return {
+    x: Math.floor(rect.x / factor),
+    y: Math.floor(rect.y / factor),
+    w: Math.max(1, Math.ceil(rect.w / factor)),
+    h: Math.max(1, Math.ceil(rect.h / factor)),
+  };
+}
+
+/**
  * Does this layer need the MASKED pixel-filter channel at all?
  *
  * This channel's gate, mirroring the retired whole-layer chain's
@@ -903,6 +1021,20 @@ export function hasMaskedFilters(layer: {
  */
 export class MaskedFilterPass {
   private readonly cache = new MaskedFilterCache();
+
+  /**
+   * The STAGE-TARGETED preview tail's cross-frame downsample cache (the plan's
+   * G1 guarantee): one owned texture per (layer, chained upstream key, reduced
+   * dims), reused across drag ticks so the tail-start box-filter DS runs ONCE
+   * per gesture — per upstream-key or target-size change — never per tick.
+   * Owned exact-size textures (the pool does not preserve content across
+   * frames), swept on the builder's once-per-frame sweep like the stage
+   * slots: the release frame touches none of them and the sweep empties the
+   * namespace.
+   */
+  private readonly previewDownsamples = new Map<string, PreviewDownsampleEntry>();
+  private previewDownsampleDevice: GPUDevice | null = null;
+  private readonly previewDownsamplesTouched = new Set<string>();
 
   /**
    * The shared WEIGHT-ONE dummy mask for whole-image stages (B2): a 1x1
@@ -953,68 +1085,165 @@ export class MaskedFilterPass {
     let accOffsetX = 0;
     let accOffsetY = 0;
 
+    // ── Stage-targeted preview state machine (Phase 1) ────────────────────
+    // A drag WITHOUT a stage target (grade drags, gradient handles) starts
+    // directly in 'tail': the builder has already reduced the base and every
+    // stage reruns from scratch — the legacy batch-7c posture, byte-identical
+    // to the pre-Phase-1 preview. A drag WITH a stage target starts in 'lead':
+    // stages keep consulting and REUSING their resident 1:1 slots until the
+    // first miss — or the dragged stage itself — starts the tail, at which
+    // point the current 1:1 upstream is reduced ONCE (cross-frame cached, see
+    // `acquireTailDownsample`) and every stage from there on runs the tail.
+    // The tail's stages never write resident slots, so the release frame
+    // (preview: false → 'exact') re-runs the changed stages 1:1 and the
+    // untouched upstream keeps serving warm slots.
+    let cacheMode: StageCacheMode = params.preview
+      ? (params.liveStageInstanceId !== undefined ? 'lead' : 'tail')
+      : 'exact';
+    // The reduction the Pass applied at the tail start (1 = none). Reported on
+    // the result so the builder stamps the preview density downstream; also
+    // rescales the tail's window contributions back into chain-base texels.
+    let tailPreviewScale = 1;
+    // The chain params re-expressed at the tail's reduced density (the
+    // caller's object verbatim until a tail with a reduction starts).
+    let tailParams = params;
+
     for (let stageIndex = 0; stageIndex < params.stages.length; stageIndex++) {
       const stage = params.stages[stageIndex];
       if (!stage.enabled) continue;
 
       const slotKey = maskedFilterStageCacheKey(params.layerId, stage.instanceId, stageIndex);
+      const entryMode = cacheMode;
       // After an expansion, shift the stage's frame inputs so its ROI and
       // mask-fetch coordinates stay in the layer-local frame: the stage's
       // input texel (0,0) now sits accOffset texels up-left of the chain
       // base's origin (texOrigin shrinks by the same amount), while a rect
       // stated in chain-base texels re-expresses in the current texels at
       // rect − accOffset (the visible content moved right/down INSIDE the
-      // grown texture).
+      // grown texture). In the tail the base params are the re-expressed
+      // reduced-density ones and accOffset has been rescaled into tail texels
+      // (see the transition below), so the same shift composes on top.
+      const loopParams = entryMode === 'tail' ? tailParams : params;
       const stageParams =
         accOffsetX !== 0 || accOffsetY !== 0
           ? {
-            ...params,
-            texOriginX: params.texOriginX + accOffsetX,
-            texOriginY: params.texOriginY + accOffsetY,
-            contentRectInBase: params.contentRectInBase
+            ...loopParams,
+            texOriginX: loopParams.texOriginX + accOffsetX,
+            texOriginY: loopParams.texOriginY + accOffsetY,
+            contentRectInBase: loopParams.contentRectInBase
               ? {
-                x: params.contentRectInBase.x - accOffsetX,
-                y: params.contentRectInBase.y - accOffsetY,
-                w: params.contentRectInBase.w,
-                h: params.contentRectInBase.h,
+                x: loopParams.contentRectInBase.x - accOffsetX,
+                y: loopParams.contentRectInBase.y - accOffsetY,
+                w: loopParams.contentRectInBase.w,
+                h: loopParams.contentRectInBase.h,
               }
               : undefined,
           }
-          : params;
-      const result = this.runStage(
-        encoder, ctx, stageParams, stage, stageIndex, slotKey, chainedSourceKey, current, currentIsLinear,
+          : loopParams;
+      let outcome = this.runStage(
+        encoder, ctx, stageParams, stage, stageIndex, slotKey, chainedSourceKey, current, currentIsLinear, entryMode,
       );
+      // Whether THIS stage started the tail — decided from the PROBE outcome,
+      // before the tail re-run below replaces `outcome` (the claim rule must
+      // see the sentinel, not the tail run's transient result).
+      const enteredTailHere =
+        entryMode === 'lead' && outcome !== undefined && 'enterTail' in outcome;
+
+      // ── The tail-start transition ────────────────────────────────────────
+      // The lead probe missed (or hit the dragged stage itself): reduce the
+      // CURRENT 1:1 upstream once — cross-frame cached per (upstream key,
+      // reduced dims) so a stable drag never re-runs the reduction — then
+      // re-run THIS stage in tail mode over the reduced texture.
+      if (entryMode === 'lead' && outcome && 'enterTail' in outcome) {
+        cacheMode = 'tail';
+        const scale = this.resolveTailPreviewScale(
+          current.width, current.height, params.previewTexelBudget,
+        );
+        if (scale > 1) {
+          current = this.acquireTailDownsample(
+            encoder, ctx, params, current, currentIsLinear, chainedSourceKey, scale,
+          );
+          // The DS output is straight LINEAR by construction (the shared DS
+          // contract) — the tail's decode gates follow it.
+          currentIsLinear = true;
+          tailParams = this.tailChainParams(params, scale);
+          tailPreviewScale = scale;
+          // The accumulated expansion offset re-expresses in the tail's texel
+          // grid so every later per-stage shift composes in ONE unit; the
+          // rounding costs at most half a tail texel on the reported halo
+          // extent (sub-visible, preview-only).
+          accOffsetX = Math.round(accOffsetX / scale);
+          accOffsetY = Math.round(accOffsetY / scale);
+        }
+        // The tail consumes the re-expressed descriptors (scaled spatial
+        // params) — the stage object comes from the SAME array the tail
+        // params carry, so the coverage ordinal enumeration stays aligned.
+        const tailStage = tailParams.stages[stageIndex];
+        const tailStageParams =
+          accOffsetX !== 0 || accOffsetY !== 0
+            ? {
+              ...tailParams,
+              texOriginX: tailParams.texOriginX + accOffsetX,
+              texOriginY: tailParams.texOriginY + accOffsetY,
+              contentRectInBase: tailParams.contentRectInBase
+                ? {
+                  x: tailParams.contentRectInBase.x - accOffsetX,
+                  y: tailParams.contentRectInBase.y - accOffsetY,
+                  w: tailParams.contentRectInBase.w,
+                  h: tailParams.contentRectInBase.h,
+                }
+                : undefined,
+            }
+            : tailParams;
+        outcome = this.runStage(
+          encoder, ctx, tailStageParams, tailStage, stageIndex, slotKey, chainedSourceKey, current, currentIsLinear, 'tail',
+        );
+      }
+
       // Preview frames never claim a slot: the sweep must behave as if this
       // layer paused (its resident slots stay untouched-but-unseen and are
       // re-run FULL on the release frame, whose new stage params key misses).
-      if (!params.preview) params.touchedSlots?.add(slotKey);
-      if (result) {
-        current = result.texture;
+      // The stage-targeted refinement: a lead stage that HIT (or passed
+      // through) still claims its slot — the reuse is the point of Phase 1 —
+      // while the stage where the tail started claims nothing (its tail run
+      // wrote transients).
+      if (entryMode !== 'tail' && !enteredTailHere) {
+        params.touchedSlots?.add(slotKey);
+      }
+      if (outcome && !('enterTail' in outcome)) {
+        current = outcome.texture;
         currentIsLinear = true;
-        if (result.window) {
-          accOffsetX += result.window.x;
-          accOffsetY += result.window.y;
+        if (outcome.window) {
+          accOffsetX += outcome.window.x;
+          accOffsetY += outcome.window.y;
         }
         // The chained key binds the slot AND the stage's full validity: any
         // re-run of this stage (params, upstream, or mask) changes it, so
         // downstream stages take their FULL path next frame — conservative and
         // truthful, since a recomposed upstream rect may feed this stage's
         // kernel window.
-        chainedSourceKey = `${chainedSourceKey}|${slotKey}@${result.validityKey}`;
+        chainedSourceKey = `${chainedSourceKey}|${slotKey}@${outcome.validityKey}`;
       }
     }
 
+    // The tail's window contributions accumulated in TAIL texels (the
+    // transition rescaled the offset); report the window in CHAIN-BASE texels
+    // by scaling back up, so the builder's logical conversion — which divides
+    // by the FULL-resolution density a stage-targeted frame carries — stays
+    // scale-agnostic. A scale of 1 is the identity (the legacy reporting).
+    const windowRescale = tailPreviewScale;
     return {
       texture: current,
       outputIsLinear: currentIsLinear,
       chainOutputKey: chainedSourceKey,
+      previewScale: tailPreviewScale,
       ...(accOffsetX !== 0 || accOffsetY !== 0
         ? {
           window: {
-            x: accOffsetX,
-            y: accOffsetY,
-            w: current.width,
-            h: current.height,
+            x: accOffsetX * windowRescale,
+            y: accOffsetY * windowRescale,
+            w: current.width * windowRescale,
+            h: current.height * windowRescale,
             beyondSource: true as const,
           },
         }
@@ -1025,19 +1254,171 @@ export class MaskedFilterPass {
   /**
    * Sweep every cache slot the current frame did not touch. Called ONCE per
    * frame by the builder (a per-layer sweep would evict other layers' fresh
-   * entries — same discipline as the confinement bake sweep).
+   * entries — same discipline as the confinement bake sweep). The tail-start
+   * downsample cache sweeps on the same rhythm: entries the frame did not
+   * reduce-into die, and a non-preview frame's empty touched set empties the
+   * whole namespace.
    */
   sweep(seen: ReadonlySet<string>): void {
     this.cache.sweep(seen);
+    for (const [key, entry] of this.previewDownsamples) {
+      if (!this.previewDownsamplesTouched.has(key)) {
+        entry.texture.destroy();
+        this.previewDownsamples.delete(key);
+      }
+    }
+    this.previewDownsamplesTouched.clear();
   }
 
   /** Teardown seam for engine destroy (wired through `engineContentCache`). */
   clear(): void {
     this.cache.clear();
+    for (const entry of this.previewDownsamples.values()) entry.texture.destroy();
+    this.previewDownsamples.clear();
+    this.previewDownsamplesTouched.clear();
     if (this.weightOneTexture) this.weightOneTexture.destroy();
     this.weightOneTexture = null;
     this.weightOneView = null;
     this.weightOneDevice = null;
+  }
+
+  /**
+   * The tail-start reduction factor for the current 1:1 upstream texture —
+   * the SAME area-budget policy the whole-chain preview DS uses
+   * (`downsampleForFilterPreview`): FAST_DOWNSAMPLING locks the legacy fixed
+   * budget; otherwise the frame's visible-area budget rides the render hints
+   * and falls back to the fixed budget without a UI context (tests, exports).
+   */
+  private resolveTailPreviewScale(width: number, height: number, budget: number | undefined): number {
+    const effective = FAST_DOWNSAMPLING ? DEFAULT_TEXEL_BUDGET : (budget ?? DEFAULT_TEXEL_BUDGET);
+    return resolveDownscaleFactor(width, height, effective);
+  }
+
+  /**
+   * Re-express the chain params at the tail's reduced density (the tail-start
+   * transition). The builder passed the 1:1 terms (it never reduces the base
+   * for a stage-targeted drag); the tail stages consume the reduced grid, so
+   * every density-bearing quantity scales by 1/previewScale — the SAME
+   * transforms the builder's whole-chain preview applies upstream of the
+   * chain:
+   *   • texelsPerLogical ÷ scale (both the raster-density and the
+   *     vector-transient-derived forms divide exactly);
+   *   • contentRectInBase: outward-rounded {@link scaleRectDown};
+   *   • coverage bounds: outward-rounded scaleRectDown (the bake's bitmap
+   *     dims stay verbatim — the compose's mask fetch is normalized against
+   *     the bounds rect, so texel density is free);
+   *   • the stage descriptors' resolution-dependent params via the SHARED
+   *     `scaleFilterParams` (blur σ, mosaic block size, motion-blur
+   *     distance — the same helper the whole-chain preview path uses, so the
+   *     two paths cannot drift).
+   * texOrigin is NOT shifted here: the per-stage loop applies the accumulated
+   * expansion offset on top (rescaled into the tail's texel grid by `run`).
+   * A scale of 1 returns the params verbatim (no re-expression needed).
+   */
+  private tailChainParams(params: MaskedFilterChainParams, scale: number): MaskedFilterChainParams {
+    if (!(scale > 1)) return params;
+    return {
+      ...params,
+      texelsPerLogical: params.texelsPerLogical / scale,
+      contentRectInBase: params.contentRectInBase
+        ? scaleRectDown(params.contentRectInBase, scale)
+        : undefined,
+      coverageMask: params.coverageMask
+        ? { ...params.coverageMask, bounds: scaleRectDown(params.coverageMask.bounds, scale) }
+        : undefined,
+      stages: params.stages.map((stage) => ({
+        ...stage,
+        params: scaleFilterParams(
+          stage.category as FilterCategory,
+          stage.params as LayerFilterParams,
+          1 / scale,
+        ) as unknown as typeof stage.params,
+      })),
+    };
+  }
+
+  /**
+   * The tail-start upstream reduction with its cross-frame cache (the G1
+   * guarantee): within a drag the tail's upstream identity — the chained key
+   * of every reused 1:1 slot plus the base upstream key — is stable, and so
+   * are the reduced dims, so the reduced texture is reused across ticks and
+   * the box-filter DS dispatch runs ONCE per gesture (per upstream-key or
+   * target-size change), never per tick. On a miss the reduction goes through
+   * the SHARED whole-chain DS primitive into a frame transient (the exact
+   * decode/premultiply/budget contract, zero policy duplication) and blits
+   * into an owned exact-size slot; the blit rides the same key change as the
+   * dispatch, so it costs once per gesture too.
+   */
+  private acquireTailDownsample(
+    encoder: GPUCommandEncoder,
+    ctx: MaskedFilterPassContext,
+    params: MaskedFilterChainParams,
+    src: LayerTexture,
+    srcIsLinear: boolean,
+    chainedUpstreamKey: string,
+    scale: number,
+  ): LayerTexture {
+    const { device, workingFormat } = ctx;
+    const width = Math.max(1, Math.ceil(src.width / scale));
+    const height = Math.max(1, Math.ceil(src.height / scale));
+    const key = `${params.layerId}|${chainedUpstreamKey}|${width}x${height}`;
+    this.previewDownsamplesTouched.add(key);
+    if (this.previewDownsampleDevice !== device) {
+      // A device switch invalidates every cached texture (they belong to the
+      // old device) — destroy before rebuilding, the stage-cache discipline.
+      for (const entry of this.previewDownsamples.values()) entry.texture.destroy();
+      this.previewDownsamples.clear();
+      this.previewDownsampleDevice = device;
+    }
+    const cached = this.previewDownsamples.get(key);
+    if (cached && cached.width === width && cached.height === height) {
+      return new LayerTexture({
+        texture: cached.texture,
+        width,
+        height,
+        allocatedWidth: width,
+        allocatedHeight: height,
+        format: workingFormat,
+      });
+    }
+    // MISS (same resolution, same budget policy, same premultiply/decode
+    // flags as the whole-chain DS — one reduction implementation).
+    const reduced = downsampleForFilterPreview(encoder, ctx, { id: params.layerId }, {
+      src,
+      srcIsLinear,
+      slotName: 'filter-preview-tail',
+      previewLayerId: params.layerId,
+      texelBudget: params.previewTexelBudget,
+    });
+    const texture = device.createTexture({
+      size: [width, height, 1],
+      format: workingFormat,
+      // Read back by the tail's stages (Gaussian H / compose) and written once
+      // by the blit below — no compute write, no render attachment.
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      label: `Masked Filter Preview Tail DS (${params.layerId})`,
+    });
+    encoder.copyTextureToTexture(
+      { texture: reduced.texture.texture },
+      { texture, origin: [0, 0, 0] },
+      [width, height, 1],
+    );
+    if (cached) cached.texture.destroy();
+    this.previewDownsamples.set(key, {
+      key,
+      width,
+      height,
+      texture,
+      view: texture.createView(),
+    });
+    return new LayerTexture({
+      texture,
+      width,
+      height,
+      allocatedWidth: width,
+      allocatedHeight: height,
+      format: workingFormat,
+    });
   }
 
   /**
@@ -1073,7 +1454,10 @@ export class MaskedFilterPass {
   /**
    * Run ONE masked filter stage against `base` (the previous stage's output or
    * the chain base), serving it from its cache slot when both validity axes are
-   * unchanged.
+   * unchanged. `cacheMode` threads the stage-targeted preview discipline (see
+   * {@link StageCacheMode}): 'exact' is the legacy 1:1 semantics, 'lead' is
+   * the same plus an ENTER-TAIL sentinel on the first miss (or the dragged
+   * stage), 'tail' is the legacy preview posture (transients, no cache).
    */
   private runStage(
     encoder: GPUCommandEncoder,
@@ -1085,7 +1469,8 @@ export class MaskedFilterPass {
     upstreamStageKey: string,
     base: LayerTexture,
     baseIsLinear: boolean,
-  ): StageOutcome | undefined {
+    cacheMode: StageCacheMode,
+  ): StageRunResult {
     const { device, workingFormat } = ctx;
     const coverage = stage.coverage;
 
@@ -1098,7 +1483,7 @@ export class MaskedFilterPass {
     // the `!coverage` narrowing exists to prevent).
     if (stage.category === 'blur' && !stage.mask && !coverage) {
       return this.runUnmaskedBlur(
-        encoder, ctx, params, stage, stageIndex, slotKey, upstreamStageKey, base, baseIsLinear,
+        encoder, ctx, params, stage, stageIndex, slotKey, upstreamStageKey, base, baseIsLinear, cacheMode,
       );
     }
 
@@ -1199,9 +1584,12 @@ export class MaskedFilterPass {
     // deliberately NO mutable flag reused across the branch (the legacy chain's
     // pre-cleared `isFirst` made its guarded first-dispatch arguments dead —
     // this pass's first-miss handling must stay live and is pinned by tests).
-    // PREVIEW frames never consult the cache at all: every stage reruns from
-    // scratch against frame-transient stand-ins (see `preview` on the params).
-    const existing = params.preview ? undefined : this.cache.get(slotKey, device);
+    // TAIL frames never consult the cache at all: every stage reruns from
+    // scratch against frame-transient stand-ins. LEAD frames (the
+    // stage-targeted preview's pre-tail probe) consult it like an exact frame
+    // — a hit REUSES the resident 1:1 slot, a miss (or the dragged stage
+    // itself) hands the tail start back to `run`.
+    const existing = cacheMode === 'tail' ? undefined : this.cache.get(slotKey, device);
     const sourceKey = `${upstreamStageKey}|${stageParamsKey(stage)}`;
     const dimsChanged =
       !!existing && (existing.width !== base.width || existing.height !== base.height);
@@ -1211,9 +1599,19 @@ export class MaskedFilterPass {
     // output: serve it with ZERO dispatches (a static frame never re-filters).
     // The slot's recorded key binds sourceKey AND maskKey, so any mask move,
     // re-bake, or upstream change misses this branch and takes a compose path.
-    if (existing && !dimsChanged && existing.key === `${sourceKey}|${maskKey}`) {
+    // In lead mode the dragged stage NEVER serves on a hit (its dial is what
+    // moved — the tail must start here even when the key happens to match).
+    if (
+      existing && !dimsChanged && existing.key === `${sourceKey}|${maskKey}` &&
+      (cacheMode !== 'lead' || stage.instanceId !== params.liveStageInstanceId)
+    ) {
       return { texture: stageTexture(existing, workingFormat), validityKey: existing.key };
     }
+    // Lead probe miss: do NOT run the stage 1:1 — `run` reduces the current
+    // upstream once (cross-frame cached) and re-invokes this stage in tail
+    // mode. Returning without slot bookkeeping keeps the resident cache
+    // untouched by preview frames.
+    if (cacheMode === 'lead') return { enterTail: true };
 
     // ── ROI maths (base texels) ─────────────────────────────────────────
     // Painted stages confine through the ROI: the write rect is the mask
@@ -1332,9 +1730,9 @@ export class MaskedFilterPass {
     }
 
     // ── Slot acquisition (re-created on dims change) ────────────────────
-    // Preview frames stand in a frame-transient for the slot — nothing here
+    // Tail frames stand in a frame-transient for the slot — nothing here
     // touches the cross-frame cache.
-    const entry = params.preview
+    const entry = cacheMode === 'tail'
       ? this.previewSlot(slotKey, ctx, { width: base.width, height: base.height }, params.layerId)
       : (!existing || dimsChanged)
         ? this.ensureSlot(slotKey, device, ctx, { width: base.width, height: base.height }, params.layerId, stage.instanceId, stageIndex)
@@ -1559,7 +1957,8 @@ export class MaskedFilterPass {
     upstreamStageKey: string,
     base: LayerTexture,
     baseIsLinear: boolean,
-  ): StageOutcome | undefined {
+    cacheMode: StageCacheMode,
+  ): StageRunResult {
     const { device, workingFormat } = ctx;
 
     // ── σ resolution (ahead of the window decision) ─────────────────────
@@ -1589,9 +1988,11 @@ export class MaskedFilterPass {
       : undefined;
 
     // ── Validity keys + the FULL-vs-hit decision (no INCREMENTAL path) ──
-    // PREVIEW frames never consult the cache (see `preview` on the params):
-    // every drag frame reruns the blur against frame transients.
-    const existing = params.preview ? undefined : this.cache.get(slotKey, device);
+    // TAIL frames never consult the cache (the preview posture): every drag
+    // frame reruns the blur against frame transients. LEAD frames probe the
+    // resident slot like an exact frame — a hit reuses it, a miss (or the
+    // dragged stage) hands the tail start to `run`.
+    const existing = cacheMode === 'tail' ? undefined : this.cache.get(slotKey, device);
     const sourceKey = `${upstreamStageKey}|${stageParamsKey(stage)}`;
     const maskKey = stageMaskKey(stage, 0);
     // BeyondSource slots live at the EXPANDED dims (σ-dependent), legacy slots
@@ -1600,7 +2001,10 @@ export class MaskedFilterPass {
     const dimsChanged =
       !!existing && (existing.width !== outW || existing.height !== outH);
     const fullRun = !existing || dimsChanged || existing.sourceKey !== sourceKey;
-    if (existing && !dimsChanged && existing.key === `${sourceKey}|${maskKey}`) {
+    if (
+      existing && !dimsChanged && existing.key === `${sourceKey}|${maskKey}` &&
+      (cacheMode !== 'lead' || stage.instanceId !== params.liveStageInstanceId)
+    ) {
       // A warm beyondSource hit must still stamp its expansion: the slot IS
       // the expanded window, and the chain result / downstream geometry depend
       // on the stamp every frame, not only on re-runs.
@@ -1610,6 +2014,11 @@ export class MaskedFilterPass {
         ...(beyondWindow ? { window: beyondWindow } : {}),
       };
     }
+    // Lead probe miss: do NOT run the blur 1:1 — `run` reduces the current
+    // upstream once (cross-frame cached) and re-invokes this stage in tail
+    // mode. Returning before the window maths keeps the resident cache and
+    // its slot acquisition untouched by preview frames.
+    if (cacheMode === 'lead') return { enterTail: true };
 
     // ── Window maths (base texels) ──────────────────────────────────────
     let win: TexelRect;
@@ -1661,9 +2070,9 @@ export class MaskedFilterPass {
     // the whole output). The slot's target dims are the OUTPUT extent
     // (base-sized legacy, σ-expanded beyondSource).
     const entryDims = { width: outW, height: outH };
-    const entry = (params.preview && winCoversBase)
+    const entry = (cacheMode === 'tail' && winCoversBase)
       ? undefined
-      : params.preview
+      : cacheMode === 'tail'
         ? this.previewSlot(slotKey, ctx, entryDims, params.layerId)
         : (!existing || dimsChanged)
           ? this.ensureSlot(slotKey, device, ctx, entryDims, params.layerId, stage.instanceId, stageIndex)

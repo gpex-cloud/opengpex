@@ -107,22 +107,35 @@ import { publish, consume, consumedThrough as mailboxConsumedThrough } from '../
 // session, tests) take the type from this station module.
 
 /**
- * Fast-track transient key carrying the in-drag filter-preview layer id — the
- * live GLOBAL-RECALC slider drag flag of the AdjustmentDrawer's continuous
- * pointermove stream. The key names the LAYER WHOSE FILTER CHAIN renders as
- * an interactive drag preview — filter-category-agnostic (any chain content:
- * blur, sharpen, mosaic, …), never a specific effect. While set for a layer,
- * the render graph's masked-filter builder runs that layer's filter chain at
- * a reduced resolution and hands
- * the low-resolution result straight downstream (no cache slot, no upsample);
+ * Fast-track transient key carrying the in-drag filter-preview payload — the
+ * live GLOBAL-RECALC slider drag flag of the adjustment/filter panels'
+ * continuous pointermove stream. The payload names the LAYER WHOSE FILTER
+ * CHAIN renders as an interactive drag preview — filter-category-agnostic
+ * (any chain content: blur, sharpen, mosaic, …), never a specific effect —
+ * and (since the stage-targeted preview) optionally the id of the filter
+ * instance CURRENTLY BEING EDITED (the dial the pointer is on). Two wire
+ * forms share the key, parsed by
+ * {@link parseFilterPreviewPayload}:
+ *   • `'L1'` — the whole-chain preview (AdjustmentDrawer / GradientOverlay
+ *     writes: an upstream grade or gradient edit invalidates the whole chain,
+ *     so the render graph re-runs it from a reduced base);
+ *   • `{ layerId, liveInstanceId }` — the stage-targeted preview
+ *     (FiltersDrawer dial drags): the render graph reuses the 1:1 resident
+ *     cache slots upstream of the first invalidated stage and re-runs only
+ *     the tail from there.
+ * While set for a layer, the render graph's masked-filter builder runs that
+ * layer's filter chain in the preview posture (whole-chain reduced, or the
+ * stage-targeted tail) and hands
+ * the reduced result straight downstream (no cache slot, no upsample);
  * the exact `payload.exact` write that lands the gesture's final value ends
  * the preview, and the next frame re-runs 1:1 into the cache slots.
  *
  * Written through the GENERIC `fast.setTransient` channel (the straighten /
  * vector transient discipline — no dedicated facade method): the drawer's
- * fast-track handler writes the layer id on every non-exact drag tick and
+ * fast-track handler writes the layer id (or the live-edit object) on
+ * every non-exact drag tick and
  * writes `null` on the exact write / gesture end. Read by the engine bridge
- * ONLY through {@link filterTickOf}, whose `typeof` guard treats `null`
+ * ONLY through {@link filterTickOf}, whose parse helper treats `null`
  * (the clear write) and any half-written shape as "no drag". VALUE-MIRROR
  * semantics (NOT the consume-once mailbox below): overwritten by every drag
  * tick, cleared once at gesture end, re-readable every frame. Like the
@@ -198,14 +211,74 @@ export const FILTER_STROKE_DIRTY_KEY = 'filterStrokeDirty';
 export interface FilterHint {
   /** The layer whose filter chain is currently in interactive drag preview, if any. */
   readonly filterPreviewLayerId?: string;
+  /**
+   * The id of the filter instance CURRENTLY BEING EDITED (the dial the pointer
+   * is on), when the payload carries it (the FiltersDrawer's per-dial
+   * fast-track write). NOT a preview property — it names the live-edit target
+   * itself; the render graph uses it to scope WHICH chain stages may reuse
+   * their cache slots. Absent for whole-chain writes (grade drags, gradient
+   * handles) — the render graph then runs the layer's ENTIRE chain from the
+   * reduced base (the legacy batch-7c posture), because an upstream grade
+   * change invalidates every downstream cache slot anyway.
+   */
+  readonly filterLiveInstanceId?: string;
   /** Consume-once handoff of a live filter-mask stroke's transient dirty rect. */
   readonly filterStrokeDirtyRect?: (layerId: string, instanceId: string) => FilterStrokeRect | undefined;
 }
 
-/** The filter-preview layer id currently parked in the volatile (undefined = no drag). */
-function previewOf(volatile: VolatileState): string | undefined {
-  const raw = volatile.transient[FILTER_PREVIEW_TRANSIENT_KEY];
-  return typeof raw === 'string' ? raw : undefined;
+// ─── Preview payload contract (the value-mirror's wire forms) ────────────────
+
+/**
+ * The parsed form of the {@link FILTER_PREVIEW_TRANSIENT_KEY} payload: the
+ * layer in drag preview, plus (when the writer knows it) the id of the filter
+ * instance CURRENTLY BEING EDITED. The two wire forms share one semantic —
+ * "this layer's chain renders as an interactive drag preview" — and differ
+ * only in how narrowly the render graph may scope the recomputation:
+ *
+ *   • `'L1'` (the legacy string form, still written by the AdjustmentDrawer /
+ *     GradientOverlay): the WHOLE chain re-runs from the reduced base — an
+ *     upstream grade/gradient edit invalidates every downstream cache slot,
+ *     so there is nothing upstream to reuse.
+ *   • `{ layerId, liveInstanceId }` (the FiltersDrawer's dial drag): the
+ *     render graph may reuse the 1:1 resident cache slots UPSTREAM of the
+ *     first invalidated stage and only re-run the tail from there (the
+ *     stage-targeted preview tail — see MaskedFilterPass).
+ */
+export interface FilterPreviewTarget {
+  readonly layerId: string;
+  /** The id of the filter instance currently being edited (the live dial's owner). */
+  readonly liveInstanceId?: string;
+}
+
+/**
+ * Parse the raw transient value into a {@link FilterPreviewTarget}. THE single
+ * place the untyped container value meets this station's typed contract:
+ * accepts the legacy string form (`'L1'`) and the object form
+ * (`{ layerId, liveInstanceId? }`); `null` (the clear write) and any
+ * half-written or foreign shape read back as `undefined` — no drag. Every
+ * reader of the preview mirror (the station's own `filterTickOf` and any
+ * future direct consumer) resolves through this helper, so a new wire form
+ * only ever lands here.
+ */
+export function parseFilterPreviewPayload(raw: unknown): FilterPreviewTarget | undefined {
+  if (typeof raw === 'string') return raw.length > 0 ? { layerId: raw } : undefined;
+  if (raw !== null && typeof raw === 'object') {
+    const candidate = raw as { readonly layerId?: unknown; readonly liveInstanceId?: unknown };
+    if (typeof candidate.layerId === 'string' && candidate.layerId.length > 0) {
+      return {
+        layerId: candidate.layerId,
+        ...(typeof candidate.liveInstanceId === 'string' && candidate.liveInstanceId.length > 0
+          ? { liveInstanceId: candidate.liveInstanceId }
+          : {}),
+      };
+    }
+  }
+  return undefined;
+}
+
+/** The preview target currently parked in the volatile (undefined = no drag). */
+function previewOf(volatile: VolatileState): FilterPreviewTarget | undefined {
+  return parseFilterPreviewPayload(volatile.transient[FILTER_PREVIEW_TRANSIENT_KEY]);
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -279,8 +352,10 @@ export function consumedThrough(volatile: VolatileState, layerId: string): numbe
  * bundle carries a mirror AND a write-back verb.
  */
 export function filterTickOf(volatile: VolatileState): FilterHint {
+  const preview = previewOf(volatile);
   return {
-    filterPreviewLayerId: previewOf(volatile),
+    filterPreviewLayerId: preview?.layerId,
+    filterLiveInstanceId: preview?.liveInstanceId,
     filterStrokeDirtyRect: (layerId: string, instanceId: string) =>
       consumeStrokeRect(volatile, layerId, instanceId),
   };

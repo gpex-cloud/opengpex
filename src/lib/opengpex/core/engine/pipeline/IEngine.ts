@@ -184,6 +184,17 @@ export interface RenderHints {
   /** The layer whose filter chain renders as an interactive drag preview, if any. */
   readonly filterPreviewLayerId?: string;
   /**
+   * The id of the filter instance CURRENTLY BEING EDITED (the dial the pointer
+   * is on), when the volatile payload carries it (the FiltersDrawer's
+   * stage-targeted drag). NOT a preview property — it names the live-edit
+   * target itself. Absent for whole-chain previews (grade drags, gradient
+   * handles, the legacy string payload form) — the masked-filter chain then
+   * re-runs entirely from the reduced base. When present, the chain's Pass
+   * reuses the upstream 1:1 resident cache slots and only re-runs the tail
+   * from the first invalidated stage (the stage-targeted preview tail).
+   */
+  readonly filterLiveInstanceId?: string;
+  /**
    * Texel budget for the interactive filter-preview downsample, derived per
    * read by the render bridge (`RenderController`) from visible canvas area.
    * Absent → no live preview, or fallback to DEFAULT_TEXEL_BUDGET.
