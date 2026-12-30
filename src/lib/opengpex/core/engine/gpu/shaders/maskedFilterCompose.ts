@@ -398,6 +398,22 @@ export const MASKED_FILTER_FILM_GRAIN_LANE_FINE = 0xa1d3e7c5;
  * surfaces can never disagree on the clamp. */
 export const MASKED_FILTER_FILM_GRAIN_CELL_MIN = 1;
 
+/** Reference short edge (px) at which `filmGrain.size` equals raw pixels.
+ * Scaling by `min(w, h) / REF` keeps perceived grain size consistent across
+ * image resolutions when viewed fit-to-screen. */
+export const MASKED_FILTER_FILM_GRAIN_REF_MIN_SIDE = 1500;
+
+/** Convert a frame-relative `filmGrain.size` into texel cell size for the
+ * target texture dimensions (clamped to {@link MASKED_FILTER_FILM_GRAIN_CELL_MIN}). */
+export function filmGrainCellPx(size: number, dimsW: number, dimsH: number): number {
+  const minSide = Math.min(dimsW, dimsH);
+  if (minSide <= 0) return Math.max(MASKED_FILTER_FILM_GRAIN_CELL_MIN, size);
+  return Math.max(
+    MASKED_FILTER_FILM_GRAIN_CELL_MIN,
+    size * (minSide / MASKED_FILTER_FILM_GRAIN_REF_MIN_SIDE),
+  );
+}
+
 /** The film grain roughness-mix coefficients (see
  * `filmGrainRoughnessWeights` for the shape). Exported so the WGSL template
  * interpolates the SAME numbers — a TS/WGSL formula fork is structurally

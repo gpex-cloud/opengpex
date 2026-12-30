@@ -315,6 +315,7 @@ import {
   FILTER_CLARITY_SIGMA,
   FILTER_SHARPEN_SIGMA,
   FILTER_TEXTURE_SIGMA,
+  filmGrainCellPx,
   filterNoiseSeedFromInstanceId,
   packMaskedFilterComposeUniform,
   spongeModeToCode,
@@ -722,6 +723,8 @@ function stageParamNumber(value: unknown, fallback: number): number {
  */
 function stageAuxPayload(
   stage: MaskedFilterStageDesc,
+  texW: number,
+  texH: number,
 ): Pick<
   MaskedFilterComposeUniformParams,
   'aux0' | 'aux1' | 'aux2' | 'aux3Seed' | 'vignetteOffsetX' | 'vignetteOffsetY' | 'vignetteRoundness'
@@ -771,7 +774,7 @@ function stageAuxPayload(
         : (Math.imul(userSeed, 0x9e3779b1) ^ instanceSeed) >>> 0;
     return {
       aux0: Math.min(1, Math.max(0, stageParamNumber(raw.amount, 0) / 100)),
-      aux1: Math.max(1, stageParamNumber(raw.size, 2)),
+      aux1: filmGrainCellPx(stageParamNumber(raw.size, 2), texW, texH),
       aux2: Math.min(1, Math.max(0, stageParamNumber(raw.roughness, 50) / 100)),
       aux3Seed,
     };
@@ -1436,7 +1439,7 @@ export class MaskedFilterPass {
       // geometry, motion blur direction/radius). The aux word is part of
       // what the stage's params sourceKey already covers, so a parameter
       // change still invalidates the slot upstream of this pack.
-      ...stageAuxPayload(stage),
+      ...stageAuxPayload(stage, base.width, base.height),
       // The compose reads the UPSTREAM base (never the slot), so the decode
       // gate follows the base's actual domain.
       baseIsLinear,

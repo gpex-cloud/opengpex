@@ -86,6 +86,8 @@ import { AdjustPrePass } from '../composite/AdjustPrePass';
 import { isSourceLinear } from '../support/sourceDomain';
 import { downsampleForFilterPreview } from '../support/filterDispatch';
 import { murmurHash3_x86_128 } from '@opengpex/editor/core/helpers/hash';
+import { scaleFilterParams } from '@opengpex/editor/core/layer/filters';
+import type { FilterCategory, LayerFilterParams } from '@opengpex/editor/core/types';
 import { vectorSourceSig } from '../../scene/compositeSignature';
 import { isFilterMaskLiveKey } from '../../scene/translators/filters';
 import {
@@ -454,45 +456,19 @@ export function prepareMaskedFilterSources(
       }
       : undefined;
 
-    // Scale spatial filter parameters to match the reduced preview grid so the
-    // perceived blur radius, mosaic block size and motion-blur streak length
-    // match the 1:1 release frame. blur σ and motionBlur distance are
-    // continuous texel quantities dispatched raw — plain division, no
-    // rounding and no lower bound (a distance of 0 stays 0); mosaic's block
-    // size alone must stay an integer >= 2 because the block GRID is
-    // integral. noise / vignette parameters are resolution-independent
-    // (perceptual-domain amounts and normalized geometry) and pass through.
+    // Scale resolution-dependent filter parameters (`scale: 'float' | 'round'`
+    // in FILTER_DEFS: blur.sigma, mosaic.blockSize, motionBlur.distance) to
+    // match the reduced preview grid. `filmGrain.size` is frame-relative and
+    // scales automatically via `filmGrainCellPx` against the reduced texture.
     const chainStages = previewScale > 1
-      ? stages.map((stage) => {
-        if (stage.category === 'blur') {
-          return {
-            ...stage,
-            params: {
-              ...stage.params,
-              sigma: (stage.params as { readonly sigma: number }).sigma / previewScale,
-            },
-          };
-        }
-        if (stage.category === 'mosaic') {
-          return {
-            ...stage,
-            params: {
-              ...stage.params,
-              blockSize: Math.max(2, Math.round((stage.params as { readonly blockSize: number }).blockSize / previewScale)),
-            },
-          };
-        }
-        if (stage.category === 'motionBlur') {
-          return {
-            ...stage,
-            params: {
-              ...stage.params,
-              distance: (stage.params as { readonly distance: number }).distance / previewScale,
-            },
-          };
-        }
-        return stage;
-      })
+      ? stages.map((stage) => ({
+        ...stage,
+        params: scaleFilterParams(
+          stage.category as FilterCategory,
+          stage.params as LayerFilterParams,
+          1 / previewScale,
+        ) as unknown as typeof stage.params,
+      }))
       : stages;
 
     const chainParams: MaskedFilterChainParams = {

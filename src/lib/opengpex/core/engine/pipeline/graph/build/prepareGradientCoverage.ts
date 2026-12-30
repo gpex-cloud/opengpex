@@ -125,17 +125,26 @@ class GradientCoverageBakeCache {
     if (existing && existing.key === contentKey && existing.width === maskW && existing.height === maskH) {
       return existing.texture;
     }
-    existing?.texture.destroy();
 
-    const texture = device.createTexture({
-      size: [maskW, maskH, 1],
-      format: 'rgba8unorm',
-      // COPY_SRC: the per-stage bake is gathered into the consumer's array
-      // texture by texture copy (prepareAdjustCoverage / prepareMaskedFilterCoverage).
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
-      label: `Gradient Coverage (${slotKey})`,
-    });
-    this.entries.set(slotKey, { key: contentKey, texture, width: maskW, height: maskH });
+    // Reuse the existing texture in place when dimensions are unchanged so
+    // interactive drags (e.g. sliding the midpoint) never destroy/reallocate
+    // a multi-megabyte GPUTexture on every frame.
+    let texture: GPUTexture;
+    if (existing && existing.width === maskW && existing.height === maskH) {
+      texture = existing.texture;
+      existing.key = contentKey;
+    } else {
+      existing?.texture.destroy();
+      texture = device.createTexture({
+        size: [maskW, maskH, 1],
+        format: 'rgba8unorm',
+        // COPY_SRC: the per-stage bake is gathered into the consumer's array
+        // texture by texture copy (prepareAdjustCoverage / prepareMaskedFilterCoverage).
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+        label: `Gradient Coverage (${slotKey})`,
+      });
+      this.entries.set(slotKey, { key: contentKey, texture, width: maskW, height: maskH });
+    }
 
     // Uniform: dims, flags, bake transform and the term's raw parameters —
     // the shader clamps/derives exactly like the TS authority (min radii,

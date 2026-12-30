@@ -18,11 +18,11 @@
  */
 
 /**
- * downsampleFactor.ts — Pure area-capped power-of-two downscale factor helper.
+ * downsampleFactor.ts — Pure area-capped integer downscale factor helper.
  *
  * Given an extent `(width, height)` and a pixel budget `maxPixels`, returns the
- * smallest power-of-two integer divisor (`1`, `2`, `4`, …) whose reduced area
- * fits within `maxPixels`. Pure math — no WebGPU imports, no preview coupling.
+ * smallest positive integer divisor (`1`, `2`, `3`, …) whose reduced area fits
+ * within `maxPixels`. Pure math — no WebGPU imports, no preview coupling.
  *
  * @module core/engine/pipeline/graph/support/downsampleFactor
  */
@@ -31,7 +31,7 @@
 export const DEFAULT_TEXEL_BUDGET = 1_048_576;
 
 /**
- * Resolve the smallest power-of-two integer divisor `factor >= 1` such that
+ * Resolve the smallest positive integer divisor `factor >= 1` such that
  * `(width * height) / (factor * factor) <= maxPixels`.
  * Degenerate (non-finite / non-positive) extents or budgets return `1`.
  */
@@ -46,6 +46,6 @@ export function resolveDownscaleFactor(
   const area = width * height;
   if (area <= maxPixels) return 1;
   let factor = 1;
-  while (area / (factor * factor) > maxPixels) factor *= 2;
+  while (area / (factor * factor) > maxPixels) factor += 1;
   return factor;
 }

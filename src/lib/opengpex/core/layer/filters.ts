@@ -163,8 +163,9 @@ export const filmGrainFilterDef = {
   label: 'Film Grain',
   params: {
     amount: { kind: 'number', min: 0, max: 100, default: 30 },
-    // Tight cap: the coarse octave runs at size * 2, so size 3 already spans 6px.
-    size: { kind: 'number', min: 1, max: 3, default: 2, scale: 'float' },
+    // Relative to the texture's short edge (scaled in MaskedFilterPass via
+    // filmGrainCellPx), so omit `scale` here to avoid double-scaling on resize.
+    size: { kind: 'number', min: 1, max: 3, default: 2 },
     roughness: { kind: 'number', min: 0, max: 100, default: 50 },
     seed: { kind: 'number', min: 0, max: 999999, default: 0, integer: true },
   },
