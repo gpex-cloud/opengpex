@@ -37,7 +37,12 @@
  *     whose filter chain renders as an interactive drag preview — category-
  *     agnostic, not tied to any specific filter kind), a plain VALUE
  *     MIRROR: overwritten by every drag tick, written `null` once at gesture
- *     end, re-readable by any consumer every frame.
+ *     end, re-readable by any consumer every frame. The preview's TEXEL
+ *     BUDGET is deliberately NOT parked here — it is a per-read DERIVATION
+ *     from the frame facts (`filterTickOf`'s second argument) rather than
+ *     gesture-authored state: every fact it depends on (viewport, canvas,
+ *     camera scale) is static across a slider drag, so deriving at read time
+ *     needs no lock and can never go stale.
  *   • `filterStrokeDirty` — per-layer stroke dirty-rect records, a
  *     CONSUME-ONCE MAILBOX instance family parked inside the same container
  *     (one mailbox instance per host layer id, addressed by mailId).
@@ -94,7 +99,7 @@
  * module state and no extra test seam to clear.
  */
 
-import type { Layer, RenderHints, FilterStrokeRect, VolatileState } from '@opengpex/editor/core/types';
+import type { Layer, FilterStrokeRect, VolatileState } from '@opengpex/editor/core/types';
 import { LayerUtils } from '@opengpex/editor/core/layer/utils';
 import { publish, consume, consumedThrough as mailboxConsumedThrough } from '../mailbox';
 
@@ -185,6 +190,18 @@ export const FILTER_STROKE_DIRTY_KEY = 'filterStrokeDirty';
 // no drag, null- and half-write-safe. (The mailbox map's own casts live in
 // the shared mailbox module.)
 
+/**
+ * Filter-domain per-tick volatile product. Kept engine-agnostic so the
+ * volatile station never depends on `IEngine` or downsample budget math;
+ * `RenderController` translates this into `RenderHints` at the frame boundary.
+ */
+export interface FilterHint {
+  /** The layer whose filter chain is currently in interactive drag preview, if any. */
+  readonly filterPreviewLayerId?: string;
+  /** Consume-once handoff of a live filter-mask stroke's transient dirty rect. */
+  readonly filterStrokeDirtyRect?: (layerId: string, instanceId: string) => FilterStrokeRect | undefined;
+}
+
 /** The filter-preview layer id currently parked in the volatile (undefined = no drag). */
 function previewOf(volatile: VolatileState): string | undefined {
   const raw = volatile.transient[FILTER_PREVIEW_TRANSIENT_KEY];
@@ -261,7 +278,7 @@ export function consumedThrough(volatile: VolatileState, layerId: string): numbe
  * producer immediately. The name is deliberately read/mutate-neutral — the
  * bundle carries a mirror AND a write-back verb.
  */
-export function filterTickOf(volatile: VolatileState): RenderHints {
+export function filterTickOf(volatile: VolatileState): FilterHint {
   return {
     filterPreviewLayerId: previewOf(volatile),
     filterStrokeDirtyRect: (layerId: string, instanceId: string) =>

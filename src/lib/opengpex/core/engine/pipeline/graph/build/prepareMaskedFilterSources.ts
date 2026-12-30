@@ -307,15 +307,13 @@ export function prepareMaskedFilterSources(
     const upstreamPreviewScale = prepared.previewScale ?? 1;
     const preview = upstreamPreviewScale > 1
       ? { texture: prepared.texture, previewScale: upstreamPreviewScale, isLinear: srcIsLinear }
-      : downsampleForFilterPreview(
-        encoder,
-        ctx,
-        layer,
-        prepared.texture,
+      : downsampleForFilterPreview(encoder, ctx, layer, {
+        src: prepared.texture,
         srcIsLinear,
-        ctx.hints?.filterPreviewLayerId,
-        'filter-preview',
-      );
+        slotName: 'filter-preview',
+        previewLayerId: ctx.hints?.filterPreviewLayerId,
+        texelBudget: ctx.hints?.filterPreviewTexelBudget,
+      });
     let base = preview.texture;
     const previewScale = preview.previewScale;
     // SRC_LINEAR: after the DS the base holds straight LINEAR light EITHER

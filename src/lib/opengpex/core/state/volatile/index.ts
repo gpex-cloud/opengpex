@@ -44,11 +44,11 @@
  * `createFastFacade`.
  */
 
-import type { RenderHints } from '@opengpex/editor/core/types';
 import type { VolatileState } from './types';
 import { vectorPreviewOf } from './stations/vector';
 import { rasterPreviewOf } from './stations/raster';
-import { filterTickOf } from './stations/filter';
+import { filterTickOf, type FilterHint } from './stations/filter';
+export type { FilterHint } from './stations/filter';
 import { maskTintTickOf } from './stations/maskTint';
 import type { VectorPreviewPayload } from './stations/vector';
 import type { RasterPreviewPayload } from './stations/raster';
@@ -146,7 +146,7 @@ export interface VolatileTickBundle {
   /** `rasterPreviewOf`'s product (reference-identity token). */
   readonly rasterPreview: RasterPreviewPayload | undefined;
   /** `filterTickOf`'s product (rebuilt per call — diff its FIELDS, never it). */
-  readonly filterHint: RenderHints;
+  readonly filterHint: FilterHint;
   /** `maskTintTickOf`'s product (both members reference-diffed per write). */
   readonly maskTint: MaskTintTick;
 }

@@ -129,15 +129,12 @@ function resolveLayerSourceTexture(
   // dramatically darker. The output is a truthful straight-LINEAR texture in
   // the source gamut every later stage consumes under its normal contract.
   // A layer outside the budget (or outside the drag) passes through at 1:1.
-  const preview = downsampleForFilterPreview(
-    encoder,
-    ctx,
-    layer,
-    asset,
-    assetIsLinear,
-    ctx.hints?.filterPreviewLayerId,
-    'feather-preview',
-  );
+  const preview = downsampleForFilterPreview(encoder, ctx, layer, {
+    src: asset,
+    srcIsLinear: assetIsLinear,
+    slotName: 'feather-preview',
+    previewLayerId: ctx.hints?.filterPreviewLayerId,
+  });
   const previewScale = preview.previewScale;
 
   // ① Bake adjustments first (skipped when the layer has none — then the bake

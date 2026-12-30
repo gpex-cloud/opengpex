@@ -28,7 +28,7 @@
  */
 
 import type { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
-import type { RenderHints } from '@opengpex/editor/core/types';
+import type { RenderHints } from '@opengpex/editor/core/engine/pipeline/IEngine';
 import type { CompositeContext } from '../RenderGraph';
 
 /**

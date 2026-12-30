@@ -86,8 +86,84 @@ import {
   SceneContentCache,
 } from '@opengpex/editor/core/engine';
 import type { VolatileTickBundle } from '@opengpex/editor/core/state/volatile';
+import type { RenderHints } from '@opengpex/editor/core/engine/pipeline/IEngine';
+import { computePreviewTexelBudget } from './pipeline/graph/support/downsampleFactor';
 import { WORKING_GAMUT } from '@opengpex/editor/core/color/gamut';
 import type { FileService } from '@opengpex/editor/core/files';
+
+/**
+ * Translate the volatile station bundle into the engine's `RenderHints`
+ * contract at the frame boundary. Keeps `core/state/volatile` completely
+ * decoupled from `IEngine` and downsample budget derivation.
+ */
+/**
+ * One tick's complete volatile-to-render translation: aggregates every volatile
+ * station reader (`straighten`, `fragment`, `vector`, `raster`, `filter`,
+ * `maskTint`), buffered layer drafts, and engine `RenderHints` behind a single
+ * boundary so `renderTick` never touches `input.volatile` or `*TickOf` directly.
+ */
+function readVolatileFrame(input: RenderTickInput) {
+  const { volatile, frame, viewportDim, camera } = input;
+  const straighten = straightenTickOf(volatile.transient);
+  const fragment = fragmentTickOf(volatile.transient);
+  const poseStamp = `${straighten.stamp}|${fragment.stamp}`;
+  const tick = volatileTickOf(volatile as VolatileState);
+  const isInteracting = volatile.activeState.interacting;
+
+  const rasterPreview = tick.rasterPreview;
+  const activeRaster =
+    rasterPreview &&
+      rasterPreview.frameId === frame.id &&
+      !isRasterPreviewLanded(rasterPreview, frame.layers.byId)
+      ? rasterPreview
+      : undefined;
+
+  const vectorPreview =
+    tick.vectorPreview &&
+      tick.vectorPreview.frameId === frame.id &&
+      // Implicit handover guard: the preview layer pre-allocates its final id,
+      // so presence in `byId` means the baked layer renders this frame.
+      !(frame.layers.byId[tick.vectorPreview.layer.id])
+      ? tick.vectorPreview
+      : undefined;
+
+  const { filterPreviewLayerId, filterStrokeDirtyRect } = tick.filterHint;
+  const hints: RenderHints = {
+    filterPreviewLayerId,
+    filterPreviewTexelBudget: filterPreviewLayerId
+      ? computePreviewTexelBudget(
+          frame.canvas.w,
+          frame.canvas.h,
+          viewportDim.w,
+          viewportDim.h,
+          camera.k,
+        )
+      : undefined,
+    filterStrokeDirtyRect,
+  };
+
+  return {
+    tick,
+    poseStamp,
+    isInteracting,
+    activeRaster,
+    vectorPreview,
+    hints,
+    getBitmapMaskOverride: (layerId: string) =>
+      volatile.buffered.layers[`${frame.id}:${layerId}`]?.bmask || undefined,
+    getFilterMaskOverride: (layerId: string) =>
+      volatile.buffered.layers[`${frame.id}:${layerId}`]?.fmask || undefined,
+    getLayerPoseOverride: (layerId: string) =>
+      straighten.poseOverride(layerId, frame) ??
+      fragment.poseOverride(layerId, frame),
+    needIncreComp: (layerId: string) => {
+      if (!isInteracting) return false;
+      return !!volatile.buffered.layers[`${frame.id}:${layerId}`]?.useIncreComp;
+    },
+    maskTintGate: (layerId: string, maskId: string) =>
+      isMaskTintTargetActive(tick.maskTint.pinned, tick.maskTint.transientTarget, layerId, maskId),
+  };
+}
 
 /** The fast-sync volatile the ticker hands to each tick (buffered drafts,
  * gesture transients, interaction flags). Structural — avoids importing the
@@ -332,37 +408,20 @@ export class RenderController {
     const channelMask: SceneChannelMask =
       typeof input.channelMask === 'number' ? input.channelMask : CHANNEL_MASK_RGB;
 
-    // Live pose-override arms: ONE per-tick bundle per station — the two
-    // stamps concatenate into the aggregate stamp (dirty gate + content-cache
-    // key below); the payload-bound resolvers feed the pose-override seam,
-    // which consults them per layer. Priority order lives at the seam.
-    const straighten = straightenTickOf(input.volatile.transient);
-    const fragment = fragmentTickOf(input.volatile.transient);
-    const poseStamp = `${straighten.stamp}|${fragment.stamp}`;
-    // ONE volatile-family read per tick: the barrel's aggregate bundle
-    // (`volatileTickOf`) replaces the four per-station readers the tick used
-    // to call, hoisted ABOVE the dirty gate because every member rides the
-    // volatile snapshot diff there — a gesture that only writes a preview
-    // payload, sets or clears the filter drag flag, or flips a mask-tint
-    // gate still dirties (and a release re-renders 1:1). The SAME bundle
-    // feeds every consumption below: the raster preview gate + upload, the
-    // composeView preview insertion, the render hints, and the tint gate.
-    // Controlled cast: the tick contract narrows the volatile structurally
-    // (`RenderTickVolatile`, a plain transient bag), while the station
-    // readers keep the full `VolatileState` shape; at runtime the ticker
-    // hands the same live store through. Every payload member comes back BY
-    // REFERENCE — the dirty check below relies on that identity.
-    const volatileTick = volatileTickOf(input.volatile as VolatileState);
+    // Single volatile-to-render translation boundary: all station readers,
+    // buffered-draft probes, handover guards, and engine RenderHints originate
+    // inside `readVolatileFrame`.
+    const vf = readVolatileFrame(input);
     const prevTick = this.lastVolatileTick;
     const inputChanged =
       channelMask !== this.lastChannelMask ||
       input.adaptiveDensity !== this.lastAdaptiveDensity ||
-      poseStamp !== this.lastPoseStamp ||
-      volatileTick.vectorPreview !== prevTick?.vectorPreview ||
-      volatileTick.rasterPreview !== prevTick?.rasterPreview ||
-      volatileTick.filterHint.filterPreviewLayerId !== prevTick?.filterHint.filterPreviewLayerId ||
-      volatileTick.maskTint.pinned !== prevTick?.maskTint.pinned ||
-      volatileTick.maskTint.transientTarget !== prevTick?.maskTint.transientTarget;
+      vf.poseStamp !== this.lastPoseStamp ||
+      vf.tick.vectorPreview !== prevTick?.vectorPreview ||
+      vf.tick.rasterPreview !== prevTick?.rasterPreview ||
+      vf.tick.filterHint.filterPreviewLayerId !== prevTick?.filterHint.filterPreviewLayerId ||
+      vf.tick.maskTint.pinned !== prevTick?.maskTint.pinned ||
+      vf.tick.maskTint.transientTarget !== prevTick?.maskTint.transientTarget;
     const isDirty =
       this.needsRender || inputChanged || this.syncCanvasBuffer(input.canvas, input.viewportDim, input.dpr);
 
@@ -370,7 +429,7 @@ export class RenderController {
     if (!isDirty && input.frame === this.lastFrame && input.camera === this.lastCam) return;
     if (!this.gpuEngine.isReady()) return;
 
-    const isInteracting = input.volatile.activeState.interacting;
+    const isInteracting = vf.isInteracting;
     let frameT0 = 0;
     let assembleT0 = 0;
     if (PERF_MON) frameT0 = performance.now();
@@ -381,8 +440,8 @@ export class RenderController {
     this.lastCam = input.camera;
     this.lastChannelMask = channelMask;
     this.lastAdaptiveDensity = input.adaptiveDensity;
-    this.lastPoseStamp = poseStamp;
-    this.lastVolatileTick = volatileTick;
+    this.lastPoseStamp = vf.poseStamp;
+    this.lastVolatileTick = vf.tick;
     this.needsRender = false;
 
     if (PERF_MON) assembleT0 = performance.now();
@@ -405,33 +464,15 @@ export class RenderController {
         animating: false,
         // Live pose-override arms change packed poses per pointermove WITHOUT
         // a new layers reference.
-        poseKey: poseStamp,
+        poseKey: vf.poseStamp,
       },
       () =>
         SceneAssembler.buildContent({
           frame: input.frame,
           assets: input.assets,
-          // Per-frame bmask override read seam — the live scratch draft
-          // replaces/extends the baked records mid-stroke; each entry carries
-          // its placement rect, which the build stamps onto the enumerated
-          // record (the bounds drive the tint overlay, never the combine).
-          getBitmapMaskOverride: (layerId: string) => {
-            const compositeKey = `${input.frame.id}:${layerId}`;
-            const draft = input.volatile.buffered.layers[compositeKey];
-            return draft?.bmask || undefined;
-          },
-          getFilterMaskOverride: (layerId: string) => {
-            const compositeKey = `${input.frame.id}:${layerId}`;
-            const draft = input.volatile.buffered.layers[compositeKey];
-            return draft?.fmask || undefined;
-          },
-          // Live-pose override seam (LIVE-EDIT stamp discipline): a priority
-          // chain of gesture arms — straighten rotates EVERY layer (content
-          // transform), the peel fragment scale touches exactly one layer;
-          // both absent resolves to `undefined` = committed transform.
-          getLayerPoseOverride: (layerId: string) =>
-            straighten.poseOverride(layerId, input.frame) ??
-            fragment.poseOverride(layerId, input.frame),
+          getBitmapMaskOverride: vf.getBitmapMaskOverride,
+          getFilterMaskOverride: vf.getFilterMaskOverride,
+          getLayerPoseOverride: vf.getLayerPoseOverride,
           // High-depth read seam — mirrors `getBitmapSource`'s `getOrFetch`
           // below and `CompositeDispatcher.warmHighDepth`'s `dataFormat` gate:
           // hits return synchronously; cold misses for high-depth assets kick
@@ -465,15 +506,8 @@ export class RenderController {
     // Flush the (possibly empty on a cache hit) upload plan into the engine.
     SceneAssembler.syncAssets(uploads, this.gpuEngine, lutUploads);
 
-    // Resolve the active raster preview for this frame and upload the canvas
-    // variant only when the payload reference changed.
-    const rasterPreview = volatileTick.rasterPreview;
-    const activeRaster =
-      rasterPreview &&
-        rasterPreview.frameId === input.frame.id &&
-        !isRasterPreviewLanded(rasterPreview, input.frame.layers.byId)
-        ? rasterPreview
-        : undefined;
+    // Upload the canvas-backed raster preview only when the payload reference changed.
+    const activeRaster = vf.activeRaster;
 
     if (activeRaster && activeRaster !== prevRaster && activeRaster.source.kind === 'canvas') {
       this.gpuEngine.getRegistry().temp.upload({
@@ -492,36 +526,11 @@ export class RenderController {
       camera: input.camera,
       viewportDim: input.viewportDim,
       dpr: input.dpr,
-      // Fixed composite density (zoom-free), read per tick from the
-      // preference by the stage.
       adaptiveDensity: input.adaptiveDensity,
       channelMask,
-      // LIVE-EDIT probe (session → engine seam): only a WRITER-DECLARED draft
-      // (tool gesture in flight) stamps `useIncreComp`; committed layers and
-      // passive previews never declare it.
-      needIncreComp: (layerId) => {
-        if (!input.volatile.activeState.interacting) return false;
-        return !!input.volatile.buffered.layers[`${input.frame.id}:${layerId}`]?.useIncreComp;
-      },
-      // Mask-coverage-tint gate (volatile station → engine seam, same shape
-      // as the LIVE-EDIT probe above): the OR of the pinned record and the
-      // transient preview target, both read once per tick above the dirty
-      // gate. The assembler stamps overlay descs only for gated masks, so a
-      // closed gate costs nothing.
-      maskTintGate: (layerId, maskId) =>
-        isMaskTintTargetActive(volatileTick.maskTint.pinned, volatileTick.maskTint.transientTarget, layerId, maskId),
-      vectorPreview:
-        volatileTick.vectorPreview &&
-          volatileTick.vectorPreview.frameId === input.frame.id &&
-          // Implicit handover guard: the preview layer pre-allocates its FINAL
-          // id, so its presence in `byId` means the baked layer renders this
-          // exact frame — drop the preview (zero blank/double flash).
-          !(input.frame.layers.byId[volatileTick.vectorPreview.layer.id])
-          ? volatileTick.vectorPreview
-          : undefined,
-      // Sibling raster node for the in-flight pixel-stamp gesture (heal /
-      // clone): already handover-guarded above, so the fold inserts the
-      // volatile texture only while the gesture truly runs.
+      needIncreComp: vf.needIncreComp,
+      maskTintGate: vf.maskTintGate,
+      vectorPreview: vf.vectorPreview,
       rasterPreview: activeRaster,
     });
 
@@ -545,9 +554,7 @@ export class RenderController {
       this.gpuEngine.attachCanvas(input.canvas, { hdr: this.hdrPresentation });
     }
 
-    // Render hints came out of the volatile bundle assembled above the dirty
-    // gate (one `volatileTickOf` read per tick — see the snapshot there).
-    this.gpuEngine.renderOnscreen(scene, volatileTick.filterHint);
+    this.gpuEngine.renderOnscreen(scene, vf.hints);
 
     // Volatile preview texture lifecycle — post-render retirement when the
     // previewId disappears or switches (never while the active stroke runs).

@@ -34,7 +34,7 @@ import type { SurfaceConfig } from '@opengpex/editor/core/engine/gpu/device/GpuD
 import type { GpuInfo } from '@opengpex/editor/core/engine/gpu/GpuInfo';
 import type { RegistryCapabilities } from '@opengpex/editor/core/engine/gpu/registry';
 import type { Scene } from './scene/Scene';
-import type { GamutId, RenderHints } from '@opengpex/editor/core/types';
+import type { FilterStrokeRect, GamutId } from '@opengpex/editor/core/types';
 
 // ────────────────────────────────────────────────────────────
 // Export contract
@@ -172,10 +172,26 @@ export interface HostedOffscreenSource {
 // Render hints (the volatile side-channel injection seam)
 // ────────────────────────────────────────────────────────────
 
-// RenderHints lives in core/types (next to the volatile wire contracts it
-// carries); re-exported here so every pipeline file keeps importing it from
-// this contract module unchanged.
-export type { RenderHints };
+/**
+ * RenderHints — the engine's per-frame volatile side-channel injection
+ * contract: gesture-scoped facts that the live render needs without entering
+ * the declarative `Scene` (so they never contaminate composite signatures,
+ * serialization, or stage summaries).
+ *
+ * Every field is optional; absent means "no live gesture" (the exact 1:1 frame).
+ */
+export interface RenderHints {
+  /** The layer whose filter chain renders as an interactive drag preview, if any. */
+  readonly filterPreviewLayerId?: string;
+  /**
+   * Texel budget for the interactive filter-preview downsample, derived per
+   * read by the render bridge (`RenderController`) from visible canvas area.
+   * Absent → no live preview, or fallback to DEFAULT_TEXEL_BUDGET.
+   */
+  readonly filterPreviewTexelBudget?: number;
+  /** Consume-once handoff of a live filter-mask stroke's transient dirty rect. */
+  readonly filterStrokeDirtyRect?: (layerId: string, instanceId: string) => FilterStrokeRect | undefined;
+}
 
 // ────────────────────────────────────────────────────────────
 // IEngine

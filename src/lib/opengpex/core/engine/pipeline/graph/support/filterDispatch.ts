@@ -72,7 +72,7 @@ import {
   RESAMPLE_UNIFORM_BUFFER_SIZE,
   RESAMPLE_WORKGROUP,
 } from '@opengpex/editor/core/engine/gpu/shaders/resample';
-import { resolveDownscaleFactor } from './downsampleFactor';
+import { DEFAULT_TEXEL_BUDGET, FAST_DOWNSAMPLING, resolveDownscaleFactor } from './downsampleFactor';
 
 /** Usage every filter-family transient needs: sampled, compute-written, and
  * copyable in BOTH directions — transients are blit SOURCES (stage outputs)
@@ -694,6 +694,14 @@ export interface FilterPreviewDownsampleResult {
  * slot keys and dispatch labels) — the module convention declares minimal
  * structural shapes.
  */
+export interface FilterPreviewDownsampleOptions {
+  readonly src: LayerTexture;
+  readonly srcIsLinear: boolean;
+  readonly slotName: string;
+  readonly previewLayerId: string | undefined;
+  readonly texelBudget?: number;
+}
+
 export function downsampleForFilterPreview(
   encoder: GPUCommandEncoder,
   ctx: {
@@ -709,13 +717,16 @@ export function downsampleForFilterPreview(
     ) => GPUTexture;
   },
   layer: Pick<LayerNode, 'id'>,
-  src: LayerTexture,
-  srcIsLinear: boolean,
-  previewLayerId: string | undefined,
-  slotName: string,
+  options: FilterPreviewDownsampleOptions,
 ): FilterPreviewDownsampleResult {
+  const { src, srcIsLinear, slotName, previewLayerId, texelBudget } = options;
   if (previewLayerId !== layer.id) return { texture: src, previewScale: 1, isLinear: srcIsLinear };
-  const previewScale = resolveDownscaleFactor(src.width, src.height);
+  // Preview budget policy: FAST_DOWNSAMPLING locks the legacy fixed budget;
+  // otherwise the gesture-locked visible-area budget rides the render hints
+  // and falls back to the fixed budget when no UI context provided one
+  // (tests, headless renders).
+  const budget = FAST_DOWNSAMPLING ? DEFAULT_TEXEL_BUDGET : (texelBudget ?? DEFAULT_TEXEL_BUDGET);
+  const previewScale = resolveDownscaleFactor(src.width, src.height, budget);
   // Already inside the texel budget — a 1:1 preview IS the honest preview.
   if (previewScale <= 1) return { texture: src, previewScale: 1, isLinear: srcIsLinear };
   const previewW = Math.max(1, Math.ceil(src.width / previewScale));

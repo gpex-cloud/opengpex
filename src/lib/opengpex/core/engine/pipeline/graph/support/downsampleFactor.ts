@@ -49,3 +49,43 @@ export function resolveDownscaleFactor(
   while (area / (factor * factor) > maxPixels) factor += 1;
   return factor;
 }
+
+// ── Interactive-preview budget policy ────────────────────────────────────────
+
+/**
+ * Preview-budget policy switch. `true` locks the interactive filter-preview
+ * budget to `DEFAULT_TEXEL_BUDGET` (the legacy fixed-budget behavior and A/B
+ * baseline). `false` derives the budget from the visible canvas area per drag
+ * session so images at or below display size skip downsampling entirely.
+ */
+export const FAST_DOWNSAMPLING = false;
+
+/** Floor of the visible-area preview budget in texels (1× DEFAULT_TEXEL_BUDGET). */
+export const MIN_PREVIEW_TEXEL_BUDGET = DEFAULT_TEXEL_BUDGET;
+
+/** Ceiling of the visible-area preview budget in texels (2× DEFAULT_TEXEL_BUDGET). */
+export const MAX_PREVIEW_TEXEL_BUDGET = 2 * DEFAULT_TEXEL_BUDGET;
+
+/**
+ * Compute the interactive-preview texel budget from what the view actually
+ * displays: the canvas rectangle scaled by the camera, clipped to the
+ * viewport, measured in CSS pixels (device-pixel ratio is deliberately NOT
+ * folded in — honoring dpr² would multiply per-frame composite cost by 4+ on
+ * Retina panels for detail the CSS layout already bounds). Clamped into
+ * [MIN_PREVIEW_TEXEL_BUDGET, MAX_PREVIEW_TEXEL_BUDGET]; degenerate inputs fall
+ * back to MIN_PREVIEW_TEXEL_BUDGET.
+ */
+export function computePreviewTexelBudget(
+  canvasW: number,
+  canvasH: number,
+  viewportW: number,
+  viewportH: number,
+  scale: number,
+): number {
+  const k = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const displayW = Math.min(viewportW, canvasW * k);
+  const displayH = Math.min(viewportH, canvasH * k);
+  const area = displayW * displayH;
+  if (!Number.isFinite(area) || area <= 0) return MIN_PREVIEW_TEXEL_BUDGET;
+  return Math.min(MAX_PREVIEW_TEXEL_BUDGET, Math.max(MIN_PREVIEW_TEXEL_BUDGET, Math.round(area)));
+}
