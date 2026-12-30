@@ -176,6 +176,9 @@ export const MaskGroup = ({ layerId, family, masks }: MaskGroupProps) => {
             title="A mask's coverage tint is on"
           />
         )}
+        <span className="text-[10px] font-bold text-[var(--text-muted)] shrink-0 leading-none tracking-tight">
+          {`×${masks.length}`}
+        </span>
         {family === "adjust" && (
           <div
             data-testid={`mask-group-delete-${family}`}
@@ -196,9 +199,6 @@ export const MaskGroup = ({ layerId, family, masks }: MaskGroupProps) => {
             />
           </div>
         )}
-        <span className="text-[10px] font-bold text-[var(--text-muted)] shrink-0 leading-none tracking-tight">
-          {`×${masks.length}`}
-        </span>
         {editingActive && (
           <span className="text-[9px] font-semibold text-emerald-500 shrink-0 leading-none">
             Editing

@@ -451,9 +451,11 @@ export function FilterGroup({
             member's tint is on. The trash deletes the WHOLE stack through
             the undoable `adv.layer.filter.removeAll` command (no confirm
             dialog, matching the member rows); stopPropagation first so the
-            row click never toggles the floating panel. Sits BEFORE the
-            count so the count stays the row's rightmost anchor and never
-            moves when the cluster reveals. */}
+            row click never toggles the floating panel. Sits AFTER the
+            count as `[×N] [trash]`. */}
+        <span className="text-[10px] font-bold text-[var(--text-muted)] shrink-0 leading-none tracking-tight">
+          {`×${instances.length}`}
+        </span>
         <div
           data-testid="filter-family-delete"
           className={`flex items-center gap-0 transition-opacity ${actionClusterVisibilityClass(anyTintActive, 'filter')}`}
@@ -472,9 +474,6 @@ export function FilterGroup({
             className="w-5 h-5 hover:text-rose-500"
           />
         </div>
-        <span className="text-[10px] font-bold text-[var(--text-muted)] shrink-0 leading-none tracking-tight">
-          {`×${instances.length}`}
-        </span>
         {editingActive && (
           <span className="text-[9px] font-semibold text-emerald-500 shrink-0 leading-none">
             Editing
