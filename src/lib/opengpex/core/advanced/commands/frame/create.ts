@@ -47,9 +47,8 @@ import { newBranchName, newBranchSourceFileName, newFrameId } from './_naming';
 import * as P from '@opengpex/editor/core/advanced/protocols';
 import type { ImageMetadata } from '@opengpex/editor/core/files/types';
 import { LayerFactory } from '@opengpex/editor/core/layer';
-import { presets } from '@opengpex/editor/core/helpers/preferences';
 import { geometry } from '@opengpex/editor/core/geometry';
-const VIEWPORT_FIT_PADDING = presets.get('VIEWPORT_FIT_PADDING');
+import { computeFitCamera } from '@opengpex/editor/core/helpers/viewport';
 
 // Strategy imports
 import { createFrameFromFile } from './importers';
@@ -194,12 +193,7 @@ export const FrameCreateCommands = {
         const contentBounds = { x: 0, y: 0, w: composited.width, h: composited.height };
 
         // ── Step 5: Camera + base layer + new frame assembly ────────────────
-        const { insets } = state.ui.theme.config;
-        const camera = geometry.camera.getFitCamera(
-          state.ui.viewportDim,
-          { w: composited.width, h: composited.height },
-          { padding: VIEWPORT_FIT_PADDING, maxScale: 1, offsetTop: insets.top, offsetLeft: insets.fixed.left, offsetRight: insets.fixed.right },
-        );
+        const camera = computeFitCamera({ w: composited.width, h: composited.height }, state.ui);
         const canvasClipBox = getDefaultCanvasClipBox({ w: composited.width, h: composited.height });
 
         const baseLayer = LayerFactory.createLayer('image', {

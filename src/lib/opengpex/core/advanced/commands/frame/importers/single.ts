@@ -28,9 +28,7 @@ import { getDefaultCanvasClipBox } from '@opengpex/editor/core/helpers/selection
 import { newFrameId } from '../_naming';
 import { createThumbnail } from '@opengpex/editor/core/helpers/thumbnail';
 import { LayerFactory } from '@opengpex/editor/core/layer';
-import { presets } from '@opengpex/editor/core/helpers/preferences';
-import { geometry } from '@opengpex/editor/core/geometry';
-const VIEWPORT_FIT_PADDING = presets.get('VIEWPORT_FIT_PADDING');
+import { computeFitCamera } from '@opengpex/editor/core/helpers/viewport';
 import type { DecodeResult } from '@opengpex/editor/core/files/types';
 import type { ImportOptions } from './_types';
 
@@ -83,12 +81,7 @@ export async function importSingleImage(
   const contentBounds = page.contentBounds ?? { x: 0, y: 0, w: page.width, h: page.height };
 
   // 4. Camera calculation
-  const { insets } = state.ui.theme.config;
-  const camera = geometry.camera.getFitCamera(
-    state.ui.viewportDim,
-    { w: page.width, h: page.height },
-    { padding: VIEWPORT_FIT_PADDING, maxScale: 1, offsetTop: insets.top, offsetLeft: insets.fixed.left, offsetRight: insets.fixed.right },
-  );
+  const camera = computeFitCamera({ w: page.width, h: page.height }, state.ui);
   const canvasClipBox = getDefaultCanvasClipBox({ w: page.width, h: page.height });
 
   // 5. Assemble base layer. Lazy display-URL semantics: UI surfaces mint
@@ -162,12 +155,7 @@ export async function revertSingleImage(
     const contentBounds = page.contentBounds ?? { x: 0, y: 0, w: page.width, h: page.height };
 
     // 3. Camera calculation
-    const { insets } = state.ui.theme.config;
-    const camera = geometry.camera.getFitCamera(
-      state.ui.viewportDim,
-      { w: page.width, h: page.height },
-      { padding: VIEWPORT_FIT_PADDING, maxScale: 1, offsetTop: insets.top, offsetLeft: insets.fixed.left, offsetRight: insets.fixed.right },
-    );
+    const camera = computeFitCamera({ w: page.width, h: page.height }, state.ui);
     const canvasClipBox = getDefaultCanvasClipBox({ w: page.width, h: page.height });
 
     // 4. Assemble base layer (lazy display-URL semantics: previews mint on

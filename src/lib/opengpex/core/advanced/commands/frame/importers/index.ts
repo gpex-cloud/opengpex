@@ -300,9 +300,7 @@ import { getDefaultCanvasClipBox } from '@opengpex/editor/core/helpers/selection
 import { newFrameId } from '../_naming';
 import { LayerFactory } from '@opengpex/editor/core/layer';
 import type { ImageMetadata } from '@opengpex/editor/core/files/types';
-import { presets } from '@opengpex/editor/core/helpers/preferences';
-
-const VIEWPORT_FIT_PADDING = presets.get('VIEWPORT_FIT_PADDING');
+import { computeFitCamera } from '@opengpex/editor/core/helpers/viewport';
 
 /**
  * createFrameFromAsset — assemble and commit a new trunk frame whose base layer
@@ -378,12 +376,7 @@ export async function createFrameFromAsset(
   };
 
   // ── Camera + canvas clip box: identical contract to single-file imports ──
-  const { insets } = state.ui.theme.config;
-  const camera = geometry.camera.getFitCamera(
-    state.ui.viewportDim,
-    canvas,
-    { padding: VIEWPORT_FIT_PADDING, maxScale: 1, offsetTop: insets.top, offsetLeft: insets.fixed.left, offsetRight: insets.fixed.right },
-  );
+  const camera = computeFitCamera(canvas, state.ui);
   const canvasClipBox = getDefaultCanvasClipBox(canvas);
 
   // ── Base layer: reference the source asset, crop via visibleShape. The

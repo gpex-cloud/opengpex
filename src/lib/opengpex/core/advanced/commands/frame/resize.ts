@@ -23,9 +23,7 @@ import {EditorContextValue, EditorCommand, Layer} from '@opengpex/editor/core/ty
 
 import {getDefaultCanvasClipBox} from '@opengpex/editor/core/helpers/selection';
 import {remapDraftsForCanvasShift, remapDraftsForResize} from '@opengpex/editor/core/state/drafts';
-import {presets} from '@opengpex/editor/core/helpers/preferences';
-import { geometry } from '@opengpex/editor/core/geometry';
-const VIEWPORT_FIT_PADDING = presets.get('VIEWPORT_FIT_PADDING');
+import { computeFitCamera } from '@opengpex/editor/core/helpers/viewport';
 import * as P from '@opengpex/editor/core/advanced/protocols';
 
 /**
@@ -116,12 +114,7 @@ export const FrameResizeCommands = {
         }
       }
 
-      const { insets } = state.ui.theme.config;
-      const newCamera = geometry.camera.getFitCamera(
-        state.ui.viewportDim,
-        targetDim,
-        { padding: VIEWPORT_FIT_PADDING, maxScale: 1, offsetTop: insets.top, offsetLeft: insets.fixed.left, offsetRight: insets.fixed.right }
-      );
+      const newCamera = computeFitCamera(targetDim, state.ui);
 
       // Drafts scale about the top-left origin with the same per-axis factors
       // the pixels take. The dispatch-time snapshot's drafts are safe to remap
@@ -241,12 +234,7 @@ export const FrameResizeCommands = {
 
       // 6. Update frame canvas + camera
       const targetDim = { w: newW, h: newH };
-      const { insets } = state.ui.theme.config;
-      const newCamera = geometry.camera.getFitCamera(
-        state.ui.viewportDim,
-        targetDim,
-        { padding: VIEWPORT_FIT_PADDING, maxScale: 1, offsetTop: insets.top, offsetLeft: insets.fixed.left, offsetRight: insets.fixed.right }
-      );
+      const newCamera = computeFitCamera(targetDim, state.ui);
 
       // Drafts scale about the top-left origin with the same per-axis factors
       // the canvas change applies (new/old), matching the non-primary layers'

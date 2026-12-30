@@ -21,8 +21,7 @@
 
 import { EditorCommand, EditorContextValue } from '@opengpex/editor/core/types';
 import { presets } from '@opengpex/editor/core/helpers/preferences';
-import { geometry } from '@opengpex/editor/core/geometry';
-const VIEWPORT_FIT_PADDING = presets.get('VIEWPORT_FIT_PADDING');
+import { computeFitCamera } from '@opengpex/editor/core/helpers/viewport';
 const VIEWPORT_ZOOM_MIN = presets.get('VIEWPORT_ZOOM_MIN');
 const VIEWPORT_ZOOM_MAX = presets.get('VIEWPORT_ZOOM_MAX');
 import * as P from '@opengpex/editor/core/advanced/protocols';
@@ -42,21 +41,7 @@ export const ViewportTranslateCommands = {
       actions.setInteraction({ isInteracting: false });
       Object.assign(volatileRef.current, { camera: null, isInteracting: false });
 
-      const { w, h } = state.ui.viewportDim;
-      const { insets } = state.ui.theme.config;
-
-      const nextCamera = geometry.camera.getFitCamera(
-        { w, h },
-        activeFrame.canvas,
-        {
-          padding: VIEWPORT_FIT_PADDING,
-          maxScale: 1,
-          offsetTop: insets.top,
-          offsetLeft: insets.fixed.left,
-          offsetRight: insets.fixed.right,
-          offsetBottom: insets.bottom
-        }
-      );
+      const nextCamera = computeFitCamera(activeFrame.canvas, state.ui);
 
       actions.updateCamera(activeFrame.id, nextCamera);
     },
@@ -75,20 +60,7 @@ export const ViewportTranslateCommands = {
       actions.setInteraction({ isInteracting: false });
       Object.assign(volatileRef.current, { camera: null, isInteracting: false });
 
-      const { w, h } = state.ui.viewportDim;
-      const { insets } = state.ui.theme.config;
-
-      const nextCamera = geometry.camera.getFitCamera(
-        { w, h },
-        activeFrame.canvas,
-        {
-          fixedScale: 1,
-          offsetTop: insets.top,
-          offsetLeft: insets.fixed.left,
-          offsetRight: insets.fixed.right,
-          offsetBottom: insets.bottom
-        }
-      );
+      const nextCamera = computeFitCamera(activeFrame.canvas, state.ui, { fixedScale: 1 });
 
       actions.updateCamera(activeFrame.id, nextCamera);
     },

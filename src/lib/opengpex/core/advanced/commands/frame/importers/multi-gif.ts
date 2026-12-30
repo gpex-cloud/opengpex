@@ -25,9 +25,7 @@ import type { ImageMetadata } from '@opengpex/editor/core/files/types';
 import { getDefaultCanvasClipBox } from '@opengpex/editor/core/helpers/selection';
 import { createThumbnail } from '@opengpex/editor/core/helpers/thumbnail';
 import { LayerFactory } from '@opengpex/editor/core/layer';
-import { presets } from '@opengpex/editor/core/helpers/preferences';
-import { geometry } from '@opengpex/editor/core/geometry';
-const VIEWPORT_FIT_PADDING = presets.get('VIEWPORT_FIT_PADDING');
+import { computeFitCamera } from '@opengpex/editor/core/helpers/viewport';
 import type { DecodeResult } from '@opengpex/editor/core/files/types';
 import type { ImportOptions } from './_types';
 import { newFrameId } from '../_naming';
@@ -177,11 +175,7 @@ export async function buildGifFrameContent(
   const expandedLayers = frameLayers.flatMap(l => LayerFactory.expandLayers([l]));
 
   // Camera calculation
-  const { insets } = state.ui.theme.config;
-  const camera = geometry.camera.getFitCamera(
-    state.ui.viewportDim, canvasDim,
-    { padding: VIEWPORT_FIT_PADDING, maxScale: 1, offsetTop: insets.top, offsetLeft: insets.fixed.left, offsetRight: insets.fixed.right },
-  );
+  const camera = computeFitCamera(canvasDim, state.ui);
 
   return {
     layers: { byId: Object.fromEntries(expandedLayers.map(l => [l.id, l])), order: expandedLayers.map(l => l.id) },

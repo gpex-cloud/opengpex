@@ -35,8 +35,10 @@ import {
 import ImageAsset from "@opengpex/editor/widgets/ImageAsset";
 import ActionButton from "@opengpex/editor/widgets/ActionButton";
 import PluginSlot from "@opengpex/editor/workspace/components/PluginSlot";
+import { useLayout } from "@opengpex/editor/workspace/LayoutContext";
 import type { Frame } from "@opengpex/editor/core/types";
 import { useTabDock } from "../hooks";
+import { TAB_DOCK_RESERVED_HEIGHT } from "../utils";
 import { MetricsHUD } from "./MetricsHUD";
 
 
@@ -529,6 +531,20 @@ export function TabDockComponent() {
     });
     return () => cancelAnimationFrame(raf);
   }, [state.activeTrunkId, state.isPhysicalExpanded]);
+
+  // Register the dock's bottom clearance as a BOTTOM_PUSH layout slot so
+  // safeRect and downstream viewport commands (fit / actualSize / zoomBy)
+  // avoid overlapping it — matching OptionBar and DrawerBar.
+  const { registerSlot, unregisterSlot } = useLayout();
+  useEffect(() => {
+    registerSlot({
+      id: "tab-dock",
+      role: "BOTTOM_PUSH",
+      width: 0,
+      height: TAB_DOCK_RESERVED_HEIGHT,
+    });
+    return () => unregisterSlot("tab-dock");
+  }, [registerSlot, unregisterSlot]);
 
   const hoveredTrunk = state.hoveredTrunkId
     ? state.trunkFrames.find(f => f.id === state.hoveredTrunkId)

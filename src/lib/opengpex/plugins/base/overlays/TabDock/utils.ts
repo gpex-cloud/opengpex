@@ -31,6 +31,12 @@ interface DockPosition {
   y: string | number;
 }
 
+/** Bottom offset (px) matching DrawerBar's `bottom-4` spacing. */
+export const TAB_DOCK_MARGIN_B = 16;
+
+/** Total reserved bottom height (px): ~50px dock (40px thumbs + padding + border) + 16px margin. */
+export const TAB_DOCK_RESERVED_HEIGHT = 66;
+
 /**
  * Calculates the dock position based on snap settings or manual position.
  */
@@ -38,7 +44,6 @@ export const calculateDockPosition = (config: TabDockConfig) => {
   // Bottom-snapped docks align with DrawerBar, whose container sits 16px
   // (bottom-4) above the workspace edge; side margins stay wider.
   const MARGIN_X = 24;
-  const MARGIN_B = 16;
   if (config.position) {
     return { left: 0, top: 0, right: 'auto', bottom: 'auto', x: config.position.x, y: config.position.y };
   }
@@ -46,11 +51,13 @@ export const calculateDockPosition = (config: TabDockConfig) => {
 
   const OFF_L = 'var(--v-offset-fixed-left)';
   const OFF_R = 'var(--v-offset-fixed-right)';
-  const OFF_B = 'var(--v-offset-bottom)';
 
   const LEFT = `calc(${OFF_L} + ${MARGIN_X}px)`;
   const RIGHT = `calc(${OFF_R} + ${MARGIN_X}px)`;
-  const BOTTOM = `calc(${OFF_B} + ${MARGIN_B}px)`;
+  // Anchor directly to TAB_DOCK_MARGIN_B instead of --v-offset-bottom: TabDock
+  // itself registers the BOTTOM_PUSH slot that drives --v-offset-bottom, so
+  // adding the variable here would create a feedback loop pushing it upward.
+  const BOTTOM = `${TAB_DOCK_MARGIN_B}px`;
   const CENTER_X = `calc(${OFF_L} + (100% - ${OFF_L} - ${OFF_R}) / 2)`;
   
   const points: Record<string, DockPosition> = {
