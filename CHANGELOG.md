@@ -2,6 +2,11 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.7.2
+
+- Files: When a document format needs an engine that is not yet on disk, a small on-screen panel shows real download progress; engines that are already available never flash it.
+- New Document: The dialog stays open while the blank document is created — the button shows progress, the form locks so what you see matches what will be created, and a failure keeps your settings for an immediate retry.
+
 ## 2.7.1
 
 - Workspace: The tools inside a drawer group keep their configured order even when the group has never been positioned on a sidebar.

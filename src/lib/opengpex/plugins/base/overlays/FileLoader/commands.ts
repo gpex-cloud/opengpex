@@ -26,7 +26,7 @@ import {
   validateBlankCanvasSize,
   type BlankBackground,
   type BlankGamut,
-} from './_new-doc';
+} from './utils-create';
 
 /** Everything the New Document dialog resolves before handing off to `createBlank`. */
 export interface CreateBlankPayload {
@@ -159,14 +159,17 @@ export const FILE_LOADER_COMMANDS = {
         return;
       }
 
-      actions.setStateSignal(P.SIGNAL_NEW_BLANK_MODAL, null);
-      actions.setStateSignal(P.SIGNAL_IMPORTING, { label: 'Creating document…', subtitle: `${payload.width} × ${payload.height} px` });
+      // Keep the New Document modal open while creating so the button can show
+      // inline progress and failures preserve the user's parameters for retry.
+      // Runtime codec download progress is surfaced independently by ProgressHUD.
       try {
         // 1. Container: uniform fill → PNG via the egest encoder. 16-bit must
         //    go through the raw-pixel lane (canvas cannot emit 16-bit PNG);
         //    8-bit takes the same lane for one code path. `embedIcc` + `dpi`
         //    make the encoder write the iCCP/sRGB + pHYs chunks that ingest
         //    reads back as colour identity and DPI.
+        //    Use `pngCompression: 0` (store) to avoid running level-6 zlib over
+        //    a blank canvas on every document creation.
         const source: RawPixelSource = {
           width: payload.width,
           height: payload.height,
@@ -179,6 +182,7 @@ export const FILE_LOADER_COMMANDS = {
             embedIcc: true,
             targetGamut: payload.gamut,
             writeSoftwareTag: true,
+            pngCompression: 0,
           },
         };
         const blob = await files.encode(source, 'image/png', encodeOpts);
@@ -187,16 +191,16 @@ export const FILE_LOADER_COMMANDS = {
         // 2. Standard import — identical to dropping this PNG onto the workspace.
         const frameId = await actions.adv.frame.create.trunk.execute({ source: file });
 
-        // 3. Hand the finishing touches to the always-mounted overlay component.
+        // 3. Hand the finishing touches to the always-mounted overlay component
+        //    and close the dialog now that the frame exists.
         const finalize: P.NewBlankFinalizeSignal = { frameId, transparent: payload.background === 'transparent' };
         actions.setStateSignal(P.SIGNAL_NEW_BLANK_FINALIZE, finalize);
+        actions.setStateSignal(P.SIGNAL_NEW_BLANK_MODAL, null);
         return frameId;
       } catch (err) {
         console.error('[FileLoader] Failed to create blank document:', err);
         actions.setInteraction({ hud: { message: 'Could not create the document.', type: 'error' } });
         return;
-      } finally {
-        actions.setStateSignal(P.SIGNAL_IMPORTING, null);
       }
     }
   } as EditorCommand<CreateBlankPayload, Promise<string | undefined>>

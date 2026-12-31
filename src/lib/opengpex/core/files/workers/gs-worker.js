@@ -12,22 +12,40 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
+import { fetchBinaryWithProgress } from '/hb/js/fetch-binary.mjs';
+
 let gsInstance = null;
+let gsInitPromise = null;
 
 async function ensureGsReady() {
   if (gsInstance) return;
+  if (gsInitPromise) return gsInitPromise;
 
-  // Dynamic import of the Ghostscript Emscripten module
-  const gsModule = await import('/ext/wasm/gs/gs.js');
-  const GsModuleFactory = gsModule.default;
+  gsInitPromise = (async () => {
+    self.postMessage({ type: 'lib-download', id: 'gs', phase: 'loading', loaded: 0 });
 
-  gsInstance = await GsModuleFactory({
-    locateFile: (path) => `/ext/wasm/gs/${path}`,
-    print: () => {},
-    printErr: () => {},
+    // Dynamic import of the Ghostscript Emscripten module
+    const gsModule = await import('/ext/wasm/gs/gs.js');
+    const GsModuleFactory = gsModule.default;
+    const wasmBinary = await fetchBinaryWithProgress('/ext/wasm/gs/gs.wasm', 'gs');
+    self.postMessage({ type: 'lib-download', id: 'gs', phase: 'initializing', loaded: wasmBinary.byteLength });
+
+    gsInstance = await GsModuleFactory({
+      locateFile: (path) => `/ext/wasm/gs/${path}`,
+      wasmBinary,
+      print: () => {},
+      printErr: () => {},
+    });
+
+    self.postMessage({ type: 'lib-download', id: 'gs', phase: 'ready', loaded: 0 });
+    console.log('[GsWorker] ghostpdl-wasm initialized');
+  })().catch((err) => {
+    gsInitPromise = null;
+    self.postMessage({ type: 'lib-download', id: 'gs', phase: 'error', loaded: 0 });
+    throw err;
   });
 
-  console.log('[GsWorker] ghostpdl-wasm initialized');
+  return gsInitPromise;
 }
 
 /**

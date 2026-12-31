@@ -37,6 +37,7 @@ import PluginSlot from "./components/PluginSlot";
 import { LandingPage } from "./components/LandingPage";
 import { ViewportHUD } from "./components/ViewportHUD";
 import { GlobalUI } from "./components/GlobalUI";
+import { ProgressHUD } from "./components/ProgressHUD";
 import ToolMenu from "./components/ToolMenu";
 import ExtendButton from "./components/ExtendButton";
 import FancyOverlay from "@opengpex/editor/widgets/FancyOverlay";
@@ -199,6 +200,7 @@ export function Workspace() {
 
         {/* --- F. System Auxiliary Components --- */}
         <GlobalUI />
+        <ProgressHUD />
         <PluginSlot name="ROOT_OVERLAY" />
         <HotkeyManager />
         <SpringKeyManager />

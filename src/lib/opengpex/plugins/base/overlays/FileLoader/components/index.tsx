@@ -61,6 +61,7 @@ import type { ImportingSignalValue, NewBlankFinalizeSignal } from '../protocols'
 import { SIGNAL_IMPORTING, SIGNAL_NEW_BLANK_MODAL, SIGNAL_NEW_BLANK_FINALIZE, NEW_DOCUMENT_THUMBNAIL_URL } from '../protocols';
 import { NewDocumentModal } from './NewDocument';
 import { GITHUB_REPO_URL } from "@opengpex/editor/core/helpers/config";
+import { subscribeProgressHud } from "@opengpex/editor/core/helpers/progress-hud";
 
 // ─── HUD Title/Subtitle Helpers ─────────────────────────────────────────────
 
@@ -86,6 +87,10 @@ export function FileLoaderComponent() {
   // Unified importing signal (replaces separate transcoding/downloading booleans)
   const importingSignal = state.interaction.signals[SIGNAL_IMPORTING] as unknown as ImportingSignalValue | null;
   const isImporting = !!importingSignal;
+  // Yield the centered importing HUD while a global ProgressHUD entry is active
+  // (e.g. cold-loading a codec during import) so two centered HUDs never stack.
+  const [hasGlobalProgress, setHasGlobalProgress] = useState(false);
+  useEffect(() => subscribeProgressHud((entry) => setHasGlobalProgress(!!entry)), []);
 
   // New Document dialog visibility is plugin-local signal state so the ⌥⌘N
   // command, the landing card and the toolbar button all open the same instance.
@@ -232,7 +237,7 @@ export function FileLoaderComponent() {
           }
         />
         <EditorHUD
-          isVisible={isImporting}
+          isVisible={isImporting && !hasGlobalProgress}
           deferToPrompt
           title={getImportingTitle(importingSignal)}
           subtitle={importingSignal?.subtitle ?? "Preparing image for workspace"}

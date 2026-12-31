@@ -46,6 +46,7 @@ import {
   wideGamut16ToF16,
 } from '@opengpex/editor/core/color';
 import { renderDisplayProxy } from './lib-custom';
+import { attachLibProgressListener } from './lib-progress';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Public types
@@ -268,6 +269,7 @@ class LibVips {
     // Classic Worker (NOT { type: 'module' }): vips-worker.js uses importScripts,
     // which is only available in classic workers.
     const worker = new Worker(this.scriptUrl);
+    attachLibProgressListener(worker, 'vips');
     worker.onmessage = ({ data: e }) => {
       const t = this.pending.get(e?.id);
       if (t) {

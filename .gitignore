@@ -54,6 +54,9 @@ next-env.d.ts
 # External vendor assets (copied from node_modules via postinstall)
 /public/ext/
 
+# Generated runtime helper scripts (synced from src/ via postinstall)
+/public/hb/js/
+
 # pack-plugin output
 /dist/
 

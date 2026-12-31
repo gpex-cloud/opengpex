@@ -70,16 +70,35 @@
 // ═══════════════════════════════════════════════════════════════════════════════
 
 let libheifModule = null;
+let libheifInitPromise = null;
 
 async function initLibheif() {
   if (libheifModule) return libheifModule;
+  if (libheifInitPromise) return libheifInitPromise;
 
-  importScripts('/ext/wasm/libheif/libheif.js');
+  libheifInitPromise = (async () => {
+    self.postMessage({ type: 'lib-download', id: 'libheif', phase: 'loading', loaded: 0 });
+    importScripts('/hb/js/fetch-binary.js');
+    importScripts('/ext/wasm/libheif/libheif.js');
 
-  libheifModule = await self.libheif({
-    locateFile: (fileName) => `/ext/wasm/libheif/${fileName}`,
+    const wasmBinary = await self.fetchBinaryWithProgress('/ext/wasm/libheif/libheif.wasm', 'libheif');
+    self.postMessage({ type: 'lib-download', id: 'libheif', phase: 'initializing', loaded: wasmBinary.byteLength });
+
+    // Pass pre-fetched bytes via `wasmBinary` rather than `instantiateWasm`:
+    // libheif's Embind registration relies on its own internal instantiation sequence.
+    libheifModule = await self.libheif({
+      locateFile: (fileName) => `/ext/wasm/libheif/${fileName}`,
+      wasmBinary,
+    });
+    self.postMessage({ type: 'lib-download', id: 'libheif', phase: 'ready', loaded: 0 });
+    return libheifModule;
+  })().catch((err) => {
+    libheifInitPromise = null;
+    self.postMessage({ type: 'lib-download', id: 'libheif', phase: 'error', loaded: 0 });
+    throw err;
   });
-  return libheifModule;
+
+  return libheifInitPromise;
 }
 
 async function decodeProxy(buffer) {

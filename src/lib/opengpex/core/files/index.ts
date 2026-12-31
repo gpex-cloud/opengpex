@@ -529,3 +529,21 @@ export { encodeBarePng8 } from './handlers/png/bare';
 export { DPI_PRESETS, formatPrintSize } from './shared/dpi';
 export { supportsExifEmbed } from './types';
 
+// Re-export runtime library download/initialization progress registry
+export {
+  LIB_PROGRESS_MESSAGE_TYPE,
+  LIB_RESOURCES,
+  reportLibProgress,
+  handleLibProgressMessage,
+  attachLibProgressListener,
+  subscribeLibProgress,
+  formatLibSize,
+} from './shared/lib-progress';
+export type {
+  LibResourceId,
+  LibResourceMeta,
+  LibLoadPhase,
+  LibLoadProgress,
+  LibProgressEvent,
+} from './shared/lib-progress';
+

@@ -30,6 +30,7 @@
 import type { GamutId } from '@opengpex/editor/core/types';
 import { getStockIccProfile, injectPngIccProfile } from '../../shared/icc';
 import { renderDisplayProxy } from '../../shared/lib-custom';
+import { attachLibProgressListener } from '../../shared/lib-progress';
 
 /** Result of the HEIC proxy transcode — proxy container plus the raw pixels. */
 export interface HeicTranscodeResult {
@@ -135,6 +136,7 @@ class HeicWorker {
 
   constructor() {
     this.worker = new Worker('/ext/wasm/libheif/heic-worker.js');
+    attachLibProgressListener(this.worker, 'libheif');
     this.worker.onmessage = ({ data: msg }) => {
       const pending = this.pending.get(msg?.id);
       if (!pending) return;

@@ -19,12 +19,15 @@
  * ALLOW_MEMORY_GROWTH, crash-isolated from the shared vips singleton.
  */
 
+import { attachLibProgressListener } from '../../shared/lib-progress';
+
 let _avifWorker: Worker | null = null;
 let _avifReqId = 0;
 
 function getAvifWorker(): Worker {
   if (!_avifWorker) {
     _avifWorker = new Worker('/ext/wasm/avif/avif-worker.js', { type: 'module' });
+    attachLibProgressListener(_avifWorker);
   }
   return _avifWorker;
 }

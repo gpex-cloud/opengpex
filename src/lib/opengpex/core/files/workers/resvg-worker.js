@@ -12,20 +12,36 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
+import { fetchBinaryWithProgress } from '/hb/js/fetch-binary.mjs';
+
 let resvgModule = null;
+let resvgInitPromise = null;
 
 async function ensureResvgReady() {
   if (resvgModule) return;
+  if (resvgInitPromise) return resvgInitPromise;
 
-  // Dynamic import of the resvg ESM module (served from same directory)
-  resvgModule = await import('/ext/wasm/resvg/index.js');
+  resvgInitPromise = (async () => {
+    self.postMessage({ type: 'lib-download', id: 'resvg', phase: 'loading', loaded: 0 });
 
-  // Fetch and initialize the WASM binary
-  const wasmResponse = await fetch('/ext/wasm/resvg/resvg.wasm');
-  const wasmBytes = await wasmResponse.arrayBuffer();
-  await resvgModule.initWasm(wasmBytes);
+    // Dynamic import of the resvg ESM module (served from same directory)
+    const mod = await import('/ext/wasm/resvg/index.js');
 
-  console.log('[ResvgWorker] resvg-wasm initialized');
+    // Fetch and initialize the WASM binary with progress reporting
+    const wasmBytes = await fetchBinaryWithProgress('/ext/wasm/resvg/resvg.wasm', 'resvg');
+    self.postMessage({ type: 'lib-download', id: 'resvg', phase: 'initializing', loaded: wasmBytes.byteLength });
+    await mod.initWasm(wasmBytes);
+
+    resvgModule = mod;
+    self.postMessage({ type: 'lib-download', id: 'resvg', phase: 'ready', loaded: 0 });
+    console.log('[ResvgWorker] resvg-wasm initialized');
+  })().catch((err) => {
+    resvgInitPromise = null;
+    self.postMessage({ type: 'lib-download', id: 'resvg', phase: 'error', loaded: 0 });
+    throw err;
+  });
+
+  return resvgInitPromise;
 }
 
 /**

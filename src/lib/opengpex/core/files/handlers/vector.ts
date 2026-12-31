@@ -29,6 +29,7 @@ import type {
 } from '../types';
 import type { ImageMetadata } from '../types';
 import type { IngestDecision } from '../strategy';
+import { attachLibProgressListener } from '../shared/lib-progress';
 
 export class VectorHandler implements ImageFormatHandler {
   readonly format = 'vector';
@@ -172,6 +173,7 @@ class TranscoderWorker {
   }
 
   private wireWorker(worker: Worker, label: string) {
+    attachLibProgressListener(worker, label === 'gs' ? 'gs' : 'resvg');
     worker.onmessage = (e: MessageEvent) => {
       const { id, out, error } = e.data;
       const p = this.pending.get(id);

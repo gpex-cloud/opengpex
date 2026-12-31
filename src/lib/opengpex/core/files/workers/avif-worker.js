@@ -21,8 +21,12 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
+import { fetchBinaryWithProgress } from '/hb/js/fetch-binary.mjs';
+
 let avifModule = null;
+let avifInitPromise = null;
 let avifDecModule = null;
+let avifDecInitPromise = null;
 
 /** Default encoding options (inlined from @jsquash/avif/meta.js) */
 const defaultOptions = {
@@ -47,27 +51,59 @@ const defaultOptions = {
 
 async function ensureAvifReady() {
   if (avifModule) return;
+  if (avifInitPromise) return avifInitPromise;
 
-  // Dynamic import of the Emscripten ST encoder module (served from same directory)
-  const avifEnc = await import('/ext/wasm/avif/avif_enc.js');
+  avifInitPromise = (async () => {
+    self.postMessage({ type: 'lib-download', id: 'avif-enc', phase: 'loading', loaded: 0 });
 
-  // Call the Emscripten factory with locateFile to resolve .wasm path
-  avifModule = await avifEnc.default({
-    locateFile: (file) => `/ext/wasm/avif/${file}`,
+    // Dynamic import of the Emscripten ST encoder module (served from same directory)
+    const avifEnc = await import('/ext/wasm/avif/avif_enc.js');
+    const wasmBinary = await fetchBinaryWithProgress('/ext/wasm/avif/avif_enc.wasm', 'avif-enc');
+    self.postMessage({ type: 'lib-download', id: 'avif-enc', phase: 'initializing', loaded: wasmBinary.byteLength });
+
+    // Pass pre-fetched bytes via `wasmBinary` rather than `instantiateWasm`:
+    // Embind registration relies on Emscripten's own instantiation sequence.
+    avifModule = await avifEnc.default({
+      locateFile: (file) => `/ext/wasm/avif/${file}`,
+      wasmBinary,
+    });
+
+    self.postMessage({ type: 'lib-download', id: 'avif-enc', phase: 'ready', loaded: 0 });
+    console.log('[AvifWorker] avif_enc.wasm initialized (ST mode)');
+  })().catch((err) => {
+    avifInitPromise = null;
+    self.postMessage({ type: 'lib-download', id: 'avif-enc', phase: 'error', loaded: 0 });
+    throw err;
   });
 
-  console.log('[AvifWorker] avif_enc.wasm initialized (ST mode)');
+  return avifInitPromise;
 }
 
 async function ensureAvifDecReady() {
   if (avifDecModule) return;
+  if (avifDecInitPromise) return avifDecInitPromise;
 
-  const avifDec = await import('/ext/wasm/avif/dec/avif_dec.js');
-  avifDecModule = await avifDec.default({
-    locateFile: (file) => `/ext/wasm/avif/dec/${file}`,
+  avifDecInitPromise = (async () => {
+    self.postMessage({ type: 'lib-download', id: 'avif-dec', phase: 'loading', loaded: 0 });
+
+    const avifDec = await import('/ext/wasm/avif/dec/avif_dec.js');
+    const wasmBinary = await fetchBinaryWithProgress('/ext/wasm/avif/dec/avif_dec.wasm', 'avif-dec');
+    self.postMessage({ type: 'lib-download', id: 'avif-dec', phase: 'initializing', loaded: wasmBinary.byteLength });
+
+    avifDecModule = await avifDec.default({
+      locateFile: (file) => `/ext/wasm/avif/dec/${file}`,
+      wasmBinary,
+    });
+
+    self.postMessage({ type: 'lib-download', id: 'avif-dec', phase: 'ready', loaded: 0 });
+    console.log('[AvifWorker] avif_dec.wasm initialized (libavif decode)');
+  })().catch((err) => {
+    avifDecInitPromise = null;
+    self.postMessage({ type: 'lib-download', id: 'avif-dec', phase: 'error', loaded: 0 });
+    throw err;
   });
 
-  console.log('[AvifWorker] avif_dec.wasm initialized (libavif decode)');
+  return avifDecInitPromise;
 }
 
 /**

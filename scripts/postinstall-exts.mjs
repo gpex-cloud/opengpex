@@ -22,7 +22,7 @@
  * This runs automatically after `pnpm install`.
  */
 
-import { copyFileSync, mkdirSync, existsSync } from 'node:fs';
+import { copyFileSync, mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -86,6 +86,25 @@ console.log(`postinstall-exts: ${copied}/${vendorFiles.length} vendor files copi
 
 // ─── Self-written Worker scripts (source of truth: core/files/workers/) ─────────
 const WORKERS_SRC = resolve(ROOT, 'src/lib/opengpex/core/files/workers');
+// Shared binary progress helper (self-written → public/hb/js/): emit both ESM
+// (.mjs) and classic (.js) forms from one single source of truth so module and
+// classic workers share the logic without placing authored code under /ext/.
+const HB_JS_DEST = resolve(ROOT, 'public/hb/js');
+mkdirSync(HB_JS_DEST, { recursive: true });
+const fetchBinarySrcPath = resolve(WORKERS_SRC, 'fetch-binary.mjs');
+if (existsSync(fetchBinarySrcPath)) {
+  const esmSource = readFileSync(fetchBinarySrcPath, 'utf8');
+  writeFileSync(resolve(HB_JS_DEST, 'fetch-binary.mjs'), esmSource);
+  const classicSource = esmSource
+    .replace(/^export\s+/gm, '')
+    + '\nself.fetchBinaryWithProgress = fetchBinaryWithProgress;\n'
+    + 'self.createProgressInstantiateWasm = createProgressInstantiateWasm;\n';
+  writeFileSync(resolve(HB_JS_DEST, 'fetch-binary.js'), classicSource);
+  console.log('  ✓ public/hb/js/fetch-binary.mjs + fetch-binary.js (shared worker helper)');
+} else {
+  console.warn('  ⚠ core/files/workers/fetch-binary.mjs not found — skipping');
+}
+
 const workerFiles = [
   { src: 'resvg-worker.js', dest: 'resvg/resvg-worker.js' },
   { src: 'gs-worker.js',    dest: 'gs/gs-worker.js' },

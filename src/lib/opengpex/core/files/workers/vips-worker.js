@@ -15,6 +15,7 @@
  */
 
 let vips = null;
+let vipsInitPromise = null;
 
 /**
  * Base URL for the wasm-vips module files (vips.js / vips.wasm / side modules).
@@ -33,24 +34,41 @@ const VIPS_BASE = new URLSearchParams(self.location.search).get('base') || '/hb/
  */
 async function initVips() {
   if (vips) return vips;
+  if (vipsInitPromise) return vipsInitPromise;
 
-  // Import the JS glue from local static path (same origin as this worker)
-  importScripts(VIPS_BASE + 'vips.js');
+  vipsInitPromise = (async () => {
+    // Report before synchronous importScripts so the host knows initialization
+    // has started while the JS glue is still downloading.
+    self.postMessage({ type: 'lib-download', id: 'vips', phase: 'loading', loaded: 0 });
 
-  // The imported script exposes a global `Vips` factory function
-  // NOTE: wasm-vips uses Emscripten pthreads — it spawns sub-Workers internally.
-  // We must set mainScriptUrlOrBlob so pthread workers can find vips.js.
-  vips = await self.Vips({
-    mainScriptUrlOrBlob: VIPS_BASE + 'vips.js',
-    locateFile: (fileName) => VIPS_BASE + fileName,
-    // Load vips-heif.wasm for AVIF/HEIC encoding support (libheif + libaom)
-    dynamicLibraries: ['vips-heif.wasm'],
-    print: () => {},
-    printErr: () => {},
+    importScripts('/hb/js/fetch-binary.js');
+    // Import the JS glue from local static path (same origin as this worker)
+    importScripts(VIPS_BASE + 'vips.js');
+
+    // The imported script exposes a global `Vips` factory function.
+    // NOTE: wasm-vips uses Emscripten pthreads - it spawns sub-Workers internally.
+    // We must set mainScriptUrlOrBlob so pthread workers can find vips.js.
+    // Explicitly pass an empty array: omitting `dynamicLibraries` makes vips.js
+    // fall back to its default ["vips-jxl.wasm", "vips-heif.wasm"], and
+    // vips-jxl.wasm is not shipped in this directory.
+    vips = await self.Vips({
+      mainScriptUrlOrBlob: VIPS_BASE + 'vips.js',
+      locateFile: (fileName) => VIPS_BASE + fileName,
+      dynamicLibraries: [],
+      instantiateWasm: self.createProgressInstantiateWasm(VIPS_BASE + 'vips.wasm', 'vips', 'VipsWorker'),
+      print: () => {},
+      printErr: () => {},
+    });
+
+    self.postMessage({ type: 'lib-download', id: 'vips', phase: 'ready', loaded: 0 });
+    return vips;
+  })().catch((err) => {
+    vipsInitPromise = null;
+    self.postMessage({ type: 'lib-download', id: 'vips', phase: 'error', loaded: 0 });
+    throw err;
   });
 
-  // console.log('[VipsWorker] wasm-vips initialized (local WASM)');
-  return vips;
+  return vipsInitPromise;
 }
 
 /**
