@@ -413,6 +413,15 @@ export class RenderController {
     // buffered-draft probes, handover guards, and engine RenderHints originate
     // inside `readVolatileFrame`.
     const vf = readVolatileFrame(input);
+    // ── Filter preview window's main-canvas freeze gate ──
+    // While the drawer's in-dialog preview window owns the drag feedback
+    // (its volatile mirror is set), the main canvas stops ticking ENTIRELY —
+    // the swapchain keeps presenting the last frame it was given, and the
+    // release (mirror cleared + the gesture's committed chain) re-renders 1:1
+    // on the very next tick. The early return happens BEFORE any bookkeeping,
+    // so no dirty state, cache subscription, or tick snapshot is touched by
+    // frozen frames.
+    if (vf.tick.filterHint.filterPreviewWindowed) return;
     const prevTick = this.lastVolatileTick;
     const inputChanged =
       channelMask !== this.lastChannelMask ||

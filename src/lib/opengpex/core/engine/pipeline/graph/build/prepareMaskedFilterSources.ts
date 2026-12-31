@@ -82,9 +82,12 @@ import type { CompiledScene } from '../SceneCompiler';
 import { snapToPowerOfTwo } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
 import { GPUTextureUsage } from '@opengpex/editor/core/engine/gpu/constants';
+import { Matrix3x3 } from '@opengpex/editor/core/geometry/matrix';
 import { AdjustPrePass } from '../composite/AdjustPrePass';
 import { isSourceLinear } from '../support/sourceDomain';
-import { downsampleForFilterPreview } from '../support/filterDispatch';
+import { copySubRect, downsampleForFilterPreview } from '../support/filterDispatch';
+import { filterStageReachEdgesTexels, type TexelRect } from './support/maskedFilterRoi';
+import { engineContentCache } from '@opengpex/editor/core/engine/gpu/resources/EngineContentCache';
 import { murmurHash3_x86_128 } from '@opengpex/editor/core/helpers/hash';
 import { scaleFilterParams } from '@opengpex/editor/core/layer/filters';
 import type { FilterCategory, LayerFilterParams } from '@opengpex/editor/core/types';
@@ -96,13 +99,33 @@ import {
 } from '../composite/MaskedFilterPass';
 import type { AdjustCoverageBinding } from '../support/adjustBindGroup';
 import type { MaskedFilterCoverageBinding } from './prepareMaskedFilterCoverage';
-import type { TexelRect } from './support/maskedFilterRoi';
 import type { BuildContext, PreparedSource } from './types';
 
 const CLEAR_COLOR: GPUColor = { r: 0, g: 0, b: 0, a: 0 };
 
 /** Reused UTF-8 encoder for the grade-chain digest (allocation-free per frame). */
 const KEY_TEXT_ENCODER = new TextEncoder();
+
+/**
+ * One cross-frame PREVIEW-WINDOW source crop: the layer's source texels
+ * covered by the window render target (+ kernel reach), copied once and
+ * reused for as long as the source identity and the rect hold. Owned
+ * exact-size texture (the pool does not preserve content across frames);
+ * swept with the once-per-frame rhythm like the coverage arrays — the
+ * release frame's empty touched set clears the namespace.
+ */
+interface FilterPreviewCropSource {
+  key: string;
+  width: number;
+  height: number;
+  texture: GPUTexture;
+  view: GPUTextureView;
+}
+
+const filterPreviewCropSources = engineContentCache.namespace<FilterPreviewCropSource>(
+  'filter-preview-crop-sources',
+  { dispose: (entry) => entry.texture.destroy() },
+);
 
 /** A LayerNode as this builder consumes it (structural, for helper typing). */
 type FilteredLayerNode = CompiledScene['scene']['layers'][number];
@@ -256,6 +279,9 @@ export function prepareMaskedFilterSources(
   const { workingFormat, scratch } = ctx;
   const epochOf = (assetId: string): number => ctx.getAssetEpoch?.(assetId) ?? 0;
   const touchedSlots = new Set<string>();
+  // The preview-window crop keys used THIS frame (the once-per-frame sweep
+  // keeps exactly these).
+  const cropSeen = new Set<string>();
 
   for (const layer of compiled.scene.layers) {
     const stages = layer.maskedFilters;
@@ -281,6 +307,156 @@ export function prepareMaskedFilterSources(
       ? ctx.hints?.filterStrokeDirtyRect?.(layer.id, liveStage.instanceId)
       : undefined;
 
+    const srcIsLinear = isSourceLinear(layer, prepared.sourceIsLinear);
+    const upstreamPreviewScale = prepared.previewScale ?? 1;
+    // Provisional base identity: the crop block below may replace the base
+    // with the window-sized crop BEFORE the preview reduction consumes it —
+    // the DS input on a window render must never be the uncropped source.
+    let base = prepared.texture;
+    let previewScale = upstreamPreviewScale;
+    let baseIsLinear = upstreamPreviewScale > 1 || srcIsLinear;
+
+    // ── Preview-window source crop ──────────────────────────────────────
+    // When rendering to an auxiliary preview window, `scene.frame` IS that
+    // window. Running the filter chain over the full resident source would
+    // cost O(document) per tick instead of O(window) (causing severe stalls
+    // on large images). Map the render target back into source texels through
+    // the inverse node transform, expand by the chain's total kernel reach
+    // (so window edges never cut spatial filter support), clamp to the
+    // texture, and copy once into a cross-frame cache reused across ticks.
+    // The chain then runs transient-only so crop-sized results never touch
+    // the shared full-resolution cache slots.
+    const windowRender = ctx.hints?.sidePreviewMode === 'filter-preview';
+    let cropShift: { x: number; y: number } | undefined;
+    let cropRect: TexelRect | undefined;
+    let baseContentRect: TexelRect | undefined;
+    let layerInvisibleInWindow = false;
+    if (windowRender && upstreamPreviewScale <= 1 && layer.source.kind === 'raster') {
+      const texW = prepared.texture.width;
+      const texH = prepared.texture.height;
+      const visible = prepared.contentRectInTexture ?? { x: 0, y: 0, w: texW, h: texH };
+      const frameW = compiled.scene.frame.width;
+      const frameH = compiled.scene.frame.height;
+      // The crop path's own density/origin at scale 1 (upstreamPreviewScale
+      // is 1 here by the guard): the render-target corners map into source
+      // texels through the node transform and this origin — the same
+      // quantities the placement hoist recomputes below at the final scale.
+      const dpr = layer.dprScale && layer.dprScale > 0 ? layer.dprScale : 1;
+      const contentOffsetC = prepared.contentWindow
+        ? { x: Math.round(prepared.contentWindow.x), y: Math.round(prepared.contentWindow.y) }
+        : { x: 0, y: 0 };
+      const cropOffsetC = layer.crop
+        ? { x: layer.crop.x * dpr, y: layer.crop.y * dpr }
+        : { x: 0, y: 0 };
+      const texOriginC = { x: contentOffsetC.x - cropOffsetC.x, y: contentOffsetC.y - cropOffsetC.y };
+      const t = layer.transform;
+      const det = t.a * t.d - t.b * t.c;
+      if (Number.isFinite(frameW) && Number.isFinite(frameH) && Math.abs(det) > 1e-9) {
+        const inv = new Matrix3x3(t.a, t.b, t.c, t.d, t.tx, t.ty).inverse();
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const [cx, cy] of [[0, 0], [frameW, 0], [frameW, frameH], [0, frameH]] as const) {
+          // layer.transform maps node-local logical px directly to frame canvas
+          // px ([0..frameW, 0..frameH]), matching CompositePass's translate(-W/2, -H/2).
+          const local = inv.apply({ x: cx, y: cy });
+          const px = local.x * dpr - texOriginC.x;
+          const py = local.y * dpr - texOriginC.y;
+          minX = Math.min(minX, px);
+          minY = Math.min(minY, py);
+          maxX = Math.max(maxX, px);
+          maxY = Math.max(maxY, py);
+        }
+        // ∩ the visible extent, expand by the chain's maximum kernel reach
+        // (blur σ / motion-blur projection — a window edge must never cut a
+        // kernel's support), clamp to the texture.
+        let x0 = Math.max(minX, visible.x);
+        let y0 = Math.max(minY, visible.y);
+        let x1 = Math.min(maxX, visible.x + visible.w);
+        let y1 = Math.min(maxY, visible.y + visible.h);
+        let reachX = 0;
+        let reachY = 0;
+        for (const st of stages) {
+          if (!st.enabled) continue;
+          const r = filterStageReachEdgesTexels(st);
+          reachX += r.x;
+          reachY += r.y;
+        }
+        x0 = Math.max(0, Math.min(texW, x0 - reachX));
+        y0 = Math.max(0, Math.min(texH, y0 - reachY));
+        x1 = Math.max(0, Math.min(texW, x1 + reachX));
+        y1 = Math.max(0, Math.min(texH, y1 + reachY));
+        const cropW = Math.floor(x1) - Math.floor(x0);
+        const cropH = Math.floor(y1) - Math.floor(y0);
+        if (cropW <= 0 || cropH <= 0) {
+          // The layer never shows in the window: its chain has no visible
+          // work — skip it entirely (the compositor still draws the layer;
+          // the upstream declaration stays verbatim).
+          layerInvisibleInWindow = true;
+        } else {
+          const rect: TexelRect = { x: Math.floor(x0), y: Math.floor(y0), w: cropW, h: cropH };
+          // Cross-frame cache: one owned texture per (source identity, rect).
+          // The identity axis is the raster EPOCH — pixel content, not stage
+          // params (a dial drag must not re-crop).
+          const assetId = layer.source.kind === 'raster' ? layer.source.assetId : '';
+          const key = `${layer.id}|${assetId}:${epochOf(assetId)}|${texW}x${texH}|${rect.x},${rect.y},${rect.w},${rect.h}`;
+          cropSeen.add(key);
+          let entry = filterPreviewCropSources.get(ctx.device, key);
+          if (!entry || entry.width !== rect.w || entry.height !== rect.h) {
+            const raw = ctx.device.createTexture({
+              size: [rect.w, rect.h, 1],
+              format: workingFormat,
+              // Written once by the box-copy compute (storage) and read by
+              // the whole chain (texture binding).
+              usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+              label: `Filter Preview Crop Source (${layer.id})`,
+            });
+            const wrapped = new LayerTexture({
+              texture: raw,
+              width: rect.w,
+              height: rect.h,
+              allocatedWidth: rect.w,
+              allocatedHeight: rect.h,
+              format: workingFormat,
+            });
+            // The sanctioned sub-rect copy (resident textures carry no COPY_SRC).
+            // `copySubRect` enforces explicit source-domain handling and always
+            // produces linear light, so `baseIsLinear` becomes `true` below.
+            copySubRect(encoder, ctx, layer, {
+              src: prepared.texture,
+              dst: wrapped,
+              srcIsLinear,
+              label: 'Filter Preview Crop',
+              srcOrigin: { x: rect.x, y: rect.y },
+            });
+            entry = { key, width: rect.w, height: rect.h, texture: raw, view: raw.createView() };
+            filterPreviewCropSources.set(ctx.device, key, entry);
+          }
+          cropRect = rect;
+          cropShift = { x: rect.x, y: rect.y };
+          base = new LayerTexture({
+            texture: entry.texture,
+            width: rect.w,
+            height: rect.h,
+            allocatedWidth: rect.w,
+            allocatedHeight: rect.h,
+            format: workingFormat,
+          });
+          previewScale = 1;
+          baseIsLinear = true;
+          // The visible extent re-expresses in crop texels (clamped — the
+          // reach expansion may extend past it on every side).
+          const vx = Math.max(0, visible.x - rect.x);
+          const vy = Math.max(0, visible.y - rect.y);
+          const right = Math.min(visible.x + visible.w, rect.x + rect.w) - rect.x;
+          const bottom = Math.min(visible.y + visible.h, rect.y + rect.h) - rect.y;
+          baseContentRect = { x: vx, y: vy, w: Math.max(0, right - vx), h: Math.max(0, bottom - vy) };
+        }
+      }
+    }
+    if (layerInvisibleInWindow) continue;
+
     // ── ⓪·b Interactive filter-chain preview (the injected volatile drag flag) ──
     // While a global-recalc slider drags (the volatile drag flag — injected
     // through the BuildContext hint — names this layer in-drag), the chain's
@@ -303,8 +479,6 @@ export function prepareMaskedFilterSources(
     // (Edge Feather + Blur on the same layer would run at previewScale²). The
     // upstream stamp passes through verbatim; the base holds straight linear
     // light either way, so the linearity fold below is unchanged.
-    const srcIsLinear = isSourceLinear(layer, prepared.sourceIsLinear);
-    const upstreamPreviewScale = prepared.previewScale ?? 1;
     // ── Phase 1 stage-targeted preview ──
     // When the drag flag names a filter STAGE of this layer (the FiltersDrawer
     // dial write carries `liveInstanceId`), the base stays FULL RESOLUTION:
@@ -320,26 +494,32 @@ export function prepareMaskedFilterSources(
       upstreamPreviewScale <= 1 && ctx.hints?.filterPreviewLayerId === layer.id
         ? ctx.hints.filterLiveInstanceId
         : undefined;
+    // The crop render (the block above) bypasses the DS entirely: its base
+    // IS the window-sized native slice — a further reduction would be a
+    // no-op at best and a whole-source reduction at worst (the DS input on a
+    // window render must never be the uncropped source).
     const preview = upstreamPreviewScale > 1
       ? { texture: prepared.texture, previewScale: upstreamPreviewScale, isLinear: srcIsLinear }
-      : liveStageInstanceId !== undefined
-        ? { texture: prepared.texture, previewScale: 1, isLinear: srcIsLinear }
-        : downsampleForFilterPreview(encoder, ctx, layer, {
-          src: prepared.texture,
-          srcIsLinear,
-          slotName: 'filter-preview',
-          previewLayerId: ctx.hints?.filterPreviewLayerId,
-          texelBudget: ctx.hints?.filterPreviewTexelBudget,
-        });
-    let base = preview.texture;
+      : cropShift !== undefined
+        ? { texture: base, previewScale: 1, isLinear: baseIsLinear }
+        : liveStageInstanceId !== undefined
+          ? { texture: base, previewScale: 1, isLinear: srcIsLinear }
+          : downsampleForFilterPreview(encoder, ctx, layer, {
+            src: base,
+            srcIsLinear,
+            slotName: 'filter-preview',
+            previewLayerId: ctx.hints?.filterPreviewLayerId,
+            texelBudget: ctx.hints?.filterPreviewTexelBudget,
+          });
+    base = preview.texture;
     // For a stage-targeted frame this stays 1 through the chain call (the
     // base was never reduced here); the Pass reports the scale it applied at
     // the tail start and the re-registration below picks it up.
-    let previewScale = preview.previewScale;
+    previewScale = preview.previewScale;
     // SRC_LINEAR: after the DS the base holds straight LINEAR light EITHER
     // WAY — decoded here for sRGB sources, passed through for already-linear
     // masters — so the bake and the Gaussian H must not decode a second time.
-    let baseIsLinear = previewScale > 1 || srcIsLinear;
+    baseIsLinear = preview.isLinear;
 
     // The base's texels per LOGICAL px — the placement density every consumer
     // below shares (bake coverage mapping, crop offset, coverage-bake bounds).
@@ -361,6 +541,21 @@ export function prepareMaskedFilterSources(
     );
     const rasterDensity = (layer.dprScale && layer.dprScale > 0 ? layer.dprScale : 1) / previewScale;
     const texelsPerLogical = prepared.vectorTransient ? base.width / logicalW : rasterDensity;
+
+    // The base texel (0,0) in the layer-local PHYSICAL frame — the origin
+    // every layer-local quantity re-bases through (hoisted above the bake so
+    // the preview-window crop below can map the render target into source
+    // texels; the placement block below consumes the same values).
+    const contentOffset = prepared.contentWindow
+      ? {
+        x: Math.round(prepared.contentWindow.x / previewScale),
+        y: Math.round(prepared.contentWindow.y / previewScale),
+      }
+      : { x: 0, y: 0 };
+    const cropOffset = layer.crop
+      ? { x: layer.crop.x * texelsPerLogical, y: layer.crop.y * texelsPerLogical }
+      : { x: 0, y: 0 };
+    const texOriginFull = { x: contentOffset.x - cropOffset.x, y: contentOffset.y - cropOffset.y };
 
     // ── ① Adjustment bake (grade BEFORE the filter) ────────────────────
     // Identical gate to prepareEffectSources: only a layer whose grade is
@@ -410,8 +605,15 @@ export function prepareMaskedFilterSources(
       let adjRect: { cropX: number; cropY: number; contentW: number; contentH: number } | undefined;
       if (coverage && layer.crop) {
         adjRect = {
-          cropX: layer.crop.x * texelsPerLogical,
-          cropY: layer.crop.y * texelsPerLogical,
+          // Under the preview-window crop the base texel (0,0) sits at
+          // `cropShift` in the full source: the shader's asset-uv mapping
+          // (am_uv = (uv · assetSize − crop) / content) reads the CROP's uv
+          // space, so the declared crop origin compensates by the shift
+          // (am stays content-anchored — texels beyond the declared crop, the
+          // reach expansion, map outside the content exactly as the full-base
+          // path's beyond-crop texels always have).
+          cropX: layer.crop.x * texelsPerLogical - (cropShift?.x ?? 0),
+          cropY: layer.crop.y * texelsPerLogical - (cropShift?.y ?? 0),
           contentW: (layer.width ?? base.width) * texelsPerLogical,
           contentH: (layer.height ?? base.height) * texelsPerLogical,
         };
@@ -441,16 +643,8 @@ export function prepareMaskedFilterSources(
     // The base's texel grid is the FULL grid divided by the preview factor, so
     // every placement quantity scales with it: the content-window origin
     // (texture texels → preview texels), the crop offset, and the
-    // texels-per-logical density.
-    const contentOffset = prepared.contentWindow
-      ? {
-        x: Math.round(prepared.contentWindow.x / previewScale),
-        y: Math.round(prepared.contentWindow.y / previewScale),
-      }
-      : { x: 0, y: 0 };
-    const cropOffset = layer.crop
-      ? { x: layer.crop.x * texelsPerLogical, y: layer.crop.y * texelsPerLogical }
-      : { x: 0, y: 0 };
+    // texels-per-logical density. (contentOffset/cropOffset/texOrigin are
+    // hoisted above the bake — the preview-window crop maps through them.)
 
     // ── Blur coverage weight source (the confinement lane's consumer end) ──
     // A layer whose coverage-bearing blur stages were baked upstream gets its
@@ -494,13 +688,13 @@ export function prepareMaskedFilterSources(
       stages: chainStages,
       base,
       baseIsLinear,
-      // The visible-content rect in the CURRENT base's texels — full-res or
-      // preview-reduced terms depending on the frame.
-      contentRectInBase: prepared.contentRectInTexture
+      // The visible-content rect in the CURRENT base's texels — full-res,
+      // preview-reduced, or crop-shifted terms depending on the frame.
+      contentRectInBase: baseContentRect ?? (prepared.contentRectInTexture
         ? scaleRectDown(prepared.contentRectInTexture, previewScale)
-        : undefined,
-      texOriginX: contentOffset.x - cropOffset.x,
-      texOriginY: contentOffset.y - cropOffset.y,
+        : undefined),
+      texOriginX: texOriginFull.x + (cropShift?.x ?? 0),
+      texOriginY: texOriginFull.y + (cropShift?.y ?? 0),
       texelsPerLogical,
       // The upstream key stays keyed on the FULL-resolution prepared source:
       // the resident slots the release frame re-runs into live in full-res
@@ -515,10 +709,25 @@ export function prepareMaskedFilterSources(
       // base, the Pass owns the reduction): both set the flag; the Pass
       // distinguishes them by `liveStageInstanceId`.
       preview: previewScale > 1 || liveStageInstanceId !== undefined,
+      // The preview window's crop render NEVER writes the cross-frame slots
+      // (they are sized to the main canvas's full-res terms) — the whole
+      // chain runs on frame transients.
+      ...(cropShift ? { previewTransientOnly: true } : {}),
       ...(liveStageInstanceId !== undefined
         ? {
           liveStageInstanceId,
           previewTexelBudget: ctx.hints?.filterPreviewTexelBudget,
+        }
+        : {}),
+      // For a 1:1 cropped preview window, resolve frame-relative film grain
+      // against the full layer's base texel dimensions rather than the crop
+      // extent so grain size matches the main-canvas render.
+      ...(cropShift && layer.width !== undefined && layer.height !== undefined
+        ? {
+          grainReferenceDims: {
+            w: Math.max(1, Math.ceil(layer.width * (layer.dprScale && layer.dprScale > 0 ? layer.dprScale : 1))),
+            h: Math.max(1, Math.ceil(layer.height * (layer.dprScale && layer.dprScale > 0 ? layer.dprScale : 1))),
+          },
         }
         : {}),
       // The builder-side iron gate for the maskless blur's beyondSource
@@ -612,19 +821,28 @@ export function prepareMaskedFilterSources(
       sourceIsLinear: result.outputIsLinear,
       sourceIsWorkingGamut,
       sourceIntentApplied,
-      contentRectInTexture: prepared.contentRectInTexture && previewScale > 1
-        ? scaleRectDown(prepared.contentRectInTexture, previewScale)
-        : prepared.contentRectInTexture,
-      contentWindow: prepared.contentWindow && previewScale > 1
-        ? (prepared.contentWindow.basis === 'asset'
-          // Asset-basis windows are texture texels — re-express in the
-          // reduced texels. (A 'content-local' window would already be
-          // logical px and would pass through unscaled; no upstream of this
-          // builder produces one today.)
-          ? { ...scaleRectDown(prepared.contentWindow, previewScale), basis: prepared.contentWindow.basis }
-          : prepared.contentWindow)
-        : prepared.contentWindow,
-      expandQuadToWindow: prepared.expandQuadToWindow,
+      // The crop render's output texture IS the crop: the visible rect
+      // re-expresses in crop texels and the content window re-anchors at the
+      // crop origin ('asset' basis, source texels) — resolveLayerGeometry
+      // re-expresses the draw uv through exactly this pair, so the compositor
+      // samples the crop where the layer's document placement says.
+      contentRectInTexture: cropShift
+        ? baseContentRect
+        : prepared.contentRectInTexture && previewScale > 1
+          ? scaleRectDown(prepared.contentRectInTexture, previewScale)
+          : prepared.contentRectInTexture,
+      contentWindow: cropShift && cropRect
+        ? { x: cropRect.x, y: cropRect.y, w: cropRect.w, h: cropRect.h, basis: 'asset' as const }
+        : prepared.contentWindow && previewScale > 1
+          ? (prepared.contentWindow.basis === 'asset'
+            // Asset-basis windows are texture texels — re-express in the
+            // reduced texels. (A 'content-local' window would already be
+            // logical px and would pass through unscaled; no upstream of this
+            // builder produces one today.)
+            ? { ...scaleRectDown(prepared.contentWindow, previewScale), basis: prepared.contentWindow.basis }
+            : prepared.contentWindow)
+          : prepared.contentWindow,
+      expandQuadToWindow: cropShift && cropRect ? true : prepared.expandQuadToWindow,
       maskFree: false,
       ...(previewScale > 1 ? { previewScale } : {}),
     });
@@ -633,4 +851,7 @@ export function prepareMaskedFilterSources(
   // One sweep per FRAME (never per layer — a per-layer sweep would evict the
   // other layers' fresh slots this very frame).
   maskedFilterPass.sweep(touchedSlots);
+  // The preview-window crop cache sweeps on the same rhythm: entries the
+  // frame did not use die (a release frame's empty set clears the namespace).
+  filterPreviewCropSources.sweep(cropSeen);
 }

@@ -654,6 +654,26 @@ export interface MaskedFilterChainParams {
    */
   readonly previewTexelBudget?: number;
   /**
+   * PREVIEW-TRANSIENT-ONLY posture: run the WHOLE chain in the tail posture
+   * (frame transients, no slot reads or writes) even though the caller did
+   * not reduce the base. Set by the filter preview window's render (Phase
+   * 4): the window shares this Pass's cross-frame cache with the main canvas
+   * and runs at its own crop dims — writing slots sized to its crop would
+   * evict/churn the main canvas's full-resolution slots every gesture. The
+   * release frame (main canvas) re-runs 1:1 into its own slots as ever.
+   */
+  readonly previewTransientOnly?: boolean;
+  /**
+   * The grain REFERENCE FRAME for the filmGrain stages of this chain: the
+   * dims, in TARGET TEXELS, that the frame-relative `filmGrain.size`
+   * resolves against (see filmGrainCellPx's reference-frame contract).
+   * Present ONLY on a render whose target is a 1:1 CROP of the release
+   * frame — the filter preview window — where the target texel IS a release
+   * texel but the target's short edge is not the release frame's. Absent →
+   * the target's own dims (every existing path, zero behavior change).
+   */
+  readonly grainReferenceDims?: { readonly w: number; readonly h: number };
+  /**
    * Gate for the maskless blur's beyondSource window expansion: when true, a
    * blur with kernel reach grows its window past every base edge (negative
    * origin, `GAUSS_FLAG_SRC_ZERO_OOB` on the first H dispatch) so the halo is
@@ -798,6 +818,7 @@ function stageAuxPayload(
   stage: MaskedFilterStageDesc,
   texW: number,
   texH: number,
+  grainReferenceDims?: { readonly w: number; readonly h: number },
 ): Pick<
   MaskedFilterComposeUniformParams,
   'aux0' | 'aux1' | 'aux2' | 'aux3Seed' | 'vignetteOffsetX' | 'vignetteOffsetY' | 'vignetteRoundness'
@@ -847,7 +868,17 @@ function stageAuxPayload(
         : (Math.imul(userSeed, 0x9e3779b1) ^ instanceSeed) >>> 0;
     return {
       aux0: Math.min(1, Math.max(0, stageParamNumber(raw.amount, 0) / 100)),
-      aux1: filmGrainCellPx(stageParamNumber(raw.size, 2), texW, texH),
+      // The grain's frame-relative size resolves against the caller-declared
+      // reference frame when the target is a 1:1 CROP of the release render
+      // (the filter preview window) — see filmGrainCellPx's reference-frame
+      // contract. Undefined → the target's own dims (every existing path).
+      aux1: filmGrainCellPx(
+        stageParamNumber(raw.size, 2),
+        texW,
+        texH,
+        grainReferenceDims?.w ?? texW,
+        grainReferenceDims?.h ?? texH,
+      ),
       aux2: Math.min(1, Math.max(0, stageParamNumber(raw.roughness, 50) / 100)),
       aux3Seed,
     };
@@ -1099,7 +1130,9 @@ export class MaskedFilterPass {
     // untouched upstream keeps serving warm slots.
     let cacheMode: StageCacheMode = params.preview
       ? (params.liveStageInstanceId !== undefined ? 'lead' : 'tail')
-      : 'exact';
+      : params.previewTransientOnly
+        ? 'tail'
+        : 'exact';
     // The reduction the Pass applied at the tail start (1 = none). Reported on
     // the result so the builder stamps the preview density downstream; also
     // rescales the tail's window contributions back into chain-base texels.
@@ -1837,7 +1870,7 @@ export class MaskedFilterPass {
       // geometry, motion blur direction/radius). The aux word is part of
       // what the stage's params sourceKey already covers, so a parameter
       // change still invalidates the slot upstream of this pack.
-      ...stageAuxPayload(stage, base.width, base.height),
+      ...stageAuxPayload(stage, base.width, base.height, params.grainReferenceDims),
       // The compose reads the UPSTREAM base (never the slot), so the decode
       // gate follows the base's actual domain.
       baseIsLinear,

@@ -566,3 +566,53 @@ export function getWorldRectCenter(rect: Rect, canvasDim: Dimensions): Point2D {
   return localToWorld(c.x, c.y, canvasDim);
 }
 
+/**
+ * Compute an integer-aligned, aspect-preserving clip rectangle of at most
+ * `maxArea` pixels inside `canvas`, centered on `anchor` (in canvas px,
+ * falling back to the canvas center when omitted or non-finite) and clamped
+ * within the canvas bounds. Returns the result in world coordinates (canvas
+ * center origin). When the entire canvas fits within `maxArea`, the full
+ * canvas rectangle is returned regardless of `anchor`.
+ *
+ * Integer rounding expands outward (floor origin / ceil extent, re-clamped)
+ * so the target area stays covered inside the returned bounds.
+ */
+export function computeAnchoredClipWindow(
+  canvas: Dimensions,
+  maxArea: number,
+  aspect: number,
+  anchor?: { readonly x: number; readonly y: number },
+): WorldRect {
+  const halfW = canvas.w / 2;
+  const halfH = canvas.h / 2;
+
+  const validAnchor = anchor && Number.isFinite(anchor.x) && Number.isFinite(anchor.y);
+  const anchorX = validAnchor ? Math.max(0, Math.min(canvas.w, anchor.x)) : halfW;
+  const anchorY = validAnchor ? Math.max(0, Math.min(canvas.h, anchor.y)) : halfH;
+
+  const safeArea = maxArea > 0 && Number.isFinite(maxArea) ? maxArea : canvas.w * canvas.h;
+  const safeAspect = aspect > 0 && Number.isFinite(aspect) ? aspect : canvas.w / Math.max(1, canvas.h);
+  let w = Math.min(canvas.w, Math.sqrt(safeArea * safeAspect));
+  let h = Math.min(canvas.h, Math.sqrt(safeArea / safeAspect));
+  // If clamping one axis hits the canvas extent, shrink the paired axis so
+  // total area stays within `safeArea`.
+  if (w * h > safeArea) {
+    if (w >= canvas.w - 0.5 && h > 0) h = Math.min(h, safeArea / w);
+    else w = Math.min(w, safeArea / Math.max(1, h));
+  }
+
+  const x0 = Math.min(Math.max(0, anchorX - w / 2), Math.max(0, canvas.w - w));
+  const y0 = Math.min(Math.max(0, anchorY - h / 2), Math.max(0, canvas.h - h));
+
+  const rx0 = Math.max(0, Math.floor(x0));
+  const ry0 = Math.max(0, Math.floor(y0));
+  const rw = Math.min(canvas.w - rx0, Math.ceil(x0 + w) - rx0);
+  const rh = Math.min(canvas.h - ry0, Math.ceil(y0 + h) - ry0);
+  return asWorldRect({
+    x: rx0 - halfW,
+    y: ry0 - halfH,
+    w: Math.max(1, rw),
+    h: Math.max(1, rh),
+  });
+}
+

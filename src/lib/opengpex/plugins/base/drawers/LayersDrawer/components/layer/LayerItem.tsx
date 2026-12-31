@@ -419,6 +419,10 @@ export const LayerItem = React.memo(
                   case "thumbnail":
                   default:
                     return (
+                      // Note: currently displays the full-resolution asset ObjectURL
+                      // (mitigated by `decoding="async"` in ImageAsset). If large multi-layer
+                      // documents still stutter during drawer mount or scroll, switch to a
+                      // cached <=128px thumbnail URL and scale `cropStyle` accordingly.
                       <ImageAsset
                         assetId={layer.assetId}
                         // Contain, not cover: elongated content (a thin baked

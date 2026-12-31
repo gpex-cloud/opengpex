@@ -237,18 +237,23 @@ export class WebGpuEngine implements IEngine {
       workingFormat,
       compiled,
       runComposite: () =>
-        RenderGraph.composite(compiled, {
-          device,
-          pipelineCache,
-          bufferRing,
-          texturePool,
-          assets: this.registry.getAssetsMap(),
-          workingFormat,
-          resolveLutView: (lutId) => this.registry.getLutView(lutId),
-          resolveLut3dView: (lutId) => this.registry.getLut3dView(lutId),
-          getAssetEpoch: (assetId) => this.registry.getAssetEpoch(assetId),
-          ...(opts.exportViewport ? { exportViewport: opts.exportViewport } : {}),
-        }),
+        RenderGraph.composite(
+          compiled,
+          {
+            device,
+            pipelineCache,
+            bufferRing,
+            texturePool,
+            assets: this.registry.getAssetsMap(),
+            workingFormat,
+            resolveLutView: (lutId) => this.registry.getLutView(lutId),
+            resolveLut3dView: (lutId) => this.registry.getLut3dView(lutId),
+            getAssetEpoch: (assetId) => this.registry.getAssetEpoch(assetId),
+            ...(opts.exportViewport ? { exportViewport: opts.exportViewport } : {}),
+          },
+          // Optional side-channel hints — never in any cache key or signature.
+          opts.hints,
+        ),
     };
   }
 
@@ -290,7 +295,7 @@ export class WebGpuEngine implements IEngine {
     const currentView = currentTexture.createView();
 
     const compileT0 = PERF_MON ? performance.now() : 0;
-    const prepared = this.#compositeScene(scene, { hints });
+    const prepared = this.#compositeScene(scene);
     const compileMs = PERF_MON ? performance.now() - compileT0 : 0;
     if (!prepared) return; // device/pool vanished mid-tick — nothing to draw
 
@@ -444,6 +449,61 @@ export class WebGpuEngine implements IEngine {
       height: result.height,
       format: prepared.workingFormat,
     };
+  }
+
+  /**
+   * The FOURTH render terminal (see IEngine): composite the scene through the
+   * shared core, then run the swapchain's own `RenderGraph.present` into the
+   * CALLER-OWNED canvas context — the identical encode/gamut/variant contract
+   * as the main surface, zero readback. The caller configured the context via
+   * `GpuDevice.configureAuxCanvas` (same device + same surface-mode pair this
+   * method reads through `getSwapchainFormat` / `isHdrPresentation`); a
+   * misconfigured context fails at `getCurrentTexture` and the frame is
+   * dropped (the caller's canvas keeps its previous content — the same
+   * degradation the swapchain path takes).
+   */
+  renderSideScreen(scene: Scene, context: GPUCanvasContext, hints?: RenderHints): void {
+    if (!this.gpu.isReady() || !this.pipelineCache || !this.bufferRing || !this.texturePool) {
+      return;
+    }
+    const device = this.gpu.getDevice();
+    if (!device) return;
+    if (
+      this.pipelineCache.device !== device ||
+      this.texturePool.device !== device ||
+      this.bufferRing.device !== device
+    ) {
+      this.#adoptDevice(device, this.gpu.getCapabilities()!);
+    }
+
+    let currentView: GPUTextureView;
+    try {
+      currentView = context.getCurrentTexture().createView();
+    } catch {
+      return; // unconfigured / detached canvas — drop this frame silently
+    }
+
+    const prepared = this.#compositeScene(scene, { hints });
+    if (!prepared) return;
+    const { result: composite, scratch } = prepared.runComposite();
+    try {
+      RenderGraph.present(composite, {
+        device,
+        pipelineCache: this.pipelineCache,
+        bufferRing: this.bufferRing,
+        currentView,
+        targetFormat: this.gpu.getSwapchainFormat(),
+        hdr: this.gpu.isHdrPresentation(),
+        scene,
+        // The aux window presents the SDR base verbatim — the main canvas
+        // keeps the gain-map ramp (the preview window renders during an
+        // interactive drag, where the ramp is not the story).
+        getAsset: (assetId) => this.registry.getAsset(assetId),
+      });
+    } finally {
+      this.texturePool.release(composite.texture);
+      for (const tex of scratch) this.texturePool.release(tex);
+    }
   }
 
   /** Return one pooled scratch texture the caller holds (see IEngine). This

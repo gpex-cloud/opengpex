@@ -391,6 +391,26 @@ export function createPixelFacade(deps: PixelFacadeDeps): PixelService {
       releaseOffscreen: (sourceId: string): void => {
         compositeDispatcher.releaseOffscreen(sourceId);
       },
+      /**
+       * The filter preview window's per-tick GPU-direct render (see
+       * CompositeDispatcher.renderSidePreview): the crop-window subset
+       * composite presented straight onto the drawer's aux canvas through the
+       * swapchain's own present terminal — zero readback, engine device only.
+       */
+      renderSidePreview: (
+        frame: Frame,
+        opts: { layers: Layer[]; roi: WorldShape; canvas: HTMLCanvasElement | OffscreenCanvas },
+      ): Promise<{ width: number; height: number } | null> => {
+        return compositeDispatcher.renderSidePreview(frame, opts);
+      },
+      subscribeSidePreview: (listener: () => void): (() => void) => {
+        const unsubBitmap = imageBitmapCache.subscribe(listener);
+        const unsubHighDepth = highDepthCache.subscribe(listener);
+        return () => {
+          unsubBitmap();
+          unsubHighDepth();
+        };
+      },
       export: (request: ExportRequest) => {
         return exportDispatcher.export(request);
       },

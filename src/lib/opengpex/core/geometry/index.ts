@@ -39,7 +39,7 @@ import {
   clampRectWithOverlap, getLayerBoundingBox, getRectIntersection, getSurroundingRects,
   isPointInRect, isPointInShape,
   getRectUnion, getMultiRectUnion, getLocalRectCenter, getWorldRectCenter,
-  layerHitLocal, inflateRect,
+  layerHitLocal, inflateRect, computeAnchoredClipWindow,
 } from './operators/space';
 import {
   asWorldRect, asLocalRect, asWorldPoint, asViewportRect,
@@ -159,6 +159,8 @@ export const geometry: GeometryService = {
     isPointInPathRings: (p: Point2D, rings: Point2D[][]) => isPointInPathRings(p, rings),
     layerHitLocal: (w_pos: WorldPoint, layer: Layer) => layerHitLocal(w_pos, layer),
     inflateRect: <T extends Rect>(rect: T, margin: number) => inflateRect(rect, margin),
+    computeAnchoredClipWindow: (canvas: Dimensions, maxArea: number, aspect: number, anchor?: { readonly x: number; readonly y: number }) =>
+      computeAnchoredClipWindow(canvas, maxArea, aspect, anchor),
   },
   transform: {
     isRotatedPose: (l: Pick<Layer, 'rotation' | 'flip'>) => isRotatedPose(l),

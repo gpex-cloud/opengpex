@@ -265,12 +265,14 @@ export class ViewPass {
         },
         {
           binding: 1,
-          // Nearest when zoomed in (crisp pixels), linear
-          // when zoomed out (minify → avoid moiré/shimmer). Falls back to linear
-          // when sourceScale is unknown (test/legacy callers).
+          // Nearest when zoomed in (crisp pixels), trilinear (mipmapped)
+          // when zoomed out (minify -> avoid moire/shimmer on high-frequency
+          // noise and detail). Falls back to linear when sourceScale is unknown.
           resource:
             ctx.sourceScale !== undefined
-              ? ctx.pipelineCache.getSamplerForScale(ctx.sourceScale)
+              ? ctx.sourceScale >= 1
+                ? ctx.pipelineCache.getNearestSampler()
+                : ctx.pipelineCache.getTrilinearSampler()
               : ctx.pipelineCache.getLinearSampler(),
         },
         {

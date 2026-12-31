@@ -26,6 +26,7 @@
 
 import type { Capabilities } from '@opengpex/editor/core/engine/gpu/device/Capabilities';
 import { LayerTexture } from '@opengpex/editor/core/engine/gpu/resources/LayerTexture';
+import { computeMipLevelCount } from '@opengpex/editor/core/engine/gpu/shaders/mipmap';
 import { TexturePool, estimateTextureBytes } from '@opengpex/editor/core/engine/gpu/resources/TexturePool';
 import type { TransientCache } from '@opengpex/editor/core/engine/gpu/resources/TransientCache';
 import type { PipelineCache } from '@opengpex/editor/core/engine/gpu/resources/PipelineCache';
@@ -384,7 +385,7 @@ export class CompositeChannelCache {
           this.releaseBelowCache();
         }
         if (!this.compositeTexture) {
-          this.compositeTexture = this.createCompositeTarget(device, compW, compH, workingFormat);
+          this.compositeTexture = this.createCompositeTarget(device, compW, compH, workingFormat, true);
         }
 
         const encFast = this.encodeWithBelowCache({
@@ -421,6 +422,7 @@ export class CompositeChannelCache {
             perfStart: compEncT0,
           });
         }
+        this.generateTargetMipmaps(device, pipelineCache, this.compositeTexture, compW, compH, workingFormat);
         this.compositeSignature = cacheSig;
         this.compositeTargetW = compW;
         this.compositeTargetH = compH;
@@ -495,6 +497,7 @@ export class CompositeChannelCache {
               roi.targetW,
               roi.targetH,
               workingFormat,
+              true,
             );
           }
 
@@ -540,6 +543,14 @@ export class CompositeChannelCache {
             });
           }
 
+          this.generateTargetMipmaps(
+            device,
+            pipelineCache,
+            this.channel.roi.texture,
+            roi.targetW,
+            roi.targetH,
+            workingFormat,
+          );
           this.channel.roi.signature = cacheSig;
           this.channel.roi.rectKey = roi.rebuildKey;
           this.channel.roi.rect.x = intersect.x;
@@ -652,9 +663,11 @@ export class CompositeChannelCache {
     width: number,
     height: number,
     format: GPUTextureFormat,
+    withMipmaps = false,
   ): LayerTexture {
     const texture = device.createTexture({
       size: [width, height, 1],
+      mipLevelCount: withMipmaps ? computeMipLevelCount(width, height) : 1,
       format,
       usage:
         GPUTextureUsage.TEXTURE_BINDING |
@@ -664,6 +677,20 @@ export class CompositeChannelCache {
       label: 'Engine Composite Target (resident, exact-size)',
     });
     return new LayerTexture({ texture, width, height, format });
+  }
+
+  private generateTargetMipmaps(
+    device: GPUDevice,
+    pipelineCache: PipelineCache,
+    target: LayerTexture,
+    width: number,
+    height: number,
+    format: GPUTextureFormat,
+  ): void {
+    if (computeMipLevelCount(width, height) <= 1) return;
+    const encoder = device.createCommandEncoder({ label: 'Composite Target Mipmaps' });
+    pipelineCache.generateMipmaps(encoder, target.texture, width, height, format);
+    device.queue.submit([encoder.finish()]);
   }
 
   private copyFullTexture(

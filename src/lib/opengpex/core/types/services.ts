@@ -695,6 +695,31 @@ export interface PixelService {
      */
     releaseOffscreen: (sourceId: string) => void;
     /**
+     * renderSidePreview — the FILTER PREVIEW WINDOW's per-tick render:
+     * composite the layer subset over the locked crop window through the same
+     * synthetic-scene pipeline as `capture` (so the window shows the canvas
+     * release render at 1:1, only cropped) and present it GPU-DIRECT onto
+     * `opts.canvas` — the swapchain's own present terminal, ZERO readback.
+     * The canvas's WebGPU context is configured with the engine's own device
+     * and surface-mode pair (`GpuDevice.configureAuxCanvas`) — never a second
+     * GPUDevice. Latest-wins: only the newest call's frame presents.
+     * Returns the rendered texel dims, or null when the GPU is unavailable
+     * or a newer request superseded this one (the canvas keeps its previous
+     * frame in both cases).
+     *
+     * @param frame       Document frame (ROI resolution + gamut arbitration).
+     * @param opts.layers Layer subset composited in draw order (the freshest
+     *                    draft of the edited host layer).
+     * @param opts.roi    World-space crop window (locked at gesture start).
+     * @param opts.canvas The aux presentation canvas (drawer preview window).
+     */
+    renderSidePreview: (
+      frame: Frame,
+      opts: { layers: Layer[]; roi: WorldShape; canvas: HTMLCanvasElement | OffscreenCanvas },
+    ) => Promise<{ width: number; height: number } | null>;
+    /** Subscribe to source-bitmap / high-depth cache arrivals so preview windows repaint after cold loads. */
+    subscribeSidePreview: (listener: () => void) => () => void;
+    /**
      * export — Render `request.frame` on the SAME WebGPU pipeline the
      * on-screen preview uses (ONE PIPELINE EQUIVALENCE) and return an
      * `EncodeSource` ready for `files.encode()`.

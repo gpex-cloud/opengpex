@@ -77,7 +77,11 @@ import {
 import { FILTER_CATEGORY_ICONS } from '@opengpex/editor/icons';
 import { useEditorServices, useEditorState } from '@opengpex/editor/core/context';
 import { ensureDrawerOpen } from '@opengpex/editor/core/helpers/drawer';
-import { CMD_SET_FILTER_GROUP, FILTERS_DRAWER_UID } from '@opengpex/editor/plugins/base/drawers/FiltersDrawer/protocols';
+import {
+  CMD_SET_FILTER_GROUP,
+  FILTERS_DRAWER_UID,
+  makeFilterEditFocus,
+} from '@opengpex/editor/plugins/base/drawers/FiltersDrawer/protocols';
 import {
   resolveFilterGroupForCategory,
   summarizeFilterInstance,
@@ -248,15 +252,13 @@ export function FilterMemberRow({
               actions.executeCommand(`${FILTERS_DRAWER_UID}.${CMD_SET_FILTER_GROUP}`, {
                 group: resolveFilterGroupForCategory(instance.category as CanvasFilterCategory),
               });
-              actions.setActiveEdit({
-                owner: FILTERS_DRAWER_UID,
-                target: instance.id,
-                payload: {
-                  kind: 'filter-instance',
+              actions.setActiveEdit(
+                makeFilterEditFocus({
                   layerId,
+                  instanceId: instance.id,
                   category: instance.category,
-                },
-              });
+                }),
+              );
             }}
             variant="glass"
             size="sm"

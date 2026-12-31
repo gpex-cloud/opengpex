@@ -117,6 +117,14 @@ import { asWorldShape } from '@opengpex/editor/core/types';
 
 export class CompositeDispatcher {
   /**
+   * Monotonic token for the filter preview window's latest-wins guard: each
+   * `renderSidePreview` call captures the incremented value BEFORE its
+   * async build, and renders only if it is still the newest request — a
+   * pointermove burst never lets a slow older frame overpaint a newer one.
+   */
+  private sidePreviewCounter = 0;
+
+  /**
    * `files` is the whole `FileService`; `warmHighDepth` reads `files.recover`
    * as the cold-recovery fetcher for `HighDepthCache.ensure`. Injected at
    * construction by `createPixelFacade`. `undefined` (a test double that omits
@@ -349,6 +357,53 @@ export class CompositeDispatcher {
    */
   releaseOffscreen(sourceId: string): void {
     getGpuEngine().getRegistry().offscreen.release(sourceId);
+  }
+
+  /**
+   * The side preview window's per-tick render: composite the layer subset over
+   * the locked crop window through the SAME synthetic-scene pipeline `capture` /
+   * `compositeOffscreen` use (so the window's pixels are the canvas release
+   * render at 1:1, only cropped), then present it GPU-DIRECT onto the
+   * caller's aux canvas — the `RenderGraph.present` swapchain terminal, with
+   * zero readback (a `mapAsync`/`getImageData` stall per tick would be slower
+   * than painting the main canvas).
+   *
+   * SURFACE CONTRACT: the aux canvas's WebGPU context is configured through
+   * `GpuDevice.configureAuxCanvas` — the ENGINE's own device and the engine's
+   * current surface-mode pair (format / color space / HDR variant are a
+   * matched pair with the view pipeline). Never a second GPUDevice: textures
+   * and pipelines cannot cross a device boundary, and a second residency
+   * would double both init cost and VRAM.
+   *
+   * LATEST-WINS: a drag emits one call per pointermove; each call captures a
+   * monotonic token before its async build and only the newest renders, so a
+   * slow older frame can never overpaint a newer one.
+   *
+   * Returns the rendered texel dims (the snapped ROI), or null when the GPU
+   * is unavailable or a newer request superseded this one (the caller keeps
+   * the previous frame on its canvas in both cases).
+   */
+  async renderSidePreview(
+    frame: Frame,
+    opts: { layers: Layer[]; roi: WorldShape; canvas: HTMLCanvasElement | OffscreenCanvas },
+  ): Promise<{ width: number; height: number } | null> {
+    const gpu = getSharedGpuDevice();
+    if (!gpu.getDevice()) return null;
+    const context = opts.canvas.getContext('webgpu');
+    if (!context) return null;
+    if (!gpu.configureAuxCanvas(opts.canvas)) return null;
+
+    const token = ++this.sidePreviewCounter;
+    const { scene, roiRect } = await this.buildScene(opts.layers, opts.roi, frame);
+    if (token !== this.sidePreviewCounter) return null;
+
+    // Opt into target-cropped transient rendering for the side preview window
+    // (see RenderHints.sidePreviewMode).
+    getGpuEngine().renderSideScreen(scene, context, { sidePreviewMode: 'filter-preview' });
+    return {
+      width: Math.round(roiRect.w),
+      height: Math.round(roiRect.h),
+    };
   }
 
   /**

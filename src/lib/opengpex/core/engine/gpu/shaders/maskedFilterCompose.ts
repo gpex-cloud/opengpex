@@ -404,13 +404,33 @@ export const MASKED_FILTER_FILM_GRAIN_CELL_MIN = 1;
 export const MASKED_FILTER_FILM_GRAIN_REF_MIN_SIDE = 1500;
 
 /** Convert a frame-relative `filmGrain.size` into texel cell size for the
- * target texture dimensions (clamped to {@link MASKED_FILTER_FILM_GRAIN_CELL_MIN}). */
-export function filmGrainCellPx(size: number, dimsW: number, dimsH: number): number {
-  const minSide = Math.min(dimsW, dimsH);
-  if (minSide <= 0) return Math.max(MASKED_FILTER_FILM_GRAIN_CELL_MIN, size);
+ * target texture dimensions (clamped to {@link MASKED_FILTER_FILM_GRAIN_CELL_MIN}).
+ *
+ * REFERENCE-FRAME CONTRACT (`refW`/`refH`): the dims, measured in TARGET
+ * TEXELS, that the grain's frame-relative reference frame maps to. The cell
+ * is `size × min(refW, refH) / REF` — the caller declares WHICH frame the
+ * relative size resolves against:
+ *   • omitted (default = the target's own dims): the target IS the reference
+ *     frame — the main canvas path and any whole-frame resize (a shrunk
+ *     target covering the same content keeps the grain doc-relative, because
+ *     `min(target)/REF` already carries the shrink);
+ *   • a 1:1 CROP of the release frame (the filter preview window): the
+ *     target's texels ARE release-frame pixels but its short edge is NOT the
+ *     release frame's — pass the release render's dims here or the grain
+ *     would come out N× finer than the release frame (the crop is much
+ *     smaller than the document it crops). */
+export function filmGrainCellPx(
+  size: number,
+  dimsW: number,
+  dimsH: number,
+  refW: number = dimsW,
+  refH: number = dimsH,
+): number {
+  const refMinSide = Math.min(refW, refH);
+  if (!(refMinSide > 0)) return Math.max(MASKED_FILTER_FILM_GRAIN_CELL_MIN, size);
   return Math.max(
     MASKED_FILTER_FILM_GRAIN_CELL_MIN,
-    size * (minSide / MASKED_FILTER_FILM_GRAIN_REF_MIN_SIDE),
+    size * (refMinSide / MASKED_FILTER_FILM_GRAIN_REF_MIN_SIDE),
   );
 }
 
@@ -674,14 +694,23 @@ export function filterNoiseSeedFromInstanceId(instanceId: string): number {
 
 /**
  * One uniform noise lane in [0, 1) for a (seed, texel, lane) triple — the TS
- * mirror of the WGSL `noise_lane` (the dab shader's coordinate mixing:
- * px.x times 1973, px.y times 9277, XORed with the per-use lane constant).
+ * mirror of the WGSL `noise_lane` using Jarzynski & Olano's `pcg3d` (JCGT
+ * 2020). Replaces the former small-prime XOR coordinate mix (`px*1973 ^ py*9277`),
+ * which had a ~7% exact collision rate forming a repeating `(±33k, 7k)`
+ * diagonal crosshatch lattice on large images.
  */
 export function filterNoiseLane(seed: number, pxX: number, pxY: number, lane: number): number {
-  const mixed =
-    ((seed >>> 0) ^ (Math.imul(pxX >>> 0, MASKED_FILTER_NOISE_COORD_PRIME_X) >>> 0) ^
-    (Math.imul(pxY >>> 0, MASKED_FILTER_NOISE_COORD_PRIME_Y) >>> 0) ^ (lane >>> 0)) >>> 0;
-  return filterNoiseHashU32(mixed) / 4294967296;
+  let vx = (Math.imul(pxX >>> 0, 1664525) + 1013904223) >>> 0;
+  let vy = (Math.imul(pxY >>> 0, 1664525) + 1013904223) >>> 0;
+  let vz = (Math.imul((seed ^ lane) >>> 0, 1664525) + 1013904223) >>> 0;
+  vx = (vx + Math.imul(vy, vz)) >>> 0;
+  vy = (vy + Math.imul(vz, vx)) >>> 0;
+  vz = (vz + Math.imul(vx, vy)) >>> 0;
+  vx = (vx ^ (vx >>> 16)) >>> 0;
+  vy = (vy ^ (vy >>> 16)) >>> 0;
+  vz = (vz ^ (vz >>> 16)) >>> 0;
+  vx = (vx + Math.imul(vy, vz)) >>> 0;
+  return (vx >>> 0) / 4294967296;
 }
 
 /**
@@ -2020,14 +2049,21 @@ fn hash_u32(seed : u32) -> u32 {
   return (x >> 22u) ^ x;
 }
 
-// One uniform noise lane in [0, 1) for the Add Noise filter: the dab shader's
-// established texel mixing (px.x times 1973, px.y times 9277) with a per-use
-// lane constant so independent reads never share a correlated stream. The
-// lane constants stay outside the dab module's salt-lane table, so the filter
-// grain never correlates with any brush-engine randomization.
+// One uniform noise lane in [0, 1) using pcg3d (Jarzynski & Olano, JCGT 2020).
+// Bit-identical to the TS filterNoiseLane mirror: avoids the repeating
+// (±33k, 7k) diagonal collision lattice of the former small-prime XOR mix.
 fn noise_lane(seed : u32, px : vec2<u32>, lane : u32) -> f32 {
-  let mixed = seed ^ (px.x * ${MASKED_FILTER_NOISE_COORD_PRIME_X}u) ^ (px.y * ${MASKED_FILTER_NOISE_COORD_PRIME_Y}u) ^ lane;
-  return f32(hash_u32(mixed)) * (1.0 / 4294967296.0);
+  var vx = px.x * 1664525u + 1013904223u;
+  var vy = px.y * 1664525u + 1013904223u;
+  var vz = (seed ^ lane) * 1664525u + 1013904223u;
+  vx = vx + vy * vz;
+  vy = vy + vz * vx;
+  vz = vz + vx * vy;
+  vx = vx ^ (vx >> 16u);
+  vy = vy ^ (vy >> 16u);
+  vz = vz ^ (vz >> 16u);
+  vx = vx + vy * vz;
+  return f32(vx) * (1.0 / 4294967296.0);
 }
 
 // One GAUSSIAN noise deviate (standard normal, unbounded) for the Add Noise

@@ -157,9 +157,9 @@ export function FilterCategoryBlock({
               )}
               disabled={!binding}
               onChange={(checked) => onSwitchChange(spec.key, checked)}
-              layout="stacked"
-              rowClassName="flex flex-col gap-1"
-              labelClassName="block text-[9px] leading-none font-medium text-[var(--text-muted)] tracking-tight"
+              layout="inline"
+              rowClassName="flex items-center gap-1.5"
+              labelClassName="text-[9px] leading-none font-medium text-[var(--text-muted)] tracking-tight"
             />
           ) : (
           <ParamSliderRow
@@ -193,9 +193,9 @@ export function FilterCategoryBlock({
             // ParamSliderRow); the birth dial stays live as the only entrance.
             disabled={!binding && !isBirthDialKey(category, spec.key)}
             liveBuffer={false}
-            layout="stacked"
-            rowClassName="flex flex-col gap-1"
-            labelClassName="block text-[9px] leading-none font-medium text-[var(--text-muted)] tracking-tight"
+            layout="inline"
+            rowClassName="flex items-center gap-1.5"
+            labelClassName="w-16 shrink-0 text-[9px] leading-none font-medium text-[var(--text-muted)] tracking-tight"
             onDragStart={onDragStart}
             onChange={(value, isLive) => onChange(spec.key, value, isLive === true)}
             onDragEnd={onDragEnd}

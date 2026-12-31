@@ -549,7 +549,7 @@ export class RenderGraph {
         label: 'Composite Pass (pure separable)',
         colorAttachments: [
           {
-            view: target.texture.createView(),
+            view: target.texture.createView({ baseMipLevel: 0, mipLevelCount: 1 }),
             clearValue: CLEAR_COLOR,
             // Below-cache fast path: the target already holds the composited
             // backdrop — preserve it, the live layer draws on top.

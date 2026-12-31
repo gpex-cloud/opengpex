@@ -20,7 +20,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { X, Zap, ArrowUpRight, Blend, Brush, SquareDashed, Sparkles, Layers } from "lucide-react";
+import { X, Zap, ArrowUpRight, Frame, Sparkles, LayoutGrid, Palette } from "lucide-react";
 
 // ─── WelcomeModal ─────────────────────────────────────────────────────────────
 
@@ -93,7 +93,7 @@ export function WelcomeModal({
                     What&apos;s New in OpenGPEX
                   </h2>
                   <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/25">
-                    v2.6
+                    v2.7
                   </span>
                 </div>
                 <p className="text-[11.5px] text-indigo-400 font-medium">
@@ -110,60 +110,20 @@ export function WelcomeModal({
             </button>
           </div>
 
-          {/* Body */}
+          {/* Body — entries span the modal's exposure window (2.6.4 → 2.7.0), newest first */}
           <div className="space-y-3 text-[12.5px] text-[var(--text-main)]/85 leading-[1.55]">
             <div className="flex items-start gap-2.5">
-              <Layers size={14} className="text-indigo-400 shrink-0 mt-0.5" />
+              <Frame size={14} className="text-indigo-400 shrink-0 mt-0.5" />
               <div>
                 <span className="font-semibold text-[var(--text-main)]">
-                  Grouped Drawers
+                  Filters Preview Window
                 </span>
                 {" — "}
-                the AI Bridge, Comfy Bridge, AI Tools, Adjustment, Filters and
-                Layer Effects drawers fold into two compact slots. Hover a
-                pill to reveal every member, click to open, and switch
-                members from the tab strip — tab order is yours to
-                rearrange.
-              </div>
-            </div>
-
-            <div className="flex items-start gap-2.5">
-              <Brush size={14} className="text-indigo-400 shrink-0 mt-0.5" />
-              <div>
-                <span className="font-semibold text-[var(--text-main)]">
-                  Dodge, Burn, Sponge &amp; Red Eye
-                </span>
-                {" — "}
-                four new toning brushes join the retouch panel: lift shadows or
-                darken highlights, boost or tame saturation, and clear flash
-                red-eye — each with its own dials, and Protect Tones keeps hues
-                while you tone.
-              </div>
-            </div>
-
-            <div className="flex items-start gap-2.5">
-              <SquareDashed size={14} className="text-indigo-400 shrink-0 mt-0.5" />
-              <div>
-                <span className="font-semibold text-[var(--text-main)]">
-                  Filters Follow Your Selection
-                </span>
-                {" — "}
-                draw a selection before touching a filter dial and the effect
-                lives only inside it — a new or different selection later adds
-                its own separate filter, so differently-scoped looks stack.
-              </div>
-            </div>
-
-            <div className="flex items-start gap-2.5">
-              <Blend size={14} className="text-indigo-400 shrink-0 mt-0.5" />
-              <div>
-                <span className="font-semibold text-[var(--text-main)]">
-                  Gradient-Faded Effects
-                </span>
-                {" — "}
-                adjustments and filters can fade along a linear or radial
-                falloff you drag directly on the canvas, with a midpoint you
-                can rebalance.
+                the Filters drawer gains a live preview window that parks on
+                the busiest part of your picture and follows every dial in
+                real time. Only the dial you drag re-renders — everything
+                above it keeps its detail — and the canvas lands the
+                full-quality result on release.
               </div>
             </div>
 
@@ -171,16 +131,50 @@ export function WelcomeModal({
               <Sparkles size={14} className="text-indigo-400 shrink-0 mt-0.5" />
               <div>
                 <span className="font-semibold text-[var(--text-main)]">
-                  AI Generation Inside Selections
+                  Film Grain &amp; Noise
                 </span>
                 {" — "}
-                both AI drawers generate straight into your current selection,
-                land results as a new layer, branch frame, or new frame, and
-                pick their input source — active layer or merged frame.
+                a new Film Grain filter clumps real silver-halide grain with
+                Amount, Size and Roughness dials; Add Noise gains a Gaussian
+                distribution, a Seed dial to pin the pattern and a Monochrome
+                switch; grain size follows the image&apos;s short edge so it
+                reads consistently at any zoom.
               </div>
             </div>
 
-            <p className="pt-1 text-[11.5px] text-[var(--text-muted)]">
+            <div className="flex items-start gap-2.5">
+              <LayoutGrid size={14} className="text-indigo-400 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-semibold text-[var(--text-main)]">
+                  Grouped Drawers
+                </span>
+                {" — "}
+                the AI Bridge, Comfy Bridge, AI Tools, Adjustment, Filters and
+                Layer Effects drawers fold into two compact slots: hover a
+                pill to reveal every member, click to open, and switch members
+                from the tab strip — tab order is yours to rearrange. The
+                whole shell runs on the editor&apos;s own motion engine —
+                dragging, collapsing and fold-outs animate consistently —
+                floating panels expand and collapse with shared size presets,
+                and switching themes now cross-fades.
+              </div>
+            </div>
+
+            <div className="flex items-start gap-2.5">
+              <Palette size={14} className="text-indigo-400 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-semibold text-[var(--text-main)]">
+                  Presets Drawer &amp; Looks
+                </span>
+                {" — "}
+                twenty-two colour grades and ready-made Looks — film, flash,
+                hard black-and-white, cinematic — in one wall, with your own
+                saved looks you can rename, export and import; a fidelity pass
+                keeps every grade true at any strength.
+              </div>
+            </div>
+
+          <p className="pt-1 text-[11.5px] text-[var(--text-muted)]">
               Feedback or bugs? Open an issue on{" "}
               <a
                 href="https://github.com/gpex-cloud/opengpex/issues"

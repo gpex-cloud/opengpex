@@ -82,8 +82,16 @@ import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import { useEditorServices, useEditorState, usePluginCommands } from "@opengpex/editor/core/context";
 import type {
   FilterCategory,
+  WorldShape,
 } from "@opengpex/editor/core/types";
-import { isCanvasFilterCategory, type CanvasFilterCategory } from "@opengpex/editor/core/types";
+import {
+  asWorldShape,
+  isCanvasFilterCategory,
+  type CanvasFilterCategory,
+} from "@opengpex/editor/core/types";
+import { geometry } from "@opengpex/editor/core/geometry";
+import { resolveFrameDetailAnchor } from "@opengpex/editor/core/helpers/hotspot";
+import { FILTER_PREVIEW_WINDOW_KEY } from "@opengpex/editor/core/state/volatile/stations/filter";
 import {
   defaultFilterParamsFor,
   isIdentityFilterParams,
@@ -95,7 +103,13 @@ import {
 import { useDragEditGesture } from "@opengpex/editor/widgets/hooks/useDragEditGesture";
 import type { FiltersDrawerCommandsMap } from "../../commands.d";
 import type { FilterGroupKey } from "../../protocols";
-import { APPLY_FILTER_GRADIENT_UID, FILTERS_DRAWER_UID, PREVIEW_FILTER_GRADIENT_UID } from "../../protocols";
+import {
+  APPLY_FILTER_GRADIENT_UID,
+  FILTER_PREVIEW_MAX_HEIGHT,
+  FILTER_PREVIEW_TEXEL_BUDGET,
+  FILTERS_DRAWER_UID,
+  PREVIEW_FILTER_GRADIENT_UID,
+} from "../../protocols";
 import { GradientArmRow } from "@opengpex/editor/plugins/base/overlays/GradientOverlay/components/GradientArmRow";
 import { GradientOverlayAPI, type GradientDrawState } from "@opengpex/editor/plugins/base/overlays/GradientOverlay/protocols";
 import { useFilterPreviewCallback } from "../../hooks";
@@ -124,9 +138,32 @@ const GRADIENT_DRAW_UID = GradientOverlayAPI.signals.gradientDraw;
 
 export function FiltersPanel({ group }: { group: FilterGroupKey }) {
   const { activeLayer, activeFrame, state } = useEditorState();
-  const { actions } = useEditorServices();
+  const { actions, pixels } = useEditorServices();
   const { beginFilterEditCmd, fastUpdateFilterCmd, commitFilterCmd } =
     usePluginCommands<FiltersDrawerCommandsMap>();
+
+  // ── Filter preview window session ──
+  // The window is always mounted while an active host layer is present: a
+  // GPU-direct aux surface showing the chain over a native document-aspect
+  // crop, so the pane stays a permanent fixture rather than a drag-only
+  // overlay. The crop stays anchored in document space and locks for a dial
+  // drag (the anchor never follows the pointer mid-drag), while the main
+  // canvas freezes for the gesture (the FILTER_PREVIEW_WINDOW_KEY volatile
+  // mirror gates the render tick) and re-renders 1:1 on release. The window
+  // renders per drag tick through `pixels.render.renderSidePreview`
+  // (latest-wins inside the dispatcher), so feedback cost is O(crop window).
+  const [previewSession, setPreviewSession] = React.useState<{
+    roi: WorldShape;
+    roiW: number;
+    roiH: number;
+  } | null>(null);
+  const previewCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
+  const previewSessionRef = React.useRef(previewSession);
+  React.useEffect(() => {
+    previewSessionRef.current = previewSession;
+  }, [previewSession]);
+
+
 
   // Drag-lifecycle preview seam (identical to the grade panels): the
   // gesture hook transports begin/end; the shared callback parks the layer id
@@ -144,6 +181,94 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
     [activeFrame, hostLayer],
   );
 
+  // ── Automatic default anchor ──
+  // On an open/load, the preview window's crop should sit on the most
+  // DETAILED region of the document (foliage, architecture, texture), not
+  // dead center over a sky. The pick runs ONCE per image on the frame's
+  // registered ≤512px thumbnail (never the original — a small cached-blob
+  // decode downscaled to ≤256px on a 2D canvas, pure CPU), memoized under
+  // (frameId, thumbnailAssetId), and stays anchored in document/canvas space
+  // regardless of viewport pan or zoom (falling back to the canvas center
+  // when no thumbnail is available).
+  const resolvePreviewAnchor = React.useCallback((): { x: number; y: number } | undefined => {
+    const frame = activeFrame;
+    const canvas = frame?.canvas;
+    if (!frame || !canvas) return undefined;
+    const thumbAssetId = frame.thumbnail?.assetId;
+    if (!thumbAssetId) return { x: canvas.w / 2, y: canvas.h / 2 };
+    const aspect = canvas.w / Math.max(1, canvas.h);
+    // The preview window's doc-relative size (the budget window, uncropped)
+    // — the pure anchor scan scores windows of exactly the shape the pane
+    // will show.
+    const winW = Math.min(canvas.w, Math.sqrt(FILTER_PREVIEW_TEXEL_BUDGET * aspect));
+    const winH = Math.min(canvas.h, Math.sqrt(FILTER_PREVIEW_TEXEL_BUDGET / aspect));
+    const { u, v } = resolveFrameDetailAnchor(
+      `${frame.id}:${thumbAssetId}`,
+      winW / canvas.w,
+      winH / canvas.h,
+      () => {
+        const bitmap = pixels.image.ensureBitmap(thumbAssetId);
+        if (!bitmap) return undefined;
+        // Downscale the ≤512px thumbnail to ≤256px on a 2D canvas and read
+        // the RGBA bytes — the ONLY pixel access, pure CPU, no GPU pass, no
+        // original decode.
+        const scale = Math.min(1, 256 / Math.max(bitmap.width, bitmap.height));
+        const w = Math.max(1, Math.round(bitmap.width * scale));
+        const h = Math.max(1, Math.round(bitmap.height * scale));
+        const offscreen = new OffscreenCanvas(w, h);
+        const ctx2d = offscreen.getContext('2d', { willReadFrequently: true });
+        if (!ctx2d) return undefined;
+        ctx2d.drawImage(bitmap, 0, 0, w, h);
+        const image = ctx2d.getImageData(0, 0, w, h);
+        return { data: image.data, width: w, height: h };
+      },
+    );
+    return { x: u * canvas.w, y: v * canvas.h };
+  }, [activeFrame, pixels]);
+
+  // The shared session derivation: the crop window from the CURRENT viewport
+  // facts + the auto anchor (when it applies). Both the idle effect and a
+  // gesture's lock path run through it, so the locked window matches the one
+  // the user was already seeing.
+  const computePreviewSession = React.useCallback((): {
+    roi: WorldShape;
+    roiW: number;
+    roiH: number;
+  } | null => {
+    const canvas = activeFrame?.canvas;
+    if (!activeFrame || !hostId || !canvas) return null;
+    const crop = geometry.space.computeAnchoredClipWindow(
+      { w: canvas.w, h: canvas.h },
+      FILTER_PREVIEW_TEXEL_BUDGET,
+      canvas.w / Math.max(1, canvas.h),
+      resolvePreviewAnchor(),
+    );
+    return {
+      roi: asWorldShape(crop),
+      roiW: Math.round(crop.w),
+      roiH: Math.round(crop.h),
+    };
+  }, [activeFrame, hostId, resolvePreviewAnchor]);
+
+  // The persistent session: derive the canvas-anchored crop whenever the
+  // panel is idle (no dial drag — the effect yields to the gesture's locked
+  // window). The integral crop stays stable across viewport pan/zoom, so
+  // the effect only commits when the document-relative window actually moves
+  // or the active frame/layer changes.
+  React.useEffect(() => {
+    if (!activeFrame || !hostId || dragRef.current) return;
+    const host = actions.fast.latestLayer(activeFrame.id, hostId) ?? hostLayer;
+    const next = host ? computePreviewSession() : null;
+    const current = previewSessionRef.current;
+    const unchanged =
+      current !== null && next !== null &&
+      current.roiW === next.roiW && current.roiH === next.roiH &&
+      Math.round(current.roi.rect.x) === Math.round(next.roi.rect.x) &&
+      Math.round(current.roi.rect.y) === Math.round(next.roi.rect.y);
+    if (unchanged) return;
+    setPreviewSession(next);
+  }, [activeFrame, hostId, hostLayer, actions, computePreviewSession]);
+
   const explicitInstanceId = hostId ? resolveExplicitFilterInstanceId(state, hostId) : undefined;
   const bindings = useMemo(
     () => resolveCategoryMasklessBindings(hostLayer ?? {}, activeSelectionShape ?? null, explicitInstanceId),
@@ -153,6 +278,60 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
   // Which category (if any) is currently being dragged. Guards against
   // re-entrant begin() calls so one interaction stays ONE undo checkpoint.
   const dragRef = useRef<CanvasFilterCategory | null>(null);
+
+  // One preview-window render PER ANIMATION FRAME at most: a submit marks
+  // the frame dirty and schedules a single rAF, so a pointermove burst
+  // renders at the display's cadence (the same merge discipline the main
+  // canvas's ticker applies) instead of per input event. The dispatcher's
+  // latest-wins token stays as the second guard against a slow older frame
+  // overpainting a newer one.
+  const previewRafRef = React.useRef<number | null>(null);
+  const previewSubmit = React.useCallback(() => {
+    if (previewRafRef.current !== null) return;
+    previewRafRef.current = requestAnimationFrame(() => {
+      previewRafRef.current = null;
+      const session = previewSessionRef.current;
+      const canvas = previewCanvasRef.current;
+      if (!session || !canvas || !activeFrame || !hostId) return;
+      // The FRESHEST draft — the volatile draft replaces the chain wholesale,
+      // so a stale baseline would render last tick's values (the same
+      // discipline the fast-track commands follow).
+      const latest = actions.fast.latestLayer(activeFrame.id, hostId) ?? hostLayer;
+      if (!latest) return;
+      // While dragging a dial on a selection-confined filter instance, ignore
+      // only that active instance's frozen selection snapshot in the preview
+      // window so the user always sees live filter feedback even when the
+      // selection does not overlap the preview crop. Other historical filter
+      // instances keep their selection cutouts, and the idle/release render
+      // stays aligned with the main canvas.
+      const draggedCategory = dragRef.current;
+      const activeBindingId = draggedCategory
+        ? resolveCategoryMasklessBindings(latest, activeSelectionShape ?? null, explicitInstanceId)[draggedCategory]?.id
+        : undefined;
+      const previewLayer =
+        activeBindingId &&
+        latest.filters?.some(
+          (item) => item.id === activeBindingId && item.mask === undefined && item.shape !== undefined,
+        )
+          ? {
+              ...latest,
+              filters: latest.filters.map((item) => {
+                if (item.id !== activeBindingId || item.mask !== undefined || item.shape === undefined) {
+                  return item;
+                }
+                const copy = { ...item };
+                delete copy.shape;
+                return copy;
+              }),
+            }
+          : latest;
+      void pixels.render.renderSidePreview(activeFrame, {
+        layers: [previewLayer],
+        roi: session.roi,
+        canvas,
+      });
+    });
+  }, [actions, pixels, activeFrame, hostId, hostLayer, activeSelectionShape, explicitInstanceId]);
 
   // Fast-track drag display mirror: while a dial drags, its value rides the
   // volatile draft (no Redux write → no re-render from the store), so the
@@ -236,12 +415,36 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
 
   const handleDragStart = useCallback(
     (category: CanvasFilterCategory) => () => {
-      if (!activeLayer) return;
+      if (!activeLayer || !activeFrame || !hostId) return;
       if (dragRef.current) return; // ignore re-entrant begins
       dragRef.current = category;
       gesture.begin();
+      // ── Preview window LOCK ──
+      // The drag locks the window's crop (the idle effect yields while
+      // dragRef is set — the anchor never follows the pointer or the camera
+      // mid-drag) and freezes the main canvas for the gesture. The window
+      // engages UNCONDITIONALLY here — including the birth-dial case where
+      // the layer carries no filter YET: the dial's first move births the
+      // instance the window then previews (the former
+      // hasActivePixelFilter gate missed exactly this sequence — the idle
+      // effect disengaged for the filter-free layer and yields to the drag,
+      // so dragStart is the only place a birth drag can gain its window).
+      // A layer whose drag lands nothing simply previews the unfiltered
+      // crop; the freeze clears at dragEnd either way.
+      if (!previewSessionRef.current) {
+        const session = computePreviewSession();
+        if (session) {
+          previewSessionRef.current = session;
+          setPreviewSession(session);
+        }
+      }
+      // Freeze only over an actually-mounted window; a frame without a
+      // thumbnail or degenerate geometry simply keeps the main canvas live.
+      if (previewSessionRef.current) {
+        actions.fast.setTransient(FILTER_PREVIEW_WINDOW_KEY, true);
+      }
     },
-    [activeLayer, gesture],
+    [activeLayer, activeFrame, hostId, gesture, actions, computePreviewSession],
   );
 
   const handleChange = useCallback(
@@ -260,8 +463,9 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
       if (!params) return;
       fastUpdateFilterCmd?.execute({ category, params });
       setFastDrag({ category, key, value });
+      previewSubmit();
     },
-    [fastUpdateFilterCmd, bindings],
+    [fastUpdateFilterCmd, bindings, previewSubmit],
   );
 
   const handleDragEnd = useCallback(
@@ -277,8 +481,18 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
       commitFilterCmd?.execute();
       setFastDrag(null);
       gesture.end();
+      // ── Preview window release ──
+      // Unfreeze the main canvas FIRST-ORDER: the gesture's committed chain
+      // re-renders 1:1 on the very next tick (the release path). The window
+      // STAYS (persistent) showing the locked crop; a later idle effect pass
+      // re-derives it if the viewport facts moved mid-drag. A release can
+      // never strand the canvas frozen — the same unconditional-clear
+      // discipline the preview flag's release takes.
+      if (previewSessionRef.current) {
+        actions.fast.setTransient(FILTER_PREVIEW_WINDOW_KEY, null);
+      }
     },
-    [commitFilterCmd, gesture],
+    [commitFilterCmd, gesture, actions],
   );
 
   // Typed numeric commit: a ONE-SHOT undoable core-command dispatch — its own
@@ -345,6 +559,14 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
   // grade panels use.
   useEffect(() => {
     return () => {
+      if (previewRafRef.current !== null) {
+        cancelAnimationFrame(previewRafRef.current);
+        previewRafRef.current = null;
+      }
+      if (previewSessionRef.current) {
+        actions.fast.setTransient(FILTER_PREVIEW_WINDOW_KEY, null);
+        previewSessionRef.current = null;
+      }
       if (!dragRef.current) return;
       dragRef.current = null;
       commitFilterCmd?.execute();
@@ -354,8 +576,69 @@ export function FiltersPanel({ group }: { group: FilterGroupKey }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Window content sync: the canvas mounts with the session (the post-commit
+  // effect paints the current chain — the window never opens blank), and a
+  // chain commit OUTSIDE a drag (undo/redo, preset apply, a typed field)
+  // repaints the window once so it never shows a stale chain. On a fresh page
+  // reload the panel can mount before the GPU device finishes booting, so
+  // retry briefly if the initial render returns null.
+  React.useEffect(() => {
+    if (!previewSession || !previewCanvasRef.current || !activeFrame || !hostId) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const attempt = (remaining: number) => {
+      if (cancelled || dragRef.current) return;
+      const canvas = previewCanvasRef.current;
+      const session = previewSessionRef.current;
+      if (!canvas || !session || !hostLayer) return;
+      // Outside a drag, React's `hostLayer` prop is the authoritative post-commit
+      // snapshot (filter remove / reset / undo); `actions.fast.latestLayer` reads
+      // `stateRef.current`, which can lag behind by one commit in effect order.
+      void pixels.render.renderSidePreview(activeFrame, {
+        layers: [hostLayer],
+        roi: session.roi,
+        canvas,
+      }).then((res) => {
+        if (cancelled || res !== null || remaining <= 0) return;
+        timer = setTimeout(() => attempt(remaining - 1), 150);
+      });
+    };
+    attempt(10);
+    // Event-driven repaint when cold bitmaps / high-depth masters finish
+    // decoding (handles the case where renderSidePreview returned non-null
+    // for a blank frame before the source arrived).
+    const unsubReady = pixels.render.subscribeSidePreview(() => {
+      if (cancelled || dragRef.current) return;
+      attempt(0);
+    });
+    return () => {
+      cancelled = true;
+      unsubReady();
+      if (timer !== null) clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewSession, hostLayer, state.isLoaded]);
+
   return (
-    <div className="flex flex-col">
+    <div className="flex flex-col min-w-0">
+      {previewSession && (
+        <div className="mb-2 flex justify-center min-w-0">
+          <div
+            className="relative w-full min-w-0 overflow-hidden rounded-[12px] border border-[var(--border-subtle)]/70 dark:border-white/[0.06] bg-black/20"
+            style={{
+              aspectRatio: `${previewSession.roiW} / ${previewSession.roiH}`,
+              maxWidth: `${Math.round(FILTER_PREVIEW_MAX_HEIGHT * (previewSession.roiW / Math.max(1, previewSession.roiH)))}px`,
+            }}
+          >
+            <canvas
+              ref={previewCanvasRef}
+              width={previewSession.roiW}
+              height={previewSession.roiH}
+              className="absolute inset-0 block w-full h-full"
+            />
+          </div>
+        </div>
+      )}
       {resolveVisibleGroup(group).categories.map((category, index) => (
         <React.Fragment key={category}>
           {index > 0 && (

@@ -53,12 +53,13 @@ import { clearGradientOverlay } from './gradient/overlay';
 import {
   setGradientToolDraft,
   setGradientToolActiveHandle,
+  setGradientToolDragging,
   getGradientToolDraft,
   resetGradientToolState,
 } from './gradient/toolState';
 import { getClipBox } from '@opengpex/editor/core/helpers/selection';
 import { geometry } from '@opengpex/editor/core/geometry';
-import { FILTER_PREVIEW_TRANSIENT_KEY } from '@opengpex/editor/core/state/volatile/stations/filter';
+import { FILTER_PREVIEW_WINDOW_KEY } from '@opengpex/editor/core/state/volatile/stations/filter';
 
 /** The gradient-draw signal's full uid (the key under interaction.signals). */
 const ARM_UID = GradientOverlayAPI.signals.gradientDraw;
@@ -112,8 +113,13 @@ export function createGradientToolHandler(): InteractionHandler {
   let freshDraw = false;
 
   const clearPreviewFlag = (e: InteractionEvent) => {
+    // The drag-time freeze flag: the whole-chain preview flag the gradient
+    // drag used to write is retired — the feedback moved to the drawer's
+    // preview window (per-tick crop renders, fed by the preview command's
+    // draft writes) + the overlay's weight shading, and the MAIN canvas
+    // freezes for the gesture, rendering 1:1 once at release.
     if (arm?.commit.previewCmdUid) {
-      e.actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, null);
+      e.actions.fast.setTransient(FILTER_PREVIEW_WINDOW_KEY, null);
     }
   };
 
@@ -205,6 +211,13 @@ export function createGradientToolHandler(): InteractionHandler {
       if (!arm) return;
       pressLocal = toLayer(e);
       pressScreen = { x: e.point.screen.x, y: e.point.screen.y };
+      setGradientToolDragging(true);
+      // The main-canvas freeze engages at PRESS (the mask shows immediately
+      // over a frozen frame); a preview-consumer-less arm never freezes —
+      // nothing would update behind it.
+      if (arm.commit.previewCmdUid) {
+        e.actions.fast.setTransient(FILTER_PREVIEW_WINDOW_KEY, true);
+      }
 
       if (arm.mode === 'edit' && arm.editGradient) {
         // Pick the FRESHEST geometry: the live draft when one exists, else
@@ -327,7 +340,11 @@ export function createGradientToolHandler(): InteractionHandler {
       // undoable Redux state. Mark the layer as in interactive preview so the
       // coverage bake downsamples during drag and re-bakes exact 1:1 on release.
       if (nextDraft && arm.commit.previewCmdUid) {
-        e.actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, arm.layerId);
+        // Freeze the main canvas for the gesture (the feedback lives in the
+        // preview window + the overlay shading); the preview command's draft
+        // write below still lands per tick, which is exactly what feeds the
+        // window's per-frame render.
+        e.actions.fast.setTransient(FILTER_PREVIEW_WINDOW_KEY, true);
         e.actions.executeCommand(arm.commit.previewCmdUid, { ...arm.commit.base, gradient: nextDraft });
       }
       // NO DOM write here: the overlay component's ticker loop is the single
@@ -340,7 +357,7 @@ export function createGradientToolHandler(): InteractionHandler {
       const previewLayerId = arm?.commit.previewCmdUid ? arm.layerId : null;
       const discardPreview = () => {
         if (previewLayerId) {
-          e.actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, null);
+          e.actions.fast.setTransient(FILTER_PREVIEW_WINDOW_KEY, null);
           e.actions.fast.discardLayerDraft(previewLayerId);
         }
       };
@@ -407,13 +424,14 @@ export function createGradientToolHandler(): InteractionHandler {
       draftAtPress = null;
       activeHandle = null;
       setGradientToolActiveHandle(null);
+      setGradientToolDragging(false);
       pressScreen = null;
       freshDraw = false;
     },
 
     onCancel(e: InteractionEvent): void {
       if (arm?.commit.previewCmdUid) {
-        e.actions.fast.setTransient(FILTER_PREVIEW_TRANSIENT_KEY, null);
+        e.actions.fast.setTransient(FILTER_PREVIEW_WINDOW_KEY, null);
         e.actions.fast.discardLayerDraft(arm.layerId);
       }
       // Esc cancels the STROKE, not the session: a sticky session restores
@@ -425,6 +443,7 @@ export function createGradientToolHandler(): InteractionHandler {
         draftAtPress = null;
         activeHandle = null;
         setGradientToolActiveHandle(null);
+        setGradientToolDragging(false);
         pressScreen = null;
         freshDraw = false;
         return;

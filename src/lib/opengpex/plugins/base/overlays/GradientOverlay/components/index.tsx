@@ -59,6 +59,7 @@ import {
   getGradientToolDraft,
   setGradientToolDraft,
   getGradientToolActiveHandle,
+  getGradientToolDragging,
   resetGradientToolState,
 } from '../gradient/toolState';
 import type { Frame, Layer } from '@opengpex/editor/core/types';
@@ -90,6 +91,9 @@ export function GradientTool() {
   const pointerViewportRef = useRef<{ x: number; y: number } | null>(null);
   const lastMarkupRef = useRef<string>('');
   const lastBtnKeyRef = useRef<string>('');
+  // Viewport dims for the drag-time weight shading (mirrored per render —
+  // the ticker stays subscription-free).
+  const viewportDimsRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   useEffect(() => {
     // At-rest re-edit target: the consumer snapshots the carrier's committed
     // gradient INTO the arm payload (`editGradient`) — no consumer list
@@ -100,6 +104,7 @@ export function GradientTool() {
     frameRef.current = (frame as Frame | null) ?? null;
     armedRef.current = armed;
     armRef.current = arm;
+    viewportDimsRef.current = { w: state.ui.viewportDim.w, h: state.ui.viewportDim.h };
   });
 
   // Draft lineage guard: the module draft is the render-side in-flight
@@ -194,13 +199,29 @@ export function GradientTool() {
         else if (near(rimB)) hoveredHandle = 'ry';
       }
     }
-    const nextMarkup = renderGradientOverlayMarkup(g, project, activeHandle, hoveredHandle);
+    const nextMarkup = renderGradientOverlayMarkup(
+      g,
+      project,
+      activeHandle,
+      hoveredHandle,
+      viewportDimsRef.current,
+      getGradientToolDragging(),
+    );
     if (nextMarkup !== lastMarkupRef.current) {
       lastMarkupRef.current = nextMarkup;
       writeGradientOverlay(nextMarkup);
     }
     const btn = invertBtnRef.current;
     if (btn) {
+      // Hide while dragging so a fast flick past the handle cannot hit the
+      // button's pointer-events-auto target and interrupt the gesture.
+      if (getGradientToolDragging()) {
+        if (lastBtnKeyRef.current !== 'hidden') {
+          lastBtnKeyRef.current = 'hidden';
+          btn.style.display = 'none';
+        }
+        return;
+      }
       if (g.kind === 'linear') {
         const a = project(g.x0, g.y0);
         const b = project(g.x1, g.y1);

@@ -92,7 +92,7 @@ export function resolveLayerGeometry(
    */
   contentWindowBasis: 'asset' | 'content-local' = 'asset',
 ): LayerGeometry {
-  if (quadCoversContentRect && textureContentRect && layer.crop) {
+  if (quadCoversContentRect && textureContentRect) {
     const d = contentWindowBasis === 'asset' && dprScale > 0 ? dprScale : 1;
     return {
       contentWidth: textureContentRect.w / d,

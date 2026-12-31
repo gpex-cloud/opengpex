@@ -35,6 +35,18 @@ let draft: GradientCoverage | null = null;
 /** The grabbed re-edit handle id ('p0' | 'p1' | 'mid' | 'center' | 'rx' | 'ry'); null = draw mode / idle. */
 let activeHandle: string | null = null;
 
+/** True while a pointer drag is LIVE on the armed overlay (press → release):
+ * the ticker renders the drag-time weight shading only inside this window. */
+let dragging = false;
+
+export function setGradientToolDragging(v: boolean): void {
+  dragging = v;
+}
+
+export function getGradientToolDragging(): boolean {
+  return dragging;
+}
+
 export function setGradientToolDraft(g: GradientCoverage | null): void {
   draft = g;
 }
@@ -51,8 +63,9 @@ export function getGradientToolActiveHandle(): string | null {
   return activeHandle;
 }
 
-/** Clear both — the gesture's disarm path. */
+/** Clear all — the gesture's disarm path. */
 export function resetGradientToolState(): void {
   draft = null;
   activeHandle = null;
+  dragging = false;
 }

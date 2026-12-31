@@ -222,6 +222,12 @@ export interface FilterHint {
    * change invalidates every downstream cache slot anyway.
    */
   readonly filterLiveInstanceId?: string;
+  /**
+   * The filter preview window's main-canvas freeze gate: true while the
+   * drawer's preview window owns the drag feedback. The render controller stops ticking the main canvas entirely while this is set —
+   * the swapchain keeps its last frame — and the release re-renders 1:1.
+   */
+  readonly filterPreviewWindowed?: boolean;
   /** Consume-once handoff of a live filter-mask stroke's transient dirty rect. */
   readonly filterStrokeDirtyRect?: (layerId: string, instanceId: string) => FilterStrokeRect | undefined;
 }
@@ -282,6 +288,29 @@ function previewOf(volatile: VolatileState): FilterPreviewTarget | undefined {
 }
 
 // ─────────────────────────────────────────────────────────────
+// ───────────────────────────────────────────────────────────────────────────────
+// Filter preview window: the drawer's auxiliary preview surface.
+//
+// While a filter dial drags, the feedback moves OUT of the main canvas into
+// the drawer's preview window (a GPU-direct aux surface rendering the chain
+// over a locked native crop). The main canvas FREEZES for the gesture: this
+// key's boolean mirror gates `RenderController.renderTick` — the swapchain
+// keeps presenting the last frame it was given, and the release (the mirror
+// cleared + the committed chain) re-renders 1:1 on the very next tick. VALUE
+// MIRROR like the drag flag: written once at gesture start, cleared at
+// gesture end (and on panel unmount — a release can never strand the canvas
+// frozen).
+// ───────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Fast-track transient key carrying the filter preview window's MAIN-CANVAS
+ * freeze flag. THE single copy of the key. Written `true` when the
+ * FiltersDrawer's preview window engages (dial gesture start), `null` on
+ * release; read by `RenderController` through {@link filterTickOf} as a
+ * plain boolean gate.
+ */
+export const FILTER_PREVIEW_WINDOW_KEY = 'filterPreviewWindow';
+
 // Consume-once stroke dirty-rect mailbox (filter-domain wrappers)
 // ─────────────────────────────────────────────────────────────
 
@@ -356,6 +385,7 @@ export function filterTickOf(volatile: VolatileState): FilterHint {
   return {
     filterPreviewLayerId: preview?.layerId,
     filterLiveInstanceId: preview?.liveInstanceId,
+    filterPreviewWindowed: (volatile.transient[FILTER_PREVIEW_WINDOW_KEY] as unknown) === true,
     filterStrokeDirtyRect: (layerId: string, instanceId: string) =>
       consumeStrokeRect(volatile, layerId, instanceId),
   };

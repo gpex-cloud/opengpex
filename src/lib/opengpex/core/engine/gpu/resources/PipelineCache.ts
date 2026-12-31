@@ -33,6 +33,7 @@ import { LayerTexture } from './LayerTexture';
 import { LAYER_WGSL, LAYER_UNIFORM_BUFFER_SIZE } from '../shaders/layer';
 import { BLEND_WGSL, BLEND_UNIFORM_BUFFER_SIZE, isHardwareBlendable } from '../shaders/blend';
 import { VIEW_WGSL, VIEW_WGSL_HDR, VIEW_UNIFORM_BUFFER_SIZE } from '../shaders/view';
+import { MIPMAP_WGSL, computeMipLevelCount } from '../shaders/mipmap';
 import { SDF_WGSL, SDF_UNIFORM_BUFFER_SIZE } from '../shaders/sdf';
 import {
   FACE_WGSL,
@@ -308,7 +309,11 @@ export class PipelineCache {
 
   private quadVertexBuffer: GPUBuffer | null = null;
   private linearSampler: GPUSampler | null = null;
+  private trilinearSampler: GPUSampler | null = null;
   private nearestSampler: GPUSampler | null = null;
+  private mipmapBindGroupLayout: GPUBindGroupLayout | null = null;
+  private mipmapShaderModule: GPUShaderModule | null = null;
+  private mipmapPipelines = new Map<GPUTextureFormat, GPURenderPipeline>();
   private defaultMaskTexture: GPUTexture | null = null;
   private defaultMaskView: GPUTextureView | null = null;
   private defaultSourceTexture: LayerTexture | null = null;
@@ -530,6 +535,116 @@ export class PipelineCache {
       label: 'Bilinear Clamp Sampler',
     });
     return this.linearSampler;
+  }
+
+  /** Shared trilinear clamp-to-edge sampler for mipmapped minification. */
+  getTrilinearSampler(): GPUSampler {
+    if (this.trilinearSampler) return this.trilinearSampler;
+
+    this.trilinearSampler = this.device.createSampler({
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+      magFilter: 'linear',
+      minFilter: 'linear',
+      mipmapFilter: 'linear',
+      label: 'Trilinear Clamp Sampler',
+    });
+    return this.trilinearSampler;
+  }
+
+  /** Shared bind group layout for single-pass bilinear mipmap generation. */
+  getMipmapBindGroupLayout(): GPUBindGroupLayout {
+    if (this.mipmapBindGroupLayout) return this.mipmapBindGroupLayout;
+    this.mipmapBindGroupLayout = this.device.createBindGroupLayout({
+      label: 'Mipmap BindGroupLayout',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      ],
+    });
+    return this.mipmapBindGroupLayout;
+  }
+
+  /** Cached fullscreen-triangle mipmap blit pipeline for `format`. */
+  getMipmapPipeline(format: GPUTextureFormat): GPURenderPipeline {
+    const existing = this.mipmapPipelines.get(format);
+    if (existing) return existing;
+    if (!this.mipmapShaderModule) {
+      this.mipmapShaderModule = this.device.createShaderModule({
+        label: 'Mipmap Shader',
+        code: MIPMAP_WGSL,
+      });
+    }
+    const pipeline = this.device.createRenderPipeline({
+      label: `Mipmap Pipeline (${format})`,
+      layout: this.device.createPipelineLayout({
+        label: 'Mipmap PipelineLayout',
+        bindGroupLayouts: [this.getMipmapBindGroupLayout()],
+      }),
+      vertex: {
+        module: this.mipmapShaderModule,
+        entryPoint: 'vs_main',
+      },
+      fragment: {
+        module: this.mipmapShaderModule,
+        entryPoint: 'fs_main',
+        targets: [{ format }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+    this.mipmapPipelines.set(format, pipeline);
+    return pipeline;
+  }
+
+  /**
+   * Populate mip levels `1 .. mipLevelCount - 1` of `texture` from level 0
+   * via sequential fullscreen-triangle bilinear render passes.
+   */
+  generateMipmaps(
+    encoder: GPUCommandEncoder,
+    texture: GPUTexture,
+    width: number,
+    height: number,
+    format: GPUTextureFormat,
+  ): void {
+    const levels = computeMipLevelCount(width, height);
+    if (levels <= 1) return;
+    const pipeline = this.getMipmapPipeline(format);
+    const layout = this.getMipmapBindGroupLayout();
+    const sampler = this.getLinearSampler();
+    for (let level = 1; level < levels; level++) {
+      const srcView = texture.createView({
+        baseMipLevel: level - 1,
+        mipLevelCount: 1,
+      });
+      const dstView = texture.createView({
+        baseMipLevel: level,
+        mipLevelCount: 1,
+      });
+      const bindGroup = this.device.createBindGroup({
+        label: `Mipmap BindGroup (L${level})`,
+        layout,
+        entries: [
+          { binding: 0, resource: sampler },
+          { binding: 1, resource: srcView },
+        ],
+      });
+      const pass = encoder.beginRenderPass({
+        label: `Mipmap Pass (L${level})`,
+        colorAttachments: [
+          {
+            view: dstView,
+            clearValue: { r: 0, g: 0, b: 0, a: 0 },
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+      });
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, bindGroup);
+      pass.draw(3);
+      pass.end();
+    }
   }
 
   /** Shared nearest-neighbour clamp-to-edge sampler. */
@@ -2200,7 +2315,11 @@ export class PipelineCache {
 
     this.quadVertexBuffer = null;
     this.linearSampler = null;
+    this.trilinearSampler = null;
     this.nearestSampler = null;
+    this.mipmapBindGroupLayout = null;
+    this.mipmapShaderModule = null;
+    this.mipmapPipelines.clear();
     this.defaultMaskTexture = null;
     this.defaultMaskView = null;
     this.defaultSourceTexture = null;

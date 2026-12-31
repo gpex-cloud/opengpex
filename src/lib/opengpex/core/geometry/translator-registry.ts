@@ -864,6 +864,17 @@ export const MANUAL_TWINS: ManualTwinPair[] = [
  */
 export const DISPLAY_ONLY_EXEMPTIONS: DisplayOnlyExemption[] = [
   {
+    file: 'core/engine/gpu/shaders/mipmap.ts',
+    symbol: 'MIPMAP_WGSL',
+    why:
+      'Mip-chain generation pass for the COMPOSITED document texture (the ' +
+      'compose-once/view-many product): a full-screen bilinear-4-tap binomial ' +
+      'downsample building each level so the view pass can trilinear-sample ' +
+      'minified views without moiré. The document pixels were already produced ' +
+      'by the composite; this is a view-sampling pyramid over them, so no CPU ' +
+      'canonical applies.',
+  },
+  {
     file: 'core/engine/gpu/shaders/view.ts',
     symbol: 'VIEW_WGSL',
     why:

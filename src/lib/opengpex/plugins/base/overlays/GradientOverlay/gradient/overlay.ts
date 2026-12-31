@@ -67,23 +67,107 @@ const dot = (x: number, y: number, active: boolean, hovered = false) =>
 const smallDot = (x: number, y: number, active: boolean, hovered = false) =>
   `<circle cx="${x}" cy="${y}" r="${active || hovered ? SMALL_DOT_R_ACTIVE : SMALL_DOT_R}" fill="${active ? ACTIVE_ACCENT : '#ef4444'}" stroke="rgba(0,0,0,0.6)" stroke-width="1" />`;
 
+const squareHandle = (x: number, y: number, active: boolean, hovered: boolean, angleDeg: number) => {
+  const half = active || hovered ? 5.5 : 4;
+  return `<rect x="${x - half}" y="${y - half}" width="${half * 2}" height="${half * 2}" fill="${active ? ACTIVE_ACCENT : ACCENT}" stroke="rgba(0,0,0,0.6)" stroke-width="1" transform="rotate(${angleDeg} ${x} ${y})" />`;
+};
+
+const triangleHandle = (x: number, y: number, active: boolean, hovered: boolean, angleDeg: number) => {
+  // Points along +X in local space (rotated toward the weak/0% falloff end).
+  const tip = active || hovered ? 6.5 : 5;
+  const back = active || hovered ? 5.5 : 4;
+  const wing = active || hovered ? 5.5 : 4;
+  return `<polygon points="${tip},0 ${-back},${-wing} ${-back},${wing}" fill="${active ? ACTIVE_ACCENT : ACCENT}" stroke="rgba(0,0,0,0.6)" stroke-width="1" transform="translate(${x} ${y}) rotate(${angleDeg})" />`;
+};
+
+/**
+ * The drag-time weight shading: a full-viewport dark veil whose opacity
+ * follows the coverage weight (strong → dark, weak → clear). This is the
+ * drag's on-canvas feedback: the main canvas is FROZEN while a gradient
+ * drags, and this shading — pure SVG, zero render pipeline — shows where the filter acts and how strongly, while the
+ * drawer's preview window renders the real filtered crop per frame. The
+ * weight curve is approximated with three stops through the midpoint anchor
+ * (exact per-pixel falloff is the release render's job; the guides carry the
+ * exact geometry).
+ */
+const MASK_MAX_ALPHA = 0.5;
+const MASK_COLOR = 'black';
+
+function weightMask(
+  g: GradientCoverage,
+  viewport: { readonly w: number; readonly h: number },
+  project: Project,
+): string {
+  if (g.kind === 'linear') {
+    const a = project(g.x0, g.y0);
+    const b = project(g.x1, g.y1);
+    const m = Math.min(0.95, Math.max(0.05, g.midpoint ?? 0.5));
+    const max = MASK_MAX_ALPHA.toFixed(3);
+    const half = (MASK_MAX_ALPHA * 0.5).toFixed(3);
+    // x0/y0 is the FULL-EFFECT end; inverted flips the ramp.
+    const stops = g.inverted
+      ? `<stop offset="0" stop-color="${MASK_COLOR}" stop-opacity="0" />` +
+        `<stop offset="${m}" stop-color="${MASK_COLOR}" stop-opacity="${half}" />` +
+        `<stop offset="1" stop-color="${MASK_COLOR}" stop-opacity="${max}" />`
+      : `<stop offset="0" stop-color="${MASK_COLOR}" stop-opacity="${max}" />` +
+        `<stop offset="${m}" stop-color="${MASK_COLOR}" stop-opacity="${half}" />` +
+        `<stop offset="1" stop-color="${MASK_COLOR}" stop-opacity="0" />`;
+    return (
+      `<defs><linearGradient id="gpex-grad-weight-mask" gradientUnits="userSpaceOnUse" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}">${stops}</linearGradient></defs>` +
+      `<rect x="0" y="0" width="${viewport.w}" height="${viewport.h}" fill="url(#gpex-grad-weight-mask)" />`
+    );
+  }
+  const plateau = Math.min(1, Math.max(0.01, g.plateau ?? 0));
+  const max = MASK_MAX_ALPHA.toFixed(3);
+  // Full effect inside the plateau ellipse falling to 0 at the rim;
+  // inverted = full OUTSIDE (the pad extends the rim stop across the rest).
+  const stops = g.inverted
+    ? `<stop offset="0" stop-color="${MASK_COLOR}" stop-opacity="0" />` +
+      `<stop offset="${plateau.toFixed(3)}" stop-color="${MASK_COLOR}" stop-opacity="0" />` +
+      `<stop offset="1" stop-color="${MASK_COLOR}" stop-opacity="${max}" />`
+    : `<stop offset="0" stop-color="${MASK_COLOR}" stop-opacity="${max}" />` +
+      `<stop offset="${plateau.toFixed(3)}" stop-color="${MASK_COLOR}" stop-opacity="${max}" />` +
+      `<stop offset="1" stop-color="${MASK_COLOR}" stop-opacity="0" />`;
+  const angleRad = (g.angleDeg * Math.PI) / 180;
+  const cos = Math.cos(angleRad);
+  const sin = Math.sin(angleRad);
+  const c = project(g.cx, g.cy);
+  // Project both rotated semi-axes into screen space so the SVG gradient
+  // matches camera/layer zoom and rotation instead of raw layer pixels.
+  const ax = project(g.cx + g.rx * cos, g.cy + g.rx * sin);
+  const ay = project(g.cx - g.ry * sin, g.cy + g.ry * cos);
+  const exX = ax.x - c.x;
+  const exY = ax.y - c.y;
+  const eyX = ay.x - c.x;
+  const eyY = ay.y - c.y;
+  return (
+    `<defs><radialGradient id="gpex-grad-weight-mask" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="matrix(${exX} ${exY} ${eyX} ${eyY} ${c.x} ${c.y})">${stops}</radialGradient></defs>` +
+    `<rect x="0" y="0" width="${viewport.w}" height="${viewport.h}" fill="url(#gpex-grad-weight-mask)" />`
+  );
+}
+
 /**
  * Build the overlay fragment for one gradient draft. `activeHandle` (re-edit
  * mode) highlights the grabbed handle; `null` (draw mode) renders without
  * handle emphasis. Coordinates go through `project` (layer-local → viewport
- * px) so the markup lives in the overlay's screen space.
+ * px) so the markup lives in the overlay's screen space. During a LIVE drag
+ * (`dragging`, with the viewport dims) the weight shading paints UNDER the
+ * guides — the drag's on-canvas feedback over the frozen photo.
  */
 export function renderGradientOverlayMarkup(
   g: GradientCoverage,
   project: Project,
   activeHandle: string | null,
   hoveredHandle: string | null = null,
+  viewport: { readonly w: number; readonly h: number } | null = null,
+  dragging = false,
 ): string {
+  const mask = dragging && viewport ? weightMask(g, viewport, project) : '';
   if (g.kind === 'linear') {
-    return linearGuides(g, project, activeHandle, hoveredHandle);
+    return mask + linearGuides(g, project, activeHandle, hoveredHandle);
   }
   const c = project(g.cx, g.cy);
-  return radialGuides(g, project, activeHandle, hoveredHandle, c);
+  return mask + radialGuides(g, project, activeHandle, hoveredHandle, c);
 }
 
 /** The linear guide furniture: axis line, the three iso-ticks, the handles. */
@@ -108,13 +192,20 @@ function linearGuides(
   const py = ux;
   const tickSeg = (cx: number, cy: number, stroke: string, dash: string) =>
     `<line x1="${cx - px * tick}" y1="${cy - py * tick}" x2="${cx + px * tick}" y2="${cy + py * tick}" stroke="${stroke}" stroke-width="1.5"${dash} />`;
+  const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+  const p0Handle = g.inverted
+    ? triangleHandle(a.x, a.y, activeHandle === 'p0', hoveredHandle === 'p0', angleDeg + 180)
+    : squareHandle(a.x, a.y, activeHandle === 'p0', hoveredHandle === 'p0', angleDeg);
+  const p1Handle = g.inverted
+    ? squareHandle(b.x, b.y, activeHandle === 'p1', hoveredHandle === 'p1', angleDeg)
+    : triangleHandle(b.x, b.y, activeHandle === 'p1', hoveredHandle === 'p1', angleDeg);
   return (
     `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${STROKE}" stroke-width="1.5" />` +
     tickSeg(a.x, a.y, STROKE_DIM, ' stroke-dasharray="3,3"') +
     tickSeg(mx, my, STROKE_DIM, '') +
     tickSeg(b.x, b.y, STROKE_DIM, ' stroke-dasharray="3,3"') +
-    dot(a.x, a.y, activeHandle === 'p0', hoveredHandle === 'p0') +
-    dot(b.x, b.y, activeHandle === 'p1', hoveredHandle === 'p1') +
+    p0Handle +
+    p1Handle +
     smallDot(mx, my, activeHandle === 'mid', hoveredHandle === 'mid')
   );
 }

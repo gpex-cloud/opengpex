@@ -351,15 +351,13 @@ export const FILTER_COMMANDS = {
       // the editing state. In-session drag releases (`editing: true`) and
       // deletions (`gradient: undefined`) leave the focus unchanged.
       if (!payload.editing && payload.gradient) {
-        actions.setActiveEdit({
-          owner: P.FILTERS_DRAWER_UID,
-          target: target.id,
-          payload: {
-            kind: 'filter-instance',
+        actions.setActiveEdit(
+          P.makeFilterEditFocus({
             layerId: hostId,
+            instanceId: target.id,
             category: target.category,
-          },
-        });
+          }),
+        );
       }
     },
   } as EditorCommand<P.ApplyFilterGradientPayload, void>,

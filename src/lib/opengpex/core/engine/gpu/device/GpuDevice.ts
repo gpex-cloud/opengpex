@@ -282,6 +282,7 @@ export class GpuDevice {
   /** Update the presentation surface (e.g. the user switched working space). */
   setSurface(surface: SurfaceConfig): void {
     this.surface = surface;
+    this.auxSurface = null; // the aux contract (format/HDR pair) follows the main mode
     this.configureSurface();
   }
 
@@ -310,6 +311,66 @@ export class GpuDevice {
   }
 
   /**
+   * Configure an AUXILIARY canvas's WebGPU context with the EXACT main-surface
+   * contract — same device, same swapchain format, same color space, same HDR
+   * mode — without touching the main presentation surface. This is the filter
+   * preview window's (and any future in-dialog surface's) presentation gate.
+   *
+   * WHY THE ENGINE OWNS THIS (and not the caller): the surface format and the
+   * view shader variant are a MATCHED PAIR — SDR pins the non-`-srgb`
+   * `bgra8unorm` so the view pass's in-shader sRGB encode is the pipeline's
+   * ONLY terminal encode (an `-srgb` surface would double-encode and wash
+   * out; see the ⚠️ contract on {@link configureSurface}); HDR pins
+   * `rgba16float` + extended tone mapping. A caller that guessed a format —
+   * or used `getPreferredCanvasFormat()` — could silently build that
+   * platform-dependent defect on the aux surface. Configuring through here
+   * keeps the single-encode invariant in ONE place, and `renderSideScreen`
+   * compiles the view pipeline against the SAME
+   * {@link getSwapchainFormat} / {@link isHdrPresentation} pair.
+   *
+   * Returns false when the device is not ready or the canvas exposes no WebGPU
+   * context (the caller's degraded path). The last configured surface tuple is
+   * cached below so unchanged per-tick calls skip `context.configure`.
+   */
+  private auxSurface: {
+    canvas: HTMLCanvasElement | OffscreenCanvas;
+    width: number;
+    height: number;
+    format: GPUTextureFormat;
+    hdr: boolean;
+  } | null = null;
+
+  configureAuxCanvas(canvas: HTMLCanvasElement | OffscreenCanvas): boolean {
+    if (!this.device || !this.caps) return false;
+    const ctx = canvas.getContext('webgpu');
+    if (!ctx) return false;
+    const format = this.getSwapchainFormat();
+    const hdr = this.surface.hdr;
+    const cached = this.auxSurface;
+    if (
+      cached && cached.canvas === canvas &&
+      cached.width === canvas.width && cached.height === canvas.height &&
+      cached.format === format && cached.hdr === hdr
+    ) {
+      return true;
+    }
+    ctx.configure({
+      device: this.device,
+      format,
+      alphaMode: 'premultiplied',
+      // The same ALWAYS-Display-P3 swapchain contract as the main surface —
+      // the view pass projects the working gamut onto display-p3 and the OS
+      // maps P3 pixels correctly on both P3 and sRGB monitors (see
+      // {@link configureSurface} — do NOT relax to a gamut-following srgb
+      // surface, that clips wide-gamut content).
+      colorSpace: 'display-p3',
+      ...(hdr ? { toneMapping: { mode: 'extended' as const } } : {}),
+    });
+    this.auxSurface = { canvas, width: canvas.width, height: canvas.height, format, hdr };
+    return true;
+  }
+
+  /**
    * Register the device-loss handler.
    * The engine re-inits and replays the last Scene — possible precisely because
    * Scene is immutable pure data.
@@ -326,6 +387,7 @@ export class GpuDevice {
       this.context = null;
       this.caps = null;
       this.initPromise = null;
+      this.auxSurface = null;
       this.onLost?.(info);
     });
   }

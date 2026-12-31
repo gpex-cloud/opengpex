@@ -202,6 +202,15 @@ export interface RenderHints {
   readonly filterPreviewTexelBudget?: number;
   /** Consume-once handoff of a live filter-mask stroke's transient dirty rect. */
   readonly filterStrokeDirtyRect?: (layerId: string, instanceId: string) => FilterStrokeRect | undefined;
+  /**
+   * Used ONLY by the separate `renderSideScreen` path (never set by the
+   * main-canvas `renderOnscreen` / `CompositeChannelCache` path). When set to
+   * `'filter-preview'`, the graph build crops each raster layer's source to
+   * the render target (window + kernel reach, cross-frame cached) so the chain
+   * costs O(window) instead of O(document), and runs the chain transient-only
+   * so crop-sized results never touch shared full-resolution cache slots.
+   */
+  readonly sidePreviewMode?: 'filter-preview';
 }
 
 // ────────────────────────────────────────────────────────────
@@ -284,6 +293,39 @@ export interface IEngine {
    * result is the same opaque id — never a raw texture.
    */
   renderOffscreen(scene: Scene): HostedOffscreenSource | null;
+
+  /**
+   * FOURTH RENDER TERMINAL — present a compiled scene onto a CALLER-OWNED
+   * canvas context (the filter preview window's in-dialog surface; any future
+   * in-dialog presentation target). The composite runs through the SAME
+   * `#compositeScene` core as every other exit, and the terminal is the SAME
+   * `RenderGraph.present` the swapchain uses — so the presented pixels carry
+   * the identical encode/gamut/density contract as the main canvas (the view
+   * pass's single in-shader terminal encode, Display-P3 surface, HDR variant
+   * when the main surface is HDR). ZERO readback: the composite texture goes
+   * straight to the caller's surface on the GPU.
+   *
+   * CALLER CONTRACT (enforced by `GpuDevice.configureAuxCanvas`): the context
+   * MUST be configured with the engine's own device and the engine's current
+   * surface mode — format/colorSpace/tone-mapping are a matched pair with the
+   * view pipeline variant, and textures can never cross a device boundary. A
+   * second GPUDevice is unrepresentable here: configure through
+   * `GpuDevice.configureAuxCanvas` (same `getSwapchainFormat()` /
+   * `isHdrPresentation()` pair this method compiles against) and pass THIS
+   * context. Idempotent per tick: the caller may reconfigure cheaply.
+   *
+   * Scene mapping: the caller owns the camera story — the scene's own view
+   * transform drives `RenderGraph.present`'s placement (a synthetic subset
+   * scene with an identity camera maps the composite 1:1 onto the surface).
+   * The gain-map lane is deliberately NOT resolved here (the aux window
+   * presents the SDR base verbatim; the main canvas keeps the ramp).
+   *
+   * `hints` rides the same volatile side-channel contract as `renderOnscreen`
+   * (e.g. `sidePreviewMode: 'filter-preview'` crops layer sources to the
+   * target and runs the filter chain transient-only). Never enters Scene data
+   * or cache signatures.
+   */
+  renderSideScreen(scene: Scene, context: GPUCanvasContext, hints?: RenderHints): void;
 
   // ── The registry hand-out (the only registry access path on the contract) ──
 

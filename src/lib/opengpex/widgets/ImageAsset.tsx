@@ -72,6 +72,7 @@ const ImageAsset = ({ assetId, src, fallback, ...props }: ImageAssetProps) => {
   return (
     <img
       src={resolvedSrc}
+      decoding="async"
       {...props}
       alt={props.alt || ''}
     />

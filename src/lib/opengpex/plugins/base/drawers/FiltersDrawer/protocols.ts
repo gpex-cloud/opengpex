@@ -148,6 +148,35 @@ export const CMD_APPLY_FILTER_GRADIENT = 'cmd.apply_filter_gradient';
 /** Full uid of the FiltersDrawer plugin (used as `interaction.activeEdit.owner`). */
 export const FILTERS_DRAWER_UID = `${PLUGIN_AUTHOR}.${PLUGIN_ID}`;
 
+/**
+ * Build the `interaction.activeEdit` value representing one filter-instance
+ * edit target. Binding `boundMode: 'pan'` ensures entering a filter edit
+ * session (gradient creation or layer-row edit pencil) atomically exits any
+ * active craft tool (e.g. brush), and switching back to a craft tool clears
+ * the session — mirroring `makeAdjustEditFocus`.
+ */
+export function makeFilterEditFocus(target: {
+  layerId: string;
+  instanceId: string;
+  category: string;
+}): {
+  owner: string;
+  target: string;
+  payload: { kind: 'filter-instance'; layerId: string; category: string };
+  boundMode: 'pan';
+} {
+  return {
+    owner: FILTERS_DRAWER_UID,
+    target: target.instanceId,
+    payload: {
+      kind: 'filter-instance',
+      layerId: target.layerId,
+      category: target.category,
+    },
+    boundMode: 'pan',
+  };
+}
+
 /** Full uid of {@link CMD_APPLY_FILTER_GRADIENT} (the arm-row commit intent). */
 export const APPLY_FILTER_GRADIENT_UID = `${PLUGIN_AUTHOR}.${PLUGIN_ID}.${CMD_APPLY_FILTER_GRADIENT}`;
 
@@ -223,3 +252,13 @@ export function resolveActiveFilterGroup(
   if (persisted && KNOWN_FILTER_GROUPS.includes(persisted)) return persisted;
   return DEFAULT_FILTER_GROUP;
 }
+
+/** Maximum CSS height (px) for the drawer's filter preview window. */
+export const FILTER_PREVIEW_MAX_HEIGHT = 226;
+
+/**
+ * Texel budget (2^19 = 524,288 px, ~0.5M) for the drawer's 1:1 native-crop
+ * filter preview window. Kept separate from `DEFAULT_TEXEL_BUDGET` (1M), which
+ * drives main-canvas interactive downsampling.
+ */
+export const FILTER_PREVIEW_TEXEL_BUDGET = 524_288;

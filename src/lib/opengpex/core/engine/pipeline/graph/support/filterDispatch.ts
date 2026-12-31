@@ -611,16 +611,23 @@ export function dispatchDownsample(
     src: LayerTexture;
     dst: LayerTexture;
     scale: number;
-    flags: number;
+    /** Explicit source colour domain — `cs_downsample` decodes sRGB→linear when false and always outputs linear light. */
+    srcIsLinear: boolean;
+    premultiplyOnLoad?: boolean;
+    unpremultiplyOnStore?: boolean;
     label: string;
     srcOrigin: { readonly x: number; readonly y: number };
   },
 ): void {
   const { device, pipelineCache, bufferRing } = ctx;
+  const flags =
+    (p.srcIsLinear ? GAUSS_FLAG_SRC_LINEAR : 0) |
+    (p.premultiplyOnLoad ? GAUSS_FLAG_PREMULTIPLY_ON_LOAD : 0) |
+    (p.unpremultiplyOnStore ? GAUSS_FLAG_UNPREMULTIPLY_ON_STORE : 0);
   const uniform = packResampleUniform({
     dimsW: p.dst.width,
     dimsH: p.dst.height,
-    flags: p.flags,
+    flags,
     scale: p.scale,
     srcW: p.src.width,
     srcH: p.src.height,
@@ -655,6 +662,40 @@ export function dispatchDownsample(
     1,
   );
   pass.end();
+}
+
+/**
+ * Copy a 1:1 sub-rectangle from a sampled texture into `dst` via the shared
+ * resample compute shader (resident textures carry no COPY_SRC). The output is
+ * always straight linear light: sRGB sources are decoded once on read, linear
+ * sources pass through untouched.
+ */
+export function copySubRect(
+  encoder: GPUCommandEncoder,
+  ctx: {
+    readonly device: GPUDevice;
+    readonly pipelineCache: PipelineCache;
+    readonly bufferRing: BufferRing;
+    readonly workingFormat: 'rgba16float' | 'rgba32float';
+  },
+  layer: Pick<LayerNode, 'id'>,
+  p: {
+    src: LayerTexture;
+    dst: LayerTexture;
+    srcIsLinear: boolean;
+    label: string;
+    srcOrigin: { readonly x: number; readonly y: number };
+  },
+): { readonly texture: LayerTexture; readonly isLinear: true } {
+  dispatchDownsample(encoder, ctx, layer, {
+    src: p.src,
+    dst: p.dst,
+    scale: 1,
+    srcIsLinear: p.srcIsLinear,
+    label: p.label,
+    srcOrigin: p.srcOrigin,
+  });
+  return { texture: p.dst, isLinear: true };
 }
 
 /** What a preview reduction hands its caller: the texture to consume downstream,
@@ -739,10 +780,9 @@ export function downsampleForFilterPreview(
     src,
     dst: reduced,
     scale: previewScale,
-    flags:
-      (srcIsLinear ? GAUSS_FLAG_SRC_LINEAR : 0) |
-      GAUSS_FLAG_PREMULTIPLY_ON_LOAD |
-      GAUSS_FLAG_UNPREMULTIPLY_ON_STORE,
+    srcIsLinear,
+    premultiplyOnLoad: true,
+    unpremultiplyOnStore: true,
     label: `Filter Preview DS (${slotName})`,
     srcOrigin: { x: 0, y: 0 },
   });

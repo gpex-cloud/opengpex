@@ -2,6 +2,16 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.7.0
+
+- Filters: A new **preview window** in the Filters drawer shows the filtered crop live while a dial drags. On open it parks itself on the most detailed region of the picture (foliage, architecture, texture — never a blank sky), and it stays put while you drag so the feedback never jumps around.
+- Filters: Dragging a filter dial no longer recomputes the whole picture at reduced quality — only the chain from the dial you are actually touching runs, and stages above it keep their already-rendered detail. Large documents keep upstream sharpness during a drag.
+- Filters: Dragging a **gradient handle** now slides a dark weight mask over a frozen photo — you see exactly where the gradient acts while the drawer's preview window shows the real result. The picture itself re-renders once, at full quality, on release.
+- Filters: Linear gradient handles now show direction (square on the strong side, triangle on the weak side), the **Invert gradient** button hides during a drag so fast flicks cannot cancel it, and entering filter or gradient editing automatically leaves brush mode.
+- Filters: **Film Grain** size now scales relative to the image's short edge, so grain looks consistent across resolutions when viewed fit-to-screen.
+- Viewport: Fit, actual-size and zoom views now reserve clearance for the bottom **Tab Dock**, so images no longer sit behind it.
+- Layers: Layer thumbnails decode asynchronously to prevent drawer animation stutter when opening or refreshing large multi-layer documents, and filter and mask group rows share the same count-then-delete badge order.
+
 ## 2.6.8
 
 - Layers: The layer list now runs on the editor's own lightweight motion engine — dragging rows to reorder, the temporary collapse of attached stacks during a drag, and the sublayer / mask / effect / filter fold-outs all animate consistently.

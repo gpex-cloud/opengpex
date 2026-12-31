@@ -270,6 +270,18 @@ export interface GeometryService {
     isPointInPathRings: (p: Point2D, rings: Point2D[][]) => boolean;
     layerHitLocal: (w_pos: WorldPoint, layer: Layer) => Point2D | null;
     inflateRect: <T extends Rect>(rect: T, margin: number) => T;
+    /**
+     * Compute an integer-aligned, aspect-preserving clip rectangle of at most
+     * `maxArea` pixels inside `canvas`, centered on `anchor` (in canvas px,
+     * defaulting to the canvas center) and clamped within the canvas bounds.
+     * Returns a world-space rect (canvas-center origin).
+     */
+    computeAnchoredClipWindow: (
+      canvas: Dimensions,
+      maxArea: number,
+      aspect: number,
+      anchor?: { readonly x: number; readonly y: number },
+    ) => WorldRect;
   };
 
   /** Gets the current zoom scale (k) */
