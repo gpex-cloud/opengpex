@@ -269,9 +269,8 @@ export function resolveBarEntries<
     if (pref !== side) continue;
     tail.push({ kind: 'plugin', plugin });
   }
-  for (const def of defs) {
+  for (const { group: def, members } of instances) {
     if (placedGroupSlots.has(def.slot)) continue;
-    const members = plugins.filter((p) => p.slot === def.slot);
     if (members.length === 0) continue;
     if (groupIndexIn(def, otherOrderIds) !== -1) continue;
     if (def.side !== side) continue;

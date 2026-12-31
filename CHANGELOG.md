@@ -2,6 +2,10 @@
 
 All notable changes to OpenGPEX are documented in this file.
 
+## 2.7.1
+
+- Workspace: The tools inside a drawer group keep their configured order even when the group has never been positioned on a sidebar.
+
 ## 2.7.0
 
 - Filters: A new **preview window** in the Filters drawer shows the filtered crop live while a dial drags. On open it parks itself on the most detailed region of the picture (foliage, architecture, texture — never a blank sky), and it stays put while you drag so the feedback never jumps around.
